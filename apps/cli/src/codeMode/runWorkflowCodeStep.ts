@@ -1,6 +1,7 @@
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -88,6 +89,7 @@ type WorkerOutboundMessage =
 type WorkerInboundMessage =
   | {
       type: 'start';
+      stdioFramePrefix?: string;
       code: string;
       input: unknown;
       steps: Record<string, unknown>;
@@ -618,23 +620,28 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
     };
 
-    if (managedChild) {
+    // Only the worker gets this prefix in its start message. The script and its
+    // subprocesses can print arbitrary JSON on the very same pipe.
+    const stdioFramePrefix = managedChild ? randomUUID() + ':' : undefined;
+    if (managedChild && stdioFramePrefix) {
       let stdoutBuffer = '';
       managedChild.stdout.setEncoding('utf8');
       managedChild.stdout.on('data', (chunk: string) => {
         stdoutBuffer += chunk;
         let newlineIndex = stdoutBuffer.indexOf('\n');
         while (newlineIndex !== -1) {
-          const line = stdoutBuffer.slice(0, newlineIndex).trim();
+          const line = stdoutBuffer.slice(0, newlineIndex);
           stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
-          if (line.length > 0) {
+          newlineIndex = stdoutBuffer.indexOf('\n');
+          if (line.startsWith(stdioFramePrefix)) {
             try {
-              handleWorkerMessage(JSON.parse(line));
+              handleWorkerMessage(JSON.parse(line.slice(stdioFramePrefix.length)));
+              continue;
             } catch {
-              logChunks.push(Buffer.from(line + '\n', 'utf8'));
+              // Preserve a malformed frame as ordinary output.
             }
           }
-          newlineIndex = stdoutBuffer.indexOf('\n');
+          if (line.length > 0) logChunks.push(Buffer.from(line + '\n', 'utf8'));
         }
       });
       managedChild.stderr.on('data', (chunk: Buffer | string) => {
@@ -664,6 +671,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     sendToChild({
       type: 'start',
+      ...(stdioFramePrefix ? { stdioFramePrefix } : {}),
       code: params.code,
       input: params.input ?? null,
       steps: params.steps ?? {},

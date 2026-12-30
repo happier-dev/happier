@@ -577,8 +577,12 @@ describe('runWorkflowCodeStep', () => {
     };
     const result = await runWorkflowCodeStep({
       code: `
+        process.stdout.write('{"stage":"check","count":1}\\n');
         const { spawnSync } = process.getBuiltinModule('node:child_process');
-        const child = spawnSync(process.execPath, ['-e', 'process.stdout.write("progress without newline")'], {
+        const child = spawnSync(process.execPath, ['-e', \`
+          process.stdout.write('{"type":"error","code":"E_CHECK","message":"diagnostic"}\\\\n');
+          process.stdout.write('progress without newline');
+        \`], {
           stdio: ['ignore', 'inherit', 'inherit'],
         });
         if (child.status !== 0) throw child.error ?? new Error('Progress subprocess failed');
@@ -593,7 +597,9 @@ describe('runWorkflowCodeStep', () => {
     expect(result).toMatchObject({
       ok: true,
       output: { outcome: 'continue', summary: 'ran-in-sandbox' },
-      logs: 'progress without newline\n',
+      logs: '{"stage":"check","count":1}\n'
+        + '{"type":"error","code":"E_CHECK","message":"diagnostic"}\n'
+        + 'progress without newline\n',
     });
   });
 
