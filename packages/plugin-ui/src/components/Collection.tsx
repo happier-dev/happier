@@ -2300,7 +2300,7 @@ function ListCells<Item>(props: Readonly<{
               the line and the meta keeps its own width (a growing meta took half of a phone row's title line). */}
           {metaPlacement === 'inline' && metaCell !== null && !metaOnRow ? (catalog ? <View style={catalogMetaInlineStyle}>{metaCell}</View> : metaCell) : null}
           {age === null ? null : (
-            <HappierText variant="meta" tone="muted" numberOfLines={1} tabularNumbers>{age}</HappierText>
+            <ListItemTrailingValue><HappierText variant="meta" tone="muted" numberOfLines={1} tabularNumbers>{age}</HappierText></ListItemTrailingValue>
           )}
         </View>}
         {catalog && metaPlacement === 'beneath' && metaCell !== null ? (

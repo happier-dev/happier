@@ -25,6 +25,14 @@ const insideDecide = { from: 'compare', to: 'choose' };
 const betweenPhases = { from: 'choose', to: 'implement' };
 
 describe('layoutWorkMapGraph', () => {
+  it('gives a closed phase room for its foot line and an open one none', () => {
+    const nodes = phases.map(node => node.nodeId === 'decide' ? { ...node, foot: true } : node);
+    const card = (open: string[]) => layoutWorkMapGraph(nodes, [], new Set(open), { ...metrics, groupFootHeight: 36 })
+      .cards.find(item => item.nodeId === 'decide')?.height;
+    expect(card([])).toBe(104);
+    expect(card(['decide'])).toBe(50);
+  });
+
   it('centres phases in what is visible while an open phase scrolls sideways from the left edge', () => {
     const wide = [
       { nodeId: 'phase', parentNodeId: null, group: true },

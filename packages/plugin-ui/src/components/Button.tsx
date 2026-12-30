@@ -25,8 +25,12 @@ import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_ICON_BUTTON_WELL_SIZE, resolveHappier
 import { useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
 import { PluginUiLeadingGlyphInkContext } from './Icon.js';
 
-/** A phone state's action fills its column; set by the shared state owner, never a public Button prop. */
+/** A phone state's action fills its column; set by the shared state owner and `PinnedLeadAction`, never a public Button prop. */
 export const PluginUiButtonFillContext = createContext(false);
+/** The one action of a phone's pinned row takes the room the controls beside it leave; a split's caret keeps its own size. */
+export function PinnedLeadAction({ children, fills = true }: Readonly<{ children: ReactNode; fills?: boolean }>): ReactElement {
+  return <PluginUiButtonFillContext.Provider value={fills}>{children}</PluginUiButtonFillContext.Provider>;
+}
 /** A split button that is still getting ready keeps its words; its caret carries the spinner. Never a public prop. */
 export const PluginUiBusyLabelContext = createContext(false);
 /**

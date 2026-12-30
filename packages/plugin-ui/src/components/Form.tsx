@@ -37,6 +37,7 @@ import { HappierInputField } from '../presentation/form/InputField.js';
 import { HappierPageRowFieldLayoutContext, isHappierFieldNamedByRow } from '../presentation/layout/pageRowField.js';
 import { HAPPIER_SEGMENTED_METRICS, HappierSegmentedChoice } from '../presentation/form/SegmentedChoice.js';
 import { resolveHappierSegmentedChoiceRow } from '../presentation/form/SegmentedChoiceRow.js';
+import { HAPPIER_SEARCH_FIELD_METRICS } from '../presentation/form/FieldBox.js';
 import { PluginUiIconGlyph, type IconName } from './Icon.js';
 import {
   resolveHappierFieldKeyboardType,
@@ -154,12 +155,13 @@ export type TextFieldProps = Readonly<{
    * `form` (default): a form field with its visible label. `field`: the
    * configuration page's bordered field box, placed as an `Item` row's
    * `accessory` — the row's title names it, so `label` is its accessible name
-   * only — exactly like Happier's own page text fields. `document`: text
+   * only — exactly like Happier's own page text fields. `search`: the quiet
+   * well that narrows what stands under it, with its glass. `document`: text
    * written in place in a document (a task draft's title and notes), with no
    * well or box; its placeholder says what goes there and `label` is its
    * accessible name.
    */
-  presentation?: 'form' | 'field' | 'document';
+  presentation?: 'form' | 'field' | 'search' | 'document';
   /** `document` only: the document's `title` (title type, wraps as one paragraph) or its `body` (reading type, the default). */
   documentRole?: 'title' | 'body';
   /**
@@ -231,6 +233,20 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
         {...rest}
         appearance="document"
         documentRole={documentRole ?? 'body'}
+        label={resolvedLabel}
+        placeholder={resolvedPlaceholder}
+        onChangeText={onChange}
+        controlRef={focusBinding}
+        theme={theme}
+      />
+    );
+  }
+  if (presentation === 'search') {
+    return (
+      <HappierTextField
+        {...rest}
+        appearance="search"
+        leading={rest.leading ?? <PluginUiIconGlyph name="search" size={HAPPIER_SEARCH_FIELD_METRICS.iconSizePx} tone="secondary" />}
         label={resolvedLabel}
         placeholder={resolvedPlaceholder}
         onChangeText={onChange}

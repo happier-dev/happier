@@ -15,6 +15,7 @@ import {
   usePluginTranslation,
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
+import { PinnedLeadAction } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/hostApi';
 import type {
   TriageEntryRefV1,
@@ -658,7 +659,7 @@ export function TriageEntryActionControls(
   const primaryControl = (
     <>
       {props.leadInstead !== undefined ? (compact && props.leadInstead !== null
-        ? <Stack style={COMPACT_PRIMARY_STYLE_V1}>{props.leadInstead}</Stack> : props.leadInstead) : primary === null ? null : !startDestinations ? (
+        ? <Stack style={COMPACT_LEAD_STYLE_V1}><PinnedLeadAction>{props.leadInstead}</PinnedLeadAction></Stack> : props.leadInstead) : primary === null ? null : !startDestinations ? (
         compact ? <Stack style={COMPACT_PRIMARY_STYLE_V1}>{button(primary, press)}</Stack> : button(primary, press)
       ) : (
         // One control with two presses (lab c7/t1, owner ruling 2026-11-07): the action in its own launch mode,
@@ -741,7 +742,8 @@ export function TriageEntryActionControls(
         {compact ? (
           <Row grow gap="small" align="center" onLayout={onBandRoom} testID={TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1}>
             <Row gap="small" align="center" onLayout={onBandControls} testID={TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1}
-              style={asking !== null && !askYields ? COMPACT_BAND_OWN_WIDTH_STYLE_V1 : COMPACT_BAND_SHRINK_STYLE_V1}>
+              style={{ ...(asking !== null && !askYields ? COMPACT_BAND_OWN_WIDTH_STYLE_V1 : COMPACT_BAND_SHRINK_STYLE_V1),
+                ...(props.leadInstead == null ? {} : COMPACT_BAND_LEAD_STYLE_V1) }}>
               {controls}
             </Row>
           </Row>
@@ -795,6 +797,9 @@ function disabledLaunchItem(disabledReason: string | undefined) {
 }
 
 const COMPACT_PRIMARY_STYLE_V1 = Object.freeze({ flexShrink: 1, minWidth: 0 });
+/** A job's own start takes the room the other controls leave (lab 13-2 phone). */
+const COMPACT_LEAD_STYLE_V1 = Object.freeze({ flexGrow: 1, flexShrink: 1, minWidth: 0 });
+const COMPACT_BAND_LEAD_STYLE_V1 = Object.freeze({ flexGrow: 1 });
 /**
  * In the pinned phone band Ask is the chat glyph, named "Ask" (lab merged-detail-pr phone; owner 2026-11-11). It keeps
  * its own width; where the band cannot hold it beside the primary's whole word, it is a row of ⋯ instead.

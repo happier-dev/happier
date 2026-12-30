@@ -5,6 +5,7 @@ import {
   ContentPreview,
   Row,
   Stack,
+  Surface,
   Text,
   usePluginTranslation,
   WorkerUpdateCard,
@@ -59,12 +60,12 @@ export function TriageTaskReturned(props: Readonly<{
       : text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: props.place.lastOf }),
   ].filter(part => part !== undefined).join(' ');
   return (
-    <Card tone="muted" padding="medium">
+    <Surface tone="inset" padding="medium">
       <Stack gap="medium" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
         <Stack gap="xsmall">
           <Row gap="small" align="center">
             <PieceMark state="ready_for_review" size={MARK_PX} />
-            <Stack grow><Text variant="label" value={text('plugins.triage.status.readyForReview', 'Ready for review')} /></Stack>
+            <Stack grow><Text variant="label" emphasis="semiBold" value={text('plugins.triage.status.readyForReview', 'Ready for review')} /></Stack>
             {props.place?.waits === undefined ? null : <Text variant="meta" tone="secondary" value={props.place.waits} />}
           </Row>
           {said === '' ? null : <Text variant="meta" tone="secondary" value={said} />}
@@ -76,6 +77,6 @@ export function TriageTaskReturned(props: Readonly<{
             disabled={complete.disabled} />
         </Row>
       </Stack>
-    </Card>
+    </Surface>
   );
 }

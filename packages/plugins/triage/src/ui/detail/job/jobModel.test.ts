@@ -108,8 +108,8 @@ it('offers only real unfinished neighbours in the saved phase order', () => {
     phase('closed', { done: true, state: 'completed' }), phase('cancelled', { state: 'canceled' }),
   ]);
   const model = buildTriageJob({ ...list, undoneOrder: ['job', 'loose-piece', 'a', 'b'] }, ref('job'))!;
-  const [loose, closed, cancelled, first, second] = model.phases;
-  expect(model.phases.map(phase => phase.task?.ref.entryId)).toEqual([undefined, 'closed', 'cancelled', 'a', 'b']);
+  const [closed, cancelled, first, second, loose] = model.phases;
+  expect(model.phases.map(phase => phase.task?.ref.entryId)).toEqual(['closed', 'cancelled', 'a', 'b', undefined]);
   expect(phaseNeighbours(model, first!.key)).toEqual({ before: null, after: second });
   expect(phaseNeighbours(model, second!.key)).toEqual({ before: first, after: null });
   for (const phase of [loose!, closed!, cancelled!]) {

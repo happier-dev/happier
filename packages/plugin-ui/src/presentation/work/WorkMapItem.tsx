@@ -68,6 +68,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   onNodeKeyDown?: (node: TNode, key: string, event: unknown) => boolean;
   graph?: Readonly<{
     height: number;
+    /** Kept free at the card's end for the line the graph draws there. */
+    footHeight?: number;
     expanded: boolean | undefined;
     tabIndex: -1 | 0;
     targetColor: string | undefined;
@@ -169,6 +171,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         props.rowDecoration ? styles.rowDecorated : null,
         graph === undefined ? null : {
           height: graph.height,
+          ...(graph.footHeight === undefined ? {} : { paddingBottom: graph.footHeight }),
           ...(graph.targetColor === undefined ? {} : { boxShadow: `0 0 0 2px ${graph.targetColor}` }),
         },
   ];

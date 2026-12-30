@@ -36,6 +36,8 @@ export type HappierWorkMapNodeDeclaration = Readonly<{
   column?: number;
   /** Discloses its children in the graph layout. */
   group?: boolean;
+  /** A closed group that ends with a line of its own under a hairline (the view's `renderDetail`). */
+  foot?: boolean;
   /** Where opening the node leads; absent for a node a read-only map only describes. */
   open?: HappierWorkMapOpenTarget;
 }>;

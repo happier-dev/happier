@@ -4,10 +4,12 @@ import type { ReactElement, ReactNode } from 'react';
 import { HappierSurface, type HappierFloatingRole } from '../presentation/layout/Surface.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import type { HappierMaterialRole } from '../presentation/layout/material.js';
+import { useOptionalHappierUiPalette } from '../environment/context.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { SURFACE_PADDING_BY_SIZE } from './surfacePadding.js';
 
-export type SurfaceTone = 'surface' | 'muted';
+/** `inset`: a borderless well sunk into the page, for the one answer the page waits for. */
+export type SurfaceTone = 'surface' | 'muted' | 'inset';
 export type SurfacePadding = 'none' | 'small' | 'medium' | 'large';
 
 export type SurfaceProps = Readonly<{
@@ -44,13 +46,15 @@ export function SurfaceChrome({
   boundedHeight = false,
 }: SurfaceProps & Readonly<{ boundedHeight?: boolean }>): ReactElement {
   const theme = usePluginTheme();
+  const palette = useOptionalHappierUiPalette(theme);
   const inset = SURFACE_PADDING_BY_SIZE[padding];
   const contentStyle: HappierPortableStyle = {
     width: '100%',
     minWidth: 0,
     borderRadius: theme.radii.panel,
-    backgroundColor: tone === 'muted' ? theme.colors.elevatedSurface : theme.colors.surface,
-    borderWidth: 1,
+    backgroundColor: tone === 'inset' ? palette?.segmentTrack ?? theme.colors.elevatedSurface
+      : tone === 'muted' ? theme.colors.elevatedSurface : theme.colors.surface,
+    borderWidth: tone === 'inset' ? 0 : 1,
     borderColor: theme.colors.border,
     paddingHorizontal: inset.horizontal,
     paddingVertical: inset.vertical,

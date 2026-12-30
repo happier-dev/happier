@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { Button, Item, ItemGroup, Menu, Row, usePluginHostApi, usePluginTheme } from '@happier-dev/plugin-ui';
-import { HappierChevron } from '@happier-dev/plugin-ui/components';
+import { Button, Item, ItemGroup, Menu, Row, Stack, usePluginHostApi, usePluginTheme } from '@happier-dev/plugin-ui';
+import { HappierChevron, PinnedLeadAction } from '@happier-dev/plugin-ui/components';
 import { readTriageActionTitleKeyV1 } from '../../../settings/actions.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
@@ -12,6 +12,7 @@ export const TRIAGE_JOB_START_TEST_ID_V1 = 'triage-job-start';
 type Start = NonNullable<ReturnType<typeof useTriageJobStart>>;
 /** A hairline of the page between the split's two presses, as in the shared Agent button. */
 const SPLIT = Object.freeze({ gap: 1, flexShrink: 1, minWidth: 0 });
+const SPLIT_MAIN = Object.freeze({ flexGrow: 1, flexShrink: 1, minWidth: 0 });
 const JobStart = React.createContext<Start | null>(null);
 
 /** The open job's one start: its button leads the page's action row, and what did not start is said at the job's top. */
@@ -59,11 +60,11 @@ export function TriageJobStartButton(props: Readonly<{ start: Start; words: Tria
   if (action === undefined || start.count === 0) return null;
   return (
     <Row gap="none" align="center" style={SPLIT}>
-      <Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small" singleLine {...(start.actions.length < 2 ? {} : { joinedEdge: 'end' as const })}
+      <Stack style={SPLIT_MAIN}><Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small" singleLine {...(start.actions.length < 2 ? {} : { joinedEdge: 'end' as const })}
         onPress={() => start.start(action)}
-        title={count('tasks.job.startTasks', start.count, { one: 'Start {count} Task', other: 'Start {count} Tasks' })} />
+        title={count('tasks.job.startTasks', start.count, { one: 'Start {count} Task', other: 'Start {count} Tasks' })} /></Stack>
       {start.actions.length < 2 ? null : (
-        <Menu open={choosing} onOpenChange={setChoosing} trigger={actionLabel} triggerAccessibilityLabel={actionLabel} sheet={{ title: actionLabel }}
+        <PinnedLeadAction fills={false}><Menu open={choosing} onOpenChange={setChoosing} trigger={actionLabel} triggerAccessibilityLabel={actionLabel} sheet={{ title: actionLabel }}
           triggerAppearance="primary" triggerSize="small" triggerJoinedEdge="start"
           triggerContent={<HappierChevron direction="down" size={12} color={theme.colors.onAccent} />}
           items={start.actions.map(candidate => {
@@ -73,7 +74,7 @@ export function TriageJobStartButton(props: Readonly<{ start: Start; words: Tria
           onSelect={id => {
             const chosen = start.actions.find(candidate => candidate.actionId === id);
             if (chosen !== undefined) start.start(chosen);
-          }} />
+          }} /></PinnedLeadAction>
       )}
     </Row>
   );

@@ -349,7 +349,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     }];
   });
   const direct = byPhase.get(directKey);
-  if (direct !== undefined) phases.unshift({ key: directKey, task: null, pieces: direct, after: [], before: [], waitsFor: [] });
+  if (direct !== undefined) phases.push({ key: directKey, task: null, pieces: direct, after: [], before: [], waitsFor: [] });
   const result = {
     root: projectRoot(root, viewer),
     phases, pieces, counts, complete,

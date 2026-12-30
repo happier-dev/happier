@@ -15,6 +15,7 @@ import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { TriageTaskStory } from '../taskStory.js';
+import { TriageJobPath } from './JobPath.js';
 import { useTriageJob } from './useTriageJob.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 
@@ -33,7 +34,7 @@ function task(id: string, title: string, fields: Partial<Task> = {}): Task {
   return { id, title, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, ...fields };
 }
 
-async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, failFirstList = false) {
+async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, failFirstList = false, narrow = false) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
   let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
@@ -72,14 +73,14 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageTaskStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu}
+    return <><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
       notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={async () => {
         listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]);
-      }} />;
+      }} /></>;
   });
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
@@ -208,7 +209,7 @@ it('opens a job’s picture and phases, while an ordinary Task keeps its source 
 it('keeps a phase open while its only child is ready for review', async () => {
   const ui = await openStory(build, [job, build, review]);
   try {
-    expect(section('triage-job-path').textContent).toMatch(new RegExp(`${job.title}.*${build.title}`));
+    expect(section('triage-job-path').textContent).toBe(job.title);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/ready for review/i);
     expect(section('triage-job-top').textContent).toMatch(/0 of 1 done/i);
   } finally { await ui.dispose(); }
@@ -225,6 +226,16 @@ it('says each Task of a short job once, without a filter or a search', async () 
     expect(section('triage-job-sub-tasks').textContent).toContain(paint.title);
     expect(document.querySelector('input[placeholder="Find a Task"]')).toBeNull();
     expect(section('triage-job-sub-tasks').textContent).not.toContain('Mine');
+  } finally { await ui.dispose(); }
+});
+
+it('keeps the counts and the choice of List, Board and Flow with the Tasks on a phone', async () => {
+  const ui = await openStory(build, [job, build, review], 'owner', undefined, false, true);
+  try {
+    expect(section('triage-job-top').textContent).not.toMatch(/done\s*·/);
+    await pressLabel('Board');
+    expect(section('triage-job-sub-tasks').textContent).toMatch(/Can start.*Working.*Done/s);
+    expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
   } finally { await ui.dispose(); }
 });
 

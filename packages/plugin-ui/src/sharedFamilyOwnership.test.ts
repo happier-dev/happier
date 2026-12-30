@@ -46,7 +46,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   'Markdown', 'CodeBlock', 'ContentPreview', 'SceneArt', 'CodeEditor',
   'ShareConnectedPeoplePrompt', 'ShareGrantRow', 'ShareHelp', 'ShareLevelControl',
   'SharePrincipalVisual', 'ShareRowAction', 'ShareSheet',
-  'Spinner', 'Status', 'ReviewSeverity', 'HappierReviewFinding', 'HappierReviewFindingBody', 'HappierReviewSummaryHost', 'ReviewPublicationSummaryPreview', 'ReviewPublicationSheet', 'ReviewPublicationEntry', 'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser',
+  'Spinner', 'Status', 'ReviewSeverity', 'HappierReviewFinding', 'HappierReviewFindingBody', 'HappierReviewSummaryHost', 'ReviewPublicationSummaryPreview', 'ReviewPublicationSheet', 'ReviewPublicationEntry', 'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser', 'SessionQuestion',
   'ApprovalPrompt', 'ApprovalFields', 'ApprovalPendingNotice', 'Timeline', 'LogLine',
   'State', 'LoadingState', 'EmptyState', 'ErrorState',
   'Button', 'IconButton',
@@ -162,6 +162,8 @@ const APPROVED_CATALOG_VOCABULARY = [
 
 // These author-barrel values build or describe presentation models without mounting UI.
 const APPROVED_PRESENTATION_SUPPORT_EXPORTS = [
+  // How wide the buttons inside it are drawn: no UI is mounted.
+  'PinnedLeadAction',
   // The one filter's words in the host's locale (polish lab filters:menu): no UI is mounted.
   'buildCollectionConditionEditorLabels',
   'SELECTION_LIST_STATUS_VARIANTS',
@@ -2780,6 +2782,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
   ...[
     { publicName: 'ReviewRunnerPicker', module: 'components/ReviewRunnerPicker.tsx', sharedModule: 'components/ReviewRunnerPicker.tsx', sharedSymbol: 'ReviewRunnerPicker' },
     { publicName: 'ConnectedAccountPurposeTargetChooser', module: 'components/ConnectedAccountPurposeTargetChooser.tsx', sharedModule: 'components/ConnectedAccountPurposeTargetChooser.tsx', sharedSymbol: 'ConnectedAccountPurposeTargetChooser' },
+    { publicName: 'SessionQuestion', module: 'components/SessionQuestion.tsx', sharedModule: 'components/SessionQuestion.tsx', sharedSymbol: 'SessionQuestion' },
     { publicName: 'DetailPage', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailPage' },
     { publicName: 'DetailsPane', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailsPane' },
     { publicName: 'DetailsPaneFooter', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailsPaneFooter' },
@@ -4840,7 +4843,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       'NavigationList.Group',
       'NavigationList.Row',
       'DragSource', 'DropTarget',
-      'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser',
+      'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser', 'SessionQuestion',
       'DetailPage', 'DetailsPane', 'DetailsPaneFooter', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
       'DetailsPaneOpenAsPageButton',
       'SetupSteps', 'LocalDateTimeField', 'WidgetGlanceRow', 'DiffStat', 'InlineCode', 'ComposerStatusBadge', 'ThreadMessage', 'ReplyQuote',

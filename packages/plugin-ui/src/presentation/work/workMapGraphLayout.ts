@@ -5,6 +5,7 @@ type GraphNode = Readonly<{
   parentNodeId: string | null;
   column?: number;
   group?: boolean;
+  foot?: boolean;
 }>;
 
 type GraphMetrics = Readonly<{
@@ -15,6 +16,8 @@ type GraphMetrics = Readonly<{
   groupGap: number;
   groupWidth: number;
   groupHeight: number;
+  /** What a closed group's foot adds beneath it. */
+  groupFootHeight?: number;
   groupHeaderHeight: number;
   /** Between an open group's header and what it holds. */
   groupBodyGap?: number;
@@ -192,7 +195,7 @@ function lineBetween(from: WorkMapGraphCard, to: WorkMapGraphCard, horizontal: b
 type Section = Readonly<{
   cards: readonly WorkMapGraphCard[];
   passes: readonly LinePass[];
-  groups: readonly Readonly<{ nodeId: string; top: number; bottom: number; body: Section | null }>[];
+  groups: readonly Readonly<{ nodeId: string; top: number; bottom: number; headerHeight: number; body: Section | null }>[];
   width: number;
   height: number;
 }>;
@@ -227,12 +230,13 @@ export function layoutWorkMapGraph(
     const nodes = bySection.get(groupId) ?? [];
     const columns = layoutColumns(nodes.filter((node) => !node.group), predecessors, metrics);
     let { width, height } = columns;
-    const groups = nodes.filter((node) => node.group).map(({ nodeId }) => {
+    const groups = nodes.filter((node) => node.group).map(({ nodeId, foot }) => {
       const body = openGroupIds.has(nodeId) ? measureSection(nodeId) : null;
       const top = height ? height + metrics.groupGap : 0;
-      height = top + (body ? metrics.groupHeaderHeight + bodyGap + body.height : metrics.groupHeight);
+      const headerHeight = body ? metrics.groupHeaderHeight : metrics.groupHeight + (foot ? metrics.groupFootHeight ?? 0 : 0);
+      height = top + headerHeight + (body ? bodyGap + body.height : 0);
       width = Math.max(width, metrics.groupWidth, body?.width ?? 0);
-      return { nodeId, top, bottom: height, body };
+      return { nodeId, top, bottom: height, headerHeight, body };
     });
     return { cards: columns.cards, passes: columns.passes, groups, width, height };
   }
@@ -261,8 +265,7 @@ export function layoutWorkMapGraph(
     const groupX = x + align(section.width, metrics.groupWidth);
     const spineX = groupX + metrics.groupWidth / 2;
     let previousBottom: number | undefined;
-    for (const { nodeId, top, bottom, body } of section.groups) {
-      const headerHeight = body ? metrics.groupHeaderHeight : metrics.groupHeight;
+    for (const { nodeId, top, bottom, headerHeight, body } of section.groups) {
       const headerY = y + top;
       if (previousBottom !== undefined) spine.push(`M${spineX} ${previousBottom}V${headerY}`);
       placeCard({ nodeId, x: groupX, y: headerY, width: metrics.groupWidth, height: headerHeight });

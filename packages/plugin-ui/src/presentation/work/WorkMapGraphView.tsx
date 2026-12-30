@@ -41,6 +41,13 @@ function useCurrent<T>(value: T) {
   return ref;
 }
 
+/** The line a closed group ends with, inset like the card's own content. */
+const GROUP_FOOT_HEIGHT = 36;
+const GROUP_FOOT_STYLE = Object.freeze({
+  position: 'absolute' as const, left: 14, right: 14, bottom: 0, height: GROUP_FOOT_HEIGHT,
+  flexDirection: 'row' as const, alignItems: 'center' as const, borderTopWidth: 1,
+});
+
 const Card = memo(WorkMapGraphCard) as typeof WorkMapGraphCard;
 
 function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
@@ -79,7 +86,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
       {status.label}
     </Text>
   );
-  const picture = group ? slot(view.renderDetail?.(node)) : null;
+  const foot = expanded === false && node.foot === true ? slot(view.renderDetail?.(node)) : null;
   const note = group || narrow ? slot(view.renderSubtitle?.(node)) : null;
   return (
     <View style={{ position: 'absolute', left: geometry.x, top: geometry.y, width: geometry.width, height: geometry.height }}>
@@ -112,11 +119,12 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         controlsOnHover={false}
         detailBelow={false}
         subtitle={note}
-        status={picture == null ? trailing : <>{trailing}{picture}</>}
+        status={trailing}
         detail={null}
         children={null}
         graph={{
           height: geometry.height,
+          ...(foot == null ? {} : { footHeight: GROUP_FOOT_HEIGHT }),
           expanded,
           tabIndex: props.tabStop ? 0 : -1,
           targetColor: props.targetColor,
@@ -126,6 +134,9 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         }}
         onNodeKeyDown={interaction.keyDown}
       />
+      {foot == null ? null : (
+        <View pointerEvents="none" style={[GROUP_FOOT_STYLE, { borderTopColor: theme.colors.border }]}>{foot}</View>
+      )}
       {group ? null : props.renderConnectionHandle(node.nodeId)}
     </View>
   );
@@ -163,6 +174,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
       groupGap: 22,
       groupWidth: narrow ? cardWidth : 344,
       groupHeight: 72,
+      groupFootHeight: GROUP_FOOT_HEIGHT,
       groupHeaderHeight: 64,
       groupBodyGap: 12,
       visibleWidth: Math.max(cardWidth, frameWidth - 2 * GRAPH_INSET),

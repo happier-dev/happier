@@ -6,7 +6,7 @@ import { PieceMark, PiecePictureMini } from '@happier-dev/plugin-ui/components';
 import { taskWriteMessage } from '../../taskWriteMessage.js';
 import type { TriageJobModel, TriageJobPhase, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
-import { TRIAGE_JOB_ROW_MARK_PX } from './JobTop.js';
+import { TRIAGE_JOB_ROW_MARK_PX } from './JobRows.js';
 import { triageJobPhaseMarks, type TriageJobWords } from './jobWords.js';
 
 type FlowItem = Readonly<{ kind: 'phase'; phase: TriageJobPhase; task: TriageJobTask }> | Readonly<{ kind: 'piece'; task: TriageJobPiece }>;
@@ -58,7 +58,7 @@ export function TriageJobFlow(props: Readonly<{
   }), [renderWho, text, words]);
   const connect = editing?.connect;
   const flow = React.useMemo<NonNullable<CollectionProps<FlowItem>['flow']>>(() => ({
-    nodeForItem: item => item.kind === 'phase' ? { group: true }
+    nodeForItem: item => item.kind === 'phase' ? { group: true, foot: words.phaseNeed(item.phase) !== null }
       : { column: item.task.column, ...(tasks.has(item.task.phaseKey) ? { parentNodeId: item.task.phaseKey } : {}) },
     edges,
     openGroupIds: openGroups,

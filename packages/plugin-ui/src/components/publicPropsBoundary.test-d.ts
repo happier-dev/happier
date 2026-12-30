@@ -147,8 +147,8 @@ type _VisibleTitleButtonMayUseItsTitleAsTheAccessibleName = Assert<(
   Readonly<{ title: string; icon: string; onPress: () => void }> extends ButtonProps ? true : false
 )>;
 type _AuthorTextFieldFocusTarget = Assert<IsEqual<TextFieldProps['focusTarget'], PluginUiFocusTarget | undefined>>;
-// Form fields, configuration rows and in-place document editing share TextField.
-type _AuthorTextFieldPresentation = Assert<IsEqual<TextFieldProps['presentation'], 'form' | 'field' | 'document' | undefined>>;
+// Form fields, configuration rows, in-place document editing and the search of a page's own list share TextField.
+type _AuthorTextFieldPresentation = Assert<IsEqual<TextFieldProps['presentation'], 'form' | 'field' | 'document' | 'search' | undefined>>;
 type _AuthorTextFieldKind = Assert<IsEqual<TextFieldProps['kind'], 'text' | 'integer' | 'decimal' | undefined>>;
 type _AuthorSelectFocusTarget = Assert<IsEqual<SelectProps['focusTarget'], PluginUiFocusTarget | undefined>>;
 // A narrow toolbar's segmented Select shows icons alone; one author switch, not a size or a label mode.

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { BrandMark, HappierBreadcrumb, Item, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
+import { BrandMark, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
 import { PIECE_GROUP_ORDER, type PieceGroup } from '@happier-dev/plugin-ui/components';
 import { renderTriageAssigneeFace, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
@@ -10,25 +10,23 @@ import { phaseNeighbours, type TriageJobModel, type TriageJobPiece, type TriageJ
 import { useTriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
+import { TriageJobQuietRow } from './JobRows.js';
 import { TriageJobTop } from './JobTop.js';
 import type { TriageJobRead } from './useTriageJob.js';
 import { useTriageJobStartHere } from './JobStart.js';
 import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, useTriageJobWords } from './jobWords.js';
 
-export const TRIAGE_JOB_PATH_TEST_ID_V1 = 'triage-job-path';
 export const TRIAGE_JOB_THEN_TEST_ID_V1 = 'triage-job-then';
 
 /** So many are named at once; the rest is one press away. */
 const FOLLOWERS_SHOWN = 5;
 
 export type TriageJobStoryParts = Readonly<{
-  /** The Tasks this one stands inside, outermost first, each opening its page; `null` for a Task of its own. */
-  path: React.ReactNode;
   top: React.ReactNode;
   subTasks: React.ReactNode;
   /** The opened Task's own name field, or what a change of its place did. */
   notice: React.ReactNode;
-  /** List, Board and Flow, beside the Sub-tasks' name. */
+  /** List, Board and Flow, beside the Sub-tasks' name; a phone draws them with the Tasks, on a line of their own. */
   subTasksView: React.ReactNode;
   /** What this Task of a job needs and what can start once it is finished, side by side; `null` for a whole job. */
   order: Readonly<{ needs: TriageTaskRelationInJobV1; then: React.ReactNode }> | null;
@@ -47,6 +45,8 @@ type StoryProps = Readonly<{
   read: TriageJobRead;
   /** The Task's own page may be changed by this person. */
   canEdit: boolean;
+  /** The page is a phone's column. */
+  narrow?: boolean;
   onApplied: TriageDetailRefresh;
   /** Receives the menu entries of the opened Task; empty once it has none. */
   onMenu?: (items: readonly TriageJobMenuItem[]) => void;
@@ -83,7 +83,7 @@ function JobStory(props: StoryProps & Readonly<{
   activity: TriageJobRead['activity'];
   entryKey: string;
 }>): React.ReactElement {
-  const { shown, model, around, path, activity, entryKey, sourceInstanceId } = props;
+  const { shown, model, around, path, activity, entryKey, sourceInstanceId, narrow = false } = props;
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
   const words = useTriageJobWords(shown);
@@ -132,7 +132,6 @@ function JobStory(props: StoryProps & Readonly<{
     ]);
     return () => onMenu([]);
   }, [canEdit, menu.before, menu.move, menu.rename, onMenu, text]);
-  const here = model?.root ?? shown.pieces.find(piece => piece.key === entryKey);
   const pieceByKey = React.useMemo(() => new Map(whole.pieces.map(candidate => [candidate.key, candidate])), [whole]);
   const whoHas = React.useCallback((key: string) => {
     const related = pieceByKey.get(key);
@@ -155,20 +154,13 @@ function JobStory(props: StoryProps & Readonly<{
       // Somebody who sees only part of the job never reads that this is the last one.
       ...(phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total - phaseTally.done !== 1 ? {} : { lastOf: phase.task.title }),
     },
-    path: path.length === 0 ? null : (
-      <HappierBreadcrumb testID={TRIAGE_JOB_PATH_TEST_ID_V1} accessibilityLabel={text('plugins.triage.tasks.job.path', 'Stands inside')}
-        items={[...path.map(task => ({ key: task.key, label: task.title, onPress: () => open(task) })),
-          ...(here === undefined ? [] : [{ key: here.key, label: here.title }])]}
-        separator={<Text variant="meta" tone="secondary" value="›" />}
-        renderLabel={item => <Text variant="meta" tone="secondary" value={item.label} numberOfLines={1} />} />
-    ),
     top: model === null ? null
-      : <TriageJobTop model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho}
+      : <TriageJobTop narrow={narrow} model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho}
         questionSessionId={questionSessionId} />,
     subTasks: model === null ? null
-      : <TriageJobSubTasks model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
+      : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
         nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,
-    subTasksView: model === null ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
+    subTasksView: model === null || narrow ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
     order: !inOrder ? null : {
       needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),
         addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs') },
@@ -187,7 +179,7 @@ function JobStory(props: StoryProps & Readonly<{
               },
             } })} />
           {allFollowers || order.followers.length <= FOLLOWERS_SHOWN + 1 ? null
-            : <Item title={words.text('plugins.triage.tasks.job.seeAll', 'See all {count}', { count: order.followers.length })} tone="muted" onPress={() => setAllFollowers(true)} />}
+            : <TriageJobQuietRow title={words.text('plugins.triage.tasks.job.seeAll', 'See all {count}', { count: order.followers.length })} onPress={() => setAllFollowers(true)} />}
           {model === null ? editing.foot : null}
         </Stack>
       ),

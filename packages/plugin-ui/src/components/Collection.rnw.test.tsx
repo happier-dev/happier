@@ -2547,6 +2547,7 @@ describe('Collection table', () => {
     ['table', 1440, true],
     ['list', 390, true],
     ['list', 390, false],
+    ['board', 1440, true],
   ] as const)("shows a %s row's actions at rest when the Collection asks for them (width %s, precise pointer %s)", (presentation, width, precise) => {
     const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     const viewportWidth = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth');

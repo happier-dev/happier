@@ -43,6 +43,7 @@ export { ConnectedAccountPurposeTargetChooser, type ConnectedAccountPurposeTarge
 export {
   Button,
   IconButton,
+  PinnedLeadAction,
   type ButtonProps,
   type ButtonSize,
   type ButtonVariant,

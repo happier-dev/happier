@@ -741,7 +741,8 @@ export function HappierListItem({
   const bodyEdgeRow = useContext(HappierBodyEdgeContext) && rowRole !== 'menu';
   const navigationPalette = useOptionalHappierUiPalette(theme ?? environmentTheme);
   // The Collection shows its rows' actions at rest: they stay in the row's own cell, drawn, on every pointer.
-  const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && collectionItem !== null;
+  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
+  const rowActionsAtRest = actionsAtRest && collectionItem !== null;
   const treeRow = useContext(HappierCollectionTreeRowContext);
   const collectionRow = collectionItem !== null && pageSection === null && !navigationRow;
   const precisePointer = useHappierPrecisePointer();
@@ -1193,7 +1194,7 @@ export function HappierListItem({
   // A grid card's actions sit at its title line's end; a precise pointer reveals them, touch always shows them.
   const cardCornerAccessory = isGridRow && cardCorner !== null && behavior.accessoryPlacement === 'outside' && accessory
     ? cardCorner : null;
-  const revealsCardActions = cardCornerAccessory !== null && precisePointer;
+  const revealsCardActions = cardCornerAccessory !== null && precisePointer && !actionsAtRest;
   const hoverRevealRowActions = !rowActionsAtRest && (collectionItem !== null || navigationRow) && hasSecondaryActions && cardCornerAccessory === null
     && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || collectionItem?.table === true);
   const trailingActionsRevealed = actionsFocused || accessoryHeld === true;

@@ -149,6 +149,7 @@ import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
 import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
+import { TriageJobPath } from './job/JobPath.js';
 import { TriageJobLead, TriageJobStartScope } from './job/JobStart.js';
 import { useTriageJob } from './job/useTriageJob.js';
 import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
@@ -1638,6 +1639,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         entryRef={row.entryRef}
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
         jobRead={job}
+        narrow={props.pushed === true}
         onJobMenu={setJobMenu}
         onApplied={completePostMutation}
         review={taskReview}
@@ -1880,6 +1882,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const publishTask = publishing && openTask !== null;
   const headerContents = (
     <>
+      {headerInStory || headerInTask ? null : <TriageJobPath path={job.path} />}
       <TriageDetailHeaderView
         headerHosted={props.headerHosted}
         header={header}
@@ -1909,7 +1912,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {sessionFocus || actionRegionShown ? null : sourceActions}
     </>
   );
-  const headerLead = <Stack gap="small"><TriageDetailPageTitle />{headerContents}</Stack>;
+  const headerLead = <Stack gap="small"><TriageJobPath path={job.path} /><TriageDetailPageTitle />{headerContents}</Stack>;
   return props.lastKnown === true ? (
     <Stack gap="small">
       <TriageDetailHeaderView headerHosted={props.headerHosted} header={header} pin={props.pin}

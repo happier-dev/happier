@@ -17,7 +17,7 @@ import {
 import type { HappierTypeRole } from '../environment/types.js';
 import type { HappierCollectionKey, HappierCollectionSection } from '../presentation/collection/collectionModel.js';
 import { resolveHappierCollectionGridRows } from '../presentation/collection/collectionModel.js';
-import { HappierCardActionsCornerContext, HappierCardFillsCellContext, HappierCardSelectionRingContext } from '../presentation/collection/CollectionList.js';
+import { HappierCardActionsCornerContext, HappierCardFillsCellContext, HappierCardSelectionRingContext, HappierCollectionRowActionsAtRestContext } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX, resolveHappierCollectionGridGeometry } from '../presentation/collection/collectionTable.js';
 import { useHappierCollectionViewport, type HappierCollectionModel, type HappierCollectionViewport } from '../presentation/collection/useCollection.js';
 import { HappierSkeletonBlock, HappierSkeletonTitle } from '../presentation/feedback/Skeleton.js';
@@ -276,6 +276,8 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const age = anatomy.card?.facts ? null : anatomy.age?.(item);
   const actionsCorner = useContext(HappierCardActionsCornerContext);
   const swapsAge = board && actionsCorner !== null && anatomy.card?.headerRight === undefined && !present(action);
+  // A ⋯ that is always drawn has its own place beside the age; else the two take turns in one.
+  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
   // The right slot says one thing: the item's own state when it speaks, else the marks of what it brings together.
   const ownHeaderRight = anatomy.card?.headerRight?.(item);
   const headerRight = swapsAge ? <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
@@ -323,7 +325,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
     source={anatomy.card?.description ? <Passive>{anatomy.card.description(item)}</Passive>
       : hasDescription(description) ? <Passive><HappierText variant="body" tone="secondary" numberOfLines={2} testID={testID === undefined ? undefined : `${testID}:description`}>{description}</HappierText></Passive>
       : placeUnderTitle && present(place) ? <Passive><Slot value={place} tone="muted" /></Passive> : null}
-    accessory={actionsCorner === null ? headerRight : <View pointerEvents="box-none" style={swapsAge
+    accessory={actionsCorner === null ? headerRight : <View pointerEvents="box-none" style={swapsAge && !actionsAtRest
       ? { minWidth: actionsCorner.height, alignItems: 'flex-end' }
       : { paddingEnd: actionsCorner.height, minWidth: 0 }}>{headerRight}</View>}
     facts={Array.isArray(facts) && facts.length === 0 ? null : facts}
@@ -362,13 +364,14 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const hovered = useHappierListRowHovered();
   const actionsCorner = useContext(HappierCardActionsCornerContext);
   const mark = anatomy.glyph(item);
+  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && actionsCorner !== null;
   const age = anatomy.age?.(item);
   const facts = anatomy.card?.facts?.(item) ?? anatomy.description?.(item);
   const testID = anatomy.testID?.(item);
   const card = <View {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
     style={[denseCardStyle, { backgroundColor: hovered ? palette.navigationHover : palette.sheet, borderColor: palette.sheetBorder },
       props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
-    <View style={denseTitleStyle}>
+    <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : null]}>
       {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
       <HappierText variant="body" emphasis="medium" tone="neutral" numberOfLines={4} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>
       {!present(age) ? null : <View style={[boardMarkStyle, { height: text.description }]}>

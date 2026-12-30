@@ -15,10 +15,10 @@ type MapOptions = Pick<HappierWorkMapViewProps<HappierWorkMapNode>,
 
 export type CollectionFlowOptions<Item> = MapOptions & Readonly<{
   /** Declare placement by Collection item key. Groups disclose their children in place. */
-  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'parentNodeId' | 'group'>>;
+  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'parentNodeId' | 'group' | 'foot'>>;
   /** The quiet note below a phase header or a task's waiting reason at narrow widths. */
   renderSubtitle?: (item: Item) => ReactNode;
-  /** Content within a group header, such as its miniature picture. */
+  /** The line under a closed group that declares a `foot`, such as what in it needs the reader. */
   renderDetail?: (item: Item) => ReactNode;
 }>;
 

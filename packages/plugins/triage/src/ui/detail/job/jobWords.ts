@@ -95,7 +95,8 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
     const share = (done: number, total: number) => text('plugins.triage.tasks.job.tally', '{done} of {total}', { done, total });
     return {
       text, count, group,
-      phaseTitle: phase => phase.task?.title ?? '',
+      // Its Tasks stand in the job itself: beside phases they need a name, alone they are the whole job.
+      phaseTitle: phase => phase.task?.title ?? (model.phases.length === 1 ? '' : text('plugins.triage.tasks.job.outsidePhases', 'No phase')),
       phaseSummary: phase => {
         if (!model.complete) return '';
         const { done, total, status } = triageJobPhaseTally(phase.pieces, model.complete);
