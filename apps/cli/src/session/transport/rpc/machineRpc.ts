@@ -3,7 +3,7 @@ import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creati
 import type { MachineTargetNotCurrentReasonV1 } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
-import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { readAdmittedSessionStopRpcV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -857,7 +857,36 @@ export async function callExactMachineRpc(call: Readonly<{
         destination: { machineId, installationId: recipient.installationId }, recipient,
         routing });
     };
+    const admittedStop = readAdmittedSessionStopRpcV1(moveAuthorization?.binding, externalAction?.effectActionId,
+      `${machineId}:${params.method}`, params.request);
     const operation = runWithSocket(async (socket, connect, attemptSignal, reusedTarget) => {
+      if (admittedStop && externalAction && moveAuthorization) {
+        const { requesterAccountContext: _custody, invocationTransportKey: _key, ...authorization } = moveAuthorization;
+        await connect();
+        return await callSocketRpc({
+          origin: cliRequestOrigin(params.requestOrigin),
+          socket,
+          target: { kind: 'machine', id: admittedStop.machineId },
+          method: params.method,
+          params: params.request,
+          content: { mode: 'plain' },
+          requestId: params.requestId ?? randomUUID(),
+          timeoutMs: remainingTimeoutMs(),
+          onIssued: () => { issued = true; },
+          signal: attemptSignal,
+          authorization: params.authorization,
+          createExternalActionExecution: request => {
+            const execution = createExternalActionMachineRpcExecution({
+              context: { ...externalAction.context, externalActionExecutionAuthorization: authorization,
+                externalActionTarget: authorization.binding.target },
+              effectActionId: externalAction.effectActionId, installationId: externalAction.installationId,
+              ...request, privateKey: externalAction.privateKey,
+            });
+            if (!execution) throw new Error('External Action Machine RPC authorization is unavailable');
+            return execution;
+          },
+        });
+      }
       const machineTarget = reusedTarget ? await reusedTarget : await resolveMachineRpcContentCodec({
         credentials: params.credentials,
         method: params.method,

@@ -414,6 +414,29 @@ describe('requestSessionStop machine transport', () => {
     await expectStoppedSessionDelivery(pairedCredentials, sessionId, machineId, '/repo');
   });
 
+  it('uses the admitted Stop route when the lending computer cannot open the guest owner record', async () => {
+    active = true;
+    const sessionStopAdmission = { sessionId, accountId: 'guest', homeId: 'srv_stop_home',
+      machineId: 'lending-machine', installationId: 'lending-installation' };
+    const externalActionExecutionAuthorization = { binding: {
+      actionId: 'session.archive', accountId: 'guest', serverIdentityId: sessionStopAdmission.homeId,
+      sessionStopAdmission,
+    } } as unknown as NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
+    const invokeMachineRpc: typeof callMachineRpc = async request => {
+      expect(request).toMatchObject({ machineId: sessionStopAdmission.machineId,
+        method: RPC_METHODS.STOP_SESSION, request: { sessionId } });
+      active = false;
+      return { status: 'stopped' };
+    };
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+      externalActionExecutionAuthorization };
+    const result = await requestSessionStop({ credentials: { token: credentials.token, encryption: null },
+      idOrPrefix: sessionId, actionContext: context, stopIntent: 'lifecycle_control', invokeMachineRpc,
+      externalAction: { context, effectActionId: 'session.stop',
+        privateKey: secret, installationId: 'asking-installation' } });
+    expect(result).toMatchObject({ ok: true, sessionId, stopped: true });
+  });
+
   describe.each(['plain', 'e2ee'] as const)('a person signed in on this computer (%s Account)', mode => {
     const home = 'https://stop.test';
     const serverIdentityId = 'srv_stop_home';

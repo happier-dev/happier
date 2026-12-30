@@ -282,6 +282,54 @@ describe('daemon approval execution-origin currentness', () => {
       accountId: 'account-1', machineId: 'machine-1', ...changed }, reportStale: value => reasons.push(value) })).toBe(false);
     expect(reasons).toEqual([reason]);
   });
+
+  it('replays a guest Archive on the exact placement verified by Home without the guest owner key', async () => {
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(58));
+    const actionId = 'session.archive';
+    const accountId = 'guest-account';
+    const machineId = 'lending-machine';
+    const installationId = 'lending-installation';
+    const homeId = 'home-1';
+    const target = { kind: 'session' as const, sessionId: 'guest-target' };
+    const actionArgs = { sessionId: target.sessionId };
+    const caller = { kind: 'session' as const, sessionId: 'guest-asker', starterDepth: 0, turnDepth: 0 };
+    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller,
+      sourceTurnId: 'source-turn', requestId: 'archive-ask', callerPermissionMode: 'default' });
+    const check = async (placementSessionId: string, homeCurrent: boolean) => {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-archive-proof', binding: {
+        accountId, serverIdentityId: homeId, machineId, installationId, custodianAccountId: 'lender-account',
+        authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: sessionActionOrigin.requestId,
+        requestEnvelopeDigest: 'a'.repeat(43), target, sessionActionOrigin, sessionActionSource: { machineId, installationId },
+        sessionStopAdmission: { sessionId: placementSessionId, accountId, homeId, machineId, installationId },
+      } });
+      const executionOrigin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: target.sessionId, context: {
+        surface: 'agent', authority: 'account_automation', actionCaller: caller, serverId: 'profile', serverIdentityId: homeId,
+        runtimeAccountId: accountId, actionRequestId: sessionActionOrigin.requestId, externalActionTarget: target,
+        externalActionExecutionAuthorization: authorization, callerPermissionMode: sessionActionOrigin.callerPermissionMode,
+        sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: sessionActionOrigin.sourceTurnId, via: 'action' },
+        signExternalActionApprovalInput: ({ input, target: signedTarget }) => signExternalActionApprovalInputV1({
+          authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+      } });
+      const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent', sessionId: caller.sessionId }, actionId, actionArgs, summary: 'Archive a Session',
+        executionOriginV1: executionOrigin, approval: { flow: 'deferred', result: 'required' } });
+      const currentness = createDaemonApprovalExecutionOriginCurrentness({
+        accountId, machineId, serverId: 'profile', externalActionMachinePublicKey: keys.publicKey,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
+        // The lending Machine cannot open the guest's private owner metadata.
+        resolveTarget: async () => null,
+        verifyExternalExecutionAuthorization: async () => homeCurrent,
+        resolveCurrentPermissionMode: async () => 'default', isAccountCurrent: async () => true,
+        listAccountApiTokens: async () => ({ tokens: [] }),
+      });
+      return currentness({ origin: request.executionOriginV1, request });
+    };
+
+    expect(await check(target.sessionId, true)).toBe(true);
+    expect(await check('other-session', true)).toBe(false);
+    expect(await check(target.sessionId, false)).toBe(false);
+  });
+
   it.each([
     { source: 'controller', locallyTracked: false, homeCurrent: true, staleReason: null },
     { source: 'receiver', locallyTracked: true, homeCurrent: true, staleReason: null },

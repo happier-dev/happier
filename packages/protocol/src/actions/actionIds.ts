@@ -866,6 +866,8 @@ export function readSessionActionOriginalTargetFramingV1(actionId: string): 'cal
   if (actionId === 'session.board.item.upsert') return 'caller';
   if (actionId === SESSION_MODEL_SET_ACTION_ID_V1
     || actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
+    || actionId === SESSION_STOP_ACTION_ID_V1
+    || actionId === 'session.archive'
     || isSessionUsageLimitDaemonControlActionIdV1(actionId)
     || actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit) return 'addressedSession';
   return undefined;

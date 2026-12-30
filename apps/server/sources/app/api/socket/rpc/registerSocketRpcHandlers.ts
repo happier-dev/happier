@@ -2117,8 +2117,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     : sessionAuthorization.serverMintedContext === "session.read"
                         ? suppliedAuthorization?.kind === "session.read" ? suppliedAuthorization.sessionId : null
                         : suppliedAuthorization?.kind === "session.write" ? suppliedAuthorization.sessionId : null;
+                const stopAdmission = sessionAuthorization.method === RPC_METHODS.STOP_SESSION
+                    ? verifiedExternalAction?.binding.sessionStopAdmission : undefined;
                 if (
                     !sessionId
+                    || stopAdmission && stopAdmission.sessionId !== sessionId
                     || (
                         sessionAuthorization.routeToSessionOwnerDaemon
                         && !isPermissionDecisionMethod
@@ -2775,6 +2778,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ok: false,
                     error: "Invalid parameters: sessionId is required",
                 });
+                return;
+            }
+
+            const stopAdmission = explicitMachineStopRequest && verifiedExternalAction?.binding.sessionStopAdmission;
+            if (stopAdmission && machineAdmission?.installationId !== stopAdmission.installationId) {
+                callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.machine'));
                 return;
             }
 

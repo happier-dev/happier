@@ -468,8 +468,12 @@ export async function requestSessionStop(params: Readonly<{
     }
     phase = 'read_account_currentness';
     const localStop = params.localOwningMachineStop;
+    const stopAdmission = params.externalAction?.context.externalActionExecutionAuthorization?.binding.sessionStopAdmission;
+    const admittedMachineId = stopAdmission?.sessionId === resolved.sessionId ? stopAdmission.machineId : undefined;
     // An encrypted guest's Run can't open its Session's private facts; its recovery already proved the Session is this Machine's.
-    const { accountCurrentness, owningMachine } = localStop && params.credentials.heldWorkflowRun
+    const { accountCurrentness, owningMachine } = admittedMachineId
+      ? { accountCurrentness: null, owningMachine: { ok: true as const, machineId: admittedMachineId, stopRefusal: undefined } }
+      : localStop && params.credentials.heldWorkflowRun
       ? { accountCurrentness: null, owningMachine: { ok: true as const, machineId: localStop.machineId, stopRefusal: undefined } }
       : await readStopOwningMachine({ credentials: params.credentials, rawSession,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),

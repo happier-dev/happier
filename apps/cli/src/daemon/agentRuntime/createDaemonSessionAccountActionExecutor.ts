@@ -132,6 +132,7 @@ export type SessionAccountActionAuthorizationPreparation = Readonly<{
   admittedSessionBirth?: ActionPreparedOperation['admittedSessionBirth'];
   /** Selected by the existing host target owner, never by an author-provided authority field. */
   targetMachineId?: string;
+  needsGuestStopRoute?: true;
   /** Caller workspace resolved under authenticated Session custody, before Home minting. */
   workflowTarget?: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
   /** A contributed child's immediate Account plugin caller; Home binds it into the Session proof. */
@@ -531,8 +532,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // No single Machine authorization can admit that Account-wide read.
     const requesterFleetActivityRead = params.credentials !== undefined && operation.actionId === MACHINE_ACTIVITY_LIST_ACTION_ID;
     const sessionAccountCatalogRead = operation.actionId === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 && executionPlacement === 'account';
+    const guestStopOperand = readRecord(operation.input).sessionId;
+    const needsGuestStopRoute = (operation.actionId === 'session.stop' || operation.actionId === 'session.archive')
+      && typeof guestStopOperand === 'string' && params.readHostedSessionMetadata?.(guestStopOperand) !== undefined;
     const guestSessionSignIn = params.anotherAccountSession === true && params.credentials !== undefined
-      && runsWithGuestSessionSignIn(operation.actionId, executionPlacement);
+      && !needsGuestStopRoute && runsWithGuestSessionSignIn(operation.actionId, executionPlacement);
     let requesterAppSessionAccess: Extract<ExternalActionTargetV1, { kind: 'session' }> | undefined;
     if (params.anotherAccountSession && admitted.accountEncryptionMode === 'e2ee'
       && isRequesterAppSessionAccessActionIdV1(operation.actionId)) {
@@ -764,6 +768,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
               admittedSessionOwnerRead: admitted.sessionOwnerRead,
               ...(admittedSessionBirth ? { admittedSessionBirth } : {}),
               ...(targetMachineId ? { targetMachineId } : {}),
+              ...(needsGuestStopRoute ? { needsGuestStopRoute: true } : {}),
               ...(pluginInvocation ? { pluginInvocation } : {}),
               ...(workflowTarget ? { workflowTarget } : {}) }), authority.signal)) : undefined;
       if (prepared && 'scopedRequesterStart' in prepared) {

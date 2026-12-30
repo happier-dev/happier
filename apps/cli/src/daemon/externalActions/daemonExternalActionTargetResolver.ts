@@ -484,7 +484,11 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           : origin.machineId
             ? { kind: 'machine' as const, machineId: origin.machineId }
             : undefined);
-      if (target) {
+      const admittedStop = hasHomeVerifiedSessionSource ? externalAuthorization?.binding.sessionStopAdmission : undefined;
+      const hasVerifiedStopTarget = target?.kind === 'session' && admittedStop?.sessionId === target.sessionId
+        && admittedStop.accountId === input.accountId && admittedStop.homeId === currentMachineOrigin.serverIdentityId
+        && admittedStop.machineId === input.machineId && admittedStop.installationId === externalAuthorization?.binding.installationId;
+      if (target && !hasVerifiedStopTarget) {
         const signedRootActionId = SignedRootActionIdSchema.safeParse(origin.actionId);
         if (!signedRootActionId.success) return stale('origin_action_changed');
         const currentTarget = await input.resolveTarget({

@@ -38,6 +38,7 @@ import { WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protoco
 import { EXECUTION_RUN_PENDING_INPUT_ADMISSION, SESSION_PENDING_INPUT_ADMISSION, RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
 import type { Socket } from 'socket.io-client';
 import { readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readAdmittedSessionStopRpcV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, SessionTransferRoutingV1Schema, SessionTransferRpcMethodV1Schema, SessionActionRpcOriginV1Schema, isSessionActionRpcMethodV1, SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { SocketRpcTransportAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
@@ -853,16 +854,20 @@ export class RpcHandlerManager {
                 ? parseSocketRpcAuthorizationContext(request.authorization) : null;
             const homeAdmittedArchiveStop = binding.actionId === 'session.archive' && effectActionId === 'session.stop'
                 && stopAuthorization?.kind === 'session.write' && stopAuthorization.authority === 'sessionOwner';
+            const admittedStop = stopAuthorization?.kind === 'session.write' && stopAuthorization.authority === 'sessionOwner'
+                && readAdmittedSessionStopRpcV1(binding, effectActionId, request.method, request.params);
+            const homeAdmittedExactSessionStop = admittedStop && binding.target.kind === 'session'
+                && admittedStop.sessionId === binding.target.sessionId && admittedStop.sessionId === stopAuthorization?.sessionId;
             return binding.machineId === this.scopePrefix && binding.machineId === this.localMachineId
                 && admission.machineId === binding.machineId && admission.installationId === binding.installationId
                 && admission.actorAccountId === binding.accountId && admission.custodianAccountId === binding.custodianAccountId
                 // The stopped reset receiver opens the exact signed Session after decoding.
                 && (isStoppedResetCredit
                     ? source === 'authenticated_home_socket' && binding.target.kind === 'session'
-                    : binding.target.kind === 'machine' && binding.target.machineId === binding.machineId)
+                    : homeAdmittedExactSessionStop || binding.target.kind === 'machine' && binding.target.machineId === binding.machineId)
                 && request.method === `${this.scopePrefix}:${this.readUnprefixedMethod(request.method)}`
                 && (homeAdmittedDirectoryPreflight
-                    || homeAdmittedArchiveStop || effectActionId === binding.actionId
+                    || homeAdmittedArchiveStop || homeAdmittedExactSessionStop || effectActionId === binding.actionId
                     || isReviewScmPreparationEffectV1(binding.actionId, targetMethod))
                 && request.callerAuthority === expectedAuthority
                 && isDeepStrictEqual(binding.sessionActionOrigin, request.sessionActionOrigin);

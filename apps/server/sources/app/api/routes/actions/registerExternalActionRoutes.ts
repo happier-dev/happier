@@ -1607,6 +1607,7 @@ export function registerExternalActionRoutes(
                     reviewNewRound = { reviewId, roundOrdinal: review.currentRoundOrdinal + 1 };
                 }
                 const mintInput = {
+                    ...(admission.sessionStopAdmission ? { sessionStopAdmission: admission.sessionStopAdmission } : {}),
                     ...(reviewNewRound ? { reviewNewRound } : {}),
                     serverIdentityId: homeId,
                     ...provenance,

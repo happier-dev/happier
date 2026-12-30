@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { AccountProfileSchema, AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -12,6 +12,7 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { configuration } from '@/configuration';
 import * as installationStore from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { readStoredCredentialsForServerId, updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -176,6 +177,57 @@ describe('native Session recovery authorization', () => {
     });
     expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
   });
+});
+
+it('keeps the Machine target for a same-Account requester stopping a Session on another computer', async () => {
+  const actionId = 'session.stop';
+  const sessionId = 'agent-session';
+  const targetSessionId = 'other-session';
+  const serverId = 'srv_home';
+  const serverHttpBaseUrl = 'https://home.invalid';
+  const machineId = 'machine';
+  const home = await createProjectSessionRuntimeFixture({
+    accountId: 'owner', serverId, serverUrl: serverHttpBaseUrl,
+    machineAccess: { admitted: true, custodianAccountId: 'owner', role: 'manage' },
+    readAdditionalHttpResponse: async url => new URL(url).pathname === `/v2/sessions/${targetSessionId}`
+      ? { status: 200, data: { session: createSessionRecordFixture({ id: targetSessionId, encryptionMode: 'plain',
+        dataEncryptionKey: null, share: null, metadata: JSON.stringify({ machineId: controllerMachineId }) }) } }
+      : undefined,
+  });
+  const { bootstrap } = home;
+  const { credentials } = bootstrap;
+  const requesterRuntime = {
+    bootstrap, isCurrent: bootstrap.isCurrent, readAccountSettingsSnapshot: () => {
+      const snapshot = bootstrap.savedSecretOperationContext.readSnapshot();
+      if (!snapshot) throw new Error('Requester Account settings unavailable');
+      return snapshot;
+    },
+  };
+  const mint = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
+  onTestFinished(() => { mint.mockRestore(); });
+  const execute = createDaemonSessionAccountActionExecutor({
+    token: credentials.token, credentials, requesterRuntime, serverId, serverHttpBaseUrl, machineId,
+    anotherAccountSession: false, readAccountEncryptionMode: async () => 'plain',
+    createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()),
+    prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({
+      credentials, requesterRuntime, serverId, serverHttpBaseUrl, machineId, externalActionAccountId: 'owner',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
+      isRuntimeCurrent: () => true, isSessionCallerCurrent: async () => true, readTrackedSessionAttribution: () => undefined,
+    }),
+  });
+
+  const result = await execute({ kind: 'action.execute', surface: 'agent', actionId, input: { sessionId: targetSessionId },
+    requestId: 'stop-other-session', witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1],
+      workDepth: 0, agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+  }, { sessionId, isCurrent: async () => true });
+
+  const request = mint.mock.calls.find(([url]) => new URL(String(url)).pathname ===
+    bindExternalActionExecutionAuthorizationHttpPathV1(actionId));
+  expect(request?.[1], JSON.stringify(result)).toMatchObject({
+    machineId: controllerMachineId,
+    envelope: { target: { kind: 'machine', machineId: controllerMachineId }, input: { sessionId: targetSessionId } },
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
 });
 
 describe('native Session model authorization', () => {

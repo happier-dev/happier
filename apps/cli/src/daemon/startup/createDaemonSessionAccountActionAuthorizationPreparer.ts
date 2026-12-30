@@ -101,7 +101,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
   params: SessionAccountActionAuthorizationParams,
 ): NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']> {
   const { credentials, requesterRuntime, serverHttpBaseUrl } = params;
-  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, admittedSessionBirth, targetMachineId, workflowTarget,
+  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, admittedSessionBirth, targetMachineId, needsGuestStopRoute, workflowTarget,
     pluginInvocation }) => {
     const refused = (phase: ExternalActionIssuerRefusal['phase'], requiredFact: string) =>
       projectSessionActionIssuerRefusal({ ok: false, phase, requiredFact }, params.machineId, authority.signal);
@@ -239,6 +239,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
         defaultSessionId: sessionActionOrigin.caller.sessionId,
       }) : null;
     const resultTarget = operation.actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
+      || needsGuestStopRoute
       ? resolveExternalActionTargetFromInputV1(operation.actionId, operation.input, {
         surface: operation.surface ?? 'agent', actionCaller: sessionActionOrigin.caller,
       }) : undefined;

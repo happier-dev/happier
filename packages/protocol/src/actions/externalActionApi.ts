@@ -144,7 +144,7 @@ import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../pr
 import type { ProjectAccountWorkspaceRefV1, ProjectRequestRowsV1 } from '../projects/projectAccountRowsV1.js';
 import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttachmentAdmissionV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
-import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SessionInputMachineTargetV1Schema, SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { EnrolledWorkflowRunStepV1Schema, startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
@@ -2091,6 +2091,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
     sessionDirectTeamModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
     sessionDirectTeamModelNeedsGrant: z.optional(z.literal(true)),
+    sessionStopAdmission: z.optional(SessionInputMachineTargetV1Schema),
     /** Exact non-content Discussion root admitted by the encrypted or plaintext request. */
     discussionId: z.optional(DiscussionIdSchema),
     /** Exact sorted Session set admitted by a Session-list Action request; its one HTTP effect must name exactly this set. */

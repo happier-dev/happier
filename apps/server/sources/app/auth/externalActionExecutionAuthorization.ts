@@ -367,7 +367,7 @@ import { isSessionFollowActionIdV1 } from '@happier-dev/protocol/sessions/follow
 import { isSessionFollowActionHttpRequestV1, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { SessionOrganizationPinSetInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
 import { decidesSessionSectionProjectV1, isSessionSectionActionIdV1, isSessionSectionArchiveEffectV1, isSessionStopChildV1,
-    readSessionSectionActionHttpPurposeV1 } from '@happier-dev/protocol/actions/sessionFolders';
+    readAdmittedSessionStopRpcV1, readSessionSectionActionHttpPurposeV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { SessionArchiveHttpBodyV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { isSessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
@@ -575,6 +575,7 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
 
 export type ExternalActionExecutionMachineAdmissionFacts =
     import('./externalActionManagedAdmission').ManagedActionMachineAdmissionFacts & Readonly<{
+        sessionStopAdmission?: ExternalActionExecutionAuthorizationBindingV1['sessionStopAdmission'];
         /** Present when select read this key together with the installed carrier's current custody. */
         selectedInstallationPublicKey?: Uint8Array | null;
         selectedInstallationAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
@@ -605,6 +606,7 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
 ): Promise<ExternalActionExecutionMachineAdmission | InvalidExternalActionMachineEnvelope> {
     const admission = await resolveExternalActionExecutionMachineAccessInTx(reader, input);
     if (admission.kind !== 'admitted' || !input.carrier) return admission;
+    if (admission.sessionStopAdmission) return admission;
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
     if (input.carrier === 'select' && origin && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         && input.requesterStart?.kind === 'session' && input.requesterStart.startsWithoutSignIn
@@ -854,6 +856,26 @@ async function resolveExternalActionExecutionMachineAccessInTx(
                     selectedInstallationAccessClass: machine.accessClass } : {}),
             ...(options?.scopedDeploymentReadCarrier ? { scopedDeploymentReadCarrier: true as const } : {}) };
     };
+    if ((input.actionId === 'session.stop' || input.actionId === 'session.archive') && input.carrier === 'select'
+        && input.sessionActionOrigin && input.sessionActionSource?.machineId === input.machineId
+        && input.envelope?.target?.kind === 'session') {
+        const placed = await readCurrentCommittedSessionInputMachineTargetInTx(reader, input.envelope.target.sessionId, { admittedWork: true });
+        if (placed?.accountId === input.actorAccountId && placed.machineId === input.machineId
+            && placed.installationId === input.sessionActionSource.installationId) {
+            const carrier = await selectInstalledCarrierInTx();
+            if (carrier.kind !== 'admitted' || carrier.installationId !== placed.installationId) {
+                return { kind: 'denied', code: 'machine_unavailable' };
+            }
+            return { ...carrier, sessionStopAdmission: placed };
+        }
+        return { kind: 'denied', code: 'machine_unavailable' };
+    }
+    if (native?.sessionStopAdmission && input.actionId === native.actionId && input.actorAccountId === native.accountId
+        && input.machineId === native.machineId) {
+        const admitted = await readAdmittedExternalActionMachineInTx(reader, native, native.machineId, native.installationId);
+        return admitted ? { ...admitted, sessionStopAdmission: native.sessionStopAdmission }
+            : { kind: 'denied', code: 'machine_unavailable' };
+    }
     if (requesterOperationRead || telemetryRead) {
         // Select the installed carrier. The deployment Environment or operation
         // owner authorizes access to the exact resource under the original Account.
@@ -9570,6 +9592,10 @@ export async function verifyExternalActionMachineRpcExecution(
         return refuse('effect_family');
     }
     const directoryPreflight = request.method.slice(separator + 1) === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+    const admittedStop = readAdmittedSessionStopRpcV1(binding, execution.effectActionId, request.method, request.params);
+    if (binding.sessionStopAdmission && request.method.endsWith(`:${RPC_METHODS.STOP_SESSION}`)
+        && (!admittedStop || execution.authorization.requesterAccountContext
+            || execution.installationId !== admittedStop.installationId)) return refuse('resolved_target');
     if ('authentication' in binding || binding.handoffContinuation || binding.handoffPreflight || directoryPreflight) {
         const prefix = `${workflowSessionTarget?.sessionId ?? sessionRpcTarget?.sessionId ?? binding.machineId}:`;
         const method = managedGuestActivity && guestMethod ? guestMethod
@@ -9587,7 +9613,7 @@ export async function verifyExternalActionMachineRpcExecution(
                     machineId: request.method.slice(0, Math.max(separator, 0)), installationId: execution.installationId,
                 }, execution.reviewedChild)
                 : resolveMachineRpcExternalActionEffectV1(method, binding);
-        if (!transitionPurpose && !refineInputPurpose && !readinessPurpose && !messageChildPurpose && !nestedRunStartPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose && !handoffTargetBootstrapPurpose && (binding.actionId !== execution.effectActionId
+        if (!admittedStop && !transitionPurpose && !refineInputPurpose && !readinessPurpose && !messageChildPurpose && !nestedRunStartPurpose && !projectPrepareReviewPurpose && !reviewScmPreparationPurpose && !handoffTargetBootstrapPurpose && (binding.actionId !== execution.effectActionId
                 && !isContributedActionRoot(binding.actionId)
                 && !isSessionArchiveStopEffect(binding.actionId, execution.effectActionId)
             || effectActionId !== execution.effectActionId)) return refuse('effect_family');
