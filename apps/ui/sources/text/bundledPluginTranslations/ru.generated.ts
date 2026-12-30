@@ -5512,6 +5512,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.reading": "Чтение файла",
   "plugins.documentPreviews.reloadFile": "Попробуйте прочитать файл снова.",
   "plugins.documentPreviews.reloadLatest": "Попробуйте прочитать последнюю версию снова.",
+  "plugins.documentPreviews.resultsMissing": "Файл сохранён без результатов формул, поэтому эти ячейки пусты.",
   "plugins.documentPreviews.retryOrMenu": "Повторите попытку или воспользуйтесь меню файла.",
   "plugins.documentPreviews.sheet": "Лист {number}",
   "plugins.documentPreviews.sheets": "Листы",

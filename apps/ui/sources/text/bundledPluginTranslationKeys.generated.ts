@@ -5522,6 +5522,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.reading'
     | 'plugins.documentPreviews.reloadFile'
     | 'plugins.documentPreviews.reloadLatest'
+    | 'plugins.documentPreviews.resultsMissing'
     | 'plugins.documentPreviews.retryOrMenu'
     | 'plugins.documentPreviews.sheet'
     | 'plugins.documentPreviews.sheets'
@@ -17923,6 +17924,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.reading",
   "plugins.documentPreviews.reloadFile",
   "plugins.documentPreviews.reloadLatest",
+  "plugins.documentPreviews.resultsMissing",
   "plugins.documentPreviews.retryOrMenu",
   "plugins.documentPreviews.sheet",
   "plugins.documentPreviews.sheets",

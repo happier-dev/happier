@@ -5512,6 +5512,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.reading": "Lendo arquivo",
   "plugins.documentPreviews.reloadFile": "Tente ler o arquivo novamente.",
   "plugins.documentPreviews.reloadLatest": "Tente ler a versão mais recente novamente.",
+  "plugins.documentPreviews.resultsMissing": "Este arquivo foi salvo sem os resultados das fórmulas, por isso essas células estão vazias.",
   "plugins.documentPreviews.retryOrMenu": "Tente novamente ou use o menu do arquivo.",
   "plugins.documentPreviews.sheet": "Planilha {number}",
   "plugins.documentPreviews.sheets": "Planilhas",
