@@ -1979,7 +1979,10 @@ its installed read still names that sharing with its state. A directly shared mo
 that this read doesn't name was deleted, or was opened with a sign-in that this
 computer holds. That sign-in is then asked; without one it counts as withdrawn.
 A key that was
-already opened works at the vendor until its owner replaces it there.
+already opened works at the vendor until its owner replaces it there. A message
+refused this way reads as not sent. Once a share was withdrawn and given back, an
+open Run goes on, but not after its computer restarted: its key was lent for the
+share as it was. Start a new Run then; in a Session, choose the model again.
 Agent-native child definitions retain their Agent's own model rules.
 
 In 0.3 development, a Voice Start refusal retains the typed Provider error through

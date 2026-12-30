@@ -1,3 +1,4 @@
+import { readUnsentDirectShareWithdrawalV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { isPendingReorderQueueMember } from '@/sync/domains/pending/pendingReorder';
 import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
@@ -383,13 +384,15 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
     const issue = message.pendingDeliveryRuntimeIssue;
     if (reason === 'team_access_removed' && (issue?.source === 'team_credential' || message.pendingDeliveryDisposition)) {
+        const share = readUnsentDirectShareWithdrawalV1(issue);
+        const end = t('errors.sentenceEnd');
         return {
             labelKey: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
             statusLabelKey: message.pendingDeliveryDisposition === 'rejected_before_effect'
                 ? 'session.askRecord.notSent' : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
-            message: issue?.failureCause?.actionCause?.phase === 'providers.team_credential.direct'
-                && issue.failureCause.actionCause.nativeErrorReason === 'team'
-                ? t('session.startFailure.teamCredentialBinding.access_removed') : t('session.accessWithdrawn'),
+            message: share === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
+                : share === 'personal' ? `${t('session.accessWithdrawn')}${end} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${end}`
+                    : t('session.accessWithdrawn'),
             isUnknown: false,
         };
     }

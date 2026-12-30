@@ -1,6 +1,7 @@
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS, readSpawnSessionRefusalCode, type SpawnSessionErrorDetail, type SpawnSessionErrorDetailKind } from '../spawnSession.js';
 import { SessionSpawnChildExitV1Schema, SessionSpawnLaunchErrorV1Schema } from '../creation/sessionSpawnLaunchErrorV1.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
+import { readUnsentDirectShareWithdrawalV1 } from '../control/runtimeIssueMetadataV1.js';
 import { SpawnFailureV1Schema } from '../../machines/processes/spawnFailureV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema, type ConnectedServiceUxDiagnosticV1 } from '../../connect/connectedServiceUxDiagnostics.js';
@@ -184,9 +185,11 @@ function readPendingDeliveryRuntimeIssue(issueValue: unknown): { runtimeIssueV1?
   return issue.success ? { runtimeIssueV1: issue.data } : {};
 }
 
-function readPendingDeliveryDisposition(value: unknown): { disposition?: 'rejected_before_effect' } {
-  return value && typeof value === 'object' && 'disposition' in value && value.disposition === 'rejected_before_effect'
-    ? { disposition: value.disposition } : {};
+function readPendingDeliveryDisposition(
+  value: unknown, issue: SessionRuntimeIssueV1 | undefined,
+): { disposition?: 'rejected_before_effect' } {
+  return (value && typeof value === 'object' && 'disposition' in value && value.disposition === 'rejected_before_effect')
+    || readUnsentDirectShareWithdrawalV1(issue) ? { disposition: 'rejected_before_effect' } : {};
 }
 
 export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPersistedFieldsV1): PendingDeliveryStatusV1 {
@@ -210,8 +213,9 @@ export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPe
   }
 
   if (fields.deliveryState === 'blocked') {
+    const failure = readPendingDeliveryRuntimeIssue(fields.deliveryFailure);
     return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(fields.deliveryBlockedReason) ?? 'unknown',
-      ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure), ...readPendingDeliveryDisposition(fields.deliveryFailure) };
+      ...failure, ...readPendingDeliveryDisposition(fields.deliveryFailure, failure.runtimeIssueV1) };
   }
 
   return { status: 'queued', ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
@@ -231,9 +235,9 @@ export function parsePendingDeliveryStatusV1(value: unknown): PendingDeliverySta
     return { status: 'external_handoff' };
   }
   if (record.status === 'blocked') {
+    const failure = readPendingDeliveryRuntimeIssue(record.runtimeIssueV1);
     return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(record.reason) ?? 'unknown',
-      ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1),
-      ...readPendingDeliveryDisposition(record) };
+      ...failure, ...readPendingDeliveryDisposition(record, failure.runtimeIssueV1) };
   }
   if (record.status === 'discarded') {
     return { status: 'discarded', reason: readNonEmptyString(record.reason),

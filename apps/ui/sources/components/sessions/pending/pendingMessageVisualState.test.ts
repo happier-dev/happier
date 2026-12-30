@@ -461,7 +461,8 @@ describe('getPendingMessageVisualState', () => {
         }));
         expect(deliveryBlockedPresentation).toMatchObject({
             statusLabelKey: 'session.askRecord.notSent',
-            message: t(scope === 'team' ? 'session.startFailure.teamCredentialBinding.access_removed' : 'session.accessWithdrawn'),
+            message: scope === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
+                : `${t('session.accessWithdrawn')}${t('errors.sentenceEnd')} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${t('errors.sentenceEnd')}`,
         });
     });
 

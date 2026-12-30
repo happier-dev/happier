@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { createProviderErrorV1 } from '../../providers/errors.js';
+import { projectSessionRuntimeIssueMetadataV1 } from '../control/runtimeIssueMetadataV1.js';
+import type { SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
 import {
   isPendingDeliveryProviderEffectPossibleV1,
   isPendingDeliveryStatusTransitionAllowedV1,
@@ -18,6 +20,22 @@ describe('PendingDeliveryStatusV1', () => {
     const status = normalizePendingDeliveryStatusV1({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
     expect(status).toEqual({ status: 'blocked', reason: 'session_input_target_unavailable' });
     expect(isPendingDeliveryProviderEffectPossibleV1(status)).toBe(false);
+  });
+  it('reads a direct model withdrawn before the turn as not sent, and a refused Turn publication as unknown', () => {
+    const issue = (actionCause?: NonNullable<SessionRuntimeIssueV1['failureCause']>['actionCause']): SessionRuntimeIssueV1 => ({
+      v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, source: 'team_credential',
+      code: 'session_team_credential_binding_rejected',
+      failureCause: { code: 'session_team_credential_binding_rejected', phase: 'turn_start',
+        failureReason: 'permission_denied', providerErrorCode: 'access_removed', retryable: false,
+        ...(actionCause ? { actionCause } : {}) },
+    });
+    const read = (value: SessionRuntimeIssueV1) => normalizePendingDeliveryStatusV1({ status: 'queued', deliveryState: 'blocked',
+      deliveryBlockedReason: 'team_access_removed', deliveryFailure: projectSessionRuntimeIssueMetadataV1(value) });
+    const withdrawn = read(issue({ phase: 'providers.team_credential.direct', errorClass: 'Error', errorCode: 'access_removed',
+      httpStatus: null, nativeErrorReason: 'team' }));
+    expect(withdrawn).toMatchObject({ reason: 'team_access_removed', disposition: 'rejected_before_effect' });
+    expect(parsePendingDeliveryStatusV1(JSON.parse(JSON.stringify(withdrawn)))).toEqual(withdrawn);
+    expect(read(issue())).not.toHaveProperty('disposition');
   });
   it('round-trips typed delivery statuses through existing persisted fields', () => {
     const statuses = [

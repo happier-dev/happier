@@ -18,7 +18,8 @@ import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_AUTHORITY_META_KEY, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
-import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { normalizePendingDeliveryStatusV1, type PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -2220,6 +2221,40 @@ describe('PendingMessagesTranscriptBlock', () => {
                 : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'));
         expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:withdrawn')?.props.children)
             .toBe(t('session.accessWithdrawn'));
+    });
+
+    it.each([['Session', 'team'], ['Run', 'team'], ['Session', 'personal'], ['Run', 'personal']] as const)('says that a withdrawn shared model did not get a message to a %s (%s share)', async (target, share) => {
+        sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: homeA, encryptionMode: 'plain' })]);
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const recipient = target === 'Run' ? { recipient: { kind: 'execution_run' as const, runId: 'run-1' } } : {};
+        // What the computer reports, as Home stores and lists it.
+        const deliveryStatus = normalizePendingDeliveryStatusV1({
+            status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'team_access_removed',
+            deliveryFailure: projectSessionRuntimeIssueMetadataV1({
+                v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: 1,
+                code: 'session_team_credential_binding_rejected',
+                failureCause: { code: 'session_team_credential_binding_rejected', phase: 'turn_start', retryable: false,
+                    failureReason: 'permission_denied', providerErrorCode: 'access_removed',
+                    actionCause: { phase: 'providers.team_credential.direct', errorClass: 'Error', errorCode: 'access_removed',
+                        httpStatus: null, nativeErrorReason: share } },
+            }),
+        });
+        await fetchAndApplyPendingMessagesV2({
+            sessionId: 's1', outboxScope: { serverId: homeA, accountId: 'account-a' }, encryption: null, ...recipient,
+            request: async () => Response.json({
+                pending: [{ localId: 'withdrawn', messageRole: 'user', ...recipient, content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+                    text: 'Original request', admission: buildTrustedHostSessionInputAdmissionV1('ui') }) },
+                    status: 'queued', deliveryStatus, position: 0, createdAt: 1, updatedAt: 2 }],
+            }),
+        });
+        const screen = await renderFixtureScreen(<PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA} {...recipient}
+            pendingMessages={storage.getState().sessionPending.s1?.messages ?? []} discardedMessages={[]} />);
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:withdrawn')?.props.children).toBe(t('session.askRecord.notSent'));
+        expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:withdrawn')?.props.children)
+            .toBe(share === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
+                : `${t('session.accessWithdrawn')}${t('errors.sentenceEnd')} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${t('errors.sentenceEnd')}`);
+        expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'));
     });
 
     it.each(['owner', 'edit'] as const)('gives the %s the appropriate recovery for withdrawn Team access', async level => {

@@ -4,6 +4,7 @@ import { isPendingDeliveryProviderEffectPossibleV1 } from '@happier-dev/protocol
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputAuthority,
     type SessionInputResultGetResultV1, type SessionInputResultV1,
     type SessionInputRefusalDispositionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readUnsentDirectShareWithdrawalV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1,
     type SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
@@ -31,6 +32,9 @@ type InputResultReadPorts = Readonly<{
 export function formatBlockedPromptDeliveryFailure(reason: PendingDeliveryBlockedReason, issue?: SessionRuntimeIssueV1): string {
     if (reason === 'session_input_target_unavailable' && issue?.code === 'execution_run_not_found') {
         return 'This Run was not found in this Session. The message wasn’t sent.';
+    }
+    if (reason === 'team_access_removed' && readUnsentDirectShareWithdrawalV1(issue)) {
+        return 'Access to this shared model was withdrawn. The message wasn’t sent. Choose another model, then send it again.';
     }
     if (reason === 'team_access_removed') return 'Team access was withdrawn before Home published the Turn. The native Agent may have acted on the input.';
     return `Current input delivery blocked (${reason})`;

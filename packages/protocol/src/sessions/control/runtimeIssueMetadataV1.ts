@@ -26,10 +26,19 @@ export function projectSessionRuntimeIssueForRecipientV1(
   } };
 }
 
+/** The computer asked for a directly shared model just before the turn; its answer means nothing was sent. */
+export function readUnsentDirectShareWithdrawalV1(issue: SessionRuntimeIssueV1 | undefined): 'team' | 'personal' | null {
+  const cause = issue?.source === 'team_credential' && issue.failureCause?.providerErrorCode === 'access_removed'
+    ? issue.failureCause.actionCause : undefined;
+  if (!cause || !('phase' in cause) || cause.phase !== 'providers.team_credential.direct') return null;
+  return cause.nativeErrorReason === 'team' || cause.nativeErrorReason === 'personal' ? cause.nativeErrorReason : null;
+}
+
 /** Clear transport gets recovery facts only; full diagnostics stay in the content channel. */
 export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const { usageLimit, temporaryThrottle, failureCause } = issue;
   const providerErrorCode = failureCause?.providerErrorCode;
+  const unsentWithdrawal = readUnsentDirectShareWithdrawalV1(issue);
   return {
     v: issue.v, scope: issue.scope, status: issue.status,
     code: readSessionRuntimeIssueCode(issue.code) ?? issue.source,
@@ -50,6 +59,8 @@ export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV
         || (typeof providerErrorCode === 'string' && PUBLIC_PROVIDER_ERROR_CODE.test(providerErrorCode))
         ? { providerErrorCode } : {}),
       ...(failureCause.reason === undefined ? {} : { reason: failureCause.reason }),
+      ...(unsentWithdrawal ? { actionCause: { phase: 'providers.team_credential.direct' as const, errorClass: 'Error' as const,
+        errorCode: 'access_removed', httpStatus: null, nativeErrorReason: unsentWithdrawal } } : {}),
     } } : {}),
   };
 }
