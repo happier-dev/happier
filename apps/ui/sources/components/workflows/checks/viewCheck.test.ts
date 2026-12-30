@@ -53,10 +53,12 @@ describe('a check of a saved Data View', () => {
             observationOnly: { kind: 'observationOnly', brokerDelivery: {}, brokerDeliveryReview: 'review' },
             triggers: [{ ...built.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
         const read = (delivery: HostedDataViewAutomationDelivery | null) => readViewChecks([set], 'view-1', () => delivery);
-        const { condition } = built.delivery;
         expect(read(built.delivery)).toMatchObject([{ kind: 'window', looker: 'home', triggerId: 'trigger-1', value: { side: 'below', limit: 50, care: AT_ONCE } }]);
         expect(readViewCheckLimits([set], 'view-1', () => built.delivery)).toEqual([{ automationId: 'home-1', enabled: true, side: 'below', limit: 50 }]);
-        expect(read({ kind: 'alert', condition: { ...condition, seasonality: 'weekday' } })).toMatchObject([{ kind: 'other' }]);
+        expect(read({ kind: 'alert', condition: {
+            kind: 'anomaly', series: built.delivery.condition.series, cooldownMs: day,
+            robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'weekday',
+        } })).toMatchObject([{ kind: 'other' }]);
         // An encrypted Account's list can't say what it sends; the window opens it.
         expect(read(null)).toMatchObject([{ kind: 'sealed' }]);
         expect(readViewChecks([set], 'view-1')).toHaveLength(1);

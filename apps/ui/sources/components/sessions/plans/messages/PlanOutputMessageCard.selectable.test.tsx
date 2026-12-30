@@ -11,6 +11,7 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import type { KvItem } from '@/sync/api/account/apiKv';
 import { installSessionMessageCardCommonModuleMocks } from '@/components/sessions/sessionMessageCardTestHelpers';
 import type { PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsBodyV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
 
@@ -100,7 +101,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1,
       writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
     const condition = { id: 'health', name: 'Current service suite', kind: 'qualitative', words: 'Every service responds',
-      caseIds: ['alpha', 'beta'], mustStay: false, proof: 'self' } as const;
+      caseIds: ['alpha', 'beta'], mustStay: false, proof: 'self' } satisfies WorkflowGoalConditionV1;
     const metadata = mergeSessionWorkStateMetadataV1({
       metadata: createSessionFixture().metadata,
       nextOwned: { v: 1, backendId: 'native', updatedAt: 1, items: [

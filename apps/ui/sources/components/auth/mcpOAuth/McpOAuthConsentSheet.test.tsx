@@ -356,7 +356,7 @@ describe('consent sheet ways on', () => {
 
     it('names the Home another request belongs to', async () => {
         const screen = await renderScreen(<McpOAuthConsentProblemSheet cause={{ kind: 'other_home' }} retry={vi.fn()}
-            homeName="Mira’s Home" requestHost="other.example.test" onGoHome={vi.fn()} />);
+            {...context} requestHost="other.example.test" onGoHome={vi.fn()} />);
         expect(screen.getTextContent()).toContain('mcpOAuthConsent.problems.otherHomeBody');
     });
 
@@ -364,7 +364,7 @@ describe('consent sheet ways on', () => {
         const retry = vi.fn();
         const screen = await renderScreen(<McpOAuthConsentProblemSheet
             cause={{ kind: 'oauth', error: 'invalid_client', reason: 'client_metadata_timeout' }}
-            retry={retry} homeName="Home" onGoHome={vi.fn()} />);
+            retry={retry} {...context} onGoHome={vi.fn()} />);
         expect(screen.getTextContent()).toContain('mcpOAuthConsent.problems.clientMetadataTimeoutTitle');
         await screen.pressByTestIdAsync('mcp-oauth-consent-retry');
         expect(retry).toHaveBeenCalledOnce();
@@ -372,11 +372,11 @@ describe('consent sheet ways on', () => {
 
     it('blames the app only for app-side codes', async () => {
         const appFault = await renderScreen(<McpOAuthConsentProblemSheet cause={{ kind: 'oauth', error: 'invalid_client' }}
-            retry={vi.fn()} homeName="Home" onGoHome={vi.fn()} />);
+            retry={vi.fn()} {...context} onGoHome={vi.fn()} />);
         expect(appFault.getTextContent()).toContain('mcpOAuthConsent.problems.refusedTitle');
         standardCleanup();
         const untyped = await renderScreen(<McpOAuthConsentProblemSheet cause={{ kind: 'oauth', error: 'server_error' }}
-            retry={vi.fn()} homeName="Home" onGoHome={vi.fn()} />);
+            retry={vi.fn()} {...context} onGoHome={vi.fn()} />);
         expect(untyped.getTextContent()).toContain('mcpOAuthConsent.problems.brokenTitle');
         expect(untyped.getTextContent()).not.toContain('mcpOAuthConsent.problems.refusedTitle');
     });
