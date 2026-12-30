@@ -4,6 +4,7 @@ import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happi
 import { InternalTaskAccessOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
+import { SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { PrepareSessionGrantRecipientResponseV1Schema, SessionInitialAccessIneligibleSubjectsV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { isSessionStartOutcomeUnknownV1, SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -57,7 +58,7 @@ type Launch = Readonly<{
     shown: VisibleTaskJoinPreview;
     initials: ReturnType<typeof buildVisibleTaskInitialAccess>;
     spawn: SessionSpawnNewActionAuthoringInputV2;
-    createKey: string;
+    createKey: SessionCreationKeyV1;
 }>;
 type PreviewFailure =
     | { kind: 'noUsableComputer'; readiness: MachineSpawnReadinessV1['status'] }
@@ -66,6 +67,8 @@ type PreviewRead = { kind: 'ready'; launch: Launch } | Extract<PreviewFailure, {
 type SpawnRefusal = Extract<SessionSpawnNewActionResultV1, { type: 'error' }>;
 export type VisibleTaskJoinResult<R> = VisibleTaskJoinPressResult<VisibleTaskJoinPreview, R, SpawnRefusal>
     & { leftOut?: readonly VisibleTaskRecipientLeftOut[] };
+
+const newCreationKey = () => SessionCreationKeyV1Schema.parse(randomUUID());
 
 function omitRefusedRecipients(launch: Launch, details: unknown): Launch | null {
     if (!details || typeof details !== 'object' || !('ineligibleSubjects' in details)) return null;
@@ -85,7 +88,7 @@ function omitRefusedRecipients(launch: Launch, details: unknown): Launch | null 
             recipients: launch.shown.recipients.filter(({ principal }) => !refused.has(sharePrincipalKey(principal))),
             leftOut: [...launch.shown.leftOut, ...skipped],
         },
-        spawn: { ...launch.spawn, creationKey: randomUUID(), initialAccess: { grants } },
+        spawn: { ...launch.spawn, creationKey: newCreationKey(), initialAccess: { grants } },
     };
 }
 
@@ -139,7 +142,7 @@ export function useVisibleTaskJoin<R>(input: Readonly<{
         const parsed = InternalTaskAccessOutputSchema.safeParse(response.result);
         if (!parsed.success) return { kind: 'failed', reason: 'invalid_action_output' };
         const roster = parsed.data;
-        if (roster.status !== 'access') return { kind: 'failed', reason: roster.reason };
+        if (roster.status !== 'access') return { kind: 'failed', reason: roster.status === 'unavailable' ? 'task_unavailable' : roster.reason };
         if (signal.aborted || current.current !== identity) return { kind: 'failed', reason: 'stale_surface' };
 
         const initials = buildVisibleTaskInitialAccess(roster.ownerAccountId, roster.grants.map(({ principal }) => principal), scope.accountId);
@@ -220,7 +223,7 @@ export function useVisibleTaskJoin<R>(input: Readonly<{
         if (!machine || !resolveMachineSessionStart({ selectedMachineId: placement.machineId, machine, scope, spawnReadiness: readiness }).canStart) {
             return { kind: 'noUsableComputer', readiness: readiness.status };
         }
-        const createKey = randomUUID();
+        const createKey = newCreationKey();
         try {
             const result = await readAudience({
                 createKey, target, computer: { id: machine.id, name: getMachineDisplayName(machine, machines) },
@@ -303,7 +306,7 @@ export function useVisibleTaskJoin<R>(input: Readonly<{
         })).then((result): VisibleTaskJoinResult<R> => {
             if (result.kind === 'audienceChanged' && replacement) {
                 // A different roster is a different birth recipe even after a definitive refusal.
-                const createKey = randomUUID();
+                const createKey = newCreationKey();
                 operation.launch = { ...replacement, createKey, spawn: { ...replacement.spawn, creationKey: createKey } };
                 return { kind: 'audienceChanged', preview: replacement.shown };
             }
