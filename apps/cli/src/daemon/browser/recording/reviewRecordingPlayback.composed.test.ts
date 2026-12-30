@@ -40,6 +40,8 @@ vi.mock('../../../../../ui/sources/sync/domains/transfers/runtime/transferRuntim
 it('opens the transcript recording from the original Session workspace after closing and reopening the review', async () => {
     const { renderHook } = await import('../../../../../ui/sources/dev/testkit/hooks/renderHook');
     const { useTryItRecordingMedia } = await import('../../../../../ui/sources/components/reviews/tryIt/ReviewTryItPlayer');
+    const { createPlainV2SessionRecordFixture } = await import('../../../../../ui/sources/dev/testkit/fixtures/sessionFixtures');
+    const { normalizePlainSessionRow } = await import('../../../../../ui/sources/sync/domains/session/normalizePlainSessionRow');
     const root = await mkdtemp(join(tmpdir(), 'happier-review-recording-'));
     const project = join(root, 'session-project');
     const capture = join(root, 'tester-cwd');
@@ -47,7 +49,7 @@ it('opens the transcript recording from the original Session workspace after clo
     const sessionId = 'tester-session';
     const recordingId = 'browser_recording_1';
     const scope = { serverId: 'home', accountId: 'alice' };
-    const metadata = { machineId: 'tester-machine', path: capture,
+    const metadata = { machineId: 'tester-machine', path: capture, host: 'tester.local',
         sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({
             machineId: 'tester-machine', agentPath: capture, machinePath: project,
         }) };
@@ -104,8 +106,11 @@ it('opens the transcript recording from the original Session workspace after clo
         for (const active of [true, false]) {
             boundary.homeSession.mockImplementation(async ({ sessionId: requested }) => {
                 if (requested !== sessionId) throw new Error('Wrong recording Session');
-                return { session: { id: sessionId, serverId: scope.serverId, accountId: scope.accountId, active,
-                    encryptionMode: 'plain', metadata } };
+                // Home keeps the Session's place in the owner's half of its row, never in the shared half.
+                const session = normalizePlainSessionRow(createPlainV2SessionRecordFixture({ id: sessionId, active, metadata }),
+                    { serverId: scope.serverId, accountMode: 'plain' });
+                expect(session.metadata).not.toHaveProperty('machineId');
+                return { session };
             });
             const { testResetsForTests } = await import('../../../../../ui/sources/dev/vitestTestResets');
             testResetsForTests.get('filePreviewCache')?.();

@@ -2,6 +2,7 @@ import { readSessionFilesMachineId, resolveSessionWorkspaceRootForMachine } from
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readStoredSessionMediaMessageMeta, type SessionMediaInlineVideoAvailableSummary } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { t } from '@/text';
 
@@ -21,7 +22,7 @@ export async function readReviewRecordingFile(input: Readonly<{
         const media = readStoredSessionMediaMessageMeta(row?.raw?.meta)?.inlineMedia.find(
             (item): item is SessionMediaInlineVideoAvailableSummary => item.mediaKind === 'video' && item.id === input.mediaId,
         );
-        const metadata = context.session.metadata;
+        const metadata = readSessionOwnerMetadataView(context.session);
         const machineId = readSessionFilesMachineId(metadata);
         if (!media || !machineId) throw new Error(t('files.fileReadFailed'));
         const { machinePath: rootPath } = resolveSessionWorkspaceRootForMachine({
