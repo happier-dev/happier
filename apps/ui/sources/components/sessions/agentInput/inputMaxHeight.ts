@@ -52,6 +52,8 @@ export function computeMeasuredPanelInputMaxHeight(params: {
     inputContainerHeight?: number | null;
     inputContainerChromeHeight?: number | null;
     minimumFixedChromeHeight?: number | null;
+    /** The least the field keeps while its neighbours still report the heights of a larger room. */
+    minimumInputHeight?: number;
     fallbackMaxHeight: number;
     fallbackMaxHeightMode?: 'cap' | 'seed';
 }): number {
@@ -81,7 +83,7 @@ export function computeMeasuredPanelInputMaxHeight(params: {
     const cappedInputHeight = params.fallbackMaxHeightMode === 'seed'
         ? availableInputHeight
         : Math.min(availableInputHeight, safeFallbackMaxHeight);
-    return clampNumber(cappedInputHeight, Math.min(120, cappedInputHeight), cappedInputHeight);
+    return Math.max(params.minimumInputHeight ?? 0, clampNumber(cappedInputHeight, Math.min(120, cappedInputHeight), cappedInputHeight));
 }
 
 const NEW_SESSION_WIZARD_COMPOSER_PANEL_MAX_HEIGHT = 360;
@@ -218,9 +220,11 @@ export function computeAgentInputKeyboardOpenPanelMaxHeight(params: {
 export function computeAgentInputKeyboardOpenVariableSectionMaxHeight(params: {
     panelMaxHeight: number;
     footerHeight: number;
+    /** The least the text section keeps while the tray above it still reports the height of a larger room. */
+    minimumHeight?: number;
 }): number {
     const safePanel = Number.isFinite(params.panelMaxHeight) ? Math.max(0, params.panelMaxHeight) : 0;
     const safeFooter = Number.isFinite(params.footerHeight) ? Math.max(0, Math.trunc(params.footerHeight)) : 0;
     const availableVariableSectionHeight = Math.max(0, safePanel - safeFooter);
-    return clampNumber(availableVariableSectionHeight, 120, availableVariableSectionHeight);
+    return Math.max(params.minimumHeight ?? 0, clampNumber(availableVariableSectionHeight, 120, availableVariableSectionHeight));
 }

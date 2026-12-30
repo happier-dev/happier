@@ -1548,6 +1548,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     );
     const nativeFieldPaddingY = embeddedPanel ? 0
         : fullScreenLandscapeKeyboard ? AGENT_INPUT_FIELD_PADDING_Y : AGENT_INPUT_NATIVE_FIELD_PADDING_Y;
+    // As the keyboard opens, the tray above the field still reports the height it had before. Android takes the focus
+    // from a field without height, so on a phone its one line stands until the tray has shrunk.
+    const nativeMinimumInputHeight = Platform.OS === 'web' ? 0 : fieldLineHeightPx + nativeFieldPaddingY * 2;
+    const nativeMinimumTextSectionHeight = Platform.OS === 'web' ? 0 : oneLineInputContainerHeightPx + fieldRhythm.chipRailGap;
     const landscapeInputHeight = fullScreenLandscapeKeyboard ? fieldLineHeightPx * 2 + nativeFieldPaddingY * 2 : undefined;
     const preferredInputMaxHeight = props.inputMaxHeight ?? defaultInputMaxHeight;
     const fallbackInputMaxHeight = landscapeInputHeight === undefined
@@ -1573,8 +1577,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return computeAgentInputKeyboardOpenVariableSectionMaxHeight({
             panelMaxHeight: hostPanelMaxHeight,
             footerHeight: actionFooterHeightPx + composerAttentionHeightPx,
+            minimumHeight: nativeMinimumTextSectionHeight,
         });
-    }, [actionFooterHeightPx, composerAttentionHeightPx, hostPanelMaxHeight]);
+    }, [actionFooterHeightPx, composerAttentionHeightPx, hostPanelMaxHeight, nativeMinimumTextSectionHeight]);
     const nativeAttachmentMaxHeight = landscapeMinimumCardHeight !== undefined && typeof hostPanelMaxHeight === 'number'
         ? Math.max(0, hostPanelMaxHeight - landscapeMinimumCardHeight)
         : panelVariableSectionMaxHeight;
@@ -1599,6 +1604,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             inputContainerHeight: inputContainerHeightPx,
             inputContainerChromeHeight: fieldContainerChromeHeightPx,
             minimumFixedChromeHeight: minimumMeasuredPanelFixedChromeHeight,
+            minimumInputHeight: nativeMinimumInputHeight,
             fallbackMaxHeight: fallbackInputMaxHeight,
             fallbackMaxHeightMode: isConversation ? 'cap' : 'seed',
         });
@@ -1608,6 +1614,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hostPanelMaxHeight,
         inputContainerHeightPx,
         minimumMeasuredPanelFixedChromeHeight,
+        nativeMinimumInputHeight,
         panelHeightPx,
         isConversation,
     ]);
