@@ -37,6 +37,8 @@ const { ModalProvider } = await import('@/modal/ModalProvider');
 const { Modal } = await import('@/modal/ModalManager');
 const { PersonalizeSheetModal } = await import('@/components/onboarding/personalize/useOpenPersonalize');
 const { personalizeSheetChrome } = await import('@/components/onboarding/personalize/personalizeSheetChrome');
+// Prepare the real lazy sheet module before timing its footer layout.
+await import('@/components/onboarding/personalize/PersonalizeFlowView');
 const { showWorkflowRepositoryCopySheet } = await import('@/components/workflows/library/WorkflowRepositoryCopySheet');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
@@ -137,18 +139,16 @@ it('keeps the Personalize sheet rail clear of the notice and pressable', async (
     try {
         await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
         await act(async () => {
-            Modal.show({ component: PersonalizeSheetModal, closeOnBackdrop: true, chrome: personalizeSheetChrome() });
+            Modal.show({ component: PersonalizeSheetModal, props: { initialPage: 'look' }, closeOnBackdrop: true, chrome: personalizeSheetChrome() });
         });
         await showNotice();
-        await vi.waitFor(async () => {
-            const layout = await measureWebLayout(document.body, options);
-            expect(layout.rect('personalize-sheet-config-actions').height, 'the Skip and Next rail is on screen').toBeGreaterThan(0);
-        });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="personalize-sheet-config-actions"]')).not.toBeNull());
         const layout = await measureWebLayout(document.body, options);
         const notice = layout.rect('current-session-presentation-notice');
         const footer = layout.rect('modal-card-footer');
         const rail = layout.rect('personalize-sheet-config-actions');
         expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(rail.height, 'the Skip and Next rail is on screen').toBeGreaterThan(0);
         expect(rail.top, 'the rail stands in the frame footer').toBeGreaterThanOrEqual(footer.top);
         expect(notice.bottom, 'the notice ends above the footer').toBeLessThanOrEqual(footer.top);
         expect(layout.rect('personalize-sheet-config-skip').receivesPointer).toBe(true);
