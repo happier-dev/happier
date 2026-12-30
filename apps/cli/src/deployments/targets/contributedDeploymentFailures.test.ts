@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { DeploymentPlatformContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import * as installationStore from '@/daemon/identity/store';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { createContributedDeploymentTargetForHost } from './contributedDeploymentTargetForHost';
@@ -231,7 +232,8 @@ it('settles an accepted Stop while the Pages build is still running', async () =
     const credentialPrincipal = { kind: 'account' as const, accountId: 'custody-account', target: { kind: 'account' as const, account },
         purpose: { consumer: { pluginId: 'happier.deploy.cloudflare', localId: 'pages-upload-deploy' }, purpose: 'deploy.manage' } };
     linkRow.content = { ...linkRow.content, credentialPrincipal, providerIdentity, providerEnvironment };
-    receipt.content = { ...receipt.content, sourceMethod: 'upload', platform: { ...receipt.content.platform!,
+    const content = DeploymentPlatformContentV1Schema.parse(receipt.content);
+    receipt.content = { ...content, sourceMethod: 'upload', platform: { ...content.platform,
         credentialPrincipal, providerIdentity, providerEnvironment } };
     const { deployment } = receipt;
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;

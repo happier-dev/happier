@@ -125,10 +125,10 @@ it.each([
         }) };
         homes.answer(serverId, `GET ${path}`, { body: { ...snapshot, content } });
     }
-    const boundary = { serverUrl, serverIdentityId, accountId: requesterId, custodian, sharedMachineRole: role, encryption,
-        accessClass: 'full' as const,
-        installationId, machineId, tokenEpoch: 0, requesterInvocation: 'none' as const,
-        execute() { throw new Error('Relay must use the real installed daemon'); } };
+    const boundary = { serverUrl, serverIdentityId, accountId: requesterId, custodian, sharedMachineRole: role, encryption: encryption ?? undefined,
+        accessClass: 'full',
+        installationId, machineId, tokenEpoch: 0, requesterInvocation: 'none',
+        execute() { throw new Error('Relay must use the real installed daemon'); } } as const;
     const home = await createExternalActionAccountHttpBoundary({ ...boundary, actionId });
     const deployHome = await createExternalActionAccountHttpBoundary({ ...boundary, actionId: deployId,
         deploymentSource: { id: project === 'existing' ? 'source' : 'created-source', revision: 6 } });
@@ -340,6 +340,7 @@ it.each([
         runtime: { acquireCandidate: nativeCandidate, async acquire() { throw new Error('Unexpected rollout before native preparation'); } } });
     const executor = createActionExecutor({ ...deployment, actionAutomations: createEmptyActionAutomationPortV1(requesterId) });
     let daemonResponse: Awaited<ReturnType<typeof executeExternalAction>> | undefined;
+    const readDaemonResponse = () => daemonResponse;
     let relayError: unknown;
     let preparationError: unknown;
     async function relay(id: typeof actionId | typeof deployId, body: unknown) {
@@ -373,7 +374,7 @@ it.each([
         if (reply.kind !== 'response') throw new Error(`Daemon rejected fixture ingress: ${JSON.stringify(reply)}`);
         return { body: reply.prepared.response };
     }
-    for (const id of [actionId, deployId]) {
+    for (const id of [actionId, deployId] as const) {
         homes.answer(serverId, `POST /v1/actions/${id}`, { select: async body => {
             try { return await relay(id, body); }
             catch (error) { relayError = error; throw error; }
@@ -411,7 +412,7 @@ it.each([
         if (daemonHttpError) throw daemonHttpError;
         if (preparationError) throw preparationError;
         if (relayError) throw relayError;
-        expect(deployed, JSON.stringify({ deployed, relayed: daemonResponse?.kind, paths: homes.requests.map(request => request.path) })).toMatchObject({ ok: false, errorCode: 'docker_unavailable' });
+        expect(deployed, JSON.stringify({ deployed, relayed: readDaemonResponse()?.kind, paths: homes.requests.map(request => request.path) })).toMatchObject({ ok: false, errorCode: 'docker_unavailable' });
         expect(nativeCandidate).toHaveBeenCalledOnce();
         const replayed = await create('retry-existing');
         if (daemonHttpError) throw daemonHttpError;
@@ -438,7 +439,7 @@ it.each([
     if (daemonHttpError) throw daemonHttpError;
     if (preparationError) throw preparationError;
     if (relayError) throw relayError;
-    expect(daemonResponse?.kind).toBe('response');
+    expect(readDaemonResponse()?.kind).toBe('response');
     expect(result, JSON.stringify(result)).toMatchObject('errorCode' in scenario
         ? { ok: false, errorCode: scenario.errorCode }
         : nativeTeam ? { input: { mode: 'apply' }, preview: { definitionCommitment: expect.any(String) } }
@@ -465,7 +466,7 @@ it.each([
     expect(environments.size).toBe(1);
     expect(homes.artifacts(serverId).list()).toHaveLength(0);
     if ('plainRequester' in scenario && nativeTeam) return;
-    if (!created.ok || !('environmentId' in created)) throw new Error('Expected created Environment');
+    if (!('ok' in created) || !created.ok || !('environmentId' in created)) throw new Error('Expected created Environment');
     await allowActions('ui', deployId);
     homes.answer(serverId, `GET /v1/deployments/environments/${created.environmentId}`, { body: environmentDetail(created.environmentId) });
     daemonResponse = undefined;
@@ -474,7 +475,7 @@ it.each([
     if (daemonHttpError) throw daemonHttpError;
     if (preparationError) throw preparationError;
     if (relayError) throw relayError;
-    expect(deployed, JSON.stringify({ deployed, relayed: daemonResponse?.kind, paths: homes.requests.map(request => request.path) })).toMatchObject({ ok: false, errorCode: 'docker_unavailable' });
+    expect(deployed, JSON.stringify({ deployed, relayed: readDaemonResponse()?.kind, paths: homes.requests.map(request => request.path) })).toMatchObject({ ok: false, errorCode: 'docker_unavailable' });
     expect(nativeCandidate).toHaveBeenCalledOnce();
     if (!nativeTeam) return;
     const replayed = await app.deploymentAction!(actionId, result.input, { ...context, actionRequestId: `retry-${project}` });

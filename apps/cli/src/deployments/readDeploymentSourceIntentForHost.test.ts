@@ -329,6 +329,7 @@ it.each([
     expect(request).toHaveBeenCalledWith(expect.objectContaining({
         method: 'GET', url: expect.stringContaining('/v1/projects/sources/'),
     }));
+    if (!('ok' in source)) throw new Error('Expected the Source read to fail');
     const result = normalizeActionExecuteResult(source);
     if (result.ok) throw new Error('A failed Source read cannot become success');
     expect(projectCliActionFailure(result)).toMatchObject({ code, failureCause: { httpStatus: status } });

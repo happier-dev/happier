@@ -5698,8 +5698,8 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect((await docker.readInvocations()).some(call => call.args.includes('up'))).toBe(true);
                     const service = mounted.registry.projectManagedServices.listProjectServices()
                         .find(handle => handle.kind === 'environment' && !incumbentServices.has(handle));
-                    expect(service).toBeDefined();
-                    expect(service?.appliedServiceExports).toEqual([]);
+                    if (!service || service.kind !== 'environment') throw new Error('Real target must produce its Environment service');
+                    expect(service.appliedServiceExports).toEqual([]);
                 } else if (scenario === 'iroh_publication_loopback') expect(result).toMatchObject({ ok: true });
                 else {
                     expect(result).toMatchObject({ ok: false, errorCode: 'private_scope_unenforceable' });
