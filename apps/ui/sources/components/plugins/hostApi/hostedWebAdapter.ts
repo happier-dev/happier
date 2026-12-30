@@ -33,6 +33,8 @@ import {
     type PluginUiHostApiErrorPayloadV1,
     type PluginUiHostApiRequestMethodV1,
     type PluginUiHostMethodV1,
+    PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1,
+    PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiHostApiWireEnvelopeV1,
     type PluginUiHostApiWireIdentityV1,
@@ -73,7 +75,7 @@ export type PluginHostedWebHostApiRequestHandler = (
 
 /** Host-private viewer authority. It is never serialized into guest context. */
 export type CallerHostedHtmlMountAuthority = Readonly<{
-    kind: 'callerHostedHtml';
+    kind: 'callerHostedHtml' | 'questionPage';
     sessionId?: string;
     recordRevision: string;
 }>;
@@ -300,6 +302,7 @@ type HostedFrameHostApiBridgeParams<TAuthority> = Readonly<{
     readInstalledMethods?: () => readonly PluginUiHostMethodV1[];
     /** Optional exact outer-source ceiling after incumbent transport projection. */
     negotiatedMethodCeiling?: readonly PluginUiHostMethodV1[];
+    questionPage?: true;
     /**
      * EU-8: the mounted frame's host->frame sink. Absent when no frame is
      * attached, which is exactly when this transport must not advertise a
@@ -354,6 +357,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 // Hosted HTML owns the whole frame. Native/declarative pages retain the shared
                 // area port, but it is neither advertised nor dispatched through this carrier.
                 if (method === 'widgetArea') return false;
+                if (method === 'proposeAnswer' && params.questionPage !== true) return false;
                 if (ceiling && !ceiling.has(method)) return false;
                 if (CANONICAL_SUBSCRIPTION_METHODS.has(method)) {
                     return HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS.has(method);
@@ -590,10 +594,11 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 ...(bootstrap.launchInput === undefined ? {} : { launchInput: bootstrap.launchInput }),
                 ...(bootstrap.launch === undefined ? {} : { launch: bootstrap.launch }),
                 ...(bootstrap.composerRef === undefined ? {} : { composerRef: bootstrap.composerRef }),
-                ...(includeInitialContext || mountedRender ? {
+                ...(includeInitialContext || mountedRender || canonicalMethods.has('proposeAnswer') ? {
                     capabilities: {
                         accountData: accountDataBridge !== undefined,
                         ...(mountedRender ? { mountedRender: true as const } : {}),
+                        ...(canonicalMethods.has('proposeAnswer') ? { questionPage: true as const } : {}),
                     },
                 } : {}),
                 ...(includeInitialContext
@@ -1366,7 +1371,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
 
 type InstalledPluginHostedWebBridgeParams = Omit<
     HostedFrameHostApiBridgeParams<PluginUiSurfaceContextV1>,
-    'authority' | 'handleMountedRequest'
+    'authority' | 'handleMountedRequest' | 'questionPage'
 > & Readonly<{
     surface: PluginUiSurfaceContextV1;
     handleRequest?: PluginHostedWebHostApiRequestHandler;
@@ -1380,6 +1385,7 @@ export function createPluginHostedWebHostApiBridgeHandler(
     return createHostedFrameHostApiBridgeHandler({
         ...bridgeParams,
         authority: surface,
+        questionPage: undefined,
         ...(handleRequest === undefined ? {} : {
             handleMountedRequest: async (input): Promise<MountedRequestSettlement> => {
                 const request = PluginUiHostApiRequestEnvelopeV1Schema.safeParse({
@@ -1409,7 +1415,7 @@ export function createPluginHostedWebHostApiBridgeHandler(
 
 type CallerHostedHtmlBridgeParams = Omit<
     HostedFrameHostApiBridgeParams<CallerHostedHtmlMountAuthority>,
-    'authority' | 'handleMountedRequest' | 'createAccountDataBridge' | 'negotiatedMethodCeiling'
+    'authority' | 'handleMountedRequest' | 'createAccountDataBridge' | 'negotiatedMethodCeiling' | 'questionPage'
 > & Readonly<{
     callerAuthority: CallerHostedHtmlMountAuthority;
     handleRequest?: CallerHostedHtmlHostApiRequestHandler;
@@ -1424,7 +1430,10 @@ export function createCallerHostedHtmlHostApiBridgeHandler(
     return createHostedFrameHostApiBridgeHandler({
         ...bridgeParams,
         authority: callerAuthority,
-        negotiatedMethodCeiling: bridgeParams.canonicalHostApi?.methods ?? [],
+        questionPage: callerAuthority.kind === 'questionPage' ? true : undefined,
+        negotiatedMethodCeiling: callerAuthority.kind === 'questionPage'
+            ? PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1
+            : PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1,
         ...(handleRequest === undefined ? {} : {
             handleMountedRequest: async (input): Promise<MountedRequestSettlement> => {
                 const request = {

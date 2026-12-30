@@ -14,6 +14,7 @@ import type { HostedMountedRenderHostMessageV1, MountedRenderGuestTransport } fr
 import { projectPluginUiRenderContextForHostApiVersionV1 } from '@happier-dev/protocol/plugins/ui/hostApiPresentation';
 
 import { PluginUiHostApiClientError } from './clientError.js';
+import { installHostedQuestionPageGuest } from './hostedQuestionPageGuest.js';
 import type { PluginUiThemeV1 } from './hostApi.js';
 import { applyPluginUiThemeCssVariables, type PluginUiThemeVariableTarget } from './themeCssVariables.js';
 import { createHostedWebNegotiation } from './hostedWebNegotiation.js';
@@ -195,7 +196,7 @@ const BOOTSTRAP_PAYLOAD_KEYS = new Set([
 const BOOTSTRAP_ENVELOPE_KEYS = new Set(['version', 'direction', 'identity', 'sequence', 'origin', 'kind', 'payload']);
 const HOST_MESSAGE_ENVELOPE_KEYS = new Set(['version', 'direction', 'identity', 'sequence', 'kind', 'payload']);
 const RESPONSE_ENVELOPE_KEYS = new Set(['version', 'identity', 'sequence', 'requestSequence', 'kind', 'payload']);
-const BOOTSTRAP_CAPABILITY_KEYS = new Set(['accountData', 'mountedRender']);
+const BOOTSTRAP_CAPABILITY_KEYS = new Set(['accountData', 'mountedRender', 'questionPage']);
 
 function parseWireIdentity(raw: unknown): PluginUiHostApiWireIdentityV1 | null {
     if (!isPlainObject(raw) || !hasOnlyKeys(raw, IDENTITY_KEYS)) return null;
@@ -287,6 +288,7 @@ function parseBootstrapPayload(raw: unknown): PluginHostedWebBridgeBootstrapPayl
         if (!isPlainObject(raw.capabilities)
             || !hasOnlyKeys(raw.capabilities, BOOTSTRAP_CAPABILITY_KEYS)
             || (raw.capabilities.mountedRender !== undefined && raw.capabilities.mountedRender !== true)
+            || (raw.capabilities.questionPage !== undefined && raw.capabilities.questionPage !== true)
             || typeof raw.capabilities.accountData !== 'boolean') {
             return null;
         }
@@ -897,6 +899,9 @@ function createHostedWebBootstrapController(
         }
         installAccountDataTransport();
         resolveReadiness(acceptedBootstrap);
+        if (options.callerPresentation && payload.capabilities?.questionPage === true) {
+            installHostedQuestionPageGuest(realm, acceptedBootstrap, presentationLifetime.signal);
+        }
         const root = realm.document?.documentElement;
         if (root) {
             if (options.callerPresentation) {

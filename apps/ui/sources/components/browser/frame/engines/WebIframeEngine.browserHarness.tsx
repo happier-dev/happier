@@ -12,6 +12,7 @@ import type { BrowserFrameMessageReceipt, BrowserFrameNavigationCommand, Browser
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '../../../ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { HostedHtmlMcpAppSurface } from '../../../ui/surfaces/hostedHtml/HostedHtmlMcpAppSurface';
 import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
+import { createQuestionPageRequestController } from '../../../tools/renderers/workflow/questionPageRequestController';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -79,6 +80,16 @@ function CallerPresentation(props: { body: string }) {
     return <div style={{ height, display: 'flex', flexDirection: 'column' }}><HostedHtmlSurfaceAdapter title="Caller presentation" recordRevision="1"
         approvalSubject="browser-presentation" source={artifactHtmlBundleFromBodyV1(props.body)} target={{ kind: 'app' }}
         runtime={callerRuntime} testID="caller" onIntrinsicHeightChange={value => { heights.push(value); setHeight(value); }} /></div>;
+}
+
+function mountQuestionPage(body: string) {
+    const source = { ...artifactHtmlBundleFromBodyV1(body), requestedCapabilities: { network: 'open' as const } };
+    root.render(<div style={{ height: 280, display: 'flex', flexDirection: 'column' }}>
+        <HostedHtmlSurfaceAdapter sessionId="session-a" title="Question page" recordRevision="question-1" approvalSubject="question-key"
+            source={source} requestedCapabilities={source.requestedCapabilities} target={{ kind: 'session', sessionId: 'session-a' }}
+            runtime={{ ...callerRuntime, purpose: 'questionPage', admittedHostMethods: [],
+                createRequestController: () => createQuestionPageRequestController(() => false) }} testID="question" />
+    </div>);
 }
 
 function mountCaller(body: string) {
@@ -367,7 +378,7 @@ function mountPreview(url: string) {
 
 Object.assign(globalThis, { hostedFrameHarness: { mountRuntimeResources, runtimeResourceReadPaths, runtimeResourceCounts,
     expireRuntimeResourceLease: () => expireRuntimeResourceLease(), disconnectRuntimeResourceHost,
-    mountPreview, mount, mountBundle, mountCaller, mountCallerWork, openedWorkRows, mountWidget, mountMcpApp, appToolCalls,
+    mountPreview, mount, mountBundle, mountCaller, mountQuestionPage, mountCallerWork, openedWorkRows, mountWidget, mountMcpApp, appToolCalls,
     updateCallerWork: (title: string) => updateCallerWork(title),
     showMcpApp: (visible: boolean) => setAppVisible(visible), heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),

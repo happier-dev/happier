@@ -64,6 +64,18 @@ describe('Host API negotiation admission', () => {
         await expect(create()).rejects.toMatchObject({ code: 'incompatible_api_version' });
     });
 
+    it('keeps question-page methods out of the installed client', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, identity, kind: 'negotiated',
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'proposeAnswer'] });
+            },
+        } });
+        expect(api.version().methods).toEqual(['context']);
+    });
+
     it('settles a malformed addressed negotiation instead of waiting for an absent version', async () => {
         let receive: ((message: unknown) => void) | undefined;
         await expect(createPluginUiHostApiClientFromTransport({ identity, negotiationTimeoutMs: 25, transport: {

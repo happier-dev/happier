@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '../../plugins/interactions/transientV1.js';
 import { SessionNeedsYouRaiseInputV1Schema, SessionQuestionContextV1Schema, SessionQuestionDelegationFactsV1Schema } from './questionV1.js';
 
 const create = { mode: 'wait', type: 'decision', questions: [{ id: 'choice', type: 'text', prompt: 'Which revision?' }] };
@@ -38,6 +39,35 @@ describe('Session needs-you question input', () => {
             expect(SessionNeedsYouRaiseInputV1Schema.safeParse(input).success).toBe(false);
         }
     });
+    it('preserves picture and page references on the Action question and structured permission input', () => {
+        const picture = { artifactId: 'diagram', bodyVersion: 1, description: 'Routes before deployment' };
+        const choicePicture = { artifactId: 'preview', bodyVersion: 3, description: 'The shorter route' };
+        const page = { artifactId: 'route-picker', bodyVersion: 1, description: 'An interactive map' };
+        const input = SessionNeedsYouRaiseInputV1Schema.parse({ ...create, questions: [
+            { id: 'notes', type: 'text', prompt: 'What changed?', picture, page },
+            { id: 'route', type: 'singleChoice', prompt: 'Which route?', picture, page,
+                choices: [{ id: 'short', label: 'Short', picture: choicePicture }, { id: 'long', label: 'Long' }] },
+        ] });
+        if (!('questions' in input)) throw new Error('Expected a new question');
+        expect(toStructuredQuestionPermissionInput({ questions: normalizeInteractionTransientQuestionsV1({ kind: 'questions', questions: input.questions }).questions })).toMatchObject({
+            questions: [{ question: 'What changed?', picture, page }, {
+                question: 'Which route?', picture, page,
+                options: [{ id: 'short', label: 'Short', picture: choicePicture }, { id: 'long', label: 'Long' }],
+            }],
+        });
+    });
+
+    it.each([
+        { artifactId: 'diagram', description: 'Diagram without a saved revision' },
+        { artifactId: 'diagram', bodyVersion: 1 },
+        { artifactId: 'diagram', bodyVersion: 1, description: '  ' },
+        { artifactId: 'diagram', bodyVersion: 1, description: 'Two\nlines' },
+        { artifactId: 'diagram', description: 'Diagram', bodyVersion: 0 },
+        { artifactId: 'diagram', bodyVersion: 1, description: 'Diagram', html: '<html></html>' },
+    ])('refuses invalid visual references at the Action boundary', (picture) => {
+        expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: [{ ...create.questions[0], picture }] }).success).toBe(false);
+    });
+
     it('reuses the canonical question identifier and form bounds', () => {
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: Array.from({ length: 32 }, (_, i) => ({ ...create.questions[0], id: `q${i}` })) }).success).toBe(true);
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: Array.from({ length: 33 }, (_, i) => ({ ...create.questions[0], id: `q${i}` })) }).success).toBe(false);

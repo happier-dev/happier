@@ -31,6 +31,21 @@ describe('formatPermissionRequest privacy', () => {
     expect(question).toContain('La sesión de código necesita tu respuesta');
     expect(question).toContain('Keep this exact authored question?');
   });
+  it('speaks each visual description next to its question or choice', () => {
+    const spoken = summarizeAgentRequestForVoiceHuman('user_action', 'req_visual', 'AskUserQuestion', {
+      questions: [{ question: 'Which layout?',
+        picture: { artifactId: 'private-context', bodyVersion: 1, description: 'Current dashboard' },
+        page: { artifactId: 'private-page', bodyVersion: 1, description: 'Interactive comparison' },
+        options: [
+          { id: 'stacked', label: 'Stacked', picture: { artifactId: 'private-stacked', bodyVersion: 1, description: 'Panels arranged vertically' } },
+          { id: 'side', label: 'Side by side', picture: { artifactId: 'private-side', bodyVersion: 1, description: 'Panels arranged horizontally' } },
+        ],
+      }],
+    }, SHARE_ALL);
+    expect(spoken).toMatch(/Which layout\?.*Current dashboard.*Interactive comparison.*Stacked.*Panels arranged vertically.*Side by side.*Panels arranged horizontally/);
+    expect(spoken).not.toContain('private-');
+  });
+
   it('directs marked questions to the App in both Voice context and the spoken announcement', async () => {
     const input = { questions: [{ id: 'marked', question: 'Enter the access phrase?', isSecret: true }] };
     for (const presentation of ['ask', 'answer_current_turn'] as const) {

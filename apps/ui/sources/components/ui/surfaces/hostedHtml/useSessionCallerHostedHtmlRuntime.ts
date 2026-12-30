@@ -22,11 +22,11 @@ import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSou
 import { useSessionWorkOpeners } from '@/components/sessions/work/useSessionWorkOpeners';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { subscribeScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
-import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 
 import { resolveHostedFrameHostOrigin } from '../framed/hostOrigin';
 import type { CallerHostedHtmlRuntime } from './HostedHtmlSurfaceAdapter';
 import { createSessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
+import { useCallerHostedHtmlRuntimeAccount } from './useCallerHostedHtmlRuntimeAccount';
 import { isHostedInlineDocumentFrameAvailable } from './hostedInlineDocumentFrameCapability';
 
 /**
@@ -110,20 +110,7 @@ export function useSessionCallerHostedHtmlRuntimeState(
     const surfaceCurrentRef = React.useRef(isSurfaceCurrent);
     surfaceCurrentRef.current = isSurfaceCurrent;
     const hostOrigin = resolveHostedFrameHostOrigin();
-    const resolveMode = React.useCallback(async (signal: AbortSignal) => {
-        if (!binding?.isCurrent()) throw new Error('caller_account_unavailable');
-        const account = await captureLazyActionAccountContext(binding.serverId, signal);
-        try {
-            if (account.accountId !== binding.accountId) throw new Error('caller_account_unavailable');
-            return await account.resolveAccountMode();
-        } finally {
-            account.dispose();
-        }
-    }, [binding]);
-    const accountMode = usePluginSurfaceAccountEncryptionMode({
-        accountLifetime: binding,
-        resolveMode,
-    });
+    const accountMode = useCallerHostedHtmlRuntimeAccount(binding);
     const readyMode = accountMode.status === 'ready' ? accountMode.mode : null;
     const modePending = accountMode.status === 'loading'
         || (accountMode.status === 'unavailable' && accountMode.retrying === true);

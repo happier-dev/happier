@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/mini';
+import { SessionQuestionContextV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -574,7 +576,21 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
         return session;
     };
     const a = make('A', { continuing: ask('continue', 1000), waiting: ask('wait', 1030) });
-    const b = make('B', { waiting: ask('wait', 1020) });
+    const b = make('B', { waiting: { ...ask('wait', 1020),
+        arguments: { questions: [{ question: 'Choose a route',
+            picture: { artifactId: 'diagram', bodyVersion: 1, description: 'Both routes with distances' },
+            page: { artifactId: 'map', bodyVersion: 1, description: 'Interactive comparison of both routes' },
+            options: [{ id: 'short', label: 'Short', picture: { artifactId: 'city', bodyVersion: 1, description: 'Route through the city' } }],
+        }] },
+    } });
+    // The question arm from v0.3 at 4d2161e468a4c62a4e6b7521b4f5507ee7b46e8b.
+    // The rest of the ready reply has the same wire shape.
+    const oldTarget = z.strictObject({ serverId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)) });
+    const oldQuestion = z.optional(z.safeExtend(SessionQuestionContextV1Schema, { requestId: z.string(),
+        currentHandler: z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('person') }),
+            z.strictObject({ kind: z.literal('session'), address: oldTarget })]) }));
+    const ready = AppShellActionOutputSchemas['inbox.get']._zod.def.options[2];
+    const oldReady = z.safeExtend(ready, { items: z.array(z.safeExtend(ready.shape.items._zod.def.element, { question: oldQuestion })) });
     const approval = make('approval', { approve: { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1100 } });
     const source = { isDataReady: true, activeServerId: scope.serverId, sessionsById: Object.fromEntries(sessions),
         audienceScopes: new Map([[scope.serverId, scope]]), sessionListRowsByServerId: {},
@@ -614,7 +630,13 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
                 ]);
                 expect(buildVoiceBrief({ inbox: model, settings: {} }).items.map(item =>
                     item.destination.kind === 'session' ? item.destination.address.sessionId : null)).toEqual(expected);
-                const read = AppShellActionOutputSchemas['inbox.get'].parse(await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context }));
+                const reply = await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context });
+                const read = oldReady.parse(reply);
+                const routeQuestion = read.items.find(item => item.source.id === 'B');
+                expect(routeQuestion?.question).toMatchObject({ requestId: 'waiting' });
+                expect(routeQuestion?.context?.split('\n')).toEqual(expect.arrayContaining([
+                    'Both routes with distances', 'Interactive comparison of both routes', 'Short: Route through the city',
+                ]));
                 expect(read).toMatchObject({ status: 'ready',
                     // Somebody reading the list without the App learns how long each request has waited.
                     items: expected.map(id => ({ source: { id }, createdAt: { approval: 1100, B: 1020, A: firstA === 'waiting' ? 1030 : 1000 }[id] })),

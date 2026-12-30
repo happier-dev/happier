@@ -39,9 +39,10 @@ export type ImageWellProps = Readonly<{
   alphaCapable: boolean;
   /**
    * `fill`: the well is the page body (File page, Artifact) and centres the picture in it.
+   * `slot`: the well fills a small box the page gave it (a picture beside a choice), edge to edge.
    * `inline`: the well takes the column width and the picture's height (Markdown image, Review side).
    */
-  layout: 'fill' | 'inline';
+  layout: 'fill' | 'slot' | 'inline';
   /** The picture's rect, measured by the Media stage for its flight. */
   originRef?: React.RefObject<View | null>;
   onOpenStage?: () => void;
@@ -224,7 +225,7 @@ export function ImageWell(props: ImageWellProps) {
   }, []);
   // Inline wells are as wide as the column; their height follows the picture, so fitting uses the width.
   const { theme } = useUnistyles();
-  const inset = (props.layout === 'fill' ? theme.space.s32 : theme.space.s16) * 2;
+  const inset = (props.layout === 'fill' ? theme.space.s32 : props.layout === 'slot' ? 0 : theme.space.s16) * 2;
   const fitBox = well
     ? {
         width: Math.max(0, well.width - inset),
@@ -237,7 +238,7 @@ export function ImageWell(props: ImageWellProps) {
       onLayout={onLayout}
       style={[
         styles.well,
-        props.layout === 'fill' ? styles.fill : styles.inline,
+        styles[props.layout],
       ]}
     >
       <ImageWellPicture
@@ -262,6 +263,10 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     alignSelf: 'stretch',
     padding: theme.space.s32,
+  },
+  slot: {
+    flex: 1,
+    alignSelf: 'stretch',
   },
   inline: {
     alignSelf: 'stretch',

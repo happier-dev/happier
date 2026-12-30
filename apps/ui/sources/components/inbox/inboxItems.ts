@@ -17,6 +17,7 @@ import { readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './wor
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { reviewAttentionByline } from '@/components/reviews/list/reviewSubjectLabel';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { PersonalFollowOnceOccurrenceV1, PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -316,11 +317,22 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const pending = readInboxSessionTopRequest(item.entry);
             const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, pending?.questionV1?.type);
             if (type === null || view === null) continue;
+            const questions = pending?.questionV1 ? buildAgentRequestSemanticSummary({
+                kind: 'user_action', toolName: pending.tool, toolInput: pending.arguments, questionV1: pending.questionV1,
+            }).questions : [];
+            const captions = questions.flatMap(({ question, pictureDescription, pageDescription, choices }) => {
+                const descriptions = [
+                    pictureDescription,
+                    pageDescription,
+                    ...choices.flatMap(choice => choice.pictureDescription ? [`${choice.label}: ${choice.pictureDescription}`] : []),
+                ].filter(Boolean);
+                return descriptions.length > 0 ? [question, ...descriptions] : [];
+            });
             const focus = { kind: 'session', id: candidate.sessionId, serverId,
                 ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
             rows.push({ key: item.key, producer: 'live', type, view, title: candidate.title,
                 appearanceColor: item.entry.appearanceColor ?? null,
-                context: candidate.subtitle || null, read: false, focus,
+                context: [candidate.subtitle, ...captions].filter(Boolean).join('\n') || null, read: false, focus,
                 createdAt: pending?.createdAt ?? candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt,
                 ...(pending ? { pending: rankPendingRequest(pending) } : {}),
                 workStatus: candidate.workStatus,

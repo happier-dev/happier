@@ -8,6 +8,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel, type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
+import { createQuestionPageRequestController } from '@/components/tools/renderers/workflow/questionPageRequestController';
 import * as hostedDocument from '@/components/plugins/hostedWeb/buildHostedHtmlDocument';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { createSessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
@@ -54,9 +55,11 @@ it('opens caller links only through a current frame activation without adding Ho
     await renderScreen(<HostedHtmlSurfaceAdapter
         title="links" recordRevision="revision-a" approvalSubject="links"
         source={artifactHtmlBundleFromBodyV1('<a href="https://example.test/read">Read</a>')}
-        target={{ kind: 'app' }} runtime={runtime} testID="links-html"
+        requestedCapabilities={{ network: 'open' }} target={{ kind: 'app' }} runtime={runtime} testID="links-html"
     />);
     const frame = await waitForCallerFrame();
+    const policy = String(frame.html).match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+    expect(policy).toContain('connect-src data: https:');
     const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
     if (!encoded) throw new Error('expected_inline_frame_bootstrap');
     const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
@@ -188,6 +191,10 @@ it('replays the stored executable while each guest Action still requires the vie
         executionOriginV1: expect.objectContaining({ authority: 'account_automation', accountId: 'viewer-account' }),
     }) }));
     expect(sessionBoardAction).not.toHaveBeenCalled();
+    await expect(send(4, 'hostApi', {
+        wireVersion: 1, kind: 'request', identity, requestId: 'proposal', method: 'proposeAnswer',
+        payload: { values: ['choice-a'] },
+    })).resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'unsupported_method' } } });
 });
 
 it('materializes one caller document, retains it across equal inputs, and replaces changed source', async () => {
@@ -552,4 +559,63 @@ it('retains the document and its global watch while a contextual Resource follow
         expect(opened.at(-1)).toEqual({ occurrenceId: 'second', resourceId: 'status' });
         expect(expired()).toHaveLength(1);
     } finally { detach(); }
+});
+
+it('admits only question-form proposals from an embedded question page', async () => {
+    const received: unknown[] = [];
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        purpose: 'questionPage',
+        admittedHostMethods: ['context', 'watchContext'],
+        createRequestController: () => createQuestionPageRequestController(proposal => {
+            if (proposal.values?.includes('stale-choice')) return false;
+            received.push(proposal);
+            return true;
+        }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    await renderScreen(<HostedHtmlSurfaceAdapter
+        sessionId="session-a" title="question" recordRevision="revision-a" approvalSubject="question-key"
+        source={artifactHtmlBundleFromBodyV1('<main>question</main>')}
+        requestedCapabilities={{ hostMethods: ['executeAction', 'readResource', 'notify'], network: 'open' }}
+        target={{ kind: 'session', sessionId: 'session-a' }} runtime={runtime} testID="question-html"
+    />);
+    const frame = await waitForCallerFrame();
+    const policy = String(frame.html).match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+    for (const directive of ['connect-src data:;', 'img-src data:;', "style-src 'unsafe-inline' data:;", "form-action 'none'"]) {
+        expect(policy).toContain(directive);
+    }
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    let sequence = 0;
+    const transport = frame.webMessageBridge as Readonly<{
+        onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+    }>;
+    const send = async (kind: string, payload: unknown) => await transport.onMessage(
+        { data: { version: 1, identity, sequence: ++sequence, kind, payload }, origin: 'null' } as MessageEvent,
+        { consumeTransientActivation: () => false },
+    );
+    await send('ready', { ready: true });
+    const negotiation = await send('hostApi', {
+        wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.13.0',
+    });
+    expect(negotiation).toMatchObject({ payload: { methods: ['context', 'watchContext', 'proposeAnswer'] } });
+    const request = (requestId: string, method: string, payload: unknown) => send('hostApi', {
+        wireVersion: 1, kind: 'request', identity, requestId, method, payload,
+    });
+    for (const action of ['session.message.send', 'session.user_action.answer']) {
+        await expect(request(action, 'executeAction', { action, input: { sessionId: 'session-a' } }))
+            .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'unsupported_method' } } });
+    }
+    await expect(request('permission', 'respondToSessionPermission', { requestId: 'approval' }))
+        .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'unsupported_method' } } });
+    await expect(request('invalid', 'proposeAnswer', { values: [17] }))
+        .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'invalid_payload' } } });
+    await expect(request('refused', 'proposeAnswer', { values: ['stale-choice'] }))
+        .resolves.toMatchObject({ payload: { kind: 'error', error: { code: 'denied' } } });
+    expect(received).toHaveLength(0);
+    await expect(request('proposal', 'proposeAnswer', { values: ['choice-a'] }))
+        .resolves.toMatchObject({ payload: { kind: 'result', result: null } });
+    expect(received).toEqual([{ values: ['choice-a'] }]);
 });

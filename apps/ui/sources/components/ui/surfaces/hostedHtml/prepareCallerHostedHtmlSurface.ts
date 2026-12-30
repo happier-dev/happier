@@ -1,12 +1,16 @@
 import {
     admitCallerAuthoredUiSurfaceCapabilitiesV1,
+    normalizeUiSurfaceCapabilityRequestV1,
     type NormalizedUiSurfaceCapabilityRequestV1,
 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import {
     PluginHostedHtmlSourceV1Schema,
     type PluginHostedHtmlSourceV1,
 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlSourceV1';
-import type { PluginUiHostMethodV1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
+import {
+    PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1,
+    type PluginUiHostMethodV1,
+} from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
 
 export type PreparedCallerHostedHtmlSurface =
     | Readonly<{
@@ -46,15 +50,28 @@ export function prepareCallerHostedHtmlSurface(input: Readonly<{
     source: unknown;
     canOpenSessionWorkRow?: boolean;
     requestedCapabilities?: unknown;
+    purpose?: 'questionPage';
     admittedHostMethods: readonly PluginUiHostMethodV1[];
 }>): PreparedCallerHostedHtmlSurface {
     const source = PluginHostedHtmlSourceV1Schema.safeParse(input.source);
     if (!source.success) return Object.freeze({ kind: 'rejected', code: 'source_invalid' });
-    const admission = admitCallerAuthoredUiSurfaceCapabilitiesV1({
-        request: input.requestedCapabilities,
-        canOpenSessionWorkRow: input.canOpenSessionWorkRow,
-        admittedHostMethods: input.admittedHostMethods,
-    });
+    const requested = input.purpose === 'questionPage'
+        ? normalizeUiSurfaceCapabilityRequestV1(input.requestedCapabilities)
+        : null;
+    const admission = input.purpose === 'questionPage'
+        ? requested === null
+            ? { kind: 'rejected' as const, code: 'capability_request_invalid' as const }
+            : {
+                kind: 'admitted' as const,
+                capabilities: { ...requested, network: 'none' as const, networkOrigins: [], hostMethods: [], actions: [], resources: [] },
+                advertisedHostMethods: PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1,
+                sessionWork: undefined,
+            }
+        : admitCallerAuthoredUiSurfaceCapabilitiesV1({
+            request: input.requestedCapabilities,
+            canOpenSessionWorkRow: input.canOpenSessionWorkRow,
+            admittedHostMethods: input.admittedHostMethods,
+        });
     if (admission.kind === 'rejected') return admission;
     return Object.freeze({
         kind: 'admitted',

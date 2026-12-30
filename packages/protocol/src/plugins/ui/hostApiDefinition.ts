@@ -13,10 +13,10 @@ import { z } from '../../zodRuntimePolicy.js';
  * Semantic API generations are independent of wire epoch 1 and package SemVer.
  * Installed 1.0 SDKs have a closed method enum and require an exact 1.0 reply.
  */
-export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0', '1.6.0', '1.7.0', '1.8.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0'] as const);
+export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0', '1.6.0', '1.7.0', '1.8.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0', '1.13.0'] as const);
 /** The pre-negotiation bootstrap carries no methods and retains its base shape. */
 export const PLUGIN_UI_HOST_API_BASE_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[0];
-export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[12];
+export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[13];
 
 /** The default compatibility request is derived from the one semantic version. */
 export const PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 = `^${PLUGIN_UI_HOST_API_VERSION_V1}` as const;
@@ -28,6 +28,8 @@ export const PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 = `^${PLUGIN_UI_HOST_API_VER
  * wire schemas and transport projections derive from this one vocabulary;
  * adding a method must explicitly choose its generation.
  */
+const QUESTION_PAGE_PROPOSAL_METHOD = 'proposeAnswer' as const;
+
 const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   presentActionFailure: '1.1.0',
   context: '1.0.0',
@@ -67,6 +69,7 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   resolveExpression: '1.6.0',
   suggestExpressions: '1.10.0',
   quickReactions: '1.11.0',
+  [QUESTION_PAGE_PROPOSAL_METHOD]: '1.13.0',
   browseMedia: '1.9.0',
   openPageMachinePicker: '1.9.0',
   pageBack: '1.9.0',
@@ -103,6 +106,11 @@ export const PLUGIN_UI_HOST_METHODS_V1 = Object.freeze(
 export const PluginUiHostMethodV1Schema = lazyZodSchema(() => z.enum(PLUGIN_UI_HOST_METHODS_V1));
 export type PluginUiHostMethodV1 = z.infer<typeof PluginUiHostMethodV1Schema>;
 
+/** Methods an installed surface may expose through the public SDK interface. */
+export const PLUGIN_UI_INSTALLED_HOST_METHODS_V1 = Object.freeze(
+  PLUGIN_UI_HOST_METHODS_V1.filter(method => method !== QUESTION_PAGE_PROPOSAL_METHOD),
+);
+
 /** Browser-safe projection of the sole method/version definition. */
 export function isPluginUiHostMethodSupportedInVersionV1(method: PluginUiHostMethodV1, version: string): boolean {
   const supportedIndex = PLUGIN_UI_HOST_API_VERSIONS_V1.findIndex(candidate => candidate === version);
@@ -133,6 +141,13 @@ export const PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1 = Object.freeze([
   'executeAction',
   'notify',
 ] as const satisfies readonly PluginUiHostMethodV1[]);
+/** The host-owned ceiling for a page embedded in one question. */
+export const PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1 = Object.freeze([
+  'context',
+  'watchContext',
+  QUESTION_PAGE_PROPOSAL_METHOD,
+] as const satisfies readonly PluginUiHostMethodV1[]);
+
 export const PluginUiCallerHostedHtmlHostMethodV1Schema = lazyZodSchema(() => z.enum(
   PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1,
 ));

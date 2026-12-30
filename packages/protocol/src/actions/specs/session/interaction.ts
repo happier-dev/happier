@@ -555,7 +555,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.needs_you.raise', approval: { result: 'optional', flow: 'deferred' },
     title: 'Ask the user',
-    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”.',
+    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send.',
     sideEffectClass: 'write', changesAccount: false,
     executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe',
@@ -572,7 +572,7 @@ function createSessionInteractionActionSpecs() {
         { value: 'decision', label: 'Decision' }, { value: 'blocked', label: 'Blocked' },
       ] },
       { path: 'title', title: 'Title', widget: 'text' },
-      { path: 'questions', title: 'Questions', widget: 'json' },
+      { path: 'questions', title: 'Questions', widget: 'json', description: 'Set picture on a choice or question, or page on a question. Use { artifactId, bodyVersion, description } with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.' },
       { path: 'assumption', title: 'Continue-mode assumption', widget: 'text', prompt: 'A few words that finish “Continuing with …”, for example “server totals”.' },
       { path: 'recommendation', title: 'Recommendation', widget: 'text' },
       { path: 'reason', title: 'Reason', widget: 'text' },

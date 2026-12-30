@@ -144,6 +144,46 @@ describe('hosted-web UI client bootstrap', () => {
         expect(harness.posted[0]?.transfer).toBeUndefined();
     });
 
+    it('offers the plain HTML proposal API only to a bootstrapped question page and relays the typed refusal', async () => {
+        const ordinary = createRealm();
+        installHostedWebPluginUiHostApiClientBootstrap(ordinary.realm, { callerPresentation: true });
+        ordinary.dispatch({ source: ordinary.parent, origin: 'https://host.test', data: bootstrapMessage() });
+        expect(Reflect.get(ordinary.realm, 'happier')).toBeUndefined();
+
+        const question = createRealm();
+        const onReady = vi.fn();
+        Object.defineProperty(question.realm, 'dispatchEvent', { value: onReady });
+        installHostedWebPluginUiHostApiClientBootstrap(question.realm, { callerPresentation: true });
+        const bootstrap = bootstrapMessage();
+        question.dispatch({
+            source: question.parent,
+            origin: 'https://host.test',
+            data: bootstrapMessage({ payload: { ...bootstrap.payload, capabilities: { accountData: false, questionPage: true } } }),
+        });
+        expect(onReady).toHaveBeenCalledWith(expect.objectContaining({ type: 'happier-ready' }));
+        const page = Reflect.get(question.realm, 'happier') as {
+            launchInput: unknown;
+            proposeAnswer(value: { values: string[] }): Promise<void>;
+        };
+        expect(page.launchInput).toEqual({ noteId: 'note-7' });
+        const outcome = page.proposeAnswer({ values: ['choice-a'] });
+        const refusal = expect(outcome).rejects.toMatchObject({ code: 'denied' });
+        const frame = PluginHostedWebBridgeEnvelopeV1Schema.parse(question.posted.at(-1)?.message);
+        const request = PluginUiHostApiWireEnvelopeV1Schema.parse(frame.payload);
+        expect(request).toMatchObject({ kind: 'request', method: 'proposeAnswer', payload: { values: ['choice-a'] } });
+        if (request.kind !== 'request') throw new Error('expected_proposal_request');
+        question.dispatch({
+            source: question.parent,
+            origin: 'https://host.test',
+            data: { version: 1, identity, direction: 'hostToFrame', sequence: 2, kind: 'hostApi',
+                payload: { wireVersion: 1, identity, kind: 'error', method: 'proposeAnswer', requestId: request.requestId,
+                    error: { name: 'PluginError', code: 'denied' },
+                },
+            },
+        });
+        await refusal;
+    });
+
     it('applies the host stylesheet for authored clients without adding context reads or watches', async () => {
         const harness = createRealm();
         const sheets = createStylesheetDocument();

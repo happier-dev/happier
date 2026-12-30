@@ -19,6 +19,7 @@ import {
     createCallerHostedHtmlHostApiBridgeHandler,
     type CallerHostedHtmlHostApiRequest,
 } from '@/components/plugins/hostApi/hostedWebAdapter';
+import type { CallerHostedHtmlHostApiRequestHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
 import type { SessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
 import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSurfaceRendererMount';
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
@@ -84,6 +85,7 @@ export type CallerHostedHtmlRuntime = Readonly<{
     accountId: string;
     accountEncryptionMode: SurfaceContext['accountEncryptionMode'];
     hostOrigin: string;
+    purpose?: 'questionPage';
     isHostOffline?: () => boolean;
     isRequestReady?: () => boolean;
     subscribeRequestReadiness?: (listener: () => void) => () => void;
@@ -103,7 +105,10 @@ export type CallerHostedHtmlRuntime = Readonly<{
             onWorkAccessEnded?: () => void;
             onWorkRefusal?: (code: 'approval_required' | 'action_disabled') => void;
         }>,
-    ) => SessionCallerHostedHtmlRequestController;
+    ) => Readonly<{
+        handleRequest: CallerHostedHtmlHostApiRequestHandler;
+        dispose(): void;
+    }> & Partial<Omit<SessionCallerHostedHtmlRequestController, 'handleRequest' | 'dispose'>>;
     lifetime: Readonly<{
         isCurrent: () => boolean;
         onRetire: (listener: () => void) => Readonly<{ dispose: () => void }>;
@@ -130,6 +135,7 @@ type CallerHostedHtmlSurfaceProps = Readonly<{
     runtime: CallerHostedHtmlRuntime;
     pageParts?: HostedHtmlPagePartsBinding | null;
     onIntrinsicHeightChange?: (height: number) => void;
+    onFramePhaseChange?: (phase: 'loading' | 'unavailable' | 'ready') => void;
     testID: string;
 }>;
 
@@ -165,6 +171,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     const logicalMountKey = React.useMemo(() => stableJsonStringify({
         serverIdentityId: props.runtime.serverIdentityId,
         accountId: props.runtime.accountId,
+        purpose: props.runtime.purpose,
         sessionId: props.sessionId,
         target: getPluginSurfaceTargetMountKey(target),
         accountEncryptionMode: props.runtime.accountEncryptionMode,
@@ -177,6 +184,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     }), [
         props.runtime.serverIdentityId,
         props.runtime.accountId,
+        props.runtime.purpose,
         props.sessionId,
         target,
         props.runtime.accountEncryptionMode,
@@ -242,6 +250,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             return prepareCallerHostedHtmlSurface({
                 source: props.source,
                 requestedCapabilities: props.requestedCapabilities,
+                purpose: props.runtime.purpose,
                 admittedHostMethods: props.runtime.admittedHostMethods,
                 canOpenSessionWorkRow: Platform.OS === 'web' && props.sessionId !== undefined,
             });
@@ -351,7 +360,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         if (frameIdentity === null || requestController === null || prepared?.kind !== 'admitted' || surfaceSnapshotRef.current === null) return null;
         return createCallerHostedHtmlHostApiBridgeHandler({
             callerAuthority: {
-                kind: 'callerHostedHtml',
+                kind: props.runtime.purpose ?? 'callerHostedHtml',
                 ...(props.sessionId ? { sessionId: props.sessionId } : {}),
                 recordRevision: props.recordRevision,
             },
@@ -383,11 +392,11 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
                 if (state.state === 'ready') lifecycle.markReady();
             },
             onGuestError: () => lifecycle.fail('guest_error'),
-            ...(sessionWork ? {} : { onOpenExternal: openCallerExternalLink }),
+            ...(sessionWork || props.runtime.purpose === 'questionPage' ? {} : { onOpenExternal: openCallerExternalLink }),
             ...(followsIntrinsicHeight ? { onHeightChanged: heightReporter.report } : {}),
         });
     }, [authorizeRequest, frameIdentity, followsIntrinsicHeight, heightReporter, lifecycle.fail, lifecycle.markReady, mount.isCurrent, prepared, launchInput, props.recordRevision,
-        props.runtime.isHostOffline, props.runtime.isRequestReady, props.sessionId, requestController, sessionWork]);
+        props.runtime.isHostOffline, props.runtime.isRequestReady, props.runtime.purpose, props.sessionId, requestController, sessionWork]);
     React.useEffect(() => {
         bridgeRef.current = bridge;
         return () => {
@@ -482,6 +491,10 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         return captureExchange?.watchParts(send, props.pageParts);
     }, [captureExchange, frameUnavailable, lifecycle.failure, lifecycle.loaded, lifecycle.ready, mount.isCurrent,
         prepared, presentationActive, props.pageParts, sessionWork]);
+    const unavailable = frameIdentity === null || prepared?.kind !== 'admitted' || frameUnavailable !== null || lifecycle.failure !== null;
+    const phase = unavailable ? 'unavailable' : lifecycle.loaded && lifecycle.ready ? 'ready' : 'loading';
+    React.useEffect(() => { props.onFramePhaseChange?.(phase); }, [phase, props.onFramePhaseChange]);
+    if (unavailable && props.runtime.purpose === 'questionPage') return null;
     if (ended || (sessionWork && !workInSession)) {
         return <SurfaceStateCard testID={`${props.testID}-work-unavailable`} kind="unavailable"
             title={ended ? t('sessionBoard.item.workAccessEnded') : t('sessionBoard.item.workOutsideSession')} accessibilitySemantics="status" />;
@@ -545,7 +558,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             bundle={prepared.frameSource.bundle}
             network={prepared.frameSource.network}
             networkOrigins={prepared.frameSource.networkOrigins}
-            externalHttpLinks={!sessionWork}
+            externalHttpLinks={!sessionWork && props.runtime.purpose !== 'questionPage'}
             bootstrapConfig={bootstrapConfig}
             sandbox={CALLER_SANDBOX}
             security={securityPolicy}

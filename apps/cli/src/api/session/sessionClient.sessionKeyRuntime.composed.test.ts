@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
+import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -358,10 +361,51 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             getServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: { bots: { enabled: true } }, capabilities: {} }) }) }), { authorityScope: 'session', sessionCredentials: { token: MACHINE_BEARER, encryption: null },
             actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => null } });
         onTestFinished(async () => { await runtime.mcp.close(); await daemon.close(); vi.unstubAllEnvs(); });
-        return (actionId: ActionId, input: object) => runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } });
+        return (actionId: ActionId, input: object, toolCallId?: string) => runtime.executeTool({
+            toolName: 'action_execute', args: { actionId, input }, ...(toolCallId ? { toolCallId } : {}),
+        });
     }
     const savedByOwnProcess = { ok: false as const, errorCode: 'session_field_saved_by_own_process', error: 'session_field_saved_by_own_process' };
     const withoutSignIn = refuseAgentActionWithoutRequesterSignInV1();
+
+    it.each(cases)('reopens the visual question raised by the Action for $name', async guest => {
+        let version = 2;
+        let stored = guest.raw({ metadataVersion: 4, agentStateVersion: version });
+        fetchSessionByIdCompatMock.mockImplementation(async () => stored);
+        const acceptWrite = () => {
+            const patch = tuplePatches().at(-1)!;
+            if (patch.mode !== 'owner' || !patch.agentState.ciphertext) throw new Error('Expected the Session Agent state');
+            version += 1;
+            stored = { ...stored, agentState: patch.agentState.ciphertext, agentStateVersion: version };
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version } };
+        };
+        const { client, tuplePatches } = createGuestClient(guest, [acceptWrite, acceptWrite, acceptWrite, acceptWrite]);
+        class QuestionHandler extends BasePermissionHandler {
+            protected getLogPrefix() { return '[visual question]'; }
+        }
+        new QuestionHandler(client);
+        const execute = await openAgentTools(client, withoutSignIn);
+        const picture = { artifactId: 'layout-current', bodyVersion: 7, description: 'Current dashboard' };
+        const optionPicture = { artifactId: 'layout-new', bodyVersion: 1, description: 'A larger chart' };
+        const page = { artifactId: 'layout-picker', bodyVersion: 2, description: 'Compare the two layouts' };
+        const raised = await execute('session.needs_you.raise', {
+            mode: 'continue', type: 'decision', assumption: 'Use the current layout',
+            questions: [{ id: 'layout', type: 'singleChoice', prompt: 'Which layout?', picture, page,
+                choices: [{ id: 'new', label: 'New', picture: optionPicture }] }],
+        }, 'visual-question-tool-call');
+        expect(raised, JSON.stringify({ raised, agentStateVersion: version })).toMatchObject({ ok: true });
+        const rawAgentState = String(stored.agentState);
+        if (stored.encryptionMode === 'e2ee') {
+            expect(rawAgentState).not.toContain(picture.artifactId);
+            expect(rawAgentState).not.toContain(page.description);
+        }
+        const reopened = AgentStateSchema.parse(guest.openAgentState(rawAgentState));
+        expect(listPendingRequests({ sessionId: SESSION_ID, agentState: reopened, active: true,
+            actionConfirmations: null, presentationCompletedRequests: null, projected: null })).toMatchObject([{
+            kind: 'user_action', arguments: { questions: [{ id: 'layout', question: 'Which layout?', picture, page,
+                options: [{ id: 'new', label: 'New', picture: optionPicture }] }] },
+        }]);
+    });
 
     it.each(cases.flatMap(guest => [savedByOwnProcess, withoutSignIn].map(answer => ({ name: guest.name, code: answer.errorCode, guest, answer }))))(
         "saves its Agent's title and Bot face with the Session key when the daemon answers $code, for $name", async ({ guest, answer }) => {

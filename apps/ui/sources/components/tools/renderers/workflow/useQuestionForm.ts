@@ -9,6 +9,11 @@ import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 
 import { toggleQuestionOption } from './questionAnswers';
+import type { Question } from './askUserQuestionContent';
+import {
+    applyPageProposal, markPersonEdit, takeHeldProposal,
+    type QuestionPageProposal, type QuestionPageProposalField,
+} from './questionPageProposal';
 
 export type TellLeadDraft = Readonly<{
     leadSessionId?: string;
@@ -22,6 +27,8 @@ export type QuestionFormState = Readonly<{
     selections: ReadonlyMap<number, ReadonlySet<number>>;
     freeformAnswers: ReadonlyMap<number, string>;
     notes: ReadonlyMap<number, string>;
+    heldProposal?: ReadonlyMap<number, QuestionPageProposal>;
+    personEdits?: ReadonlyMap<number, ReadonlySet<QuestionPageProposalField>>;
     busy: boolean;
     outcome: 'answered' | 'dismissed' | null;
     tellLead?: TellLeadDraft;
@@ -82,7 +89,8 @@ function createQuestionForm(onOutcome?: () => void) {
             };
         },
         getEditor: (purpose: QuestionFormPurpose) => editors[purpose],
-        isHeld: () => state.busy || (!state.outcome && touched.size > 0),
+        isHeld: () => state.busy || (!state.outcome
+            && touched.size + (state.personEdits?.size ?? 0) + (state.heldProposal?.size ?? 0) > 0),
         holdsTellLeadDraft: () => state.tellLead?.text !== undefined
             || (state.tellLead?.opened === true && state.tellLead.status !== 'sent'),
         subscribe(listener: () => void) {
@@ -242,6 +250,21 @@ export function useQuestionForm(
     const getEditor = React.useCallback(() => form.getEditor(purpose), [form, purpose]);
     const editor = React.useSyncExternalStore(form.subscribe, getEditor, getEditor);
     const previousDraft = React.useSyncExternalStore(previous?.subscribe ?? subscribeEmpty, previous?.getState ?? getEmptyForm, getEmptyForm);
+    function isEditor(allowDetached = false): boolean {
+        const current = form.getState();
+        const activeEditor = getEditor();
+        return presented && !current.busy && !current.outcome
+            && (!family || activeEditor?.identity === copy || (allowDetached && currentShared !== undefined && activeEditor === undefined));
+    }
+
+    function updatePageDraft(produce: (current: QuestionFormState) => QuestionFormState | null): boolean {
+        if (purpose !== 'answer' || !eligible || !currentShared || !isEditor()) return false;
+        const next = produce(form.getState());
+        if (!next) return false;
+        form.update(() => next);
+        return true;
+    }
+
     return {
         state,
         previousDraft,
@@ -255,11 +278,13 @@ export function useQuestionForm(
         },
         canEdit: presented && (!family || editor?.identity === copy),
         otherPresentation: editor?.identity === copy ? undefined : editor?.presentation,
-        isEditor: (allowDetached = false) => {
-            const current = form.getState();
-            const activeEditor = getEditor();
-            return presented && !current.busy && !current.outcome
-                && (!family || activeEditor?.identity === copy || (allowDetached && currentShared !== undefined && activeEditor === undefined));
+        isEditor,
+        applyPageProposal: (question: Question, questionIndex: number, proposal: QuestionPageProposal) =>
+            updatePageDraft(current => applyPageProposal(current, question, questionIndex, proposal)),
+        takeHeldProposal: (question: Question, questionIndex: number) =>
+            updatePageDraft(current => takeHeldProposal(current, question, questionIndex)),
+        markPersonEdit: (questionIndex: number, field: QuestionPageProposalField) => {
+            updatePageDraft(current => markPersonEdit(current, questionIndex, field));
         },
     };
 }

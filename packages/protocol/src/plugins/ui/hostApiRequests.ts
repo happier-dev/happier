@@ -1379,3 +1379,11 @@ export const PluginUiHostApiResponseEnvelopeV1Schema = lazyZodSchema(() => z.dis
 ]));
 export type PluginUiHostApiResponseEnvelopeV1 =
   z.infer<typeof PluginUiHostApiResponseEnvelopeV1Schema>;
+
+/** A patch to the hosting question's local draft, with no request or action target. */
+export const PluginUiProposeAnswerRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  values: z.optional(z.array(z.string().check(z.minLength(1)))),
+  freeText: z.optional(z.string()),
+  note: z.optional(z.string()),
+}));
+export type PluginUiProposeAnswerRequestV1 = z.infer<typeof PluginUiProposeAnswerRequestV1Schema>;

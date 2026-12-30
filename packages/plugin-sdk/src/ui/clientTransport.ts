@@ -14,7 +14,7 @@ import { PluginUiCurrentUiActionResultV1Schema } from '@happier-dev/protocol/plu
 import { readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { DiscussionReactionMutationResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_HOST_METHODS_V1, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiJsonObjectV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiReplacePageLocationResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiReadSessionResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema, PluginLiveStreamReferenceV1Schema, PluginUiLiveStreamViewingV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiRenderContextSnapshotV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiSelectedActionInputCarrierV1Schema, PluginUiHostApiWireEnvelopeV1Schema, pluginUiHostApiWireIdentitiesEqual, PluginUiResourceSubscriptionEventV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_INSTALLED_HOST_METHODS_V1, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiJsonObjectV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiReplacePageLocationResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiReadSessionResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema, PluginLiveStreamReferenceV1Schema, PluginUiLiveStreamViewingV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiRenderContextSnapshotV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiSelectedActionInputCarrierV1Schema, PluginUiHostApiWireEnvelopeV1Schema, pluginUiHostApiWireIdentitiesEqual, PluginUiResourceSubscriptionEventV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { ComposerDecorationResultV1Schema, ComposerFocusResultV1Schema, ComposerReadResultV1Schema, ComposerSnapshotV1Schema, ComposerTransactionResultV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import { ComposerContentHandleV1Schema, ComposerContentInspectWireResultV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { OpenableContentReadResultV1Schema, OpenableContentSaveResultV1Schema, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
@@ -85,8 +85,8 @@ type MutuallyAssignable<TLeft, TRight> = [TLeft] extends [TRight] ? unknown : ne
 /**
  * Internal closure primitive for the author-facing host API surface.
  *
- * The final initial Protocol tuple and public SDK interface must name exactly
- * the same methods. Either side drifting collapses this type to `never`.
+ * The Protocol projection for installed surfaces and public SDK interface must
+ * name exactly the same methods. Either side drifting collapses this type to `never`.
  */
 export type PluginUiCanonicalHostMethodFor<
     TAuthorMethod extends PropertyKey,
@@ -99,13 +99,13 @@ export type PluginUiCanonicalHostMethodFor<
 /**
  * UI-D27 closure, type-only and consumed rather than declared.
  *
- * The public SDK interface is closed against the one Protocol tuple. A method
+ * The public SDK interface is closed against the installed method projection. A method
  * added to either side without its counterpart collapses this alias to `never`
  * and stops every `request(...)`/`subscribe(...)` call below from compiling.
  */
 type CanonicalHostMethod = PluginUiCanonicalHostMethodFor<
     Exclude<keyof PluginUiHostApi, 'version'>,
-    ProtocolPluginUiHostMethodV1
+    (typeof PLUGIN_UI_INSTALLED_HOST_METHODS_V1)[number]
 >;
 
 export interface PluginUiHostApiClientTransport {
@@ -212,11 +212,11 @@ function defaultId(prefix: string): string {
     sequence.value += 1;
     return `${prefix}-${Date.now()}-${sequence.value}`;
 }
-const PLUGIN_UI_HOST_METHODS_SET: ReadonlySet<string> = new Set(PLUGIN_UI_HOST_METHODS_V1);
+const INSTALLED_HOST_METHODS: ReadonlySet<string> = new Set(PLUGIN_UI_INSTALLED_HOST_METHODS_V1);
 function isAdvertisableHostMethod(
     method: ProtocolPluginUiHostMethodV1,
 ): method is SurfaceHostMethod {
-    return PLUGIN_UI_HOST_METHODS_SET.has(method);
+    return INSTALLED_HOST_METHODS.has(method);
 }
 function asJsonReference(reference: PluginReference): JsonValue {
     return typeof reference === 'string' ? reference : { pluginId: reference.pluginId, localId: reference.localId };
@@ -555,9 +555,8 @@ export async function createPluginUiHostApiClientFromTransport(
                     version: {
                         apiVersion: message.apiVersion,
                         wireVersion: message.wireVersion,
-                        // The one Protocol tuple is the only advertisable method
-                        // vocabulary. Negotiation still reports factual handler
-                        // availability; it no longer selects a semantic branch.
+                        // Negotiation reports installed handlers from the SDK's
+                        // advertised subset of the Protocol method vocabulary.
                         methods,
                     },
                     methodSet: new Set<string>(methods),

@@ -30,6 +30,7 @@ type HarnessWindow = Window & { previewFrameHarness: {
     disconnectRuntimeResourceHost: () => void;
     mount: (body: string, network: 'none' | 'open', networkOrigins?: string[], generatedSdk?: boolean) => void;
     mountBundle: (bundle: ArtifactHtmlBundleV1, options?: Parameters<typeof buildArtifactHtmlDocumentV1>[1]) => void;
+    mountQuestionPage: (body: string) => void;
     mountCaller: (body: string) => void;
     mountCallerWork: (body: string) => void;
     updateCallerWork: (title: string) => void;
@@ -740,6 +741,62 @@ describe('caller-authored hosted frame requests in Chromium', () => {
             expect({ outbound, sockets }).toEqual({ outbound: [], sockets: [] });
         } catch (error) {
             throw appendBrowserDiagnostics(error, `Generated non-script egress\n${readDiagnostics()}`);
+        } finally { await browser.close(); }
+    });
+
+    it('keeps an open-network question page local, including image, form, link and popup', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        let readDiagnostics = () => '';
+        try {
+            const context = await browser.newContext();
+            const outbound: string[] = [];
+            await context.route(`${deniedOrigin}/**`, async route => {
+                outbound.push(new URL(route.request().url()).pathname);
+                await route.fulfill({ contentType: 'text/plain', body: 'external' });
+            });
+            const page = await context.newPage();
+            readDiagnostics = collectBrowserDiagnostics({ page });
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(({ url }) => (window as unknown as HarnessWindow).hostedFrameHarness.mountQuestionPage(`
+                <button id="check">Try network</button>
+                <form action="${url}/form"><input name="draft" value="synthetic"></form>
+                <a id="link" href="${url}/link?draft=synthetic">link</a>
+                <script>
+                    document.querySelector('#check').onclick = async () => {
+                        const observed = [];
+                        try { await fetch('${url}/fetch?draft=synthetic'); observed.push('fetch'); } catch {}
+                        const image = new Image();
+                        await new Promise(resolve => {
+                            image.onload = image.onerror = resolve;
+                            image.src = '${url}/image?draft=synthetic';
+                        });
+                        document.querySelector('form').requestSubmit();
+                        if (open('${url}/popup?draft=synthetic')) observed.push('popup');
+                        document.body.dataset.probe = JSON.stringify(observed);
+                    };
+                </script>`), { url: deniedOrigin });
+            const shell = page.frameLocator('iframe[data-testid="question"]');
+            const frame = shell.frameLocator('iframe');
+            await frame.locator('#check').click();
+            expect(await frame.locator('body[data-probe]').getAttribute('data-probe')).toBe('[]');
+
+            // A blocked attempt can retire the guest. Observe the policy decision in its shell.
+            await shell.locator('body').evaluate((body, blockedOrigin) => {
+                body.ownerDocument.addEventListener('securitypolicyviolation', event => {
+                    if (event.effectiveDirective === 'frame-src' && event.blockedURI.replace(/\/$/, '') === blockedOrigin) {
+                        console.debug('question guest link blocked');
+                    }
+                });
+            }, deniedOrigin);
+            await Promise.all([
+                page.waitForEvent('console', { predicate: message => message.text() === 'question guest link blocked' }),
+                frame.locator('#link').click(),
+            ]);
+            expect(outbound).toEqual([]);
+            expect(context.pages()).toHaveLength(1);
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, `Question page egress\n${readDiagnostics()}`);
         } finally { await browser.close(); }
     });
 

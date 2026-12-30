@@ -16,6 +16,8 @@ import { ToolFindText } from '../core/ToolFindText';
 export type AskUserQuestionChoice = Readonly<{
   label: string;
   description: string;
+  /** A kept picture beside the choice, with the agent's one line saying what it shows. */
+  picture?: Readonly<{ description: string }>;
 }>;
 
 type ChoicesProps = Readonly<{
@@ -33,6 +35,8 @@ type ChoicesProps = Readonly<{
   canInteract: boolean;
   inTray: boolean;
   messageId?: string;
+  /** Draws a choice's picture above it; the choices then stand beside each other so they compare. */
+  renderPicture?(choiceIndex: number): React.ReactNode;
   onToggle(choiceIndex: number): void;
   /** Enter on a chosen answer: sends it when the form is complete; false leaves the key to the choice. */
   onSubmitKey(): boolean;
@@ -52,6 +56,9 @@ type ChoiceProps = Readonly<{
   canInteract: boolean;
   inTray: boolean;
   messageId?: string;
+  /** Any choice of this question has a picture: this one is a tile in the row of them. */
+  tiled: boolean;
+  picture?: React.ReactNode;
   onPress(): void;
   onSubmitKey(): boolean;
   focusRef?: (node: unknown) => void;
@@ -69,6 +76,7 @@ type ChoiceProps = Readonly<{
  */
 export function AskUserQuestionChoices(props: ChoicesProps) {
   const { choices, multiSelect } = props;
+  const tiled = props.renderPicture !== undefined && choices.some((choice) => choice.picture !== undefined);
   const rendered = choices.map((choice, choiceIndex) => (
     <AskUserQuestionChoiceRow
       key={choiceIndex}
@@ -85,12 +93,14 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
       canInteract={props.canInteract}
       inTray={props.inTray}
       messageId={props.messageId}
+      tiled={tiled}
+      picture={choice.picture ? props.renderPicture?.(choiceIndex) : undefined}
       onPress={() => props.onToggle(choiceIndex)}
       onSubmitKey={props.onSubmitKey}
       focusRef={choiceIndex === 0 ? props.firstChoiceRef : undefined}
     />
   ));
-  if (multiSelect) return <>{rendered}</>;
+  if (multiSelect) return tiled ? <View style={styles.tiles}>{rendered}</View> : <>{rendered}</>;
   return (
     <HappierItemGroupBehavior
       accessibilityRole="radiogroup"
@@ -100,7 +110,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
         <View
           role="radiogroup"
           accessibilityLabel={props.questionLabel}
-          style={styles.group}
+          style={tiled ? styles.tiles : styles.group}
         >
           {projected}
         </View>
@@ -131,9 +141,9 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
     if (key === 'Enter' && props.selected && props.onSubmitKey()) return true;
     return groupItem.onKeyDown(key);
   };
-  const { selected, inTray } = props;
+  const { selected, inTray, tiled } = props;
   const dimmed = !props.canInteract && !(props.recorded && selected);
-  return (
+  const control = (
     <HappierPressable
       testID={`ask-user-question.option:${props.questionIndex}:${props.choiceIndex}`}
       controlRef={controlRef}
@@ -142,6 +152,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
         props.choice.label,
         props.recommended ? t('tools.askUserQuestion.suggested') : '',
         props.choice.description.trim(),
+        props.choice.picture?.description.trim() ?? '',
       ].filter(Boolean).join(', ')}
       checked={selected}
       disabled={props.disabled}
@@ -158,8 +169,9 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
       onPress={props.onPress}
       style={({ pressed }) => [
         styles.optionButton,
-        inTray && styles.optionButtonInTray,
-        selected &&
+        tiled && styles.optionButtonInTile,
+        !tiled && inTray && styles.optionButtonInTray,
+        !tiled && selected &&
           (inTray
             ? styles.optionButtonSelectedInTray
             : styles.optionButtonSelected),
@@ -218,11 +230,42 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
       </View>
     </HappierPressable>
   );
+  if (!tiled) return control;
+  return (
+    <View
+      style={[
+        styles.tile,
+        selected && (inTray ? styles.optionButtonSelectedInTray : styles.optionButtonSelected),
+      ]}
+    >
+      {props.picture}
+      {control}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({
   group: {
     gap: theme.space.s4,
+  },
+  // Choices with pictures stand beside each other while each keeps a readable width, else under each other.
+  tiles: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.space.s8,
+  },
+  tile: {
+    flexGrow: 1,
+    flexBasis: 200,
+    minWidth: 0,
+    overflow: 'hidden',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: theme.colors.border.default,
+  },
+  optionButtonInTile: {
+    borderWidth: 0,
+    borderRadius: 0,
   },
   optionButton: {
     flexDirection: 'row',

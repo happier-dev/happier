@@ -1,3 +1,4 @@
+import { InteractionTransientQuestionArtifactReferenceV1Schema } from '../plugins/interactions/transientV1.js';
 import { extractShellCommand, stripShellCommandPreludeForDisplay } from './shellCommand.js';
 import { isShellToolNameAlias } from '../tools/v2/aliases.js';
 import { resolveToolMutationClassification } from '../tools/toolMutationClassification.js';
@@ -55,6 +56,7 @@ export type AgentRequestQuestionChoiceSummary = Readonly<{
   value: string;
   /** Optional author-provided context for the user-visible choice. */
   description?: string | null;
+  pictureDescription?: string;
 }>;
 
 /**
@@ -69,6 +71,8 @@ export type AgentRequestQuestionSummary = Readonly<{
   header?: string | null;
   question: string;
   description?: string;
+  pictureDescription?: string;
+  pageDescription?: string;
   selection: AgentRequestQuestionSelection;
   required: boolean;
   allowCustom: boolean;
@@ -223,6 +227,12 @@ function extractFilePathLike(input: unknown): string | null {
   );
 }
 
+function readArtifactDescription(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  const parsed = InteractionTransientQuestionArtifactReferenceV1Schema.safeParse(input);
+  return parsed.success ? parsed.data.description.trim() : undefined;
+}
+
 function extractQuestionSummaries(
   toolInput: unknown,
 ): readonly AgentRequestQuestionSummary[] {
@@ -234,6 +244,8 @@ function extractQuestionSummaries(
     const text = firstString(record?.question) ?? firstString(record?.header);
     if (!text) continue;
     const description = firstString(record?.description);
+    const pictureDescription = readArtifactDescription(record?.picture);
+    const pageDescription = readArtifactDescription(record?.page);
     const optionValues = Array.isArray(record?.options)
       ? record.options
       : Array.isArray(record?.choices)
@@ -248,10 +260,12 @@ function extractQuestionSummaries(
         ?? firstString(optionRecord?.choice)
         ?? firstString(optionRecord?.value)
         ?? label;
+      const pictureDescription = readArtifactDescription(optionRecord?.picture);
       choices.push(Object.freeze({
         label,
         value,
         description: firstString(optionRecord?.description),
+        ...(pictureDescription === undefined ? {} : { pictureDescription }),
       }));
     }
     const declaredSelection = firstString(record?.selection)?.toLowerCase();
@@ -277,6 +291,8 @@ function extractQuestionSummaries(
       header: firstString(record?.header),
       question: text,
       ...(description === null ? {} : { description }),
+      ...(pictureDescription === undefined ? {} : { pictureDescription }),
+      ...(pageDescription === undefined ? {} : { pageDescription }),
       selection,
       required: record?.required !== false,
       allowCustom: selection === 'text' || choices.length === 0 || hasExplicitFreeform,

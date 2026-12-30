@@ -1,12 +1,17 @@
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { InteractionTransientQuestionArtifactReferenceV1Schema, type InteractionTransientQuestionArtifactReferenceV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import type { ToolViewProps } from '../core/_registry';
+
+/** A kept file an agent put into its question: a picture, or the small page it made. */
+export type QuestionArtifactReference = InteractionTransientQuestionArtifactReferenceV1;
 
 export interface QuestionOption {
     answerValue: string;
     label: string;
     description: string;
     settingMutation?: unknown;
+    picture?: QuestionArtifactReference;
 }
 
 interface QuestionFreeform {
@@ -33,6 +38,10 @@ export interface Question {
     allowNote?: boolean;
     isSecret?: boolean;
     freeform?: QuestionFreeform;
+    /** The thing the question is about. */
+    picture?: QuestionArtifactReference;
+    /** A small page that suggests an answer to this question; it never sends one. */
+    page?: QuestionArtifactReference;
 }
 
 export interface AskUserQuestionInput {
@@ -49,17 +58,24 @@ function readOptionalString(value: unknown): string | undefined {
     return typeof value === 'string' ? value : undefined;
 }
 
+function readArtifactReference(value: unknown): QuestionArtifactReference | undefined {
+    const reference = InteractionTransientQuestionArtifactReferenceV1Schema.safeParse(value);
+    return reference.success ? reference.data : undefined;
+}
+
 function normalizeQuestionOption(value: unknown, canonical: boolean): QuestionOption | null {
     if (!isRecord(value) || typeof value.label !== 'string') return null;
     const answerValue = canonical
         ? readOptionalString(value.id)
         : (readOptionalString(value.choice) ?? value.label);
     if (!answerValue) return null;
+    const picture = canonical ? readArtifactReference(value.picture) : undefined;
     return {
         answerValue,
         label: value.label,
         description: readOptionalString(value.description) ?? '',
         ...('settingMutation' in value ? { settingMutation: value.settingMutation } : {}),
+        ...(picture ? { picture } : {}),
     };
 }
 
@@ -73,12 +89,16 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
         return null;
     }
 
+    const picture = readArtifactReference(value.picture);
+    const page = readArtifactReference(value.page);
     const common = {
         canonical: true,
         answerKey: value.id,
         question: value.question,
         description: readOptionalString(value.description),
         ...(value.isSecret === true ? { isSecret: true } : {}),
+        ...(picture ? { picture } : {}),
+        ...(page ? { page } : {}),
     };
     if (value.selection === 'text') {
         const presentation = isRecord(value.presentation) ? value.presentation : {};
@@ -90,7 +110,8 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
             required: value.required === true,
             selection: 'text',
             freeform: {
-                inputMode: presentation.inputMode === 'multiLine' ? 'multiLine' : 'singleLine',
+                // What a page proposes can be a whole sentence: the field shows all of it.
+                inputMode: presentation.inputMode === 'multiLine' || page ? 'multiLine' : 'singleLine',
                 ...(typeof presentation.placeholder === 'string' ? { placeholder: presentation.placeholder } : {}),
                 ...(typeof presentation.initialValue === 'string' ? { initialValue: presentation.initialValue } : {}),
                 whitespace: presentation.whitespace === 'preserve' ? 'preserve' : 'trim',

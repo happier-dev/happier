@@ -14530,6 +14530,16 @@ existing host bridge validates the mount nonce and identity. Its caller-only
 wildcard injection leaves installed-plugin origin policy unchanged. Native
 WebView enforcement and callbacks still require device validation.
 
+Question pages reuse this renderer with the exact saved Artifact body and no
+network access. Secret questions omit answer fields from launch input. Their mount
+grants only `context`, `watchContext` and
+`proposeAnswer`. Plain HTML can wait for `happier-ready` or read the existing
+`window.happier`, then use `window.happier.launchInput` and
+`await window.happier.proposeAnswer({ values, freeText, note })`. The current
+question editor validates suggestions and retains the person's ability to review
+and send the answer. Ordinary caller HTML and installed plugins have no
+`proposeAnswer` grant.
+
 Each finite caller-hosted Action or Resource read is admitted when requested.
 An admitted read may finish across an unrelated projection refresh or authority
 withdrawal; the next request uses the current authority. Caller cancellation or

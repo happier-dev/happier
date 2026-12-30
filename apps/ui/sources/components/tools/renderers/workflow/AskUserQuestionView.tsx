@@ -66,6 +66,7 @@ import { readAnsweringClientCategory } from '@/sync/ops/sessions';
 import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, resolveAskUserQuestionRecommendation, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
 import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHelpLine';
 import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionHelp';
+import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
 import { QuestionFields } from './QuestionFields';
 import { TellLeadNote } from './TellLeadNote';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
@@ -664,7 +665,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         ? { id: toolCallId, turnId: transcriptTurnId, createdAt: runRequestDate }
         : request, [request, runId, runRequestDate, toolCallId, transcriptTurnId]);
     const questionForm = useQuestionForm(questionScope, runId ? { runId } : sessionId, formRequest ?? tellLeadRequest, eligible, presentation);
-    const { state: form, previousDraft, update: updateForm, canEdit, isEditor, otherPresentation } = questionForm;
+    const { state: form, previousDraft, update: updateForm, applyPageProposal, takeHeldProposal, markPersonEdit, canEdit, isEditor, otherPresentation } = questionForm;
     // The form leaves this row for the composer or Work after it was laid out here: the row gives back its room.
     const mutateRowLayout = useTranscriptRowLayoutMutation();
     const drawnElsewhere = isRunning && otherPresentation !== undefined;
@@ -1297,6 +1298,29 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     messageId={messageId}
                     recommended={recommendation?.kind === 'choice' ? recommendation : null}
                     onChange={editForm}
+                    onPersonEdit={(index, field) => { if (questions[index]?.page) markPersonEdit(index, field); }}
+                    renderPicture={(picture, role, testID) => (
+                        <QuestionKeptPicture serverId={source.serverId ?? undefined} picture={picture} role={role} testID={testID} />
+                    )}
+                    renderPage={(question, index) => question.page && sessionId && source.serverId && canInteract ? (
+                        <QuestionAnswerPage
+                            key={`${groupedQuestionId ?? answerRequestKey}:${question.answerKey}`}
+                            sessionId={sessionId}
+                            serverId={source.serverId}
+                            question={question}
+                            page={question.page}
+                            questionIndex={index}
+                            form={form}
+                            onProposal={applyPageProposal}
+                            onChange={editForm}
+                        />
+                    ) : null}
+                    renderHeldProposal={(question, index) => {
+                        const proposal = form.heldProposal?.get(index);
+                        return proposal ? (
+                            <QuestionHeldAnswer question={question} proposal={proposal} onTake={() => { takeHeldProposal(question, index); }} />
+                        ) : null;
+                    }}
                     onSubmitKey={submitFromKeyboard}
                     primaryAnswerRef={primaryAnswerRef}
                     renderAfterFields={index => {

@@ -746,12 +746,12 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     openExternalLink?: (input: Readonly<{ url: string; signal: AbortSignal }>) => void | Promise<void>;
 }>;
 
-type PluginUiTestkitHostMethodPolicy = 'fixture' | keyof PluginUiTestkitHostHandlers;
+type PluginUiTestkitHostMethodPolicy = 'fixture' | 'unavailable' | keyof PluginUiTestkitHostHandlers;
 
 /**
  * The fixture's one explicit policy for every canonical Host API method.
- * `fixture` methods have no supplied boundary handler; all other methods are
- * advertised only when their named host-boundary handler is installed.
+ * `fixture` methods are intrinsic to the installed surface fixture. `unavailable`
+ * methods belong to a different host context. The rest depend on their boundary handler.
  */
 const hostMethodPolicies = {
     context: 'fixture',
@@ -821,6 +821,7 @@ const hostMethodPolicies = {
     updateEntityDragDrop: 'updateEntityDragDrop',
     watchEntityDragDrop: 'watchEntityDragDrop',
     widgetArea: 'widgetArea',
+    proposeAnswer: 'unavailable',
 } as const satisfies Readonly<Record<(typeof PLUGIN_UI_HOST_METHODS_V1)[number], PluginUiTestkitHostMethodPolicy>>;
 
 function isHostMethodAvailable(
@@ -828,7 +829,7 @@ function isHostMethodAvailable(
     handlers: PluginUiTestkitHostHandlers,
 ): boolean {
     const policy = hostMethodPolicies[method];
-    return policy === 'fixture' || handlers[policy] !== undefined;
+    return policy === 'fixture' || (policy !== 'unavailable' && handlers[policy] !== undefined);
 }
 
 /**
@@ -1972,6 +1973,8 @@ async function createPluginUiTestkitInternal<TSurface>(
                 if (!request.success) throw fixtureError('invalid_payload', 'updateEntityDragDrop payload is invalid.');
                 return PluginUiUpdateEntityDragDropResultV1Schema.parse(await handlers.updateEntityDragDrop({ request: request.data, signal }));
             }
+            case 'proposeAnswer':
+                throw fixtureError('unsupported_method', 'proposeAnswer is unavailable on installed surfaces.');
             case 'watchContext':
             case 'watchCurrentUiAction':
             case 'watchPresence':

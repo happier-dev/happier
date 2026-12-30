@@ -10869,6 +10869,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             turnDiffRecap: '本回合變更摘要',
         },
         askUserQuestion: {
+            yourAnswer: '你的回答',
+            pageMade: '為這個問題製作的頁面',
+            pageReset: '恢復原樣',
+            pageUnavailable: '此處無法顯示該頁面。請在下方回答。',
+            pageShowsNow: ({ answer }: { answer: string }) => `你自己改過回答。頁面現在顯示：${answer}`,
+            pageTake: '改用這個',
             offlineRetry: '無法連線到此 Home。請重試以傳送答案。',
             composerOfflineRetry: '你的答案沒有傳送出去。請再傳送一次。',
             sendAnswer: '傳送答案',

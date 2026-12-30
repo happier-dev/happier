@@ -66,16 +66,16 @@ function collectUserActionSummary(
             ? maybeRedactVoiceString(questionSummary.header, prefs.voiceShareFilePaths)
             : null;
         const question = maybeRedactVoiceString(questionSummary.question, prefs.voiceShareFilePaths);
-        const options = questionSummary.choices.map((choice) => {
-            const label = maybeRedactVoiceString(choice.label, prefs.voiceShareFilePaths);
-            const description = choice.description
-                ? maybeRedactVoiceString(choice.description, prefs.voiceShareFilePaths)
-                : '';
-            return description ? `${label} — ${description}` : label;
-        });
+        const options = questionSummary.choices.map((choice) =>
+            [choice.label, choice.description, choice.pictureDescription]
+                .filter((value): value is string => Boolean(value))
+                .map(value => maybeRedactVoiceString(value, prefs.voiceShareFilePaths)).join(' — '));
 
         if (header) lines.push(`<question_header index="${index + 1}">${header}</question_header>`);
         if (question) lines.push(`<question_text index="${index + 1}">${question}</question_text>`);
+        for (const description of [questionSummary.pictureDescription, questionSummary.pageDescription]) {
+            if (description) lines.push(`<question_visual_description index="${index + 1}">${maybeRedactVoiceString(description, prefs.voiceShareFilePaths)}</question_visual_description>`);
+        }
         if (options.length > 0) {
             lines.push(`<question_options index="${index + 1}">${options.join(' | ')}</question_options>`);
         }
@@ -225,10 +225,10 @@ export function summarizeAgentRequestForVoiceHuman(
             const shared = maybeRedactVoiceString(text, resolved.voiceShareFilePaths);
             return /[.?!…]$/u.test(shared) ? shared : `${shared}.`;
         };
-        const prompt = questions.map(({ question, choices }) => [
-            spokenSentence(question),
-            ...choices.map(({ label }) => spokenSentence(label)),
-        ].join(' ')).join(' ');
+        const prompt = questions.map(({ question, pictureDescription, pageDescription, choices }) => [
+            question, pictureDescription, pageDescription,
+            ...choices.flatMap(choice => [choice.label, choice.pictureDescription]),
+        ].filter((text): text is string => text !== undefined).map(spokenSentence).join(' ')).join(' ');
         return t('voice.readiness.userActionAnnouncement', { question: prompt });
     }
 

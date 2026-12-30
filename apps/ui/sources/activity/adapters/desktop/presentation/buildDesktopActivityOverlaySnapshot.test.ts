@@ -885,8 +885,14 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
                                     questions: [
                                         {
                                             question: 'Which deployment target?',
+                                            picture: { artifactId: 'private-question-image', bodyVersion: 4, description: 'Confidential deployment diagram' },
+                                            page: { artifactId: 'private-question-page', bodyVersion: 1, description: 'Confidential deployment controls' },
                                             options: [
-                                                { label: 'Production', description: 'Deploy to production' },
+                                                {
+                                                    label: 'Production',
+                                                    description: 'Deploy to production',
+                                                    picture: { artifactId: 'private-choice-image', bodyVersion: 1, description: 'Confidential production screenshot' },
+                                                },
                                                 { label: 'Staging', description: 'Deploy to staging' },
                                             ],
                                             multiSelect: false,
@@ -957,6 +963,13 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             }),
         ]);
         expect(snapshot.defaultTarget).toBe('open-session:session-permission?serverId=server-1');
+        const preview = JSON.stringify(snapshot);
+        expect(preview).not.toContain('private-question-image');
+        expect(preview).not.toContain('private-question-page');
+        expect(preview).not.toContain('private-choice-image');
+        expect(preview).not.toContain('Confidential deployment diagram');
+        expect(preview).not.toContain('Confidential deployment controls');
+        expect(preview).not.toContain('Confidential production screenshot');
     });
 
     it.each([

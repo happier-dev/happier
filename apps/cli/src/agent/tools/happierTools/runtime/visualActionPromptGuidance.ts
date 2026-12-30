@@ -40,6 +40,8 @@ export const HAPPIER_VISUAL_ACTION_GUIDANCE = `Use \`action_spec_get\` with \`{ 
 
 Prefer native Action tools. For the CLI bridge, pass the tool name in \`--tool\` and its argument object literally in \`--args-json\`. For HTML, write the page to a file in this Session's folder and set \`item.source\` to \`{ "kind": "hostedHtml", "publicationSource": { "path": "checklist.html" } }\`. Do not encode a bundle through shell/Exec. Give sibling elements unique stable \`data-part="<id>"\` attributes to let each viewer order or hide them, with labels from \`aria-label\`, their first heading, or the id.`;
 
+const HAPPIER_QUESTION_VISUAL_GUIDANCE = `For a visual question, keep its image or self-contained HTML file first with \`artifact.publish_from_file\` and include \`{ artifactId, bodyVersion, description }\` in \`session.needs_you.raise\` as a choice or question's \`picture\`, or as a question's \`page\`. Use the published result's \`revision.bodyVersion\`; keep the prompt, choice labels and one-line visual descriptions. Call \`await window.happier.proposeAnswer({ values: ['choice-id'], freeText, note })\` from the page to propose edits the person can review and send.`;
+
 export function buildHappierVisualOnDemandGuidance(): string {
-  return `${HAPPIER_VISUAL_AUTHORING_GUIDANCE}\n\n${HAPPIER_VISUAL_ACTION_GUIDANCE}`;
+  return `${HAPPIER_VISUAL_AUTHORING_GUIDANCE}\n\n${HAPPIER_VISUAL_ACTION_GUIDANCE}\n\n${HAPPIER_QUESTION_VISUAL_GUIDANCE}`;
 }

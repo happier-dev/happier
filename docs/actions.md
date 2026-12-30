@@ -6350,6 +6350,26 @@ without semantic symbol identity. See
 for its shared search path and limits. These source contracts do not claim
 released availability or completed UI/live validation.
 
+### Visual questions (0.3 development)
+
+Publish a picture or self-contained HTML file with `artifact.publish_from_file`
+first. In `session.needs_you.raise`, give a choice or question a `picture`, or
+add an HTML Artifact as the question's `page`. Each reference is
+`{ artifactId, bodyVersion, description }`. Describe the visual in one line and
+keep the question prompt and choice labels. Use `revision.bodyVersion` from
+the publish result. If the saved revision is unavailable, the question shows
+the description.
+
+The host publishes these references inside the Session's existing pending
+question. Artifact access remains with the Artifact owner and its explicit
+sharing rules. Voice and Inbox can use the description. Notifications keep
+using the question text and choice labels without the visual reference or its
+caption.
+
+A page can call `await window.happier.proposeAnswer({ values, freeText, note })`
+with the fields it wants to propose. `values` contains choice IDs. The person
+reviews the proposal in the question and sends their answer.
+
 ### Next item that needs you (development)
 
 `session.pending.next` takes an empty input and navigates through the mounted
