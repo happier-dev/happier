@@ -9,7 +9,7 @@ import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussion
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
-import { itemCommentKey, itemDiscussionDraftAddress, useItemDiscussion } from './useItemDiscussion';
+import { itemCommentKey, itemDiscussionDraftAddress, useIsCreatingItemDiscussion, useItemDiscussion } from './useItemDiscussion';
 import {
   useServerCredentialAccountScopeBindings,
   type ServerCredentialAccountScopeBinding,
@@ -89,19 +89,15 @@ function ItemDiscussionThreadContent(
 ) {
   const { binding, anchor } = props;
   const { list, refresh, repository } = useItemDiscussion(binding, anchor);
+  // The shared draft repository reopens new Discussion drafts by UUID.
+  const draftId = itemDiscussionDraftAddress(anchor).draftId;
+  const creating = useIsCreatingItemDiscussion(repository, draftId);
   const thread = list?.items[0];
-  const lookup: ItemThreadLookup = thread ? { kind: 'found', discussionId: thread.id, summary: thread }
+  const lookup: ItemThreadLookup = creating ? { kind: 'none' } : thread ? { kind: 'found', discussionId: thread.id, summary: thread }
     : list?.errorCode ? { kind: 'failed', errorCode: list.errorCode }
     : list?.status === 'ready' ? { kind: 'none' } : { kind: 'resolving' };
   const { onPosted } = props;
-  const created = React.useCallback(
-    (discussion: DiscussionOpenedSummaryV1) => {
-      repository?.observeAnchoredDiscussion(discussion);
-      refresh();
-      onPosted?.();
-    },
-    [onPosted, refresh, repository],
-  );
+  const created = React.useCallback(() => { onPosted?.(); }, [onPosted]);
   // Another device posted the first comment between our read and our Send: open the thread it made.
   const refused = React.useCallback((errorCode: string | undefined) => {
     if (errorCode === 'discussion_task_thread_exists') refresh();
@@ -111,8 +107,6 @@ function ItemDiscussionThreadContent(
   const { externalComment } = props;
   const itemKey = itemCommentKey(anchor);
   const audienceKey = itemAudienceKey(binding.scope, itemKey);
-  // The shared draft repository reopens new Discussion drafts by UUID.
-  const draftId = itemDiscussionDraftAddress(anchor).draftId;
   const mode: ItemCommentAudience = useItemCommentAudience(audienceKey);
   const sendsExternally = externalComment !== undefined && mode === 'external';
   const discussionId = lookup.kind === 'found' ? lookup.discussionId : undefined;

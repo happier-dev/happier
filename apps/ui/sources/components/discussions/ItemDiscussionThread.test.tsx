@@ -322,7 +322,7 @@ describe('ItemDiscussionThread', () => {
   });
 
   it('notes that a Happier agent mentioned in a source comment is not notified there, and still sends it', async () => {
-    discussionApi.list.mockImplementation(() => listed([thread('thread-1')]));
+    discussionApi.list.mockImplementation(() => listed([{ ...thread('thread-1'), anchor: { kind: 'task', entry: ISSUE } }]));
     const onSend = vi.fn(async () => true);
     const { screen, scope } = await mount({ anchor: ISSUE, audience: 'internal', sourceName: 'GitHub', externalComment: external(onSend) });
     const ref = 'session:reviewer-session';
@@ -353,29 +353,39 @@ describe('ItemDiscussionThread', () => {
   it('finds the item’s one thread through the exact item filter and draws the Discussion page', async () => {
     discussionApi.list.mockImplementation(() => listed([thread('thread-1')]));
     const { screen } = await mount();
-    expect(discussionApi.list).toHaveBeenCalledWith(
-      { anchorTask: TASK },
-      expect.anything(),
-    );
+    // The answer belongs to every reader of this item, so leaving one of them doesn't cancel it.
+    expect(discussionApi.list).toHaveBeenCalledWith({ anchorTask: TASK }, undefined);
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
     expect(screen.findByTestId(`${ID}.first`)).toBeNull();
   });
 
-  it('ends its read quietly when the item is left, and says when the read breaks', async () => {
+  it('keeps an answer that arrives after leaving to its own item, reads again on opening, and says when the read breaks', async () => {
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);
     try {
-      discussionApi.list.mockImplementation((_input: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason));
+      let answer!: (discussions: readonly DiscussionOpenedSummaryV1[]) => void;
+      discussionApi.list.mockImplementationOnce(() => new Promise((resolve) => {
+        answer = (discussions) => { void listed(discussions).then(resolve); };
       }));
       const left = await mount();
       await left.screen.unmount();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      discussionApi.list.mockImplementation(() => listed([]));
+      const next = await mount({ anchor: { ...TASK, entryId: 'task-8' } });
+      await act(async () => { answer([thread('late')]); });
+      await flushHookEffects({ cycles: 4 });
       expect(unhandled).not.toHaveBeenCalled();
-      discussionApi.list.mockImplementation(() => Promise.reject(new Error('read broke')));
-      const broken = await mount();
+      expect(next.screen.findByTestId(`${ID}.timeline`)).toBeNull();
+      expect(next.screen.findByTestId('new-session-composer-input')).not.toBeNull();
+      await next.screen.unmount();
+
+      discussionApi.list.mockImplementation(() => Promise.resolve({ kind: 'failed', errorCode: 'outcome_unknown' }));
+      const broken = await mount({ anchor: { ...TASK, entryId: 'task-9' } });
       expect(broken.screen.root.findAll((node) => node.props.kind === 'warning' && node.props.size === 'line').length).toBeGreaterThan(0);
       await broken.screen.unmount();
+      discussionApi.list.mockImplementation(() => listed([]));
+      const again = await mount({ anchor: { ...TASK, entryId: 'task-9' } });
+      expect(again.screen.findByTestId('new-session-composer-input')).not.toBeNull();
+      await again.screen.unmount();
     } finally {
       process.off('unhandledRejection', unhandled);
     }

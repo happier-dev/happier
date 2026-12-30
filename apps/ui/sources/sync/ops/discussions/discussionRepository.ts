@@ -2328,9 +2328,6 @@ export function createDiscussionRepository(options: Readonly<{
     const repository = {
         scope: options.scope,
         getSnapshot: (): DiscussionRepositorySnapshot => snapshot,
-        observeAnchoredDiscussion(summary: DiscussionOpenedSummaryV1) {
-            applySummary(summary);
-        },
         getListSnapshot,
         getDocListSnapshot,
         subscribeDoc(artifactId: string, listener: () => void): () => void {

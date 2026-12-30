@@ -97,7 +97,7 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
         if (!includeAccountPeople) return people.map(({ id, label }) => toOption(id, label));
         const discussionPeople = discussionAccountIds == null ? null : new Set(discussionAccountIds);
         // Oneself first.
-        const options = [...directory.people].sort((a, b) => Number(b.accountId === scope.accountId) - Number(a.accountId === scope.accountId))
+        const options: SelectionListOption[] = [...directory.people].sort((a, b) => Number(b.accountId === scope.accountId) - Number(a.accountId === scope.accountId))
             .map(person => person.accountId === scope.accountId
                 ? { ...toOption(person.accountId, t('shareSheet.you'), t('session.collaboration.discussion.controls.taskParticipantSelf')), searchText: person.name }
                 : { ...toOption(person.accountId, person.name, discussionAccountIds === null ? undefined
