@@ -3,6 +3,8 @@ import { prepareAccountSettingsForDaemonSpawnIfNeeded } from '@/sync/ops/account
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { Metadata } from '@happier-dev/session-core/state';
 import {
     SessionConnectedServiceAuthSwitchReceiptSchema,
     type SessionConnectedServiceAuthSwitchReceipt,
@@ -29,6 +31,33 @@ export function readSessionConnectedServiceAuthSwitchActionResult(result: Action
     }
     requireActionSuccess(result);
     return SessionConnectedServiceAuthSwitchReceiptSchema.parse(result.result);
+}
+
+/** A shared computer applies the choice. The guest still owns the Session record. */
+export async function settleGuestSessionConnectedServiceAuthSwitch(result: ActionExecuteResult, input: Readonly<{
+    bindings: ConnectedServiceBindingsV2;
+    writeOwnerMetadata: (update: (metadata: Metadata) => Metadata) => Promise<void>;
+}>): Promise<SessionConnectedServiceAuthSwitchReceipt> {
+    const receipt = readSessionConnectedServiceAuthSwitchActionResult(result);
+    if (!receipt.ok) return receipt;
+
+    const updatedAt = Date.now();
+    try {
+        await input.writeOwnerMetadata(metadata => {
+            const current = ConnectedServiceBindingsV2IngressSchema.safeParse(metadata.connectedServices);
+            return {
+                ...metadata,
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    ...(current.success ? current.data.bindingsByServiceId : {}),
+                    ...input.bindings.bindingsByServiceId,
+                } },
+                connectedServicesUpdatedAt: updatedAt,
+            };
+        });
+    } catch {
+        return { ok: false, errorCode: 'partial_applied_pending_reconciliation', diagnostics: { failurePhase: 'metadata' } };
+    }
+    return receipt;
 }
 
 export async function readSessionConnectedServiceAuthOptions(

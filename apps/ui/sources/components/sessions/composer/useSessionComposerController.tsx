@@ -90,7 +90,7 @@ import { stopSessionAndRunAction, type SessionStopRetryPresentation } from '@/co
 import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
 import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { preparePickedSessionConnectedAccount } from "@/sync/ops/connectedAccounts/renewLentConnectedAccounts";
-import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
+import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult, settleGuestSessionConnectedServiceAuthSwitch } from "@/sync/ops/connectedServices/sessionAuthSwitch";
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
@@ -6306,6 +6306,14 @@ export function useSessionComposerController({
                 scope: sessionAccountScope,
                 onApprovalPending: pendingRecoveryApproval.requestApproval,
             });
+            if (isOwnSessionOnSharedMachine) {
+                return await settleGuestSessionConnectedServiceAuthSwitch(settled, {
+                    bindings: input.routing.bindings,
+                    writeOwnerMetadata: update => sync.patchSessionMetadataWithRetry(sessionId, update, {
+                        accountLifetime: sessionAccountLifetime, serverId: sessionRouteServerId,
+                    }),
+                });
+            }
             return readSessionConnectedServiceAuthSwitchActionResult(settled);
         }, [actionExecutor, isOwnSessionOnSharedMachine, pendingRecoveryApproval.requestApproval, sessionAccountLifetime,
             sessionAccountScope, sessionEncryptionMode, sessionId, sessionRouteServerId, sessionStart]);

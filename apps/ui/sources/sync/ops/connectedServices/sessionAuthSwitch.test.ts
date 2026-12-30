@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsPendingFlushFailedBeforeSpawnError } from '@/sync/engine/settings/accountSettingsSpawnPreparationError';
 import { registerAccountSettingsDaemonSpawnPreparation } from '@/sync/ops/accountSettingsDaemonSpawnPreparation';
+import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
+import { SessionConnectedServiceAuthSwitchRoutingSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const prepareFocusedSettings = vi.fn<() => Promise<{ accountSettingsVersionHint?: number }>>();
@@ -14,6 +16,46 @@ vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: (params: unknown) => machineRpcWithServerScopeMock(params),
 }));
+
+describe('guest-owned Session auth-switch settlement', () => {
+    const serviceId = 'happier.agent.opencode/opencode';
+    const otherServiceId = 'happier.agent.codex/openai-codex';
+    const routingFor = (profileId: string) => SessionConnectedServiceAuthSwitchRoutingSchema.parse({
+        agentId: 'opencode', selectedServiceId: serviceId,
+        bindings: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId } } },
+    });
+    const accepted = { ok: true, action: 'restart_requested' } as const;
+
+    it('saves the guest pick for reopen and allows going back without replacing other bindings', async () => {
+        const { settleGuestSessionConnectedServiceAuthSwitch } = await import('./sessionAuthSwitch');
+        let record = JSON.stringify(MetadataSchema.parse({ path: '/guest-project', host: 'shared-computer', name: 'Guest Session',
+            connectedServices: { v: 2, bindingsByServiceId: { ...routingFor('guest-a').bindings.bindingsByServiceId,
+                [otherServiceId]: { source: 'connected', selection: 'profile', profileId: 'guest-other' } } } }));
+        const writeOwnerMetadata = async (update: (metadata: Metadata) => Metadata) => {
+            record = JSON.stringify(update(MetadataSchema.parse(JSON.parse(record))));
+        };
+        const reopen = () => MetadataSchema.parse(JSON.parse(record));
+
+        for (const profileId of ['guest-b', 'guest-a']) {
+            await expect(settleGuestSessionConnectedServiceAuthSwitch({ ok: true, result: accepted }, {
+                bindings: routingFor(profileId).bindings, writeOwnerMetadata,
+            })).resolves.toEqual(accepted);
+            expect(reopen()).toMatchObject({ name: 'Guest Session', connectedServicesUpdatedAt: expect.any(Number),
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [serviceId]: { source: 'connected', selection: 'profile', profileId },
+                    [otherServiceId]: { source: 'connected', selection: 'profile', profileId: 'guest-other' },
+                } } });
+        }
+    });
+
+    it('surfaces an accepted switch whose owner metadata save failed', async () => {
+        const { settleGuestSessionConnectedServiceAuthSwitch } = await import('./sessionAuthSwitch');
+        await expect(settleGuestSessionConnectedServiceAuthSwitch({ ok: true, result: accepted }, {
+            bindings: routingFor('guest-b').bindings,
+            writeOwnerMetadata: async () => { throw new Error('Home unavailable'); },
+        })).resolves.toMatchObject({ ok: false, errorCode: 'partial_applied_pending_reconciliation' });
+    });
+});
 
 describe('setSessionConnectedServiceAuthBinding', () => {
     beforeEach(() => {
