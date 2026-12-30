@@ -2,7 +2,7 @@ import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
 import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '../auth/hostedTermsAcceptance.js';
-import { reviewFixRequiresWorkspaceWritesMessageV1 } from '../reviews/reviewApplyV1.js';
+import { reviewFixRequiresWorkspaceWritesMessageV1 } from '../reviews/reviewLaunchFailure.js';
 import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
 import { FILESYSTEM_WRITE_GUARD_ERROR_CODES, FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
 import { WorkflowListedRepositorySourceV1Schema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';

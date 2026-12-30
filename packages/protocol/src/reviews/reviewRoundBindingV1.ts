@@ -4,6 +4,7 @@ import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../actions/recordingActionIds.j
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { isReviewCommentSuggestionDispositionV1, ReviewFindingCheckedVersionV1Schema } from './comments/v1.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
@@ -45,7 +46,7 @@ export function takeNamedReviewV1(actionId: string, input: unknown): Readonly<{ 
 }
 
 /** Host-admitted authority for a verification leaf's Review suggestions or a Try it attempt. */
-export const ReviewVerificationScopeV1Schema = z.strictObject({
+export const ReviewVerificationScopeV1Schema = lazyZodSchema(() => z.strictObject({
   reviewId: ReviewRoundBindingV1Schema.shape.reviewId,
   verify: z.literal(true),
   tryIt: z.optional(z.strictObject({
@@ -60,7 +61,7 @@ export const ReviewVerificationScopeV1Schema = z.strictObject({
   checkedFindings: z.optional(z.record(z.string(), ReviewFindingCheckedVersionV1Schema)),
   /** A failed host open leaves the checker's suggestion advisory with this diagnostic. */
   comparisonUnavailableReason: z.optional(z.string().check(z.minLength(1))),
-});
+}));
 export type ReviewVerificationScopeV1 = z.infer<typeof ReviewVerificationScopeV1Schema>;
 
 export function matchesAdmittedReviewVerificationAction(

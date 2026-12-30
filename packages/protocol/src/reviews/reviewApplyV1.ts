@@ -90,15 +90,5 @@ export const ReviewFindingsApplyResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type ReviewFindingsApplyResultV1 = z.infer<typeof ReviewFindingsApplyResultV1Schema>;
 
-export const REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1 = 'review_fix_requires_workspace_writes';
-
-export const reviewFixRequiresWorkspaceWritesMessageV1 =
-  'Choose a Session or Role that can change files to implement the findings.';
-
-export function readReviewFixWorkspaceWriteRefusalV1(
-  workspaceWrites: 'allow' | 'deny' | undefined,
-): Readonly<{ code: typeof REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1; message: string }> | null {
-  return workspaceWrites === 'deny'
-    ? { code: REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1, message: reviewFixRequiresWorkspaceWritesMessageV1 }
-    : null;
-}
+export { REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1, readReviewFixWorkspaceWriteRefusalV1,
+  reviewFixRequiresWorkspaceWritesMessageV1 } from './reviewLaunchFailure.js';
