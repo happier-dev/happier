@@ -23,6 +23,9 @@ type WorkPiecePicture = Extract<WorkerDeliverableReferenceV1, { kind: 'screensho
 
 type WorkPieceCause = Readonly<{ key: string; repair: WorkItem['open'] }>;
 
+/** Of a Task nobody has begun: whether it may start, and who holds it and why. A hold of its job is not its own. */
+type WorkPiecePause = Readonly<{ pause?: 'open' | 'held'; pauseReason?: string; pausedByMe?: true }>;
+
 export type WorkPieceSource = Readonly<{
     ref: WorkPieceRef;
     title: string;
@@ -38,7 +41,7 @@ export type WorkPieceSource = Readonly<{
     attention?: WorkPieceCause;
     /** The Task or invocation owner’s count of downstream work this piece holds. */
     heldCount?: number;
-}>;
+} & WorkPiecePause>;
 
 export type WorkPiece = Readonly<{
     kind: 'piece';
@@ -55,7 +58,7 @@ export type WorkPiece = Readonly<{
     heldCount?: number;
     /** The first piece it still waits for, and how many more. */
     waitsFor?: Readonly<{ title: string; more: number }>;
-}>;
+} & WorkPiecePause>;
 
 type WorkPieceDependencyEdge = Readonly<{ from: string; to: string }>;
 
@@ -156,6 +159,7 @@ export function projectWorkPieces(
             phaseKey: source.phaseKey ?? origin?.phaseKey ?? null, picture: source.picture ?? origin?.picture ?? null,
             ...(source.attention === undefined ? {} : { attention: source.attention }),
             ...(source.heldCount === undefined ? {} : { heldCount: source.heldCount }),
+            ...(source.pause === undefined ? {} : { pause: source.pause, pauseReason: source.pauseReason, pausedByMe: source.pausedByMe }),
         });
     }
     if (rows.length === 0) return EMPTY_WORK_PIECE_PROJECTION;

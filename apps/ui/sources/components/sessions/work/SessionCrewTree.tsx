@@ -51,6 +51,8 @@ import { useSessionCrewRowStart } from './useSessionCrewRowStart';
 import type { SessionCrewTreeRow, SessionCrewTreeStart } from './projectSessionCrewTree';
 import { useSessionWorkSources } from './sessionWorkSources';
 import type { WorkItem, WorkStateGroups } from './workProjection';
+import { useWorkHelperPause } from './WorkHelperPause';
+import { useWorkRowDraft, WorkRowDraft } from './WorkRowDraft';
 import { WorkRowEnd } from './WorkRowEnd';
 import { WorkRowPieces } from './WorkRowPieces';
 import { useOptionalWorkSelection } from './workSelection';
@@ -95,9 +97,10 @@ const HELD_STATES: ReadonlySet<string> = new Set(['waiting', 'queued', 'stopping
  * How a row of the Crew stands, at one look: the ring while it works, a check once it is done, a square when it was
  * stopped. What needs the person, went wrong or waits says so in its word.
  */
-function CrewRowSign({ status, settled, testID }: Readonly<{ status: WorkItem['status']; settled?: boolean; testID: string }>) {
+function CrewRowSign({ status, settled, paused, testID }: Readonly<{ status: WorkItem['status']; settled?: boolean; paused?: boolean; testID: string }>) {
     const { theme } = useUnistyles();
     const icon = status.tone !== 'neutral' ? null
+        : paused && status.bucket !== 'working' ? { name: 'pause' as const, color: theme.colors.text.secondary }
         : status.state === 'stopped' || status.state === 'cancelled' ? { name: 'stop' as const, color: theme.colors.text.secondary }
             : settled || status.bucket === 'finished' ? { name: 'check-circle' as const, color: theme.colors.state.success.foreground } : null;
     if (icon) return <Icon testID={testID} name={icon.name} size={ICON_SIZE.xs} color={icon.color} accessibilityLabel={status.word} />;
@@ -115,7 +118,7 @@ function readCrewRowLine(item: WorkItem, job: string | undefined): string | unde
 }
 
 /** Under a row: its pieces, and what its Stop left to do. */
-function CrewRowBelow({ item, name, stopView }: Readonly<{ item: WorkItem; name: string; stopView: WorkStopView | null }>) {
+function CrewRowBelow({ item, name, stopView, pause, draft }: Readonly<{ item: WorkItem; name: string; stopView: WorkStopView | null; pause: React.ReactNode; draft: React.ReactNode }>) {
     const { goOn, goOnOutcomes, standstill, stoppedHelpers } = useWorkStops();
     const pieces = <WorkRowPieces itemKey={item.key} inset={false} still={item.status.state === 'stopped' || stopView?.kind === 'no_answer'} />;
     if (stopView?.kind === 'no_answer' || stopView?.kind === 'refused') {
@@ -126,9 +129,11 @@ function CrewRowBelow({ item, name, stopView }: Readonly<{ item: WorkItem; name:
     const failure = goesOnAlone ? describeGoOnFailure(goOnOutcomes.get(item.key)) : null;
     return <View style={styles.below}>
         {pieces}
+        {pause}
         {failure ? <Text variant="meta" style={styles.failure}>{failure}</Text> : null}
         {goesOnAlone ? <RoundButton testID={`session-crew-go-on:${item.key}`} size="small" display="secondary" title={t('stepIn.goOn', { name })}
             onPress={() => fireAndForget(goOn([item.key]), { tag: 'SessionCrewTree.goOn' })} /> : null}
+        {draft}
     </View>;
 }
 
@@ -367,27 +372,34 @@ function CrewStart(props: CrewBranchControls & Readonly<{
     const run = item.open.kind === 'agent_activity' ? props.readRun(item) : null;
     const stopView = useWorkStopView(item);
     const { standstill, stoppedHelpers } = useWorkStops();
-    const pieceCount = useSessionWorkSources()?.projection.piecesByWorkerKey.get(item.key)?.length ?? 0;
-    const hasBelow = pieceCount > 1 || stopView?.kind === 'no_answer' || stopView?.kind === 'refused'
+    const pieces = useSessionWorkSources()?.projection.piecesByWorkerKey.get(item.key);
+    const pieceCount = pieces?.length ?? 0;
+    const allDone = item.settled === true && pieceCount > 1 && pieces!.every(piece => piece.group === 'done');
+    const helperPause = useWorkHelperPause(item, { name: title, onOpen: () => props.onOpenItem(item), inset: false });
+    const draft = useWorkRowDraft(item);
+    const shownPause = item.status.state !== 'stopped' && !stopView && helperPause.paused;
+    const hasBelow = pieceCount > 1 || helperPause.line !== null || draft !== '' || stopView?.kind === 'no_answer' || stopView?.kind === 'refused'
         || (standstill?.standsStill !== true && stoppedHelpers.some(helper => helper.key === item.key));
     const header = {
-        title, titleStyle: styles.name, subtitle: readCrewRowLine(item, job), density: 'compact' as const,
+        title, titleStyle: styles.name, subtitle: shownPause ? helperPause.text ?? undefined
+            : allDone ? t('stepIn.allDone', { count: pieceCount }) : readCrewRowLine(item, job), density: 'compact' as const,
         icon: <AgentMarkGlyph agentId={item.agentId ?? (run ? resolveSessionAgentActivityPresentation({ ...run.row, sessionAgentId: props.leadAgentId }).agentId : null)} size={MARK_SIZE} />,
         // "Builder › 2": what this row started, seen without opening it (lab agentsPanel:a), and the Automations on it.
-        titleMeta: joinHappierFacts(item.place ? t('stepIn.onComputer', { name: item.place }) : undefined,
+        titleMeta: joinHappierFacts(shownPause ? t('stayInCharge.newPaused') : item.place ? t('stepIn.onComputer', { name: item.place }) : undefined,
             started.length > 0 ? t('crews.childCount', { count: started.length }) : undefined,
             item.open.kind === 'session' && item.status.state !== 'archived' ? automationFact(props.automationCount(item.open.sessionId)) : undefined) || undefined,
         ...treeRowProps(props.place),
         ...(hasBelow ? {
-            bottomElement: <CrewRowBelow item={item} name={title} stopView={stopView} />,
+            bottomElement: <CrewRowBelow item={item} name={title} stopView={stopView} pause={item.status.state === 'stopped' ? null : helperPause.line}
+                draft={draft ? <WorkRowDraft itemKey={item.key} words={draft} onOpen={() => props.onOpenItem(item)} /> : null} />,
             bottomElementInset: 'text' as const, bottomElementOutsidePressable: true,
         } : {}),
     };
     const selection = useOptionalWorkSelection();
     const selecting = selection?.selecting === true;
     const status = stopView ? <StatusWord {...describeWorkStopState(stopView)} />
-        : <CrewRowSign testID={`session-crew-sign:${item.key}`} status={item.status} settled={item.settled} />;
-    const end = <WorkRowEnd item={item} name={title} onOpen={() => props.onOpenItem(item)} />;
+        : <CrewRowSign testID={`session-crew-sign:${item.key}`} status={item.status} settled={item.settled} paused={shownPause} />;
+    const end = <WorkRowEnd item={item} name={title} onOpen={() => props.onOpenItem(item)} actions={helperPause.actions} />;
     if (selecting && item.status.state !== 'archived') {
         return <Item {...header} testID={`session-crew-select:${item.key}`} selected={selection.keys.has(item.key)}
             rightElement={end} onPress={() => selection.toggle(item.key)} />;

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions';
+import type { TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { BoardTaskItems } from '@/components/boards/model/boardTaskItems';
@@ -49,6 +50,14 @@ export function readWorkItemTaskHref(pluginId: string, page: NonNullable<PluginW
     return buildPluginAppPageRoutePath({ pluginId, localId: page.pageId, subPath: page.subPath });
 }
 
+function readTaskPause(taskId: string, state: string | undefined, readiness: TodoReadinessV1 | undefined, accountId: string): Pick<WorkPieceSource, 'pause' | 'pauseReason' | 'pausedByMe'> {
+    if (state !== 'backlog' && state !== 'unstarted') return {};
+    if (readiness?.ready !== false || readiness.reason !== 'on_hold') return { pause: 'open' };
+    if (readiness.taskId !== taskId) return {};
+    const { by, reason } = readiness.hold;
+    return { pause: 'held', ...(reason ? { pauseReason: reason } : {}), ...(by.kind === 'person' && by.accountId === accountId ? { pausedByMe: true } : {}) };
+}
+
 export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItems | null): readonly WorkPieceSource[] | undefined {
     if (!taskItems || taskItems.items.linkedRefs.length === 0) return undefined;
     const { items, linkedRefs } = taskItems.items;
@@ -62,6 +71,7 @@ export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItem
             title: item.title,
             ...(blockedBy === undefined ? {} : { blockedBy }),
             classification: { state: state ?? item.category ?? undefined, readiness },
+            ...readTaskPause(address.taskId, state ?? item.category ?? undefined, readiness, taskItems.scope.accountId),
             ...(claim === undefined ? {} : { workerKeys: [readWorkSessionKey(claim.sessionId)] }),
             ...(assigneeSessionId === undefined ? {} : { assignedKey: readWorkSessionKey(assigneeSessionId) }),
             ...(item.page === undefined ? {} : { href: readWorkItemTaskHref(ref.pluginId, item.page) }),

@@ -25,6 +25,8 @@ import { WorkRowEnd } from './WorkRowEnd';
 import { WorkRowPieces } from './WorkRowPieces';
 import { useOptionalWorkSelection } from './workSelection';
 import { useWorkflowPauseControl } from './WorkflowPauseLine';
+import { useWorkHelperPause } from './WorkHelperPause';
+import { useWorkRowDraft, WorkRowDraft } from './WorkRowDraft';
 import { WorkflowCapacityRetryLine } from './WorkflowCapacityRetryLine';
 import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStopLine';
 
@@ -372,12 +374,14 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
     const toggle = selection?.toggle;
     const onPress = React.useCallback(() => { if (selecting) toggle?.(item.key); else onOpen(item); }, [item, onOpen, selecting, toggle]);
     const stopView = useWorkStopView(item);
-    const pause = useWorkflowPauseControl(item);
+    const workflowPause = useWorkflowPauseControl(item);
+    const helperPause = useWorkHelperPause(item, { name: item.title, onOpen: () => onOpen(item) });
+    const draft = useWorkRowDraft(item);
     // What it waits for stands in its line, in the attention ink; a word beside it would say it twice.
     const saidInLine = presentation.statusShownByActivity === true || item.asks !== undefined;
-    const state = stopView ? describeWorkStopState(stopView) : pause.state ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone });
+    const state = stopView ? describeWorkStopState(stopView) : workflowPause.state ?? (helperPause.paused ? { word: t('stayInCharge.newPaused'), tone: 'neutral' as const } : undefined) ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone });
     // An operation's row keeps the menu its own control owns.
-    const menu = item.open.kind === 'action_operation' ? undefined : <WorkRowEnd item={item} onOpen={() => onOpen(item)} actions={pause.actions} />;
+    const menu = item.open.kind === 'action_operation' ? undefined : <WorkRowEnd item={item} onOpen={() => onOpen(item)} actions={[...workflowPause.actions, ...helperPause.actions]} />;
     const end = props.trailingAccessory ?? menu;
     const localRowRef = React.useRef<View>(null);
     const rowRef = props.anchorRef ?? localRowRef;
@@ -408,7 +412,11 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
             </WorkRowShell>
             <WorkRowPieces itemKey={item.key} />
             <WorkStopLine item={item} view={stopView} />
-            {pause.line}
+            {workflowPause.line}
+            {helperPause.line}
+            {draft ? <View style={{ paddingBottom: 10, paddingLeft: HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx, paddingRight: HAPPIER_WORK_PANE_METRICS.rowInsetPx }}>
+                <WorkRowDraft itemKey={item.key} words={draft} onOpen={() => onOpen(item)} />
+            </View> : null}
             {item.workflowCapacityRetry ? <WorkflowCapacityRetryLine
                 key={JSON.stringify([item.workflowCapacityRetry.serverId, item.workflowCapacityRetry.accountId,
                     item.workflowCapacityRetry.runId, item.workflowCapacityRetry.requested])}

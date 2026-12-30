@@ -59,6 +59,7 @@ vi.mock('@expo/vector-icons', async () => {
 vi.mock('@/components/ui/text/Text', () => ({
     Text: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) =>
         React.createElement('Text', props, children),
+    TextInput: 'TextInput',
 }));
 
 vi.mock('@/modal', async () => {

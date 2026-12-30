@@ -7,6 +7,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
 
 import { projectSessionCrewTree } from './projectSessionCrewTree';
@@ -234,4 +235,16 @@ it('leaves a lead that was stopped alone to its own chat', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'recent' }], heldBy());
     await crew.end(['lead']);
     expect(crew.screen.findHostByTestId('session-work-standstill')).toBeNull();
+});
+
+it('says that a helper without saved Tasks cannot be held, and stops only that one from there', async () => {
+    const { screen } = await renderCrew([{ id: 'builder', bucket: 'working' }, { id: 'writer', bucket: 'working' }]);
+    const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((entry: { testID?: string }) => entry.testID === 'session-work-pause:builder'))!;
+    await act(async () => menu().props.onSelect('pause-new'));
+    expect(screen.findHostByTestId('session-work-cannot-pause:builder')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('stepIn.pause.byItself', { name: 'Builder' }));
+    expect(boundary.stop).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('session-work-pause-stop:builder');
+    expect(stopped().map(([, id]) => id)).toEqual(['builder']);
+    expect(screen.findHostByTestId('session-work-cannot-pause:builder')).toBeNull();
 });

@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
 import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
 import { bindSessionMenuReminder } from '@/components/sessions/actions/sessionTriage';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { resolveSessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
@@ -52,6 +54,7 @@ function WorkQuietReminder(props: Readonly<{
  */
 export function WorkRowEnd(props: Readonly<{ item: WorkItem; name?: string; actions?: readonly WorkRowAction[]; onOpen?: () => void }>) {
     const { item } = props;
+    const { theme } = useUnistyles();
     const name = props.name ?? item.title;
     const selection = useOptionalWorkSelection();
     const { lead, stop } = useWorkStops();
@@ -61,20 +64,25 @@ export function WorkRowEnd(props: Readonly<{ item: WorkItem; name?: string; acti
     const [later, setLater] = React.useState<QuietReminderChoice | null>(null);
     const session = open && !selection?.selecting && lead ? readWorkSessionActionTarget(lead, item) : null;
     if (selection?.selecting) return <View pointerEvents="none"><ListSelectionMark selected={selection.keys.has(item.key)} /></View>;
+    const icon = (iconName: IconName) => <Icon name={iconName} size={18} color={theme.colors.text.primary} />;
     const actions: WorkRowAction[] = [
-        ...(props.onOpen ? [{ id: 'open', testID: `session-work-open:${item.key}`, title: t('common.open'), onSelect: props.onOpen }] : []),
+        ...(props.onOpen ? [{ id: 'open', testID: `session-work-open:${item.key}`, title: t('common.open'), icon: icon('arrow-square-out'), onSelect: props.onOpen }] : []),
+        // Its own message field stands in its chat, so nobody else gets what is written there.
+        ...(props.onOpen && item.changeAddress && !item.settled ? [{
+            id: 'write', testID: `session-work-write:${item.key}`, title: t('stepIn.write'), subtitle: t('stepIn.onlyThisGetsIt'),
+            icon: icon('chat-circle-dots'), onSelect: props.onOpen,
+        }] : []),
         ...(item.takesMessages === false && writeToLead ? [{
-            id: 'write-lead', testID: `session-work-write-lead:${item.key}`, title: t('stepIn.writeToLead'),
+            id: 'write-lead', testID: `session-work-write-lead:${item.key}`, title: t('stepIn.writeToLead'), icon: icon('chat-circle-dots'),
             subtitle: t('stepIn.takesNoMessages', { name }), onSelect: writeToLead,
         }] : []),
-        ...(props.actions ?? []),
-        ...(selection ? [{ id: 'select', testID: `session-work-select:${item.key}`, title: t('stepIn.select'), onSelect: () => selection.toggle(item.key) }] : []),
+        ...(selection ? [{ id: 'select', testID: `session-work-select:${item.key}`, title: t('stepIn.select'), icon: icon('check-square'), onSelect: () => selection.toggle(item.key) }] : []),
     ];
     // What ends it stands last, away from what is pressed every day.
-    const end: WorkRowAction[] = target ? [{
-        id: 'stop', testID: `session-work-stop:${item.key}`, title: t('stepIn.stop', { name }),
+    const end: WorkRowAction[] = [...(props.actions ?? []), ...(target ? [{
+        id: 'stop', icon: icon('stop'), testID: `session-work-stop:${item.key}`, title: t('stepIn.stop', { name }),
         subtitle: describeWorkStopConsequence(describeWorkStopScope(item)), onSelect: () => stop([target]),
-    }] : [];
+    }] : [])].map(action => ({ ...action, category: 'charge' }));
     if (actions.length + end.length === 0) return null;
     return (<>
         {session && lead ? <WorkQuietReminder session={session} serverId={lead.serverId} expectedAccountId={lead.expectedAccountId} onChoice={setLater} /> : null}
@@ -85,6 +93,7 @@ export function WorkRowEnd(props: Readonly<{ item: WorkItem; name?: string; acti
                 setOpen(next);
             }}
             matchTriggerWidth={false}
+            separateCategories
             selectedId={null}
             items={[...actions, ...(session && later?.item ? [later.item] : []), ...end]}
             onSelect={id => {

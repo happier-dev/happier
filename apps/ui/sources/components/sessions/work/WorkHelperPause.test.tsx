@@ -1,0 +1,98 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
+
+import type { SessionWorkSources } from './sessionWorkSources';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+// The call that leaves for the Home.
+const execute = vi.hoisted(() => vi.fn());
+const onOpen = vi.fn();
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => execute,
+}));
+installSessionSubagentCommonModuleMocks({
+    storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
+});
+beforeEach(() => { execute.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } }); });
+afterEach(async () => { await standardCleanup(); });
+
+const writer: AgentActivityEntry = {
+    id: 'writer', status: 'running', title: 'writer', kind: 'subagent', metaDetail: null, startedAtMs: null, endedAtMs: null,
+    provenance: 'local', detailState: 'loaded', parentId: null, runId: null, sidechainId: null,
+    subagentId: 'writer', attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION,
+};
+type Hold = Readonly<{ by: Readonly<{ kind: 'person'; accountId: string } | { kind: 'session'; sessionId: string }>; reason?: string; taskId?: string }>;
+
+/** One helper on "Basket", with "Prices" and "Checkout" after it, as the Task list tells it. */
+async function setup(hold?: Hold) {
+    const { projectWork } = await import('./workProjection');
+    const { projectSessionWorkTaskPieces } = await import('./sessionWorkTaskItems');
+    const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+    const { useWorkHelperPause } = await import('./WorkHelperPause');
+    const { buildWorkBoardItemKeyV1 } = await import('@happier-dev/protocol/boards/workBoardV1');
+    const facts = (['Basket', 'Prices', 'Checkout'] as const).map((title, index) => ({ title, state: index === 0 ? 'started' : 'unstarted',
+        ...(index === 0 ? {} : { readiness: hold ? { ready: false, reason: 'on_hold', taskId: hold.taskId ?? title, hold: { at: 1, by: hold.by, ...(hold.reason ? { reason: hold.reason } : {}) } } : { ready: true } }) }));
+    const linkedRefs = facts.map(({ title }) => ({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id: title } }) as const);
+    const items = new Map(facts.map(({ title, ...task }, index) => [buildWorkBoardItemKeyV1(linkedRefs[index]!),
+        { title, task: { address: { ownerAccountId: 'nora', taskId: title }, ...task } }]));
+    const pieceSources = projectSessionWorkTaskPieces({ sessionId: 'lead', scope: { serverId: 'home', accountId: 'nora' }, items: { items, linkedRefs, scope: { serverId: 'home', accountId: 'nora' } } } as unknown as Parameters<typeof projectSessionWorkTaskPieces>[0])
+        .map(source => ({ ...source, workerKeys: ['agent:writer'] }));
+    const projection = projectWork({
+        sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+        agentEntries: [writer], pieceSources, describeAgentStatus: entry => entry.status, describeProgress: () => '',
+    });
+    const sources = { sessionId: 'lead', serverId: 'home', projection, agentActivity: { subagents: [] },
+        operationBinding: { scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true } } as unknown as SessionWorkSources;
+    let pause!: ReturnType<typeof useWorkHelperPause>;
+    function Row() {
+        pause = useWorkHelperPause(projection.agents[0]!, { name: 'writer', onOpen });
+        return <>{pause.line}</>;
+    }
+    const screen = await renderScreen(<SessionWorkSourcesProvider value={sources}><Row /></SessionWorkSourcesProvider>);
+    return { screen, pause: () => pause };
+}
+const written = () => execute.mock.calls.map(([action, input]) => [action, input]);
+const edit = (taskId: string, hold: unknown) => ['tasks.internal.edit', { ownerAccountId: 'nora', taskId, fields: { hold } }];
+const mine = { by: { kind: 'person', accountId: 'nora' } } as const;
+
+it('holds what a helper has not begun and lets the piece it is on go through', async () => {
+    const { screen, pause } = await setup();
+    expect(screen.findByTestId('session-work-paused:agent:writer')).toBeNull();
+    await act(async () => { pause().actions[0]!.onSelect(); });
+    expect(written()).toEqual([edit('Prices', {}), edit('Checkout', {})]);
+});
+
+it('takes the reason from whoever paused, and allows all of it again with one press', async () => {
+    const { screen, pause } = await setup(mine);
+    expect(pause().paused).toBe(true);
+    expect(pause().actions).toEqual([]);
+    const field = () => screen.findHostByTestId('session-work-pause-reason:agent:writer')!;
+    await act(async () => { field().props.onChangeText('Until Sam has read it'); });
+    await act(async () => { field().props.onBlur?.({ nativeEvent: {} }); });
+    expect(written()).toEqual([edit('Prices', { reason: 'Until Sam has read it' }), edit('Checkout', { reason: 'Until Sam has read it' })]);
+    execute.mockClear();
+    await screen.pressByTestIdAsync('session-work-allow:agent:writer');
+    expect(written()).toEqual([edit('Prices', null), edit('Checkout', null)]);
+});
+
+it('shows the reason of somebody else without a field, and keeps the way back after a refusal', async () => {
+    const { screen } = await setup({ by: { kind: 'session', sessionId: 'lead' }, reason: 'Wait for the review' });
+    expect(screen.findHostByTestId('session-work-pause-reason:agent:writer')).toBeNull();
+    expect(screen.getTextContent()).toContain('Wait for the review');
+    execute.mockResolvedValue({ ok: true, result: { status: 'refused', reason: 'not_allowed' } });
+    const before = screen.getTextContent();
+    await screen.pressByTestIdAsync('session-work-allow:agent:writer');
+    expect(screen.getTextContent()).not.toBe(before);
+    expect(screen.findHostByTestId('session-work-allow:agent:writer')).not.toBeNull();
+});
+
+it('leaves a pause of the whole job to the job', async () => {
+    const { screen, pause } = await setup({ ...mine, taskId: 'Shop' });
+    expect(pause()).toMatchObject({ paused: false, actions: [] });
+    expect(screen.findHostByTestId('session-work-allow:agent:writer')).toBeNull();
+});
