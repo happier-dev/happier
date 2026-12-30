@@ -2502,6 +2502,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `runId` (text, required): Occurrence Run ID
 - `expectedRevision` (number, required): Reviewed Run revision
 
+## `automation.run.undo_skip`
+
+**Undo a skipped Automation date** — Queue the same skipped date on its assigned computer if it was never taken.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `runId` (text, required): Occurrence Run ID
+- `expectedRevision` (number, required): Reviewed Run revision
+
 ## `automation.schedule.preferred_slot`
 
 **Find a preferred Automation slot** — Resolve a preferred local time using the saved Automation schedule rules.
@@ -33148,6 +33163,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeTriggerEventValues` (boolean): Include accepted trigger values — Open only the Event fields sealed for this authorized Run. Requires the same Run content access as other inputs.
 - `runId` (text, required): Run id
 - `includeUsage` (boolean): Include usage
+- `includeDisplayMetadata` (boolean): Include display metadata
 
 ## `workflow.run.invocations.complete_review`
 
@@ -33275,6 +33291,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `states` (multiselect): States
 - `originSessionId` (text): Origin session id
 - `includeActiveWaits` (boolean): Include active waits
+- `includeAnsweredReviews` (boolean): Include answered reviews
 - `originDiscussionId` (text): Origin discussion id
 - `underSessionId` (text): Under session id
 - `automationId` (text): Automation id

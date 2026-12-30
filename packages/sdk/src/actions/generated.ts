@@ -96,6 +96,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "automation.run.move",
   "automation.run.reply_handoff.retry",
   "automation.run.result.redeliver",
+  "automation.run.undo_skip",
   "billing.alwaysOn.addOns.set",
   "billing.manage.open",
   "billing.restore",
@@ -1554,6 +1555,7 @@ export type GeneratedActions = Readonly<{
       readonly result: Readonly<{
         readonly redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.result.redeliver">>;
       }> ;
+      readonly undoSkip: (input: PublicActionInputById["automation.run.undo_skip"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.undo_skip">>;
     }> ;
     readonly schedule: Readonly<{
       readonly preferredSlot: (input: PublicActionInputById["automation.schedule.preferred_slot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.schedule.preferred_slot">>;
@@ -5265,6 +5267,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           result: {
             redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => execute("automation.run.result.redeliver", input, options),
           },
+          undoSkip: (input: PublicActionInputById["automation.run.undo_skip"], options?: ActionExecutionOptions) => execute("automation.run.undo_skip", input, options),
         },
         schedule: {
           preferredSlot: (input: PublicActionInputById["automation.schedule.preferred_slot"], options?: ActionExecutionOptions) => execute("automation.schedule.preferred_slot", input, options),
