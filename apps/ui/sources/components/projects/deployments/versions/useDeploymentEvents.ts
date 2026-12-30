@@ -257,7 +257,7 @@ export function useDeploymentEvents(
         ...(productViews?.flatMap(({ view, names }) => {
             const checks = readViewChecks(sets, view.artifactId).map((check): DeploymentEventView['uses'][number] => ({
                 kind: 'check', id: check.set.automationId,
-                title: check.set.name ?? (check.kind === 'window' ? check.value.title : view.title),
+                title: check.set.name ?? (check.kind === 'window' && 'title' in check.value ? check.value.title : view.title),
             }));
             return names.flatMap(name => [
                 { name, use: { kind: 'product' as const, id: view.artifactId, title: view.title } },

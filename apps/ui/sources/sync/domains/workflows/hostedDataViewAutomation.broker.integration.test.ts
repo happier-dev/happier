@@ -814,7 +814,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 const numbers = [60, 62, 61, 64, 63, 47, 62].map((value, index) => ({ value, period: { from: index * day, to: (index + 1) * day } }));
                 const windowRead = { kind: 'ready', source: { viewRef: { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' }, machineId: null,
                     homeCanLook: true, preview: { previewRange: { from: 0, to: 7 * day }, series: { periods: numbers, missingPeriods: [],
-                        provenance: { queryRef: { rowId: 'audience' }, completeness: { complete: true } } } } } as const;
+                        provenance: { queryRef: { rowId: 'audience' }, completeness: { complete: true } } } } } satisfies React.ComponentProps<typeof CheckForm>['read'];
                 const onClose = vi.fn();
                 function CheckWindow({ record }: Pick<React.ComponentProps<typeof CheckForm>, 'record'>) {
                     const [chrome, setChrome] = useState<Parameters<NonNullable<React.ComponentProps<typeof CheckForm>['setChrome']>>[0] | null>(null);
@@ -1018,7 +1018,7 @@ it('retries the committed schedule and preserves report approvals through replac
 
                     storeMigratedPrivate(withoutReview);
                     await expect(execute({ actionId: 'workflow.trigger.update', context, input: {
-                        automationId: privateIdentity.automationId, triggerId: privateIdentity.triggerId,
+                        automationId: privateIdentity.automationId, triggerId: AutomationTriggerIdSchema.parse(privateIdentity.triggerId),
                         expectedRevision: encryptedWithoutReview.templateVersion, patch: { enabled: false },
                     } })).resolves.toMatchObject({ brokerPermissionWithdrawal: 'not_withdrawn' });
                     expect(automations.rows.get(privateIdentity.automationId)?.triggers[0]?.enabled).toBe(false);

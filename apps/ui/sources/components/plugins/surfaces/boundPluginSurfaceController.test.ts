@@ -425,8 +425,8 @@ it('runs and applies through a Can-use mount, including inline commits and typed
     }
     await exercise(false);
     const appReview = vi.spyOn(Modal, 'show').mockImplementation(config => {
-        if (typeof config.props.onAnswer !== 'function') throw new Error('Expected the App approval review');
-        const answer = config.props.onAnswer;
+        const answer = config.props?.onAnswer;
+        if (typeof answer !== 'function') throw new Error('Expected the App approval review');
         queueMicrotask(() => answer(true));
         return 'database-review';
     });
