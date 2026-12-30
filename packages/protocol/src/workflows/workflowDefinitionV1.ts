@@ -271,7 +271,8 @@ export const WorkflowRunMockOutputsV1Schema = lazyZodSchema(() => z.array(z.stri
 })));
 
 const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
-  const { invocationPath, attempt, blockKind, frame, container, result, reading, reason } = WorkflowProgressEnvelopeV1Schema.shape;
+  const { invocationPath, attempt, blockKind, frame, container, result, reading, reason, wait } = WorkflowProgressEnvelopeV1Schema.shape;
+  const { waitEndsAt, dateOnly } = wait._zod.def.innerType.shape;
   return z.strictObject({
     ...WorkflowRunSeedAddressV1Schema.shape,
     definition: WorkflowDefinitionV1Schema,
@@ -281,6 +282,7 @@ const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
     facts: z.array(z.strictObject({
       index: WorkflowRunInvocationIndexV1Schema,
       progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result, reading,
+        wait: z.optional(z.strictObject({ waitEndsAt, dateOnly })),
         /** Captured Goal revision from the completed Agent step's input. */
         judgedGoalRevision: z.optional(z.nullable(SessionWorkStateIdentifierV1Schema)),
         /** The reason code and, for quiet stops, the resolved explanation. */

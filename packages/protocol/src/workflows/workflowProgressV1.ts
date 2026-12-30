@@ -157,6 +157,11 @@ export const WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 = [
   'waiting_for_approval', 'needs_attention', 'waiting_for_review', 'outcome_uncertain',
 ] as const satisfies readonly WorkflowInvocationLifecycleV1[];
 
+export function isWorkflowInvocationInAttentionV1(row: { lifecycle: string; waitDateOnly?: boolean | null }): boolean {
+  return WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === row.lifecycle)
+    && row.waitDateOnly !== true;
+}
+
 export const WorkflowControlV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('running') }),
   z.strictObject({ kind: z.literal('pause_requested') }),
@@ -403,6 +408,7 @@ export const WorkflowRunInvocationIndexV1Schema = lazyZodSchema(() => z.strictOb
   attempt: WorkflowDecimalV1Schema,
   contentRevision: WorkflowDecimalV1Schema,
   lifecycle: WorkflowInvocationLifecycleV1Schema,
+  waitDateOnly: z.optional(z.literal(true)),
   createdAt: z.string().check(z.iso.datetime()),
   updatedAt: z.string().check(z.iso.datetime()),
 }));
@@ -881,6 +887,16 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   }
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
+
+/** A skipped dated Wait preserves its sealed content. Its lifecycle records the date outcome. */
+export function workflowWaitDateSettlementReasonV1(
+  lifecycle: WorkflowInvocationLifecycleV1,
+  wait: WorkflowProgressEnvelopeV1['wait'],
+): 'wait_date_reached' | 'wait_expired' | undefined {
+  if (lifecycle === 'skipped' && wait?.waitEndsAt !== undefined) {
+    return wait.dateOnly ? 'wait_date_reached' : 'wait_expired';
+  }
+}
 
 export const WorkflowTestOutcomeV1Schema = lazyZodSchema(() => z.enum([
   'passed', 'flaky', 'failed', 'not_set_up', 'skipped', 'not_run',

@@ -113,7 +113,7 @@ import { resolveSessionFollowFactsInTx } from '@/app/session/personal/followFact
 import { readOtherPersonalFollowerCensusInTx, readSessionPersonalFollowerCensusInTx, readAccountRunFollowDeliveryInTx } from './accountFollowService';
 import type { SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
-import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowInvocationAttentionWhere } from '@/app/workflows/workflowRunAttention';
 import { workflowRunFailureUnseen } from '@/app/workflows/workflowRunAttention';
 import type { Fastify } from '@/app/api/types';
 import { loadOtherFollowSourceProjectionStateInTx, projectOtherFollowSourceInTx, readAdmittedExecutionRunFollowProjectionInTx, hasPendingRunFollowOccurrenceInTx,
@@ -1940,7 +1940,7 @@ export async function readRunFollowOccurrenceInTx(tx: Tx, input: Readonly<{
             finishedAt: true,
             attentionSeenFailureAt: true,
             workflowInvocations: {
-                where: { lifecycle: { in: [...WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1] } },
+                where: workflowInvocationAttentionWhere(),
                 select: { id: true },
                 take: 1,
             },

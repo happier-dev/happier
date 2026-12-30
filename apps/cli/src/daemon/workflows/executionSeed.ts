@@ -279,11 +279,11 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const parentPathKey = keyOf(old.parent);
       structure.set(keyOf(progress.invocationPath), fact);
       if (position === 'enclosing') continue;
-      const { invocationPath: path, blockKind, result, reading, frame, container, reason } = progress;
+      const { invocationPath: path, blockKind, result, reading, frame, container, reason, wait } = progress;
       const row = {
         key: keyOf(path, Number(index.attempt)), recordId: index.id, runId: index.runId, blockId: path.blockId,
         path, attempt: Number(index.attempt), memberOrdinal: index.memberOrdinal, lifecycle: index.lifecycle,
-        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, reading, frame, container, reason: reason?.code,
+        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, reading, frame, container, wait, reason: reason?.code,
         ...(reason?.message === undefined ? {} : { reasonMessage: reason.message }),
         ...(progress.judgedGoalRevision === undefined ? {} : { judgedGoalRevision: progress.judgedGoalRevision }),
         ...(container && index.lifecycle === 'completed'

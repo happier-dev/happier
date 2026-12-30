@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import * as React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
@@ -18,6 +19,7 @@ import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Sc
   WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { resolveSessionAgentPickerSelectionFields } from '../../../../apps/ui/sources/components/sessions/agentPicker/sessionAgentPickerSelectionFields';
 import { SessionHeaderRunningProgramsPill } from '../../../../apps/ui/sources/components/sessions/localServices/SessionHeaderRunningProgramsPill';
@@ -114,6 +116,86 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(invocation.progress.execution.output);
     await act('approval.request.decide', { artifactId, decision: 'approve' }, scope);
   }
+
+  itWithDaemon('WAITDATE settles a date already past and reopens its skipped occurrence', async () => {
+    const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), source: { kind: 'inline', definition: { version: 1, blocks: [
+        { kind: 'wait', id: 'dated-wait', waitEndsAt: new Date(Date.now() - 60_000).toISOString(),
+          document: { text: 'Private question', references: [], attachments: [] } },
+        { kind: 'wait', id: 'continued', dateOnly: true, waitEndsAt: new Date(0).toISOString(),
+          document: { text: 'Reached the next step', references: [], attachments: [] } },
+      ] } },
+    }));
+    expect(await act('workflow.run.wait', { runId, conditions: ['attention', 'terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    const reopened = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list',
+      { runId, includeContent: true }, 'account'));
+    expect(reopened.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'dated-wait'))
+      .toMatchObject({ index: { lifecycle: 'skipped' }, progress: { reason: { code: 'wait_expired' } } });
+    expect(reopened.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'continued'))
+      .toMatchObject({ index: { lifecycle: 'skipped' }, progress: { reason: { code: 'wait_date_reached' } } });
+  });
+
+  it.each(['before', 'after'] as const)('WAITDATE recovers a parked date-only wait with Home restarted %s the date', async (restart) => {
+    await startFixture();
+    const home = fixture!;
+    // The restart-before case includes a cold Home boot on the worker.
+    const deadlineDelayMs = restart === 'before' ? 150_000 : 45_000;
+    const deadline = Date.now() + deadlineDelayMs;
+    const privateText = 'Private reading';
+    const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), source: { kind: 'inline', definition: { version: 1, blocks: [
+        { kind: 'wait', id: 'reading-date', dateOnly: true, waitEndsAt: new Date(deadline).toISOString(),
+          document: { text: privateText, references: [], attachments: [] } },
+      ] } },
+    }));
+    const history = () => act('workflow.run.invocations.list', { runId, includeContent: true }, 'account')
+      .then(value => WorkflowInvocationListResultV1Schema.parse(value));
+    const hold = () => act('workflow.run.get', { runId }, 'account').then(value => WorkflowRunGetResultV1Schema.parse(value));
+    await waitFor(async () => (await hold()).run.state === 'waiting_for_review', { context: 'Run released the Machine' });
+    expect((await hold()).run.attentionRequired).not.toBe(true);
+    const before = (await history()).invocationDetails?.find(row => row.progress.invocationPath.blockId === 'reading-date');
+    if (!before) throw new Error('The App did not reopen the parked date wait');
+    expect(before).toMatchObject({ index: { lifecycle: 'waiting_for_review', waitDateOnly: true },
+      progress: { input: { document: { text: privateText } }, wait: { dateOnly: true, waitEndsAt: new Date(deadline).toISOString() } } });
+    const invocationId = before.index.id;
+    function readHomeWait() {
+      const storage = new DatabaseSync(join(home.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+      try {
+        return storage.prepare('SELECT lifecycle, waitEndsAt, contentEnvelope FROM WorkflowRunInvocation WHERE id = ?').get(invocationId);
+      } finally { storage.close(); }
+    }
+    const parked = readHomeWait();
+    if (!parked || typeof parked.contentEnvelope !== 'string'
+      || (typeof parked.waitEndsAt !== 'number' && typeof parked.waitEndsAt !== 'string')) {
+      throw new Error('Home did not persist the date and its sealed wait content');
+    }
+    expect(parked.lifecycle).toBe('waiting_for_review');
+    expect(new Date(parked.waitEndsAt).toISOString()).toBe(new Date(deadline).toISOString());
+    expect(parseWorkflowStoredContentEnvelopeV1(parked.contentEnvelope)).toMatchObject({ t: 'encrypted' });
+    expect(parked.contentEnvelope).not.toContain(privateText);
+    await machine.daemon.stop();
+    await ui!.close();
+    ui = undefined;
+    await home.restartHome(restart === 'after' ? async () => {
+      await waitFor(() => Date.now() >= deadline, { timeoutMs: deadlineDelayMs, context: 'date passes while Home is off' });
+    } : undefined);
+    expect(Date.now() < deadline).toBe(restart === 'before');
+    // Keep the App and Machine offline while Home settles, including after boot.
+    if (restart === 'before') {
+      await waitFor(() => Date.now() >= deadline, { timeoutMs: deadlineDelayMs, context: 'date passes with Home running' });
+    }
+    await waitFor(() => readHomeWait()?.lifecycle === 'skipped', { context: 'Home settled the unopened wait' });
+    ui = await connectUiPersonActionClient({ serverUrl: home.actionServerApiUrl, accountSecret: account.auth.accountSigningSeed });
+    await waitFor(() => ui!.isAccountReady(), { context: 'reopened App observes Home' });
+    await waitFor(async () => (await hold()).run.state === 'queued', { context: 'Home released the Run on its own' });
+    expect((await history()).invocationDetails?.find(row => row.index.id === invocationId))
+      .toMatchObject({ index: { lifecycle: 'skipped' }, progress: { reason: { code: 'wait_date_reached' } } });
+    expect(readHomeWait()).toEqual({ ...parked, lifecycle: 'skipped' });
+    await machine.restart();
+    expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+  });
 
   itWithDaemon('J2 saves a blank draft with the selected Agent and no native mode, then reopens and edits it', async () => {
     const title = 'Agent default mode';
@@ -641,10 +723,12 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
     })).definition).toEqual(saved.definition);
   });
 
-  itWithDaemon('FD4 saves a failing Workflow and debugs an edited revision from the failed occurrence without repeating upstream work', async () => {
+  itWithDaemon('WAITDATE FD4 reruns from a later occurrence without reopening a wait that expired', async () => {
+    const waitEndsAt = new Date(Date.now() - 60_000).toISOString();
     const definition = (code: string) => ({
       version: 1,
       blocks: [
+        { kind: 'wait', id: 'dated-wait', waitEndsAt, document: { text: 'Deadline for the inventory', references: [], attachments: [] } },
         { kind: 'action', id: 'list-machines', actionId: 'machines.list', input: {} },
         { kind: 'code', id: 'report', code,
           input: [{ kind: 'result', producer: { blockId: 'list-machines', scope: { kind: 'current' } }, path: [] }] },
@@ -659,12 +743,13 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: randomUUID(), executionTarget: { kind: 'session' },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }));
-    await approveHeldAction(first.run.id, 'report');
     expect(await act('workflow.run.wait', { runId: first.run.id, conditions: ['terminal'] }))
       .toMatchObject({ observation: 'terminal', run: { state: 'failed' } });
     const failedHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
       runId: first.run.id, includeContent: true,
     }));
+    expect(failedHistory.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'dated-wait'))
+      .toMatchObject({ index: { lifecycle: 'skipped' }, progress: { reason: { code: 'wait_expired' } } });
     expect(failedHistory.invocationDetails).toEqual(expect.arrayContaining([
       expect.objectContaining({ index: expect.objectContaining({ lifecycle: 'completed' }),
         progress: expect.objectContaining({ invocationPath: { blockId: 'list-machines', scope: [] } }) }),
@@ -675,7 +760,8 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: first.run.id, invocationId: failedAttempt.index.id,
     }));
     expect(invocation).toMatchObject({
-      index: { lifecycle: 'failed' }, progress: { reason: { code: 'code_step_failed' } },
+      index: { lifecycle: 'failed' },
+      progress: { reason: { code: 'code_step_failed', message: expect.stringContaining('Cannot format the Machine inventory') } },
     });
 
     const updated = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.update', {
@@ -689,12 +775,13 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
         replay: { intent: 'from_occurrence', runId: first.run.id, targetRevision: updated.revision,
           sourceAttemptId: invocation.index.id, fromOccurrencePath: invocation.progress.invocationPath } },
     }));
-    await approveHeldAction(second.run.id, 'report');
-    expect(await act('workflow.run.wait', { runId: second.run.id, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    const replayOutcome = await act('workflow.run.wait', { runId: second.run.id, conditions: ['terminal'] });
     const replayHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
       runId: second.run.id, includeContent: true,
     }));
+    expect(replayOutcome, JSON.stringify(replayHistory.invocationDetails?.map(({ progress }) => ({
+      blockId: progress.invocationPath.blockId, reason: progress.reason?.code,
+    })))).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
     expect(replayHistory.invocationDetails?.filter(row => row.progress.invocationPath.blockId !== '$root')
       .map(row => [row.progress.invocationPath.blockId, row.index.lifecycle])).toEqual([['report', 'completed']]);
     expect(second.run.id).not.toBe(first.run.id);

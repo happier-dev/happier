@@ -122,6 +122,40 @@ describe('occurrence-seeded workflow execution', () => {
     expect(target.store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['third']);
   });
 
+  it.each([
+    { dateOnly: false, reason: 'wait_expired' },
+    { dateOnly: true, reason: 'wait_date_reached' },
+  ] as const)('does not reopen a dated wait after $reason', async ({ dateOnly, reason }) => {
+    const waitEndsAt = '2026-01-01T00:00:00.000Z';
+    const workflow = definition([
+      { kind: 'wait', id: 'first', waitEndsAt, document: { text: 'deadline', references: [], attachments: [] },
+        ...(dateOnly ? { dateOnly } : {}) },
+      step('second'),
+    ]);
+    const source = await sourceFacts(definition([step('first'), step('second')]), {});
+    const facts = source.facts.map(fact => {
+      if (fact.progress.invocationPath.blockId !== 'first') return fact;
+      const { result: _result, ...progress } = fact.progress;
+      return {
+        index: { ...fact.index, lifecycle: 'skipped' as const, ...(dateOnly ? { waitDateOnly: dateOnly } : {}) },
+        progress: { ...progress, blockKind: 'wait' as const, reason: { code: reason },
+          wait: { waitEndsAt, ...(dateOnly ? { dateOnly } : {}) } },
+      };
+    });
+    const sourceAttemptId = facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const calls: string[] = [];
+    const target = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(step.id);
+      return { kind: 'completed', result: step.id };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, definition: workflow, facts, sourceAttemptId } },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual(['second']);
+    expect(target.store.list().filter(row => row.blockKind === 'wait')).toEqual([]);
+  });
+
   it.each([true, false])('keeps an earlier failure before a positional cleanup step (reason kept: %s)', async reasonKept => {
     const workflow = definition([step('first'), { ...step('second'), runWhen: 'always' }, step('third')]);
     const source = await sourceFacts(definition([step('first'), step('second')]), {});

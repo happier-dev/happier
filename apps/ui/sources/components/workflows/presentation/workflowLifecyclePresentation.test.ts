@@ -45,8 +45,8 @@ describe('describeWorkflowInvocationLifecycle', () => {
         });
     });
     it('withdraws held attention as soon as the canonical Stop receipt is accepted', () => {
-        expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', true)).toBe(false);
-        expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', false)).toBe(true);
+        expect(isWorkflowAttentionInvocation({ lifecycle: 'waiting_for_review' }, 'executable', 'running', true)).toBe(false);
+        expect(isWorkflowAttentionInvocation({ lifecycle: 'waiting_for_review' }, 'executable', 'running', false)).toBe(true);
         expect(summarizeWorkflowInvocationCoverage([createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_review' })], {
             kindsByInvocationId: new Map([['held', 'executable']]), historyComplete: true,
             runState: 'running', cancelRequested: true,

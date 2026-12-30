@@ -1,3 +1,4 @@
+import { expireWorkflowInvocationWait, readWorkflowInvocationWaitSchedule } from '@/app/workflows/workflowRunService';
 import { inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -244,10 +245,38 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
     // An occurrence refused during this pass can retain its due row. Arm the
     // next future deadline after finishing the due scan, including any continuation.
     const next = page.continuationCursor === null ? await findNextScheduleTrigger(params.now) : null;
+    let nextDueAt = next?.nextRunAt ?? null;
+    if (!params.shouldStop?.()) {
+        try {
+            const waits = await readWorkflowInvocationWaitSchedule(AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE);
+            for (const wait of waits) {
+                if (params.shouldStop?.()) break;
+                if (wait.waitEndsAt > params.now) {
+                    if (nextDueAt === null || wait.waitEndsAt < nextDueAt) nextDueAt = wait.waitEndsAt;
+                    break;
+                }
+                try {
+                    if (await expireWorkflowInvocationWait(wait, params.now)) {
+                        progressed = true;
+                        nextDueAt = params.now;
+                        break;
+                    }
+                    // Ordinary recovery retries a changed or refused candidate, after its healthy peers.
+                    failed = true;
+                } catch {
+                    failed = true;
+                    warn({ module: "automation-schedule-worker", invocationId: wait.id }, "Workflow wait expiry failed");
+                }
+            }
+        } catch {
+            failed = true;
+            warn({ module: "automation-schedule-worker" }, "Workflow wait schedule could not be read");
+        }
+    }
     return {
         progressed,
         failed,
-        nextDueAt: next?.nextRunAt ?? null,
+        nextDueAt,
         continuationCursor: page.continuationCursor,
     };
 }

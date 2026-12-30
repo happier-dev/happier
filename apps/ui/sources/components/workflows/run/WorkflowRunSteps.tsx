@@ -3,7 +3,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import type { WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowInvocationInAttentionV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveWorkflowAcceptedStepSelectionV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -19,7 +19,6 @@ import type { WorkflowDocumentStepSlots } from '@/components/workflows/editor/wo
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import {
-    WORKFLOW_ATTENTION_LIFECYCLES,
     describeWorkflowInvocationAttempt,
     workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
@@ -120,11 +119,11 @@ export const WorkflowRunOccurrenceSelector = React.memo(function WorkflowRunOccu
  * step is its conversation, a workflow call is its own run, and an Action or Wait its details.
  */
 function describeWorkflowOpenWorkLabel(input: Readonly<{
-    lifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
+    needsAttention: boolean;
     blockKind: string | null;
     selected: boolean;
 }>): string {
-    if (WORKFLOW_ATTENTION_LIFECYCLES.includes(input.lifecycle)) {
+    if (input.needsAttention) {
         return input.selected ? t('workflows.run.reviewing') : t('workflows.run.review');
     }
     if (input.blockKind === 'step') return t('workflows.run.openConversation');
@@ -354,7 +353,7 @@ export function WorkflowRunSteps(props: Readonly<{
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
             // run-A_steps "Open conversation", "Review"), instead of a bare "Attempt 1" line.
-            const onlyNeedsYou = only !== null && WORKFLOW_ATTENTION_LIFECYCLES.includes(only.lifecycle);
+            const onlyNeedsYou = only !== null && isWorkflowInvocationInAttentionV1(only);
             const openWork = only === null ? null : <HappierPressable
                 testID={`${props.testIDPrefix}-occurrence-${only.id}`}
                 accessibilityRole="button"
@@ -366,7 +365,7 @@ export function WorkflowRunSteps(props: Readonly<{
                 <Text style={onlyNeedsYou ? styles.action : styles.quietAction}>{[
                     onlyEntry === undefined ? null : props.occurrenceLabel(onlyEntry),
                     onlyAttempt?.retried === true ? onlyAttempt.label : null,
-                    describeWorkflowOpenWorkLabel({ lifecycle: only.lifecycle, blockKind: block?.kind ?? null, selected: only.id === props.selectedInvocationId }),
+                    describeWorkflowOpenWorkLabel({ needsAttention: onlyNeedsYou, blockKind: block?.kind ?? null, selected: only.id === props.selectedInvocationId }),
                 ].filter(Boolean).join(' · ')}</Text>
             </HappierPressable>;
             const slots: WorkflowDocumentStepSlots = {

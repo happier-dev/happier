@@ -5184,13 +5184,14 @@ definition:
     { nested: false, waitOnly: false, carrier: 'snapshot' },
     { nested: true, waitOnly: false, carrier: 'snapshot' },
     { nested: false, waitOnly: true, carrier: 'snapshot' },
+    { nested: false, waitOnly: true, carrier: 'snapshot', dated: true },
     // An attention page ships row-sized display summaries; the held step's authored name travels in the summary.
     { nested: false, waitOnly: false, carrier: 'summary' },
     { nested: true, waitOnly: false, carrier: 'summary' },
     { nested: false, waitOnly: true, carrier: 'summary' },
     { nested: true, waitOnly: false, carrier: 'snapshot', endLists: true },
     { nested: true, waitOnly: false, carrier: 'summary', endLists: true },
-  ] as const)('projects held step identity independently of its authored label ($nested, $waitOnly, $carrier, $endLists)', async test => {
+  ] as const)('projects held step identity independently of its authored label ($nested, $waitOnly, $carrier, $endLists, dated: $dated)', async test => {
     const { nested, waitOnly, carrier } = test;
     const endLists = 'endLists' in test;
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
@@ -5223,7 +5224,17 @@ definition:
         invocationPath: { blockId: 'review', scope: [...(nested ? [{ kind: 'workflow' as const, blockId: 'child' }] : []),
           ...(waitOnly ? [] : [{ kind: 'branch' as const, blockId: 'lanes', branchId: 'changelog' }])] } },
     }));
-    let heldFact: unknown = { index, contentEnvelope };
+    const addStoredWaitDate = (encoded: string): string => {
+      const envelope = JSON.parse(encoded);
+      envelope.v.content.wait = { waitEndsAt: new Date(1_798_500_000_000).toISOString() };
+      return JSON.stringify(envelope);
+    };
+    let heldFact: unknown = 'dated' in test
+      ? {
+          index: { ...index, waitEndsAt: 1_798_500_000_000 },
+          contentEnvelope: addStoredWaitDate(contentEnvelope),
+        }
+      : { index, contentEnvelope };
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
       if (operation.operation === 'get' && carrier === 'snapshot') {
         return { ...snapshot, run: { ...snapshot.run, state: 'waiting_for_review', heldCount }, heldProgress: heldFact };
@@ -5814,14 +5825,17 @@ definition:
   });
 
   it('opens requested invocation content from the same paged storage response', async () => {
+    const waitEndsAt = '2026-01-02T00:00:00.000Z';
     const ids = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'];
     const rows = ids.map((id, ordinal) => {
+      const dated = ordinal === 1;
       const index = { id, runId, sequence: String(ordinal), parentRecordId: null, memberOrdinal: String(ordinal),
-        attempt: '0', contentRevision: '1', lifecycle: 'completed' as const,
+        attempt: '0', contentRevision: '1', lifecycle: dated ? 'waiting_for_review' as const : 'completed' as const,
+        ...(dated ? { waitDateOnly: true as const } : {}),
         createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:01.000Z' };
-      const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: 'step' as const,
+      const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: dated ? 'wait' as const : 'step' as const,
         invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: id,
-        result: { kind: 'value' as const, value: { output: `page-${ordinal}` } } };
+         ...(dated ? { wait: { waitEndsAt, dateOnly: true as const } } : { result: { kind: 'value' as const, value: { output: `page-${ordinal}` } } }) };
       const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
           recordId: id, sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: '0' }, progress,

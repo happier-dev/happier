@@ -12,7 +12,7 @@ import { WorkflowDataCreationResultSchema } from '@/deployments/targets/workflow
 import { DeploymentDataCreationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
@@ -1258,7 +1258,8 @@ const FALSE_CONDITION_SKIP_REASONS = ['condition_false', 'run_when_false'] as co
 
 /** A step that reads skipped is passed over only with the reason this Run kept for it. */
 function requireSkipReason(row: WorkflowCoordinatorInvocation): void {
-  if (!FALSE_CONDITION_SKIP_REASONS.some(reason => reason === row.reason)) {
+  if (!FALSE_CONDITION_SKIP_REASONS.some(reason => reason === row.reason)
+    && !workflowWaitDateSettlementReasonV1(row.lifecycle, row.wait)) {
     throw new WorkflowLeafFailure('failed', 'content_unavailable');
   }
 }
@@ -3362,7 +3363,9 @@ async function enterReview(
 ) {
   const row = await context.deps.store.commitFact({ ...fact, lifecycle: 'waiting_for_review' });
   onCommitted?.();
-  await context.deps.onReviewEntered?.({ runId: context.runId, invocation: row });
+  if (row.lifecycle === 'waiting_for_review' && !row.wait?.dateOnly) {
+    await context.deps.onReviewEntered?.({ runId: context.runId, invocation: row });
+  }
   return row;
 }
 
@@ -3437,6 +3440,7 @@ async function executeWaitBlock(
   }
   if (row.lifecycle === 'waiting_for_review') row = await awaitReviewedInvocation(row, context);
   if (holdReadiness(row) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
+  if (workflowWaitDateSettlementReasonV1(row.lifecycle, row.wait)) return;
   requireHoldAnswer(row);
   const failure = persistedFailure(row, context.automationCause);
   if (failure) throw failure;

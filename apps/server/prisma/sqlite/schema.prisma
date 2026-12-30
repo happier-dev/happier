@@ -4178,6 +4178,8 @@ model WorkflowRunInvocation {
     attempt         BigInt   @default(0)
     contentRevision BigInt   @default(0)
     lifecycle       WorkflowInvocationLifecycle @default(pending)
+    waitEndsAt      DateTime?
+    waitDateOnly    Boolean?
     contentEnvelope String
     createdAt       DateTime @default(now())
     updatedAt       DateTime @updatedAt
@@ -4187,6 +4189,7 @@ model WorkflowRunInvocation {
     @@unique([runId, sequence], map: "WorkflowRunInvocation_run_sequence_key")
     @@unique([runId, parentRecordId, memberOrdinal, attempt], map: "WorkflowRunInvocation_slot_attempt_key")
     @@index([runId, lifecycle, sequence], map: "WorkflowRunInvocation_lifecycle_idx")
+    @@index([lifecycle, waitEndsAt], map: "WorkflowRunInvocation_lifecycle_waitEndsAt_idx")
 }
 
 /// Atomic replay result for one signed V3 claim request. This intentionally

@@ -821,7 +821,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const held = props.run.heldStep;
     const permissionHold = held?.kind === 'child_session_permission' ? held : null;
     const attentionRows = React.useMemo(
-        () => props.invocations.filter((entry) => isWorkflowAttentionInvocation(entry.lifecycle, derivedStructure.get(entry.id)?.coverageKind, props.run.state, props.cancelRequested)),
+        () => props.invocations.filter((entry) => isWorkflowAttentionInvocation(entry, derivedStructure.get(entry.id)?.coverageKind, props.run.state, props.cancelRequested)),
         [derivedStructure, props.invocations, props.run.state, props.cancelRequested],
     );
     const attentionCount = attentionRows.length + (permissionHold && !attentionRows.some(row => row.id === permissionHold.invocationId) ? 1 : 0);
@@ -1443,7 +1443,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const currentWork = React.useMemo(() => {
         if (isTerminalWorkflowRunState(props.run.state)) return null;
         const executableRows = props.invocations.filter((row) => derivedStructure.get(row.id)?.coverageKind === 'executable');
-        return executableRows.find((row) => isWorkflowAttentionInvocation(row.lifecycle, derivedStructure.get(row.id)?.coverageKind, props.run.state, props.cancelRequested))
+        return executableRows.find((row) => isWorkflowAttentionInvocation(row, derivedStructure.get(row.id)?.coverageKind, props.run.state, props.cancelRequested))
             ?? executableRows.find((row) => describeWorkflowInvocationLifecycle(row.lifecycle).marker.kind === 'activity')
             ?? null;
     }, [derivedStructure, props.invocations, props.run.state, props.cancelRequested]);

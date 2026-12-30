@@ -81,6 +81,11 @@ export function workflowRunFailureUnseen(run: FailureObservation, viewerAccountI
         || failedAt !== null && failedAt > run.attentionSeenFailureAt);
 }
 
+export function workflowInvocationAttentionWhere(): Prisma.WorkflowRunInvocationWhereInput {
+    return { lifecycle: { in: [...attention.invocations] },
+        OR: [{ waitDateOnly: null }, { waitDateOnly: false }] };
+}
+
 export function workflowRunAttentionWhere(viewerAccountId: string, options?: { includeInterruptedFailure?: false }): Prisma.AutomationRunWhereInput {
     return {
         state: { not: attention.cancelled },
@@ -96,7 +101,7 @@ export function workflowRunAttentionWhere(viewerAccountId: string, options?: { i
                     { originKind: attention.direct }, { causeKind: attention.manual },
                 ], workflowInvocations: { some: { lifecycle: attention.failed } },
             }]),
-            { workflowInvocations: { some: { lifecycle: { in: [...attention.invocations] } } } },
+            { workflowInvocations: { some: workflowInvocationAttentionWhere() } },
         ],
     };
 }
@@ -124,7 +129,7 @@ async function readWorkflowInvocationAttentionFactsInTx(tx: Pick<Tx, 'workflowRu
         const failedIds = failedRunIds?.size ? ids.filter(id => failedRunIds.has(id)) : [];
         const rows = await tx.workflowRunInvocation.groupBy({ by: ['runId', 'lifecycle'],
             where: { OR: [
-                { runId: { in: [...ids] }, lifecycle: { in: [...attention.invocations] } },
+                { runId: { in: [...ids] }, ...workflowInvocationAttentionWhere() },
                 ...(failedIds.length === 0 ? [] : [{ runId: { in: failedIds }, lifecycle: attention.failed }]),
             ] },
             _min: { sequence: true }, _max: { updatedAt: true } });
@@ -183,7 +188,8 @@ export function workflowRunInvocationAttentionSql(): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
     return prismaRuntime.sql`(r.${id("state")} <> ${workflowRunSqlEnumValue("AutomationRunState", attention.cancelled)}
         AND NOT (r.${id("state")} = ${workflowRunSqlEnumValue("AutomationRunState", "succeeded")} AND r.${id("workflowCustodyState")} = ${workflowRunSqlEnumValue("WorkflowRunCustodyState", "settled")})
-        AND EXISTS (SELECT 1 FROM ${id("WorkflowRunInvocation")} i WHERE i.${id("runId")} = r.${id("id")} AND i.${id("lifecycle")} IN (${workflowRunSqlEnumList("WorkflowInvocationLifecycle", attention.invocations)})))`;
+        AND EXISTS (SELECT 1 FROM ${id("WorkflowRunInvocation")} i WHERE i.${id("runId")} = r.${id("id")} AND i.${id("lifecycle")} IN (${workflowRunSqlEnumList("WorkflowInvocationLifecycle", attention.invocations)})
+            AND i.${id("waitDateOnly")} IS NOT TRUE))`;
 }
 
 export function workflowRunAttentionSql(viewerAccountId: string): Prisma.Sql {

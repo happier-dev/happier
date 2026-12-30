@@ -80,6 +80,7 @@ import { cancelAutomationRun } from "@/app/automations/automationRunService";
 import { claimAutomationRun, heartbeatAutomationRun, toAutomationV3WorkerClaimResponse } from "@/app/automations/automationClaimService";
 import { automationRunWithAutomationSelect } from "@/app/automations/automationPersistenceSelect";
 import { encodeAutomationRunCause, projectAutomationOriginRun } from "@/app/automations/automationRunCauseCodec";
+import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "@/app/automations/automationScheduleWorker";
 import { admitAutomationRunTx } from "@/app/automations/automationRunAdmissionService";
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
@@ -2548,6 +2549,285 @@ describe("workflowRunService (integration)", () => {
                 .rejects.toMatchObject({ code: "currentness_conflict" });
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } })).toEqual(parent);
         }
+    });
+
+    async function parkWait(seeded: Awaited<ReturnType<typeof seedPendingAdmission>>) {
+        const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        return transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: parent.revision, state: "waiting_for_review",
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 2n) });
+    }
+
+    it.each([
+        { offset: -1 }, { offset: 0 }, { offset: 1 },
+        { offset: -1, control: "pause" }, { offset: -1, control: "stop" },
+    ] as const)("WAITDATE admits an answer only before the delayed wake ($offset ms, $control)", async scenario => {
+        const { offset } = scenario;
+        const seeded = await seedPendingAdmission();
+        const deadline = new Date(Date.now() + 60_000);
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review", waitEndsAt: deadline.toISOString() });
+        await parkWait(seeded);
+        const held = (await getWorkflowRunInvocation(seeded)).invocation;
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const currentness = await accountCurrentness(seeded.accountId);
+        const answer = progressEnvelope({ ...seeded, id: seeded.invocationId, sequence: 1n, parentRecordId: seeded.rootId, memberOrdinal: 0n,
+            result: "accepted draft", review: { decision: { kind: "use_result", requestedFromContentRevision: held.index.contentRevision } } });
+        try {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(deadline.getTime() + offset);
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload: {
+                operation: "invocations.complete_review", mode: "use_result", runId: seeded.runId,
+                invocationId: seeded.invocationId, invocationAttempt: "0", expectedContentRevision: held.index.contentRevision,
+                accountCurrentness: currentness, contentEnvelope: answer,
+            } });
+            if (offset < 0) expect(response.statusCode).toBe(200);
+            else expect(response.json()).toMatchObject({ error: "ineligible_state" });
+        } finally {
+            vi.useRealTimers();
+            await app.close();
+        }
+        const closed = await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.invocationId } });
+        expect(closed).toMatchObject({ lifecycle: offset < 0 ? "completed" : "skipped",
+            contentEnvelope: offset < 0 ? answer : seeded.fact.contentEnvelope, contentRevision: 2n, waitEndsAt: deadline });
+        const run = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        expect(run).toMatchObject({ state: "queued", claimedByMachineId: null });
+        if ("control" in scenario) {
+            if (scenario.control === "pause") await pauseWorkflowRun({ ...seeded, expectedRevision: run.revision });
+            else await cancelWorkflowRun({ ...seeded, expectedRevision: run.revision });
+        }
+        await expect(runAutomationScheduleWorkerPass({ now: deadline })).resolves.toMatchObject({ progressed: false });
+        expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.invocationId } })).toEqual(closed);
+    });
+
+    it("WAITDATE refuses a date-only answer, closes while paused, and preserves resume custody", async () => {
+        const seeded = await seedPendingAdmission();
+        const deadline = new Date(Date.now() + 60_000);
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review", waitEndsAt: deadline.toISOString(), waitDateOnly: true });
+        await parkWait(seeded);
+        const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        expect((await getWorkflowRun(seeded)).run.attentionRequired).not.toBe(true);
+        expect((await getWorkflowRunInvocation(seeded)).invocation.index.waitDateOnly).toBe(true);
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        try {
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload: {
+                operation: "invocations.complete_review", mode: "use_result", runId: seeded.runId,
+                invocationId: seeded.invocationId, invocationAttempt: "0", expectedContentRevision: "1",
+                accountCurrentness: await accountCurrentness(seeded.accountId), contentEnvelope: seeded.fact.contentEnvelope,
+            } });
+            expect(response.json()).toMatchObject({ error: "ineligible_state" });
+        } finally { await app.close(); }
+        await pauseWorkflowRun({ ...seeded, expectedRevision: parent.revision });
+        await expect(runAutomationScheduleWorkerPass({ now: deadline })).resolves.toMatchObject({ progressed: true });
+        expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.invocationId } }))
+            .toMatchObject({ lifecycle: "skipped", contentRevision: 2n, waitDateOnly: true });
+        const paused = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        expect(paused.state).toBe("paused");
+        await expect(resumeWorkflowRunBoundary({ ...seeded, expectedRevision: paused.revision })).resolves.toMatchObject({ run: { state: "queued" } });
+    });
+
+    it.each(["superseded", "cancelled"] as const)("WAITDATE bypasses a permanently ineligible %s wait ahead of a current one", async (ineligible) => {
+        const first = await seedPendingAdmission();
+        const second = await seedPendingAdmission();
+        const firstDate = new Date(Date.now() + 60_000);
+        const secondDate = new Date(firstDate.getTime() + 1);
+        await commitWorkflowInvocationFact({ ...first.fact, lifecycle: "waiting_for_review", waitEndsAt: firstDate.toISOString() });
+        await commitWorkflowInvocationFact({ ...second.fact, lifecycle: "waiting_for_review", waitEndsAt: secondDate.toISOString() });
+        await parkWait(first);
+        await parkWait(second);
+        if (ineligible === "superseded") {
+            // Materialize the historical partial-replacement state directly in SQLite.
+            const id = randomUUID();
+            await db.workflowRunInvocation.create({ data: { id, runId: first.runId, parentRecordId: first.rootId,
+                sequence: 2n, memberOrdinal: 0n, attempt: 1n, lifecycle: "completed", contentEnvelope:
+                    progressEnvelope({ ...first, id, parentRecordId: first.rootId, sequence: 2n, memberOrdinal: 0n, attempt: 1n,
+                        previousAttemptRecordId: first.invocationId, logicalInvocationRecordId: first.invocationId }) } });
+        } else {
+            // Keep the hold in storage while Stop owns the Run's remaining custody.
+            const parent = await db.automationRun.findUniqueOrThrow({ where: { id: first.runId }, select: { revision: true } });
+            await cancelWorkflowRun({ ...first, expectedRevision: parent.revision });
+        }
+        if (ineligible === "cancelled") {
+            // A stopped parent must also exclude a historical row still held in storage.
+            await db.workflowRunInvocation.update({ where: { id: first.invocationId },
+                data: { lifecycle: "waiting_for_review" } });
+        }
+        await expect(runAutomationScheduleWorkerPass({ now: secondDate })).resolves.toMatchObject({ progressed: true, failed: false });
+        expect((await getWorkflowRunInvocation(second)).invocation.index.lifecycle).toBe("skipped");
+        await expect(runAutomationScheduleWorkerPass({ now: secondDate })).resolves.toMatchObject({
+            progressed: false, failed: false, nextDueAt: null,
+        });
+        expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: first.invocationId } }))
+            .toMatchObject({ lifecycle: "waiting_for_review", contentRevision: ineligible === "cancelled" ? 2n : 1n });
+    });
+
+    it("WAITDATE yields after an unchanged overdue wait and settles a healthy wait behind it", async () => {
+        const first = await seedPendingAdmission();
+        const second = await seedPendingAdmission();
+        const now = new Date(Date.now() + 60_000);
+        await commitWorkflowInvocationFact({ ...first.fact, lifecycle: "waiting_for_review",
+            waitEndsAt: new Date(now.getTime() - 1).toISOString() });
+        await commitWorkflowInvocationFact({ ...second.fact, lifecycle: "waiting_for_review", waitEndsAt: now.toISOString() });
+        await parkWait(first);
+        await parkWait(second);
+        // An independent storage refusal of this row must not keep the next wait parked.
+        await db.$executeRawUnsafe(`CREATE TRIGGER reject_first_wait_expiry BEFORE UPDATE OF lifecycle ON WorkflowRunInvocation
+            WHEN OLD.id = '${first.invocationId}' AND NEW.lifecycle = 'skipped'
+            BEGIN SELECT RAISE(ABORT, 'persistent expiry failure'); END`);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        vi.setSystemTime(now);
+        let passes = 0;
+        captureSqliteStatement = sql => {
+            if (/ORDER BY i\."waitEndsAt" ASC LIMIT/u.test(sql)) passes++;
+        };
+        const armTimer = globalThis.setTimeout;
+        let recoveryArmed = false;
+        const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((handler, delay, ...args) => {
+            if (delay === 10_000 && new Error().stack?.includes("automationScheduleWorker")) recoveryArmed = true;
+            return armTimer(handler, delay, ...args);
+        });
+        const worker = startAutomationScheduleWorker();
+        try {
+            await vi.waitFor(async () => {
+                expect((await getWorkflowRunInvocation(second)).invocation.index.lifecycle).toBe("skipped");
+                expect(passes).toBe(2);
+                expect(recoveryArmed).toBe(true);
+            });
+            await vi.advanceTimersByTimeAsync(500);
+            expect(passes).toBe(2);
+            expect((await getWorkflowRunInvocation(first)).invocation.index.lifecycle).toBe("waiting_for_review");
+        } finally {
+            await worker.stop();
+            captureSqliteStatement = undefined;
+            timer.mockRestore();
+            vi.useRealTimers();
+            await db.$executeRawUnsafe('DROP TRIGGER reject_first_wait_expiry');
+        }
+    });
+
+    it("WAITDATE schedules an encrypted wait using only the date and leaves the sealed content intact", async () => {
+        const { id: accountId } = await createEnrolledE2eeFixtureAccount();
+        const { id: machineId } = await db.machine.create({ data: {
+            id: randomUUID(), accountId, installationId: randomUUID(), metadata: "encrypted-machine-metadata",
+        }, select: { id: true } });
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        const invocationId = randomUUID();
+        const deadline = new Date(Date.now() + 60_000);
+        const document = { text: "A private decision at the deadline", references: [], attachments: [] };
+        const wait = { waitEndsAt: deadline.toISOString(), dateOnly: true } as const;
+        const ids = { accountId, machineId, runId };
+        await admitWorkflowRun({ ...ids, origin: { kind: "direct" },
+            recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)],
+            acceptedEnvelope: await acceptedEnvelope({ ...ids, mode: "e2ee", definition: {
+                ...definition, blocks: [{ kind: "wait", id: "private-wait", document, ...wait }],
+            } }) });
+        await initializeWorkflowRunExecution({ accountId, runId, expectedRevision: 0,
+            checkpointEnvelope: encryptedCheckpointEnvelope(accountId, runId, rootId),
+            rootInvocation: { id: rootId, contentEnvelope: encryptedProgressEnvelope({ accountId, runId, id: rootId }) } });
+        const checkpoint = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            ...e2eeWorkflowContent,
+            binding: { v: 1, purpose: "checkpoint", accountId, runId },
+            checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "2",
+                frontier: { nextBlockOrdinal: 1, paused: false } },
+        }));
+        const binding = { v: 1, purpose: "invocation_progress", accountId, runId, recordId: invocationId,
+            sequence: "1", parentRecordId: rootId, memberOrdinal: "0", attempt: "0" } as const;
+        const progress = { kind: "happier.workflow-progress.v1" as const, blockKind: "wait" as const, attempt: "0", logicalInvocationRecordId: invocationId, invocationPath: { blockId: "private-wait", scope: [] } };
+        const sealProgress = (content: Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]["progress"]) =>
+            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                ...e2eeWorkflowContent, binding, progress: content,
+            }));
+        await admitWorkflowInvocationsWithClaim({ accountId, runId, expectedRevision: 1,
+            checkpointEnvelope: checkpoint, invocations: [{ id: invocationId, sequence: 1n, parentRecordId: rootId,
+                memberOrdinal: 0n, contentEnvelope: sealProgress(progress) }] });
+        const waitingContent = sealProgress({ ...progress, input: { document, input: [] }, wait });
+        await commitWorkflowInvocationFact({ ...ids, invocationId, invocationAttempt: 0n, parentAttempt: 1,
+            expectedLifecycle: "pending", lifecycle: "waiting_for_review", contentEnvelope: waitingContent, waitEndsAt: wait.waitEndsAt, waitDateOnly: true });
+        const parent = await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { revision: true } });
+        await transitionWorkflowRun({ ...ids, parentAttempt: 1, expectedRevision: parent.revision,
+            state: "waiting_for_review", checkpointEnvelope: checkpoint });
+
+        await expect(workflowRunService.readWorkflowInvocationWaitSchedule(1)).resolves.toEqual([{
+            id: invocationId, runId, accountId, attempt: 0n, contentRevision: 1n, waitEndsAt: deadline,
+        }]);
+        expect(parseWorkflowStoredContentEnvelopeV1(waitingContent)).toMatchObject({ t: "encrypted" });
+        expect(waitingContent).not.toContain(document.text);
+        const expiryReads: string[] = [];
+        captureSqliteStatement = sql => {
+            if (/^\s*SELECT\b/i.test(sql) && sql.includes("WorkflowRunInvocation")) expiryReads.push(sql);
+        };
+        try {
+            await expect(runAutomationScheduleWorkerPass({ now: deadline })).resolves.toMatchObject({ progressed: true });
+        } finally { captureSqliteStatement = undefined; }
+        expect(expiryReads.length).toBeGreaterThan(0);
+        expect(expiryReads).not.toEqual(expect.arrayContaining([expect.stringContaining("contentEnvelope")]));
+        expect((await getWorkflowRun(ids)).run.state).toBe("queued");
+        const reopened = (await getWorkflowRunInvocation({ ...ids, invocationId })).invocation;
+        expect(reopened).toMatchObject({ index: { lifecycle: "skipped", waitDateOnly: true }, contentEnvelope: waitingContent });
+        expect(openWorkflowProgressSnapshotV1({ ...e2eeWorkflowContent, binding,
+            envelope: parseWorkflowStoredContentEnvelopeV1(reopened.contentEnvelope) }))
+            .toMatchObject({ kind: "available", content: { input: { document }, wait } });
+    });
+
+    it("WAITDATE keeps an undated wait usable by an older App and uses the SQLite index with and without ANALYZE", async () => {
+        const seeded = await seedPendingAdmission();
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review" });
+        await parkWait(seeded);
+        const makePass = async () => {
+            const reads: string[] = [];
+            captureSqliteStatement = sql => {
+                if (/^\s*SELECT\b/i.test(sql) && sql.includes("WorkflowRunInvocation")) reads.push(sql);
+            };
+            try {
+                await expect(runAutomationScheduleWorkerPass({ now: new Date() })).resolves.toMatchObject({
+                    progressed: false, failed: false, nextDueAt: null,
+                });
+            } finally { captureSqliteStatement = undefined; }
+            expect(reads).toHaveLength(1);
+            const sql = reads[0]!;
+            const bindings = Array.from(sql.matchAll(/\?\d*/g), () => 1);
+            const plan = await db.$queryRawUnsafe<Array<{ detail: string }>>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings);
+            const details = plan.map(row => row.detail);
+            expect(details.some(detail => /TEMP B-TREE/i.test(detail))).toBe(false);
+            expect(details).toEqual(expect.arrayContaining([
+                expect.stringMatching(/SEARCH .*WorkflowRunInvocation_lifecycle_waitEndsAt_idx.*lifecycle=\?.*waitEndsAt>\?/i),
+            ]));
+        };
+        try {
+            await makePass();
+            await db.$executeRawUnsafe("ANALYZE");
+            await makePass();
+        } finally {
+            // Keep the remaining suite on the default statistics.
+            await db.$executeRawUnsafe("DELETE FROM sqlite_stat1").catch(() => {});
+            await db.$executeRawUnsafe("ANALYZE sqlite_schema");
+        }
+        expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.invocationId } }))
+            .toMatchObject({ lifecycle: "waiting_for_review", waitEndsAt: null, contentRevision: 1n });
+
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const request = (payload: Record<string, unknown>) => app.inject({
+            method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload,
+        });
+        try {
+            const opened = await request({ operation: "invocations.get", runId: seeded.runId, invocationId: seeded.invocationId });
+            expect(opened.statusCode, opened.body).toBe(200);
+            const { invocation } = opened.json();
+            expect(invocation).toMatchObject({
+                index: { lifecycle: "waiting_for_review", contentRevision: "1" },
+                contentEnvelope: seeded.fact.contentEnvelope,
+            });
+            expect(invocation.index).not.toHaveProperty("waitEndsAt");
+            const answered = await request({
+                operation: "invocations.complete_review", mode: "use_result", runId: seeded.runId,
+                invocationId: seeded.invocationId, invocationAttempt: "0", expectedContentRevision: invocation.index.contentRevision,
+                accountCurrentness: await accountCurrentness(seeded.accountId), contentEnvelope: invocation.contentEnvelope,
+            });
+            expect(answered.statusCode, answered.body).toBe(200);
+            expect(answered.json()).toMatchObject({
+                disposition: "completed", invocation: { index: { lifecycle: "completed", contentRevision: "2" } },
+            });
+            expect((await getWorkflowRun(seeded)).run.state).toBe("queued");
+        } finally { await app.close(); }
     });
 
     it.each(["use_result", "generate", "withdraw"] as const)("serializes %s with parking in both orders without losing the wake", async (mode) => {

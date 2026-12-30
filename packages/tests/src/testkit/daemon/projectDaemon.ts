@@ -134,8 +134,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
   const loadPersonActions = async () => params.personActionClient ?? await import('@happier-tests/ui-action-client');
   const personActions = params.personActionSurface === 'coreAction' ? loadPersonActions() : undefined;
   void personActions?.catch(() => {}); // The person client reports the rejection.
-  const server = await startServerLight({ testDir: join(params.testDir, 'server'), port,
-    dbProvider: params.dbProvider ?? 'postgres', extraEnv: serverEnv, startupTimeoutMs: params.serverStartupTimeoutMs }).catch(async error => {
+  const startHome = (dataDirMode: 'fresh' | 'reuse-existing') => startServerLight({ testDir: join(params.testDir, 'server'), port,
+    dbProvider: params.dbProvider ?? 'postgres', extraEnv: serverEnv, startupTimeoutMs: params.serverStartupTimeoutMs, dataDirMode });
+  let server = await startHome('fresh').catch(async error => {
       try { await (ingress ?? requestProxy)?.stop(); } finally {
         if (previousCertificates) setDefaultCACertificates(previousCertificates);
         await tls?.cleanup();
@@ -462,7 +463,12 @@ export async function startProjectDaemonFixture(params: Readonly<{
       return (actionId, input, context) => account.withPersonActionClient(
         execute => execute(actionId, input, context), { surface: 'coreAction' });
     }
-    return { server, serverId, sourceOptions, actionServerApiUrl, personActionConnection, requestProxy, createAccount,
+    return { get server() { return server; }, serverId, sourceOptions, actionServerApiUrl, personActionConnection, requestProxy, createAccount,
+      async restartHome(whileOff?: () => Promise<void>) {
+        await server.stop();
+        await whileOff?.();
+        server = await startHome('reuse-existing');
+      },
       resolveSessionControlExecute,
       // Public fixture CA only; native guests install it through ordinary OS trust.
       guestHomeCaCertificatePath: tls?.caCertificatePath,

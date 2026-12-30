@@ -7,7 +7,7 @@ import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/wor
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { deriveWorkflowSessionInputLocalIdV2, SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
-import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowRunSummaryV1Schema,
+import { isWorkflowInvocationInAttentionV1, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowRunSummaryV1Schema,
   WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunSummaryV1, WorkflowRunInvocationIndexV1, WorkflowProgressEnvelopeV1, WorkflowRunEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
 import type { WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
@@ -123,6 +123,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
       for (const value of page.invocations) {
         const index = WorkflowRunInvocationIndexV1Schema.parse(value);
         if (index.runId !== run.id) throw new Error('workflow_delivery_binding_mismatch');
+        if (event === 'needs_you' && !isWorkflowInvocationInAttentionV1(index)) continue;
         const row = openRow({ index, contentEnvelope: envelopes[index.id] }, encryption);
         if (!row?.progress.reason) continue;
         const failure = { recordId: index.id, reason: row.progress.reason };

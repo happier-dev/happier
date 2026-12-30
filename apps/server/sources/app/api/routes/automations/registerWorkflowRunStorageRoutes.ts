@@ -301,7 +301,7 @@ export function registerWorkflowRunStorageRoutes(
                     const fact = { accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                         accountCurrentness: body.accountCurrentness, cancelCleanup: body.cancelCleanup, invocationId: body.invocationId,
                         invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), expectedLifecycle: body.expectedLifecycle,
-                        lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope,
+                        lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope, waitEndsAt: body.waitEndsAt, waitDateOnly: body.waitDateOnly,
                         ...(body.destinationWrites ? { destinationWrites: body.destinationWrites } : {}),
                         ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}) };
                     if (body.expectedRevision !== undefined && body.resolution !== undefined) {

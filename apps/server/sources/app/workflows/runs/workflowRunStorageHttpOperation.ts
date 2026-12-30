@@ -1,3 +1,4 @@
+import { WorkflowWaitEndsAtV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginCancelV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
@@ -44,6 +45,8 @@ const InvocationFactOperationSchema = z.strictObject({
     invocationAttempt: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)),
     expectedContentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)),
     expectedLifecycle: WorkflowInvocationLifecycleV1Schema, lifecycle: WorkflowInvocationLifecycleV1Schema,
+    waitEndsAt: z.optional(WorkflowWaitEndsAtV1Schema),
+    waitDateOnly: z.optional(z.literal(true)),
     contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, cancelCleanup: z.optional(z.literal(true)), resolution: z.optional(z.enum(["observed_terminal_execution", "root_list_progress"])),
     discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema),
     destinationWrites: z.optional(z.array(WorkflowRunDestinationWriteV1Schema).check(z.minLength(1))),

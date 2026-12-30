@@ -1,4 +1,5 @@
 import {
+    isWorkflowInvocationInAttentionV1,
     WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1,
     type WorkflowInvocationLifecycleV1,
     type WorkflowRunStateV1,
@@ -405,12 +406,12 @@ export function classifyWorkflowInvocationCoverage(blockKind: string | null | un
 
 /** Structural stop custody is not a request for the person to review a step. */
 export function isWorkflowAttentionInvocation(
-    lifecycle: WorkflowInvocationLifecycleV1,
+    invocation: Pick<WorkflowRunInvocationIndexV1, 'lifecycle' | 'waitDateOnly'>,
     coverageKind: WorkflowInvocationCoverageKind | undefined,
     runState?: WorkflowRunStateV1,
     cancelRequested?: boolean,
 ): boolean {
-    return cancelRequested !== true && runState !== 'cancelled' && coverageKind === 'executable' && WORKFLOW_ATTENTION_LIFECYCLES.includes(lifecycle);
+    return cancelRequested !== true && runState !== 'cancelled' && coverageKind === 'executable' && isWorkflowInvocationInAttentionV1(invocation);
 }
 
 /** Observed leaf counts are not totals until the read and classification are complete. */
@@ -480,7 +481,7 @@ export function summarizeWorkflowInvocationCoverage(
         if (kind !== 'executable') continue;
         if (invocation.lifecycle === 'completed') completed += 1;
         if (invocation.lifecycle === 'failed') failed += 1;
-        if (isWorkflowAttentionInvocation(invocation.lifecycle, kind, evidence.runState, evidence.cancelRequested)) attention += 1;
+        if (isWorkflowAttentionInvocation(invocation, kind, evidence.runState, evidence.cancelRequested)) attention += 1;
         if (invocation.lifecycle === 'waiting_for_approval' && invocation.id !== evidence.permissionInvocationId) awaitingApproval = true;
         else if (invocation.lifecycle !== 'pending' && !isTerminalWorkflowInvocationLifecycle(invocation.lifecycle)) otherWork = true;
     }

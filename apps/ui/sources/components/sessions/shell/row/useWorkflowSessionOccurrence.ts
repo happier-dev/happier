@@ -46,7 +46,7 @@ function projectConversationOccurrences(detail: Detail, summary: WorkflowRunList
         if (!opened || opened.index.attempt !== occurrence.attempt || opened.progress.attempt !== occurrence.attempt
             || execution?.kind !== 'session') continue;
         const sessionId = execution.sessionId;
-        const attention = isWorkflowAttentionInvocation(occurrence.lifecycle,
+        const attention = isWorkflowAttentionInvocation(opened.index,
             structure.get(occurrence.invocationId)?.coverageKind, summary?.state);
         // Like Review next, the first actionable occurrence leads. Unsettled
         // work leads settled siblings; only an entirely settled conversation

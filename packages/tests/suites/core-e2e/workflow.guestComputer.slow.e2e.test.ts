@@ -270,7 +270,7 @@ it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Wor
   }
 });
 
-it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflow step (%s)", async mode => {
+it.each(modes)("WAITDATE lets a Full guest retry a later interrupted step without reopening an expired wait (%s)", async mode => {
   const { owner, guest, stranger } = people[mode];
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `guest-exit-${mode}`),
     captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
@@ -321,11 +321,13 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
   };
   const word = `guest-exit-${randomUUID()}`;
   const retryWord = `guest-retry-${randomUUID()}`;
-  const { exact, pid, sessionId } = await guest.withPersonActionClient(async execute => {
+  const { exact, pid, sessionId, settledWait } = await guest.withPersonActionClient(async execute => {
     const connectedServices = mode === 'encrypted' ? (await connectAccount(guest)).choice : undefined;
     const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
       runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
         version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+          kind: 'wait', id: 'expired', waitEndsAt: new Date(Date.now() - 60_000).toISOString(), document: document('Prior question'),
+        }, {
           kind: 'step', id: 'exits', document: document(`${word} lsl 400 20 100 `), input: [],
           execution: { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) }, result: { kind: 'text' },
         }],
@@ -336,7 +338,11 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
     const input = events.find(event => event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(word));
     const pid = events.find(event => event.type === 'invocation' && event.invocationId === input?.invocationId)?.pid;
     if (typeof pid !== 'number') throw new Error('Missing fixture Agent process');
-    const held = (await loadInvocations(execute, run.id)).find(row => row.progress.invocationPath.blockId === 'exits');
+    const invocations = await loadInvocations(execute, run.id);
+    const settledWait = invocations.find(row => row.progress.invocationPath.blockId === 'expired');
+    if (!settledWait) throw new Error('Missing settled date in Run History');
+    expect(settledWait).toMatchObject({ index: { lifecycle: 'skipped' }, progress: { reason: { code: 'wait_expired' } } });
+    const held = invocations.find(row => row.progress.invocationPath.blockId === 'exits');
     if (!held) throw new Error('Missing running invocation');
     const exact = { runId: run.id, invocationId: held.index.id };
     const beforeExit = await readComputerStep(exact);
@@ -344,7 +350,7 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
     expect(WorkflowInvocationGetResultV1Schema.parse(beforeExit.result).invocation.index.id).toBe(exact.invocationId);
     const execution = held.progress.execution;
     if (execution?.kind !== 'session') throw new Error('Missing step Session');
-    return { exact, pid, sessionId: execution.sessionId };
+    return { exact, pid, sessionId: execution.sessionId, settledWait };
   });
   for (const other of [owner, stranger]) {
     await other.withPersonActionClient(async () => {
@@ -390,7 +396,12 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
     await waitFor(async () => (await loadRun(execute, exact.runId)).state === 'succeeded',
       { timeoutMs: 180_000, context: 'the retried Run succeeds' });
     const sent = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(retryWord));
-    expect(JSON.stringify(await loadInvocations(execute, exact.runId))).toContain(fakeClaudeEchoResponseText(sent));
+    const afterRetry = await loadInvocations(execute, exact.runId);
+    const expiredWaits = afterRetry.filter(row => row.progress.invocationPath.blockId === 'expired');
+    expect(expiredWaits.map(({ index, progress }) => ({ index, progress }))).toEqual([
+      { index: settledWait.index, progress: settledWait.progress },
+    ]);
+    expect(JSON.stringify(afterRetry)).toContain(fakeClaudeEchoResponseText(sent));
     const retryInputs = (await readFakeClaudeLogEvents(agent.logPath)).filter(event =>
       event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(retryWord));
     expect(retryInputs).toHaveLength(1);

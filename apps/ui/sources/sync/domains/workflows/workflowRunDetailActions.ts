@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationCompleteReviewResultV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowInvocationPublishDraftResultV1, type WorkflowInvocationRetryResultV1, type WorkflowRunControlResultV1, type WorkflowRunDeleteResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -22,6 +23,9 @@ import { WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1
  * parsed through the canonical result schemas, so a partially migrated server
  * fails closed instead of seeding the store with a guessed row.
  */
+
+const readWorkflowInvocationListResult = answerReader(WorkflowInvocationListResultV1Schema);
+const readWorkflowInvocationGetResult = answerReader(WorkflowInvocationGetResultV1Schema);
 
 type ActionExecute = WorkflowActionExecute;
 type WorkflowRunActionContext = Omit<ActionExecutorContext, 'surface' | 'signal'>;
@@ -136,7 +140,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                 // protocol trust boundary; parse again only for injected executors.
                 (value) => dependencies.execute === undefined
                     ? value as WorkflowInvocationListResultV1
-                    : WorkflowInvocationListResultV1Schema.parse(value),
+                    : readWorkflowInvocationListResult.parse(value),
                 signal,
             ),
 
@@ -144,7 +148,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
             call('workflow.run.invocations.get', input,
                 (value) => dependencies.execute === undefined
                     ? value as WorkflowInvocationGetResultV1
-                    : WorkflowInvocationGetResultV1Schema.parse(value),
+                    : readWorkflowInvocationGetResult.parse(value),
                 signal, context),
 
         pauseRun: (input, signal) =>

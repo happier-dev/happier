@@ -1,7 +1,7 @@
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/workflowSkippedReasonV1';
-import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TESTS_FAILED, workflowWaitDateSettlementReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -539,6 +539,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (cached?.contentRevision !== undefined && BigInt(cached.contentRevision) > BigInt(index.contentRevision)) return cached;
     const attempt = Number(index.attempt);
     const key = workflowInvocationKey({ runId: this.params.runId, blockId: progress.invocationPath.blockId, scope: progress.invocationPath.scope, attempt });
+    const reason = workflowWaitDateSettlementReasonV1(index.lifecycle, progress.wait) ?? progress.reason?.code;
     const record: WorkflowCoordinatorInvocation = {
       key, recordId: index.id, sequence: index.sequence, contentRevision: index.contentRevision, blockKind: progress.blockKind,
       ...(progress.review ? { review: progress.review } : {}), logicalInvocationRecordId: progress.logicalInvocationRecordId,
@@ -554,7 +555,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.resultContract === undefined ? {} : { resultContract: progress.resultContract }),
       ...(progress.wait ? { wait: progress.wait } : {}),
       ...(progress.usage === undefined ? {} : { usage: progress.usage }),
-      ...(progress.reason ? { reason: progress.reason.code } : {}),
+      ...(reason ? { reason } : {}),
       ...(progress.reason?.message !== undefined ? { reasonMessage: progress.reason.message } : {}),
       ...(progress.reason?.details ? { reasonDetails: progress.reason.details } : {}),
       ...(progress.reason?.failureCause ? { failureCause: progress.reason.failureCause } : {}),
@@ -1308,6 +1309,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         accountCurrentness: this.params.encryption.witness,
         invocationId: index.id, invocationAttempt: index.attempt, expectedLifecycle: index.lifecycle, expectedContentRevision: index.contentRevision,
         lifecycle: fact.lifecycle, contentEnvelope: fitted.contentEnvelope,
+        ...(index.lifecycle === 'pending' && fact.lifecycle === 'waiting_for_review' && fact.wait?.waitEndsAt
+          ? { waitEndsAt: fact.wait.waitEndsAt, ...(fact.wait.dateOnly ? { waitDateOnly: true as const } : {}) } : {}),
         ...(publication.destinationWrites.length ? { destinationWrites: publication.destinationWrites } : {}),
         ...(discussionRound ? { discussionRound } : {}),
         ...(frontierCheckpoint ? { frontier: { expectedParentRevision: this.params.revision,
@@ -1350,7 +1353,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           sharedConversation[targetClass] === undefined
           || refreshed?.sharedConversationInvocationRecordId?.[targetClass] === sharedConversation[targetClass]
         ));
-      if (refreshed?.lifecycle === fact.lifecycle
+      const acknowledgedLifecycle = refreshed?.lifecycle === fact.lifecycle
+        || (fact.lifecycle === 'waiting_for_review' && refreshed !== undefined
+          && workflowWaitDateSettlementReasonV1(refreshed.lifecycle, refreshed.wait) !== undefined);
+      if (refreshed && acknowledgedLifecycle
         && (effectiveFact.result === undefined || sameStrictJsonValue(refreshed.result, effectiveFact.result))
         && (fact.resultContract === undefined || sameStrictJsonValue(refreshed.resultContract, fact.resultContract))
         && (fact.wait === undefined || sameStrictJsonValue(refreshed.wait, fact.wait))
