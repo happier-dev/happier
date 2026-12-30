@@ -1,5 +1,6 @@
 import { DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1 } from '@happier-dev/database-protocol';
 import { OFFICE_ACTION_IDS } from '../../../../../../../packages/plugins/document-previews/src/office/officeActionIds';
+import { OFFICE_EDITOR_OPEN, OFFICE_EDITOR_RECOVERY_ACTIONS } from '../../../../../../../packages/plugins/office-editor/src/openContract';
 import { GITLAB_TRIAGE_ACTION_IDS } from '../../../../../../../packages/plugins/scm-gitlab/src/triage/contribution';
 
 /**
@@ -83,6 +84,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     'machine-lima': 'prepare-build prepare-destroy acquire bootstrap resize power destroy exec stream put-file',
     'machine-lume': 'prepare-build prepare-destroy acquire bootstrap power destroy',
     'machine-services': 'saved-check/run saved-checks/observe folder-watch/setup',
+    'office-editor': `${OFFICE_EDITOR_OPEN.localId} ${OFFICE_EDITOR_RECOVERY_ACTIONS.discard.localId}`,
     posthog: 'posthog/list-scope-units posthog/configuration posthog/list-instances posthog/issue-events posthog/issue-activity posthog/code-variables'
       + ' posthog/native-overview posthog/get automation/setup-issue-transition-v1',
     'scm-azure-devops': 'triage-prepare-review-workspace',
