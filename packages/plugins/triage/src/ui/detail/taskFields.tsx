@@ -1098,6 +1098,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const [editingDraft, setEditingDraft] = React.useState<TaskEditRead | null>(null);
   const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
+  const [saidAtBlockers, setSaidAtBlockers] = React.useState(false);
   const preparedMove = React.useRef<Awaited<ReturnType<typeof prepareTriageTaskMove>> | null>(null);
   // A tabbed source's story may carry the properties in its first step; until it claims them they stay above it.
   const [factsClaimed, setFactsClaimed] = React.useState(false);
@@ -1193,10 +1194,18 @@ export function TriageEditTaskScope(props: Readonly<{
       const move = preparedMove.current;
       preparedMove.current = null;
       const result = write.settle(execution);
+      setSaidAtBlockers(false);
       if (result?.kind === 'applied') void move?.afterApplied();
-      return result;
+      // `notice` below says every outcome of this write, so the control that made it stays quiet.
+      return result && { ...result, explained: true };
     },
   };
+  /** Its answer stands where the person made the change, which on a phone is far below the page's top. */
+  const blockerAction = { ...fieldAction, onSettled: (execution: PluginUiActionControlExecution) => {
+    const result = fieldAction.onSettled(execution);
+    setSaidAtBlockers(true);
+    return result;
+  } };
   const textFields = editable.filter((field): field is (typeof TASK_TEXT_FIELDS)[number] => (TASK_TEXT_FIELDS as readonly string[]).includes(field));
   const openEditor = async () => {
     if (disabled || !canEdit) return;
@@ -1238,7 +1247,7 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
     action: fieldAction, text, locale: context.locale, busy: write.busy });
   const blockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy')
-    ? projectTriageTaskBlockersV1({ blockedBy: propertyValues.blockedBy ?? [], self: props.row.entryRef, candidates, text, pluralCount, action: fieldAction })
+    ? projectTriageTaskBlockersV1({ blockedBy: propertyValues.blockedBy ?? [], self: props.row.entryRef, candidates, text, pluralCount, action: blockerAction })
     : (snapshot.relations?.blockedBy?.length ?? 0) > 0
       ? projectTriageTaskBlockersV1({ blockedBy: snapshot.relations?.blockedBy ?? [], candidates, text, pluralCount }) : null;
   const subTasks = snapshot.relations?.children;
@@ -1251,12 +1260,14 @@ export function TriageEditTaskScope(props: Readonly<{
   const lead = status === null && pills.length === 0 ? null : (trailing?: React.ReactNode) => <PropertyList items={pills}
     disabled={disabled} presentation="pills" leading={status} trailing={trailing}
     accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
-  const controls = editing || (workflow.form === null && !readFailed && write.result === null) ? null : <Stack gap="medium">
+  const noticeAtBlockers = saidAtBlockers && blockers !== null;
+  const notice = <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure} checking={write.checking} onCheckAgain={write.checkAgain}
+      context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress, transitionObserved: transitionRead !== null }}
+      sourceUrl={selected.observation.locator.webUrl} />;
+  const controls = editing || (workflow.form === null && !readFailed && (write.result === null || noticeAtBlockers)) ? null : <Stack gap="medium">
     {workflow.form}
     {valuesNotice}
-    <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure} checking={write.checking} onCheckAgain={write.checkAgain}
-      context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress, transitionObserved: transitionRead !== null }}
-      sourceUrl={selected.observation.locator.webUrl} />
+    {noticeAtBlockers ? null : notice}
   </Stack>;
   const openBlockers = blockers?.open ?? 0;
   const relations: TriageEditTaskPlacementV1['relations'] = {
@@ -1265,13 +1276,14 @@ export function TriageEditTaskScope(props: Readonly<{
       // The chapter says the relation's state beside its title ("1 open", "None yet"); its sheet holds only rows.
       summary: blockers.entries.length === 0 ? text('plugins.triage.tasks.relations.none', 'None yet')
         : text('plugins.triage.tasks.relations.open', '{count} open', { count: openBlockers }),
-      list: (placement) => <RelationList {...(placement === 'section' ? { title: triageTaskFieldTitleV1(text, 'blockedBy') } : {})}
+      list: (placement) => <Stack gap="small"><RelationList {...(placement === 'section' ? { title: triageTaskFieldTitleV1(text, 'blockedBy') } : {})}
         accessibilityLabel={triageTaskFieldTitleV1(text, 'blockedBy')} entries={blockers.entries}
         {...(placement === 'section' ? { emptyLabel: text('plugins.triage.tasks.relations.none', 'None yet') } : {})} disabled={disabled}
         testID={TRIAGE_TASK_BLOCKERS_TEST_ID_V1}
         {...(editable.includes('blockedBy') ? { add: { label: text('plugins.triage.tasks.relations.addBlocker', 'Add a blocker'),
           choices: blockers.choices, loading: props.relationRowsLoading === true,
-          ...(blockers.addAction === undefined ? { onAdd: blockers.add } : { action: blockers.addAction }) } } : {})} />,
+          ...(blockers.addAction === undefined ? { onAdd: blockers.add } : { action: blockers.addAction }) } } : {})} />
+        {noticeAtBlockers ? notice : null}</Stack>,
     },
     subTasks: subTasks === undefined || subTasks.total === 0 ? null : {
       ...(subTasks.completed === undefined ? {} : { summary: text('plugins.triage.tasks.relations.done', '{completed} of {total} done',

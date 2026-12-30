@@ -182,7 +182,7 @@ export function RelationList(props: RelationListProps): ReactElement {
         {props.more === undefined ? null : <RelationRow title={props.more} quiet />}
         {action === undefined ? null : (
           <View testID={props.testID === undefined ? undefined : `${props.testID}.addRow`}
-            style={{ height: HAPPIER_COLLECTION_ROW_METRICS.height.compact, justifyContent: 'center', alignItems: 'flex-start' }}>
+            style={{ minHeight: HAPPIER_COLLECTION_ROW_METRICS.height.compact, justifyContent: 'center', alignItems: 'flex-start' }}>
             {action}
           </View>
         )}

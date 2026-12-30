@@ -1760,6 +1760,22 @@ it('shows each declared field as its own typed property and commits only that fi
   expect(fixture.rawTaskWrites).toEqual([]);
 });
 
+it('says a refused blocker once, in its own words, where it was added', async () => {
+  const { fixture } = await mountEditor({ fields: ['blockedBy'], values: { blockedBy: [] },
+    refuse: 'task_blocker_added_after_start', relationRows: [otherTaskRow('41', 'Add the webhook replay tool')] });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Add a blocker' })); });
+  const choice = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .find(node => node.textContent?.includes('Add the webhook replay tool'));
+  await act(async () => { choice!.click(); });
+  const shown = document.body.textContent ?? '';
+  const sentence = 'Work on it has begun, and it goes on.';
+  expect(shown.split(sentence)).toHaveLength(2);
+  expect(shown.indexOf(sentence)).toBeGreaterThan(shown.indexOf('Add a blocker'));
+  expect(shown).not.toContain('Change not applied');
+  expect(shown).not.toContain('Request failed.');
+  expect(await fixture.queryByRole('button', { name: 'Details' })).toBeDefined();
+});
+
 // Delta check 35: when a task detail is ready before the list window finishes loading other tasks,
 // pressing "Add a blocker" immediately opens with Loading… and fills in place once rows arrive.
 it('opens Add a blocker with Loading… while the relation window is still loading, then fills in place', async () => {

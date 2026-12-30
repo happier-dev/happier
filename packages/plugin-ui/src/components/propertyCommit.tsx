@@ -3,7 +3,10 @@ import { isPluginActionConfirmationDeclined, projectPluginActionRejectionV1 } fr
 import { usePluginTranslation } from './PluginUiProvider.js';
 import { ErrorState } from './State.js';
 
-/** Property callbacks may return an Action settlement, or void for a local edit. Never replay either. */
+/**
+ * Property callbacks may return an Action settlement, or void for a local edit. Never replay either.
+ * A settlement marked `explained: true` is already said by its page; the control adds no second notice.
+ */
 export function usePropertyCommit() {
   const translate = usePluginTranslation();
   const pending = useRef(false);
@@ -28,7 +31,7 @@ export function usePropertyCommit() {
         const status: unknown = Reflect.get(result, 'status') ?? Reflect.get(result, 'kind');
         if (status === 'refused' || status === 'failed' || status === 'uncertain') {
           const reason: unknown = Reflect.get(result, 'reason');
-          setIssue({ unknown: status === 'uncertain', ...(typeof reason === 'string' ? { code: reason } : {}) });
+          setIssue(Reflect.get(result, 'explained') === true ? null : { unknown: status === 'uncertain', ...(typeof reason === 'string' ? { code: reason } : {}) });
           return false;
         }
       }

@@ -1,18 +1,19 @@
 import * as React from 'react';
 import { Banner, Button, Row, Stack, Status, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
-import { isTaskVersionConflict, taskWriteMessage, taskSourceLinkLabel, type TaskWriteMessageContext, type TaskWritePresentationResult } from '../taskWriteMessage.js';
+import { isTaskVersionConflict, taskRefusalSentence, taskWriteMessage, taskSourceLinkLabel, type TaskWriteMessageContext, type TaskWritePresentationResult } from '../taskWriteMessage.js';
 
-export function TaskWriteFailureDetails({ result, reasonBannerFallback }: Readonly<{
+export function TaskWriteFailureDetails({ result, reasonBannerFallback, showReason }: Readonly<{
   result: Exclude<TaskWritePresentationResult, { kind: 'applied' }> | null;
   reasonBannerFallback?: string;
+  showReason?: boolean;
 }>) {
   if (result === null) return null;
   const code = result.kind === 'refused' ? result.reason : result.failure?.code;
   const requestId = result.requestId ?? (result.kind === 'refused' ? undefined : result.failure?.requestId);
   return <ActionFailureDetails code={code} requestId={requestId} message={result.message} phase={result.phase} effectAttempted={result.effectAttempted}
     details={result.kind === 'refused' ? result.details : undefined}
-    detail={result.kind === 'refused' ? undefined : result.failure?.detail} reasonBannerFallback={reasonBannerFallback} />;
+    detail={result.kind === 'refused' ? undefined : result.failure?.detail} reasonBannerFallback={reasonBannerFallback} showReason={showReason} />;
 }
 
 export function TaskWriteNotice({ result, checking, onCheckAgain, sourceUrl, sessionLink, sessionLinkFailure, context }: Readonly<{
@@ -37,7 +38,7 @@ export function TaskWriteNotice({ result, checking, onCheckAgain, sourceUrl, ses
   const conflict = isTaskVersionConflict(result);
   return <Stack gap="small">
     <Banner tone="warning" title={taskWriteMessage(text, { ...result, message: undefined }, context)} />
-    {conflict ? null : <TaskWriteFailureDetails result={result} />}
+    {conflict ? null : <TaskWriteFailureDetails result={result} showReason={taskRefusalSentence(text, result) === undefined} />}
     {result.kind !== 'uncertain' && !conflict ? null : <Row gap="small" wrap>
       {onCheckAgain === undefined ? null : <Button variant="secondary" size="small" busy={checking} disabled={checking}
         title={text('plugins.triage.tasks.write.checkAgain', 'Check again')} onPress={() => { void onCheckAgain(); }} />}

@@ -19,20 +19,26 @@ export function isTaskVersionConflict(result: TriageTaskWriteResultV1 | null): b
   return result?.kind === 'refused' && result.reason === 'task_version_conflict';
 }
 
+/** A refusal this page can say in one sentence of its own; nothing more general belongs beside it. */
+export function taskRefusalSentence(text: PluginTranslate, result: TaskWritePresentationResult): string | undefined {
+  if (result.kind !== 'refused') return undefined;
+  switch (result.reason) {
+    case 'task_version_conflict': return text('plugins.triage.tasks.write.versionConflict', 'This task changed while you were editing.');
+    case 'task_dependency_cycle': return text('plugins.triage.tasks.write.dependencyCycle', 'These Tasks would wait for each other, and none of them could start.');
+    case 'task_blocker_added_after_start': return text('plugins.triage.tasks.write.blockerAfterStart', 'Work on it has begun, and it goes on. Only what hasn\u2019t begun can wait for something new.');
+    case 'task_parent_cycle': return text('plugins.triage.tasks.write.parentCycle', 'A task can\u2019t go inside itself or one of its own sub-tasks.');
+    case 'jira/descriptionRequiresJira': return text('plugins.triage.tasks.write.jiraRichNotes', 'Edit these Notes in Jira to preserve their formatting.');
+    default: return undefined;
+  }
+}
+
 /** One presentation for task writes, including releases outside a React translation scope. */
 export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresentationResult,
   context?: TaskWriteMessageContext): string {
   let headline: string;
-  if (isTaskVersionConflict(result)) {
-    headline = text('plugins.triage.tasks.write.versionConflict', 'This task changed while you were editing.');
-  } else if (result.kind === 'refused' && result.reason === 'task_dependency_cycle') {
-    headline = text('plugins.triage.tasks.write.dependencyCycle', 'These Tasks would wait for each other, and none of them could start.');
-  } else if (result.kind === 'refused' && result.reason === 'task_blocker_added_after_start') {
-    headline = text('plugins.triage.tasks.write.blockerAfterStart', 'Work on it has begun, and it goes on. Only what hasn\u2019t begun can wait for something new.');
-  } else if (result.kind === 'refused' && result.reason === 'task_parent_cycle') {
-    headline = text('plugins.triage.tasks.write.parentCycle', 'A task can\u2019t go inside itself or one of its own sub-tasks.');
-  } else if (result.kind === 'refused' && result.reason === 'jira/descriptionRequiresJira') {
-    headline = text('plugins.triage.tasks.write.jiraRichNotes', 'Edit these Notes in Jira to preserve their formatting.');
+  const refusal = taskRefusalSentence(text, result);
+  if (refusal !== undefined) {
+    headline = refusal;
   } else if (result.kind === 'uncertain' && context?.transitionObserved === true) {
     headline = taskTransitionFieldsUnconfirmed(text);
   } else if (result.kind === 'uncertain' && context?.sourceName !== undefined) {

@@ -77,7 +77,8 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   return (
     <Stack gap="large" testID={TRIAGE_JOB_TOP_TEST_ID_V1}>
       <Row gap="small" align="center" justify="space-between" wrap>
-        <Stack gap="xsmall">
+        {/* On a phone the counts take a second line; Start then stands below them. */}
+        <Stack gap="xsmall" style={{ flexShrink: 1, minWidth: 0 }}>
           <Text value={now === '' ? head : `${head} · ${now}`} />
           {model.complete ? null : <Text variant="meta" tone="secondary"
             value={text('plugins.triage.tasks.job.partSeen', 'You see the Tasks that are shared with you.')} />}
