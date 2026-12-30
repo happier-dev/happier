@@ -76,7 +76,7 @@ import { doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterT
     doesWorkspaceSyncTargetPrepareMatchAdmittedAction, isOwnAccountProjectSourceRequest, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, readReviewedSessionActionCreation, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
+import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, readReviewedSessionActionCreation, requiresDeploymentChildSourceProof, type DiscussionSessionCreationRefusal } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { openInstalledRequesterAccountContext, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { hasRestrictedProjectCopySourceV1, isRestrictedDeploymentCarrierCodecV1, isWorkspaceSyncPreparationRoot,
@@ -1512,8 +1512,10 @@ export class RpcHandlerManager {
                         machineId: this.scopePrefix, params: decryptedParams, method: targetMethod,
                         target: execution.target, reviewedChild: execution.reviewedChild };
                     if (childFamily === 'creation') {
-                        const admitted = await readReviewedSessionActionCreation(review);
-                        if (!admitted) return await deny('caller_input_authorization');
+                        let refusal: DiscussionSessionCreationRefusal | undefined;
+                        const admitted = await readReviewedSessionActionCreation({ ...review,
+                            onDiscussionRefused: reason => { refusal = reason; } });
+                        if (!admitted) return await deny(refusal ?? 'caller_input_authorization');
                         const binding = callerInputAuthorization.binding;
                         // Carry the receiver's exact admission through the folder check and Session Start to its readiness children.
                         const issued = await invokeHostReviewedChildV1<{

@@ -42,7 +42,7 @@ import { prepareInstalledRequestSealerV1, SessionRequesterBootstrapRpcRequestV1S
   SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema,
   SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2,
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnHomeV2, projectSessionSpawnNewActionInputV2,
   type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { fetchAccountProfile } from '@/api/accountProfile';
@@ -51,7 +51,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { projectMachineActionRpcFailure, readActionFailureEnvelope, readMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
@@ -232,8 +232,12 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       && sameStrictJsonValue(packet.externalActionExecution.authorization.binding, root.binding)
       && sameStrictJsonValue(packet.originalActionEnvelope, params.context.originalActionEnvelope)
       && params.context.verifyMachineAdmissionCurrent && await params.context.verifyMachineAdmissionCurrent()) return null;
+    // Local server profile labels belong to this installation. The signed request crosses installations.
+    const executionTarget = { ...parsed.data.executionTarget, serverId: root.binding.serverIdentityId };
+    const request = projectSessionSpawnHomeV2(parsed.data, executionTarget,
+      serverId => serverId === params.serverId || serverId === executionTarget.serverId);
     const reply = await callExactMachineRpc({ credentials: requester.credentials,
-      serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request: parsed.data,
+      serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request,
       requestOrigin: REQUESTER_SPAWN_ORIGIN,
       authorityCeiling: 'account_automation', timeoutMs: null, requireCurrentMachine: true, requiredMachineKind: 'persistent',
       externalAction: { context: params.context, effectActionId: 'session.spawn_new',
@@ -241,7 +245,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       ...(signal ? { signal } : {}) });
     const result = SessionSpawnNewResultV1Schema.safeParse(reply);
     if (result.success) return { ok: true, result: result.data };
-    const failure = readActionFailureEnvelope(reply);
+    const failure = readActionFailureEnvelope(reply) ?? readMachineActionRpcFailure(reply);
     return failure ? projectMachineActionRpcFailure(failure)
       : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
   }

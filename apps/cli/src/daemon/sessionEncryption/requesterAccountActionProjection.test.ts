@@ -637,6 +637,9 @@ describe('admitted requester Action projection', () => {
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
     const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
     const credentials = { token: 'bob-private', encryption: null };
+    vi.spyOn(persistence, 'readSignedInHomeIdentityId').mockImplementation(id => id === 'home-profile' ? 'stable-home' : null);
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, activeServerId: 'home-profile',
+      servers: { 'home-profile': { id: 'home-profile', name: 'Home', serverUrl: 'https://requester-home.test', webappUrl: 'https://requester-home.test', createdAt: 1, updatedAt: 1 } } });
     // Home supplies the reserved slot and the selected Machine's transport keys.
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/machines/model-machine')) return { status: 200, data: { machine: {
@@ -731,7 +734,8 @@ describe('admitted requester Action projection', () => {
       expect(requests.map(request => request.method)).toEqual([
         `model-machine:${preflightMethod}`, `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`,
       ]);
-      expect(requests[1]?.params).toEqual(spawn);
+      // The other computer doesn't know this computer's name for the Home, so the Home's own identity is sent.
+      expect(requests[1]?.params).toEqual({ ...spawn, executionTarget: { ...spawn.executionTarget, serverId: 'stable-home' } });
 
       const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null };
       spawnReply = { ok: false, errorCode: 'action_failed', error: 'action_failed', failureCause };

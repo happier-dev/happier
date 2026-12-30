@@ -71,7 +71,8 @@ export function readMachineActionRpcResult<T>(result: T): T {
   throw Object.assign(new RpcError(failure.error, failure.errorCode, failure.failureCause), failure);
 }
 
-function readMachineActionRpcFailure(result: unknown): ActionExecuteFailure | null {
+/** Read a bare serialized machine RPC failure when the caller returns an Action result. */
+export function readMachineActionRpcFailure(result: unknown): ActionExecuteFailure | null {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
   const record = result as Readonly<Record<string, unknown>>;
   if (typeof record.error !== 'string'

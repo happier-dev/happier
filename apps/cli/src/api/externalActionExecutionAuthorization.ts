@@ -580,11 +580,21 @@ export async function readReviewedServiceMoveInput(input: Readonly<{
   return parsed.success && parsed.data.workspace.serverId === input.authorization.binding.serverIdentityId ? parsed.data : null;
 }
 
+export type DiscussionSessionCreationRefusal =
+  | 'discussion_child_input'
+  | 'discussion_requester'
+  | 'discussion_spawn_home'
+  | 'discussion_reviewed_home'
+  | 'discussion_resource'
+  | 'discussion_slot'
+  | 'discussion_launch';
+
 /** A source signature alone never authorizes arbitrary Session creation at another installation. */
 export async function readReviewedSessionActionCreation(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1; envelope: unknown; actionId: string;
   machineId: string; params: unknown; method?: string; signal?: AbortSignal; reviewedChild?: ReviewedActionChildHttpProofV1;
   onRefused?: (reason: DeploymentChildDerivationRefusal) => void;
+  onDiscussionRefused?: (reason: DiscussionSessionCreationRefusal) => void;
 }>) {
   const refuse = (reason: DeploymentChildDerivationRefusal) => { input.onRefused?.(reason); return null; };
   const method = input.method ?? RPC_METHODS.SESSION_SPAWN_NEW;
@@ -616,12 +626,17 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
     }
     return sameStrictJsonValue(spawn, params) ? admitted(root.data, spawn) : null;
   }
+  const refuseDiscussion = (reason: DiscussionSessionCreationRefusal) => { input.onDiscussionRefused?.(reason); return null; };
   const derived = readDiscussionSecondOpinionModelChildV1(await readReviewedExternalActionInput(input),
     input.machineId, params, input.method);
+  if (!derived) return refuseDiscussion('discussion_child_input');
   const requester = readRequesterAccountActionContext(input.authorization);
   const serverId = input.authorization.requesterAccountProjection?.serverId;
-  if (!derived || !requester || !serverId || derived.spawn && !await isServerProfileHomeIdentity(serverId, derived.spawn.executionTarget.serverId)
-    || !await isServerProfileHomeIdentity(serverId, derived.executionTarget.serverId)) return null;
+  if (!requester || !serverId) return refuseDiscussion('discussion_requester');
+  if (derived.spawn && !await isServerProfileHomeIdentity(serverId, derived.spawn.executionTarget.serverId)) {
+    return refuseDiscussion('discussion_spawn_home');
+  }
+  if (!await isServerProfileHomeIdentity(serverId, derived.executionTarget.serverId)) return refuseDiscussion('discussion_reviewed_home');
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
     Authorization: `Bearer ${requester.credentials.token}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
   const read = async (path: string) => {
@@ -636,19 +651,19 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
       `/v1/discussions?creationLocalId=${encodeURIComponent(derived.root.retry.creationLocalId)}`));
     const discussionId = derived.spawn?.discussionParticipant?.discussionId
       ?? (restored?.success && restored.data.discussions.length === 1 ? restored.data.discussions[0]?.id : undefined);
-    if (!discussionId) return null;
+    if (!discussionId) return refuseDiscussion('discussion_resource');
     const resource = DiscussionDetailsResponseV1Schema.safeParse(await read(`/v1/discussions/${encodeURIComponent(discussionId)}`));
     if (!resource.success || resource.data.discussion.id !== discussionId || resource.data.discussion.archivedAt !== null
       || resource.data.discussion.ownerAccountId !== input.authorization.binding.accountId
-      || resource.data.discussion.creationLocalId !== derived.root.retry.creationLocalId) return null;
+      || resource.data.discussion.creationLocalId !== derived.root.retry.creationLocalId) return refuseDiscussion('discussion_resource');
     const roster = DiscussionParticipantsListResponseV1Schema.safeParse(await read(`/v1/discussions/${encodeURIComponent(discussionId)}/participants`));
-    if (!roster.success || roster.data.discussionId !== discussionId || roster.data.ownerAccountId !== input.authorization.binding.accountId) return null;
+    if (!roster.success || roster.data.discussionId !== discussionId || roster.data.ownerAccountId !== input.authorization.binding.accountId) return refuseDiscussion('discussion_resource');
     const slot = roster.data.participants.find(participant => participant.participant.kind === 'model'
       && participant.participant.participantSlotId === derived.reviewer.participantSlotId);
-    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return null;
+    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return refuseDiscussion('discussion_slot');
     return derived.matchesLaunch({ ...slot.launch, executionTarget: { ...slot.launch.executionTarget,
       serverId: derived.executionTarget.serverId } })
-      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params, slot.launch) : null;
+      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params, slot.launch) : refuseDiscussion('discussion_launch');
   } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }
 export async function isReviewedSessionActionCreationChild(input: Parameters<typeof readReviewedSessionActionCreation>[0]): Promise<boolean> {
