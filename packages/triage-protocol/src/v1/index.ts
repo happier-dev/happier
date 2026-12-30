@@ -68,6 +68,9 @@ export type { TriageTaskFieldChoicesV1, TriageTaskFieldsV1, TriageTaskCreateFiel
 export type { TriageTaskWriteRefusedV1, TriageTaskWriteInvocationFailureV1 } from './tasks.js';
 export {
     INTERNAL_TASK_SOURCE_V1,
+    INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
+    TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1,
     INTERNAL_TASK_OWNERSHIP_SCOPE_V1,
     internalTaskLocalRefV1,
     internalTaskOwnerAccountIdV1,

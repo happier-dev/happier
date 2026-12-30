@@ -321,13 +321,30 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
     ? prefetchedRelations
     : await readChildren(owner, task.id);
   const children = relations === null || relations.unavailableTasks?.length ? undefined : relations.todos;
+  const holder = task.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
+    ? task.readiness.taskId : undefined;
+  let holderTask: Task | undefined;
+  if (holder !== undefined) {
+    const admitted = passTaskListReads.get(context);
+    if (admitted !== undefined) {
+      const inventory = await admitted;
+      holderTask = inventory?.todos.find(candidate => candidate.id === holder && ownerOf(candidate, inventory) === owner);
+    } else {
+      const holderRead = await readTask(internalTaskLocalRefV1(holder, owner === result.scope.accountId ? undefined : owner), context)
+        .catch(error => {
+          if (context.signal.aborted) throw error;
+          return null;
+        });
+      if (holderRead?.status === 'applied') holderTask = holderRead.todo;
+    }
+  }
   return taskGetResult(task, result, input.localRef, children, projectInternalTaskSessionLinks(input, {
     scope: result.scope, todos: [task],
-  }));
+  }), holderTask);
 }
 
 function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
-  children?: readonly Task[], sessionLinks?: InternalTaskDetailDataV1['sessionLinks']): TriageGetPresentV1 {
+  children?: readonly Task[], sessionLinks?: InternalTaskDetailDataV1['sessionLinks'], holderTask?: Task): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
   const assignee = task.owner;
   return { ...observation(task, list, children), localRef, taskFields: {
@@ -338,6 +355,9 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     discussion: task.discussion ?? null,
   }, detailData: {
     state: task.state,
+    ...(task.readiness?.ready !== false || task.readiness.reason !== 'on_hold' ? {} : { pause: { taskId: task.readiness.taskId, ...task.readiness.hold,
+      ...(holderTask === undefined ? {} : { title: projectTriageDisplayTextV1(holderTask.title).value }) },
+      ...(holderTask?.access === undefined ? {} : { pauseAccess: holderTask.access }) }),
     ...(task.notes === undefined ? {} : { notes: task.notes }),
     ...(task.access === undefined ? {} : { access: task.access }),
     ...(task.links === undefined ? {} : { links: task.links }),
@@ -386,11 +406,13 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
     const task = selected[index];
     const key = taskKey(input.localRef.entryId, internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId)!);
     const missing = unavailable.get(key);
+    const holder = task?.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
+      ? byId.get(taskKey(task.readiness.taskId, ownerOf(task, list))) : undefined;
     return {
       observation: task === undefined
         ? { kind: 'unresolved', localRef: input.localRef, failure: missing === undefined
           ? { class: 'permission', code: 'task_not_found' } : UNAVAILABLE }
-        : taskGetResult(task, list, input.localRef, children.get(key)),
+        : taskGetResult(task, list, input.localRef, children.get(key), undefined, holder),
       sessionLinks: projectInternalTaskSessionLinks(input, { scope: list.scope, todos: task === undefined ? [] : [task],
         ...(missing === undefined ? {} : { unavailableTasks: [missing] }) }),
     };

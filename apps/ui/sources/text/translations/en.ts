@@ -84,6 +84,7 @@ import { machineSharing } from './features/machineSharing.en';
 import { approvalProfileConnections } from './features/approvalProfileConnections.en';
 import { sideQuestion } from './features/sideQuestion.en';
 import { answerTogether } from './features/answerTogether.en';
+import { taskDeletion } from './features/taskDeletion.en';
 import { workflowSuites } from './features/workflowSuites.en';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.en';
 import { reviewTests } from './features/reviewTests.en';
@@ -27937,6 +27938,7 @@ export const en: TranslationStructure = {
   ...approvalProfileConnections,
   ...sideQuestion,
   ...answerTogether,
+  ...taskDeletion,
   ...workflowSuites,
   ...workflowLocatorRepair,
   ...reviewTests,

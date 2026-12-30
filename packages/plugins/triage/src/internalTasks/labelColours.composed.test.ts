@@ -1,51 +1,54 @@
 import { describe, expect, it } from 'vitest';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { PluginServices } from '@happier-dev/plugin-sdk';
-import { InternalTaskActionIdSchema, InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
-import { TriageGetResultV1Schema, TriageScanResultV1Schema, TriageSourceEntrySnapshotV1Schema } from '@happier-dev/triage-protocol/v1';
-import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../manifest.js';
+import { TriageSourceEntrySnapshotV1Schema } from '@happier-dev/triage-protocol/v1';
+import { readInternalTaskDetailDataV1 } from './detailData.js';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { deleteTriageTask, prepareTriageTaskMove } from '../ui/detail/taskGraphActions.js';
+import { PLUGIN_MANIFEST } from '../manifest.js';
+import { fixture, graphFixture, predecessor, scope } from './taskGraph.test-support.js';
 
-const scope = { serverId: 'home', accountId: 'account' };
-const instance = { v: 1, instance: { source: { pluginId: 'happier.triage', localId: 'internal' },
-  sourceInstanceId: '6a741117-c35d-47ee-9060-efb56c6ea275' }, binding: { purpose: 'tasks', source: 'accountData' },
-  localInstanceKey: 'personal', configuration: { v: 1, token: 'happier-tasks-v1' } };
-// Same released shape as ../0.2/apps/ui/sources/sync/domains/todos/todoOps.ts
-// at a7cfad84168f21b364b37d431175f50c311acb7e; labels are a later optional refinement.
-const predecessor = { id: 'old', title: 'Existing task', done: false, createdAt: 17, updatedAt: 18,
-  linkedSessions: { session: { title: 'Existing work', linkedAt: 19 } } };
+it('rereads an inherited pause, clears it, and deletes with a freshly reviewed graph', async () => {
+  const f = await graphFixture();
+  try {
+    const readPause = async () => {
+      const result = await f.detail();
+      if (result.kind !== 'present') throw new Error('Expected present task');
+      return readInternalTaskDetailDataV1(result.detailData)?.pause;
+    };
+    const { executor, context } = f;
+    expect(await readPause()).toBeUndefined();
+    expect(await executor.execute('tasks.internal.edit', { taskId: 'other', fields: { hold: { reason: 'Waiting' } } }, context))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(await readPause()).toMatchObject({ taskId: 'other', title: 'Existing job', reason: 'Waiting',
+      by: { kind: 'person', accountId: scope.accountId } });
+    expect(await executor.execute('tasks.internal.edit', { taskId: 'other', fields: { hold: null } }, context))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(await readPause()).toBeUndefined();
+    expect(await deleteTriageTask(f.host, f.ref('old'))).toEqual({ kind: 'deleted' });
+    expect(f.previews).toHaveLength(2);
+    expect(f.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' }, children: 0 });
+    expect(f.previews[1]).not.toEqual(f.previews[0]);
+    expect(f.rows.has('todo.old')).toBe(false);
+  } finally { await f.kit.dispose(); }
+});
 
-async function fixture() {
-  const rows = new Map<string, { value: unknown; version: number }>([
-    ['todo.old', { value: { ...predecessor, labels: ['bug'] }, version: 1 }],
-    ['todo.other', { value: { ...predecessor, id: 'other', labels: ['bug', 'docs'] }, version: 1 }],
-  ]);
-  const reads: string[] = [];
-  const port: AccountJsonKvCollectionPort = {
-    read: async key => { reads.push(key); return structuredClone(rows.get(key) ?? { value: null, version: -1 }); },
-    list: async prefix => [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, row]) => ({ key, ...structuredClone(row) })),
-    mutate: async mutations => {
-      const errors = mutations.filter(row => row.version !== (rows.get(row.key)?.version ?? -1))
-        .map(row => ({ key: row.key, ...structuredClone(rows.get(row.key) ?? { value: null, version: -1 }) }));
-      if (errors.length) return { success: false, errors };
-      const results = mutations.map(row => { const version = row.version + 1;
-        rows.set(row.key, { value: structuredClone(row.value), version }); return { key: row.key, version }; });
-      return { success: true, results };
-    },
-  };
-  const execute = (id: string, input: unknown) => executeInternalTaskAction({ actionId: InternalTaskActionIdSchema.parse(id),
-    input, scope, port, requireCurrent: () => {}, createId: () => 'new' });
-  // Only the host Action transport and persistent KV boundary are substituted.
-  const actions = { execute } as unknown as PluginServices['actions'];
-  const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
-  const scan = () => kit.invokeAction('internal/tasks/scan-v1', { v: 1, instance, page: { kind: 'initial', limit: 20 } })
-    .then(value => TriageScanResultV1Schema.parse(value));
-  const detail = () => kit.invokeAction('internal/tasks/get-v1', { v: 1, instance,
-    localRef: { kindId: 'task', collisionScope: 'personal', entryId: 'old' } }).then(value => TriageGetResultV1Schema.parse(value));
-  return { rows, reads, execute, kit, scan, detail };
-}
+it('previews a parent change before the Task write and reports the applied destination', async () => {
+  const f = await graphFixture();
+  try {
+    const move = await prepareTriageTaskMove(f.host, f.ref('old'), f.ref('other'), f.ref('destination'),
+      (key, fallback, values) => (fallback ?? key).replace(/\{(\w+)\}/g, (_token, name) => String(values?.[name] ?? '')),
+      ref => ref.entryId === 'other' ? 'Existing job' : 'Destination job');
+    expect(f.readStored('old').parentId).toBe('other');
+    expect(f.requests).toContain('GET /v1/tasks');
+    expect(await f.executor.execute('tasks.internal.edit', { taskId: 'old', fields: { parentId: 'destination' } }, f.context))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    await move.afterApplied();
+    expect(f.notices).toEqual(['Moved to Destination job']);
+    expect(f.opened).toEqual(['destination']);
+    expect(f.readStored('old').parentId).toBe('destination');
+  } finally { await f.kit.dispose(); }
+});
 
 describe('personal task label colours through registered source projections', () => {
   it('dispatches the palette write through public Action admission and the existing Todo owner', async () => {

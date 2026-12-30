@@ -46,6 +46,7 @@ import {
     publishPresentationNoticeDockExtent,
     readPresentationNotices,
     type PresentationNotice,
+    type PresentationNoticeControl,
     retirePresentationNotice,
     shouldSchedulePresentationNoticeRetirement,
     subscribePresentationNotices,
@@ -280,19 +281,20 @@ function NoticeStack({ notices, visible, position, web, onLayout }: StackProps &
 
 function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; leaving: boolean }>) {
     const styles = stylesheet;
-    // Holding the existing lifetime open while the Undo control is focused or
+    // Holding the existing lifetime open while one of its controls is focused or
     // hovered keeps it from disappearing mid-use. This is the same one host
     // lifecycle, not a second scheduler.
     const [controlFocused, setControlFocused] = React.useState(false);
     const [controlHovered, setControlHovered] = React.useState(false);
     const controlEngaged = controlFocused || controlHovered;
-    const control = notice.undo ?? notice.action ?? null;
+    const { undo, action } = notice;
+    const hasControl = undo !== undefined || action !== undefined;
     React.useEffect(() => {
-        if (!control) {
+        if (!hasControl) {
             setControlFocused(false);
             setControlHovered(false);
         }
-    }, [control]);
+    }, [hasControl]);
 
     React.useEffect(() => {
         if (leaving || !shouldSchedulePresentationNoticeRetirement(notice, controlEngaged)) return;
@@ -300,14 +302,16 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
         return () => clearTimeout(timeout);
     }, [notice, controlEngaged, leaving]);
 
-    const onControlPress = React.useCallback(() => {
-        if (leaving || !control) return;
+    const press = (control: PresentationNoticeControl) => {
+        if (leaving) return;
         control.run();
         retirePresentationNotice(notice.key);
-    }, [notice, control, leaving]);
+    };
+    // Taking it back stands before the next step, so the step stays at the notice's end.
+    const controls = [{ kind: 'undo', control: undo }, { kind: 'action', control: action }] as const;
 
     const hostPointerEvents = resolveOverlayPointerEvents('box-none');
-    const noticePointerEvents = resolveOverlayPointerEvents((control || notice.sticky) && !leaving ? 'auto' : 'none');
+    const noticePointerEvents = resolveOverlayPointerEvents((hasControl || notice.sticky) && !leaving ? 'auto' : 'none');
 
     return (
         <View
@@ -329,20 +333,20 @@ function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; 
                 {notice.leading ? <View style={styles.noticeLeading}>{notice.leading}</View> : null}
                 {notice.approval && !leaving ? <NoticeApproval key={notice.approval.artifactId} registration={notice.approval} />
                     : <Text style={styles.noticeText}>{renderNoticeMessage(notice.message, notice.emphasis, styles.noticeEmphasis)}</Text>}
-                {control ? (
+                {controls.map(({ kind, control }) => control ? (
                     <HappierPressable
-                        testID={leaving ? undefined : notice.undo
-                            ? 'current-session-presentation-notice-undo' : 'current-session-presentation-notice-action'}
+                        key={kind}
+                        testID={leaving ? undefined : `current-session-presentation-notice-${kind}`}
                         accessibilityRole="button"
                         accessibilityLabel={control.label}
-                        onPress={onControlPress}
+                        onPress={() => press(control)}
                         onFocusChange={setControlFocused}
                         onHoverChange={setControlHovered}
                         style={({ pressed }) => [styles.undoControl, pressed && styles.undoControlActive]}
                     >
                         <Text style={styles.undoLabel}>{control.label}</Text>
                     </HappierPressable>
-                ) : null}
+                ) : null)}
                 {notice.sticky ? (
                     <View style={styles.dismissControl}>
                         <IconButton

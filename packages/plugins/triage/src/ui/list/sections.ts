@@ -20,7 +20,7 @@ import {
 import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
-import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
@@ -280,7 +280,8 @@ export function planTriageListItemsV1(input: Readonly<{
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(projected, input.tasks.capabilitiesOf?.(pin.entryRef)) }),
+      ...(input.tasks === undefined && !isInternalTaskReferenceV1(pin.entryRef) ? {}
+        : { task: readTaskFacts(projected, input.tasks?.capabilitiesOf?.(pin.entryRef)) }),
     });
   });
   for (const windowRow of input.rows) {
@@ -297,7 +298,8 @@ export function planTriageListItemsV1(input: Readonly<{
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(windowRow, input.tasks.capabilitiesOf?.(windowRow.entryRef)) }),
+      ...(input.tasks === undefined && !isInternalTaskReferenceV1(windowRow.entryRef) ? {}
+        : { task: readTaskFacts(windowRow, input.tasks?.capabilitiesOf?.(windowRow.entryRef)) }),
     }));
   }
   if (input.lens?.sort === undefined && input.tasks?.personalOrder !== undefined) {

@@ -23,7 +23,7 @@ import { isTaskVersionConflict } from '../taskWriteMessage.js';
 type TaskAction = typeof TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 | typeof TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1
   | typeof TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1;
 type TaskExecution = Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; error: unknown }>;
-function hostTaskExecution(execution: PluginUiActionControlExecution): TaskExecution {
+export function hostTaskExecution(execution: PluginUiActionControlExecution): TaskExecution {
   if (execution.ok) return execution;
   return { ok: false, error: new PluginError({ code: execution.errorCode, message: execution.error,
     retryable: false, details: projectNativeJsonValueForTransport({

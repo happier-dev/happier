@@ -18,6 +18,10 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiMountedActionReferenceV1Schema, type PluginUiMountedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
+import { InternalTaskGraphPreviewV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { readTaskDeletionConsequence, readTaskDeletionTitle } from '@/components/approvals/taskDeletionReview';
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
 import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -269,7 +273,10 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         : null;
     const declaredPresentation = resolveTargetActionConfirmationPresentation(declaredConfirmation, reviewedInput);
     const confirmation = declaredPresentation ?? { title: request.action.title };
-    const title = readConfirmationText(confirmation.title);
+    const taskDeletion = request.action.pluginId === INTERNAL_TASK_SOURCE_V1.pluginId && request.action.id === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1
+        && request.input && typeof request.input === 'object' && 'expected' in request.input
+        ? InternalTaskGraphPreviewV1Schema.safeParse(request.input.expected).data : undefined;
+    const title = (taskDeletion === undefined ? null : readTaskDeletionTitle(taskDeletion)) ?? readConfirmationText(confirmation.title);
     // The description is all that says what an undeclared confirmation does: shown as the plugin's own words, whoever
     // they were written for.
     const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
@@ -310,7 +317,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const operands = rows.map(row => `${row.title}: ${readConfirmationOperand(row)}`);
     // A title-only confirmation is not repeated above its reviewed fields; with neither, the
     // app-shell confirmation drops a body equal to its title.
-    const message = [body, operands.join('\n')].filter(Boolean).join('\n\n') || title;
+    const message = [body, taskDeletion === undefined ? null : readTaskDeletionConsequence(taskDeletion), operands.join('\n')].filter(Boolean).join('\n\n') || title;
     scoped?.dispose();
     return { title, message, ...decision };
 }

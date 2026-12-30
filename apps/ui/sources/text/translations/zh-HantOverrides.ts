@@ -33,6 +33,7 @@ import { machineSharing } from './features/machineSharing.zh-Hant';
 import { approvalProfileConnections } from './features/approvalProfileConnections.zh-Hant';
 import { sideQuestion } from './features/sideQuestion.zh-Hant';
 import { answerTogether } from './features/answerTogether.zh-Hant';
+import { taskDeletion } from './features/taskDeletion.zh-Hant';
 import { workflowSuites } from './features/workflowSuites.zh-Hant';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hant';
 import { reviewTests } from './features/reviewTests.zh-Hant';
@@ -17998,6 +17999,7 @@ settingsSession: {
   ...approvalProfileConnections,
   ...sideQuestion,
   ...answerTogether,
+  ...taskDeletion,
   ...workflowSuites,
   ...workflowLocatorRepair,
   ...reviewTests,

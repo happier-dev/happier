@@ -19,6 +19,9 @@ import {
 import { defineTriageStringUnionV1, defineTriageSingleLineStringV1 } from './strings.js';
 
 export const INTERNAL_TASK_OWNERSHIP_SCOPE_V1 = { mine: 'mine', shared: 'shared' } as const;
+export const INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 = '469228ab-360b-45c2-8b89-9b7ce0505797';
+export const TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 = 'tasks/create-v1';
+export const TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 = 'tasks/delete-v1';
 
 // Preserve the feature ABI while Protocol consumers use the dependency-safe
 // owner directly. The SDK facade publishes these exact parser instances.

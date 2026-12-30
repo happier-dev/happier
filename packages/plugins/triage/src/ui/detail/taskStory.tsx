@@ -64,6 +64,10 @@ export function TriageTaskStory(
     configuredActions?: React.ComponentProps<typeof TriageJobStory>['configuredActions'];
     /** Reads the open Task again after one of its Sub-tasks changed. */
     onApplied?: TriageDetailRefresh;
+    /** New work on this Task is paused, or is being paused: said above everything it holds back. */
+    pause?(workingInside: number): React.ReactNode;
+    /** An agent holds this Task or works in a linked Session. */
+    agentAtWork?: boolean;
   }>,
 ): React.ReactElement {
   const { entryRef, sourceInstanceId } = props;
@@ -81,6 +85,9 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { task, job } = props;
+  const workingInside = job?.top != null || task.relations.subTasks !== null
+    ? job?.working ?? 0
+    : Number(props.agentAtWork === true);
   const relations: Array<readonly [string, TriageTaskRelationChapterV1]> = [];
   if (task.relations.blockedBy !== null) {
     relations.push(['blockedBy', task.relations.blockedBy]);
@@ -155,6 +162,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   return (
     <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
       {job?.path}
+      {props.pause?.(workingInside)}
       {job?.top != null || task.relations.subTasks !== null || props.questionSessionId == null ? null
         : <SessionQuestion candidates={[{ sessionId: props.questionSessionId }]} />}
       {released}

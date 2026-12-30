@@ -27,6 +27,22 @@ describe('PresentationNoticeHost', () => {
         expect(readPresentationNotice()).toBeNull();
     });
 
+    it('offers to open what was just made beside undoing it, and either one ends the notice', async () => {
+        const undo = vi.fn();
+        const open = vi.fn();
+        const notice = { key: 'made', message: 'Made a task', severity: 'info',
+            undo: { label: 'Undo', run: undo }, action: { label: 'Open', run: open } } as const;
+        publishPresentationNotice(notice);
+        const screen = await renderScreen(<PresentationNoticeHost />);
+        await screen.pressByTestIdAsync('current-session-presentation-notice-action');
+        expect([undo.mock.calls.length, open.mock.calls.length]).toEqual([0, 1]);
+        expect(readPresentationNotice()).toBeNull();
+        await React.act(async () => { publishPresentationNotice({ ...notice, key: 'made-again' }); });
+        await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+        expect([undo.mock.calls.length, open.mock.calls.length]).toEqual([1, 1]);
+        expect(readPresentationNotice()).toBeNull();
+    });
+
     it('keeps a sticky inverse until exact retirement or replacement, then resumes transient expiry', async () => {
         vi.useFakeTimers();
         try {

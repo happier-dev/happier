@@ -2278,14 +2278,22 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (key === null) dismissDetail();
     else activateRow(key);
   };
+  const taskDeletedRef = React.useRef<(key: string) => Promise<void> | void>(() => undefined);
+  taskDeletedRef.current = key => {
+    const selection = route.intent.state.selection;
+    if (selection !== null && key === triageEntryRowKey(selection.entryRef)) dismissDetail();
+    return refresh();
+  };
+  // Stable: the open Task changes with every letter of a search, and the rows must not be drawn again for it.
+  const onTaskDeleted = React.useCallback((key: string) => taskDeletedRef.current(key), []);
   /** The shared row facts the Collection's rows read: Pin/Unpin, and the one open path (the peek's Open). */
   const rowEnvironment = React.useMemo(
-    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange,
+    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, onTaskApplied: refresh, onTaskDeleted,
       ...(takeAction === undefined ? {} : { take: { disabled: isSelecting, onTake: takeTask,
         // A Task shared for viewing offers no transitions, so nothing to take.
         canTake: (item: TriageListItemV1) => (item.task?.transitions?.length ?? 0) > 0
           && (item.task?.readiness?.ready === true || releasedClaims.has(item.key)) } }) }),
-    [isSelecting, onCollectionOpenChange, releasedClaims, rowPinHandlers, takeAction, takeTask],
+    [isSelecting, onCollectionOpenChange, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
   );
   const itemAnatomy = useTriageListAnatomyV1({
     readSourceDescriptor,
@@ -2863,6 +2871,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         row={detailRow}
         lastKnown={selectedRow === null}
         completePostMutation={completePostMutation}
+        onTaskGraphChanged={refresh}
         refreshGeneration={detailRefreshGeneration}
         lanes={listWindow?.window.lanes ?? []}
         rows={windowRows}

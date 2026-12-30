@@ -35,7 +35,7 @@ export const SessionWorkStepsRow = React.memo(function SessionWorkStepsRow({ ses
                     density="compact" />
             )}
         >
-            {expanded ? <SessionTaskListContent snapshot={plan.snapshot} /> : null}
+            {expanded ? <SessionTaskListContent snapshot={plan.snapshot} session={{ sessionId, serverId }} /> : null}
         </ExpandableItem>
     );
 });

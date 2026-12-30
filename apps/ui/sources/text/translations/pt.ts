@@ -38,6 +38,7 @@ import { machineSharing } from './features/machineSharing.pt';
 import { approvalProfileConnections } from './features/approvalProfileConnections.pt';
 import { sideQuestion } from './features/sideQuestion.pt';
 import { answerTogether } from './features/answerTogether.pt';
+import { taskDeletion } from './features/taskDeletion.pt';
 import { workflowSuites } from './features/workflowSuites.pt';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.pt';
 import { reviewTests } from './features/reviewTests.pt';
@@ -23688,6 +23689,7 @@ settingsSession: {
    ...approvalProfileConnections,
    ...sideQuestion,
    ...answerTogether,
+   ...taskDeletion,
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...reviewTests,

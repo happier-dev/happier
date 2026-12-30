@@ -1,5 +1,5 @@
 import {
-  ResourceCallerAccessV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema,
+  ResourceCallerAccessV1ProtocolSchema, TodoAssigneeV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema,
   WorkerKeptArtifactAddressV1ProtocolSchema, defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString,
 } from '@happier-dev/plugin-sdk/protocol';
 
@@ -41,6 +41,14 @@ export type InternalTaskDetailDataV1 = Readonly<{
   sessionLinks?: Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }>;
   /** The Task's assignee is an Agent, not a person: the Session it works in, when the assignment names one. */
   assignedAgent?: Readonly<{ sessionId?: string }>;
+  pause?: Readonly<{
+    taskId: string;
+    title?: string;
+    at: number;
+    by: ReturnType<typeof TodoAssigneeV1ProtocolSchema.parse>;
+    reason?: string;
+  }>;
+  pauseAccess?: InternalTaskDetailAccessV1;
   /** The attempt still holding the Task; its release is read from that Session's own facts. */
   claim?: Readonly<{ attemptBinding: TodoClaimAttemptBindingV1; claimedAt?: number }>;
 }>;
@@ -67,6 +75,7 @@ export function readInternalTaskDetailDataV1(
   if (value === null || typeof value !== 'object' || Array.isArray(value))
     return null;
   const record = value as Record<string, unknown>;
+  const pauseAccess = ResourceCallerAccessV1ProtocolSchema.safeParse(record.pauseAccess);
   const access = ResourceCallerAccessV1ProtocolSchema.safeParse(record.access);
   const earlierResult = earlierResultSchema.safeParse(record.earlierResult);
   const sessionLinks = TriageSourceReadSessionLinksResultV1Schema.safeParse(record.sessionLinks);
@@ -88,9 +97,17 @@ export function readInternalTaskDetailDataV1(
   const claim = record.claim !== null && typeof record.claim === 'object' && !Array.isArray(record.claim)
     ? (record.claim as Record<string, unknown>) : undefined;
   const attemptBinding = claim === undefined ? undefined : TodoClaimAttemptBindingV1ProtocolSchema.safeParse(claim.attemptBinding);
+  const pause = record.pause !== null && typeof record.pause === 'object' && !Array.isArray(record.pause)
+    ? record.pause as Record<string, unknown> : undefined;
+  const pausedBy = TodoAssigneeV1ProtocolSchema.safeParse(pause?.by);
   return {
+    ...(pause !== undefined && nonEmptyString(pause.taskId) && typeof pause.at === 'number' && Number.isFinite(pause.at)
+      && pausedBy.success ? { pause: { taskId: pause.taskId, at: pause.at, by: pausedBy.data,
+        ...(nonEmptyString(pause.title) ? { title: pause.title } : {}),
+        ...(typeof pause.reason === 'string' ? { reason: pause.reason } : {}) } } : {}),
     ...(nonEmptyString(record.state) ? { state: record.state } : {}),
     ...(typeof record.notes === 'string' ? { notes: record.notes } : {}),
+    ...(pauseAccess.success ? { pauseAccess: pauseAccess.data } : {}),
     ...(access.success ? { access: access.data } : {}),
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),

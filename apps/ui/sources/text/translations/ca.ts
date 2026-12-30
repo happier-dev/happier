@@ -38,6 +38,7 @@ import { machineSharing } from './features/machineSharing.ca';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ca';
 import { sideQuestion } from './features/sideQuestion.ca';
 import { answerTogether } from './features/answerTogether.ca';
+import { taskDeletion } from './features/taskDeletion.ca';
 import { workflowSuites } from './features/workflowSuites.ca';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ca';
 import { reviewTests } from './features/reviewTests.ca';
@@ -22463,6 +22464,7 @@ La meva pregunta: `,
    ...approvalProfileConnections,
    ...sideQuestion,
    ...answerTogether,
+   ...taskDeletion,
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...reviewTests,

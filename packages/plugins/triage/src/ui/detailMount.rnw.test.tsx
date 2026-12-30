@@ -62,6 +62,14 @@ import { TriageUnlinkEntryFromSessionActionInputV1Schema, TriageUnlinkEntryFromS
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate as activateMountedUi } from '../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
+import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
+import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
+import { TriageGetResultV1Schema, TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_MY_TASKS_ROUTE_LENS_V1 } from './navigation/openLinkedEntry.js';
+
+type TaskGraphFixture = Awaited<ReturnType<typeof graphFixture>>;
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
@@ -396,12 +404,13 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
 });
 
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
-    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean }> = {}) {
+    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     return createSurfaceContextFixture({
+        ...(options.taskGraph === undefined ? {} : { accountScope: options.taskGraph.viewer }),
         mount: {
             kind: 'destination',
-            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: options.taskEdit ? 'tasks' : 'triage' },
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: (options.taskEdit || options.taskGraph) ? 'tasks' : 'triage' },
             container: options.localNavigation ? 'detailsTab' : 'appPage',
         },
         targetedContributions: {
@@ -460,7 +469,13 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                         surfaces: contributesDetail ? [DETAIL_SURFACE] : [],
                     }, ...(options.sharedTask ? [{
                         contributor: INTERNAL_TASK_CONTRIBUTOR, protocol: PROTOCOL,
-                        descriptor: INTERNAL_TASK_DESCRIPTOR_V1, operations: [], surfaces: [],
+                        descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+                        surfaces: options.taskGraph ? [{ ...DETAIL_SURFACE, contributor: INTERNAL_TASK_CONTRIBUTOR }] : [],
+                        operations: options.taskGraph === undefined ? [] : ['get', 'scan', 'edit', 'transition'].map(role => ({
+                            point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: PROTOCOL },
+                            contributor: INTERNAL_TASK_CONTRIBUTOR, role,
+                            action: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: `internal/tasks/${role}-v1` },
+                        })),
                     }] : [])],
                 }],
             }],
@@ -556,7 +571,7 @@ function createHarness(options: Readonly<{
     otherSourceEntry?: boolean;
     deferLinkedEntry?: boolean;
     taskEdit?: boolean;
-    sharedTask?: boolean;
+    sharedTask?: boolean; taskGraph?: TaskGraphFixture;
     uninstalledSource?: boolean;
     noActiveSource?: boolean;
     unavailableSourceCode?: string;
@@ -627,6 +642,10 @@ function createHarness(options: Readonly<{
 
     const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input) => {
         if (input.page.kind === 'initial') initialScanInstanceIds.push(input.instance.instance.sourceInstanceId);
+        if (options.taskGraph && input.instance.instance.sourceInstanceId
+            === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
+            return TriageScanResultV1Schema.parse(await options.taskGraph.kit.invokeAction('internal/tasks/scan-v1', input));
+        }
         if (input.instance.instance.sourceInstanceId === INSTANCE && input.page.kind === 'initial') {
             await options.firstInitialScan;
             if (options.firstScanFailure !== undefined) return { kind: 'failed', failure: await options.firstScanFailure() };
@@ -775,6 +794,9 @@ function createHarness(options: Readonly<{
             const isOtherSource = input.entryRef.source.pluginId === OTHER_SOURCE.pluginId;
             const result = await reobserveTriageEntry(input, {
                 readConfiguredInstance: async (id, cancellation) => {
+                    if (options.taskGraph && id === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
+                        return INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+                    }
                     const row = input.sourceInstanceRowId === undefined
                         ? await findConfiguredSourceInstanceRow(collections.sourceInstances, id, cancellation)
                         : await readExactConfiguredSourceInstanceRow(collections.sourceInstances, {
@@ -787,6 +809,10 @@ function createHarness(options: Readonly<{
                 // The fixture source is the external provider boundary; admission and qualification stay real.
                 executeGet: async (_operation, request) => {
                     getEntryIds.push(request.localRef.entryId);
+                    if (options.taskGraph && request.instance.instance.sourceInstanceId
+                        === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
+                        return TriageGetResultV1Schema.parse(await options.taskGraph.kit.invokeAction('internal/tasks/get-v1', request));
+                    }
                     if (options.exactReadFailure !== undefined) {
                         return { kind: 'unresolved', localRef: request.localRef, failure: options.exactReadFailure };
                     }
@@ -1024,7 +1050,7 @@ async function mountShell(
         onDiagnostic?: (data: Readonly<{ code: string }>) => void;
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
-        sharedTask?: boolean;
+        sharedTask?: boolean; taskGraph?: TaskGraphFixture;
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
         onTaskDraft?: (input: unknown) => void;
@@ -1059,6 +1085,7 @@ async function mountShell(
         ...(options.deferLinkedEntry === undefined ? {} : { deferLinkedEntry: options.deferLinkedEntry }),
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
         ...(options.sharedTask === undefined ? {} : { sharedTask: options.sharedTask }),
+        ...(options.taskGraph === undefined ? {} : { taskGraph: options.taskGraph }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
         ...(options.noActiveSource === undefined ? {} : { noActiveSource: options.noActiveSource }),
         ...(options.unavailableSourceCode === undefined ? {} : { unavailableSourceCode: options.unavailableSourceCode }),
@@ -1121,7 +1148,8 @@ async function mountShell(
                 : options.deferSourceDescriptor ? { ...admittedSurface, targetedContributions: {
                     ...admittedSurface.targetedContributions!, points: [],
                 } } : admittedSurface,
-            adapter: createPluginUiRnwSemanticSurfaceAdapter({
+            adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({
+                ...(options.taskGraph ? { actionBindings: { commit: controls.commit } } : {}),
                 ephemeralSharedScope: harness.ephemeralSharedScope,
                 sessions: true,
                 overlays: true,
@@ -1174,6 +1202,21 @@ async function mountShell(
                     const handled = await options.detailHost?.executeAction?.(request);
                     if (handled !== undefined) return handled;
                     const { action, input } = request;
+                    if (options.taskGraph && typeof action === 'string') {
+                        const graph = options.taskGraph;
+                        if (action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 || InternalTaskActionIdSchema.safeParse(action).success) {
+                            return PluginJsonValueV2Schema.parse(await graph.host.executeAction(action, input));
+                        }
+                        if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 || action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
+                            const request = action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1
+                                ? TriageEditTaskActionInputV1Schema.parse(input) : TriageTransitionTaskActionInputV1Schema.parse(input);
+                            const { entryRef: { source: _source, ...localRef }, sourceInstanceId: _instance, ...fields } = request;
+                            const target = action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 ? 'internal/tasks/edit-v1' : 'internal/tasks/transition-v1';
+                            return PluginJsonValueV2Schema.parse(await graph.kit.invokeAction(target, {
+                                ...fields, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef,
+                            }));
+                        }
+                    }
                     if (action === 'tasks/open-create-v1' && options.onTaskDraft !== undefined) {
                         options.onTaskDraft(input);
                         return { status: 'applied' };
@@ -5043,4 +5086,110 @@ describe('opening a row into the source detail', () => {
         await expect(shell.getByText('This source has no detail view')).resolves.toBeDefined();
         await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
     });
+});
+
+
+async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
+    onOpenTaskGraphDestination?: (subPath: string) => void;
+    onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
+} = {}) {
+    return await mountShell({ taskGraph, sharedTask: true, accountData: true, noScannedEntries: true,
+        subPath: buildTriageRouteSubPathV1({
+            ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
+            selection: taskGraph.ref(id),
+        }),
+        onNotification: options.onNotification,
+        ...(options.onOpenTaskGraphDestination === undefined ? {} : { detailHost: { openSurface: ({ subPath }) => {
+            if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath);
+        } } }),
+    });
+}
+
+async function pressGraphButton(shell: PluginUiTestkit, name: string) {
+    const target = await vi.waitFor(async () => {
+        const button = await shell.queryByRole('button', { name });
+        expect(button, `Missing ${name} in ${document.body.textContent}`).toBeDefined();
+        return button!;
+    });
+    await act(async () => { await shell.press(target); });
+}
+
+async function pressGraphChoice(label: string) {
+    const item = await vi.waitFor(() => {
+        const node = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')]
+            .find(choice => choice.textContent?.includes(label));
+        expect(node, `Missing ${label} in ${document.body.textContent}`).toBeDefined();
+        return node!;
+    });
+    await act(async () => { item.click(); });
+}
+
+async function pressGraphMenu(shell: PluginUiTestkit, label: string) {
+    await pressGraphButton(shell, 'More actions');
+    await pressGraphChoice(label);
+}
+
+it('pauses a job on the Tasks page, reopens its child, clears the pause and reviews deletion', async () => {
+    const graph = await graphFixture();
+    try {
+        const job = await openGraphPage(graph, 'other');
+        await pressGraphMenu(job, 'Pause new work');
+        await pressGraphButton(job, 'Pause new work');
+        await vi.waitFor(() => expect(graph.readStored('other').hold).toBeDefined());
+        mounted.splice(mounted.indexOf(job), 1);
+        await act(async () => { await job.dispose(); });
+
+        const child = await openGraphPage(graph, 'old');
+        await expect(child.getByText('Paused with Existing job')).resolves.toBeDefined();
+        await pressGraphButton(child, 'Allow new work');
+        await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
+        await vi.waitFor(async () => expect(await child.queryByRole('button', { name: 'Allow new work' })).toBeUndefined());
+        await pressGraphMenu(child, 'Delete task…');
+        await vi.waitFor(() => expect(graph.rows.has('todo.old')).toBe(false));
+        expect(graph.previews).toHaveLength(2);
+        expect(graph.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' } });
+        expect(graph.previews[1]).toMatchObject({ parent: { taskId: 'other', title: 'Renamed job' } });
+    } finally { await graph.kit.dispose(); }
+});
+
+it('moves a task from the Tasks page, reports the move and opens the destination job', async () => {
+    const graph = await graphFixture();
+    try {
+        const notices: string[] = [];
+        const destinations: string[] = [];
+        const page = await openGraphPage(graph, 'old', {
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+            onNotification: notice => notices.push(notice.message),
+        });
+        await pressGraphButton(page, 'Parent, Existing job');
+        await pressGraphChoice('Destination job');
+        await vi.waitFor(() => expect(graph.readStored('old').parentId).toBe('destination'));
+        await vi.waitFor(() => expect(notices).toEqual(['Moved to Destination job']));
+        expect(destinations).toEqual([buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1,
+            selection: graph.ref('destination'),
+        })]);
+        await act(async () => { await page.updatePageLocation(destinations[0]!); });
+        await expect(page.getByRole('heading', { name: 'Destination job' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('opens a child-only share without disclosing the paused job and presents a refused transition', async () => {
+    const graph = await graphFixture({ childOnly: true });
+    try {
+        const parent = graph.rows.get('todo.other')!;
+        parent.value = { ...graph.readStored('other'), hold: { at: 1, by: { kind: 'person', accountId: 'account' } } };
+        const child = await openGraphPage(graph, 'old');
+        await expect(child.getByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('Existing job');
+        expect(document.querySelector('[data-testid="triage-task-pause"]')).toBeNull();
+        await pressGraphButton(child, 'More actions');
+        expect(await child.queryByRole('menuitem', { name: 'Delete task…' })).toBeUndefined();
+        expect(await child.queryByRole('menuitem', { name: 'Allow new work' })).toBeUndefined();
+        await pressGraphButton(child, 'More actions');
+        await pressGraphButton(child, 'Change status, To do');
+        await pressGraphChoice('In progress');
+        await vi.waitFor(() => expect(graph.requests).toContain('PUT /v1/tasks/account/old'));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('This change is not available for this task.'));
+        expect(graph.readStored('old').state).toBe('unstarted');
+    } finally { await graph.kit.dispose(); }
 });

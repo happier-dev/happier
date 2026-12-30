@@ -14,7 +14,7 @@ import { describeTriageSourceFailureV1, type TriageTaskCreationPlaceV1, type Tri
   type TriageTaskCapabilitiesV1, type TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
-import type { TriageListRowV1 } from '../../projection/listWindow.js';
+import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
 import { buildTriageTaskTransitionV1, isCurrentTriageTaskTransitionV1 } from '../../projection/taskTransitions.js';
 import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
 import type { TriageListTaskFactsV1 } from '../list/sections.js';
@@ -43,6 +43,7 @@ import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/taskOriginProtocol.js';
 import { TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actions/taskReviewProtocol.js';
+import { prepareTriageTaskMove } from './taskGraphActions.js';
 
 export const TRIAGE_TASK_PROPERTIES_TEST_ID_V1 = 'triage-task-properties';
 export const TRIAGE_TASK_BLOCKERS_TEST_ID_V1 = 'triage-task-blockers';
@@ -1083,6 +1084,7 @@ export function TriageEditTaskScope(props: Readonly<{
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
   const context = useSurfaceContext();
+  const host = usePluginHostApi();
   const assigneeLabels = useTriageSelfAssigneeLabel(context.accountScope?.accountId);
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
@@ -1095,6 +1097,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const [editingDraft, setEditingDraft] = React.useState<TaskEditRead | null>(null);
   const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
+  const preparedMove = React.useRef<Awaited<ReturnType<typeof prepareTriageTaskMove>> | null>(null);
   // A tabbed source's story may carry the properties in its first step; until it claims them they stay above it.
   const [factsClaimed, setFactsClaimed] = React.useState(false);
   const claimFacts = React.useCallback(() => { setFactsClaimed(true); return () => setFactsClaimed(false); }, []);
@@ -1169,15 +1172,30 @@ export function TriageEditTaskScope(props: Readonly<{
   const disabled = pending || (write.result?.kind === 'uncertain' && write.rebase === null);
   const statusDisabled = pending || statusHeld;
   /** One deliberate change, one `tasks/edit-v1` carrying only the changed fields; the source decides it. */
-  const prepareFields = (fields: TriageTaskFieldsV1) => {
+  const prepareFields: Extract<PluginUiActionBinding<TriageTaskFieldsV1>, { action: unknown }>['prepare'] = async (fields, { signal }) => {
     if (!canEdit || disabled || values === null) return null;
     const changed = Object.fromEntries(Object.entries(fields).filter(([field, value]) => editable.includes(field as TriageTaskFieldV1)
       && !pluginJsonValuesEqual(value, values[field as TriageTaskFieldV1])));
     const parsed = TriageTaskFieldsV1Schema.safeParse(changed);
     if (!parsed.success || Object.keys(parsed.data).length === 0) return null;
-    return write.prepare(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, { ...address, fields: parsed.data });
+    const move = parsed.data.parent !== undefined && sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1)
+      ? await prepareTriageTaskMove(host, props.row.entryRef, values.parent ?? null, parsed.data.parent, text,
+        ref => candidates.get(triageEntryRowKey(ref))?.title, signal)
+      : null;
+    if (signal.aborted) return null;
+    const prepared = write.prepare(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, { ...address, fields: parsed.data });
+    if (prepared !== null) preparedMove.current = move;
+    return prepared;
   };
-  const fieldAction = { action: TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, prepare: prepareFields, onSettled: write.settle };
+  const fieldAction = { action: TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, prepare: prepareFields,
+    onSettled: (execution: PluginUiActionControlExecution) => {
+      const move = preparedMove.current;
+      preparedMove.current = null;
+      const result = write.settle(execution);
+      if (result?.kind === 'applied') void move?.afterApplied();
+      return result;
+    },
+  };
   const textFields = editable.filter((field): field is (typeof TASK_TEXT_FIELDS)[number] => (TASK_TEXT_FIELDS as readonly string[]).includes(field));
   const openEditor = async () => {
     if (disabled || !canEdit) return;

@@ -1,5 +1,5 @@
 import { createAccountDataSourceRecordV1 } from '../corpus/configuration/accountDataSources.js';
-import type { TriageConfiguredSourceInstanceV1, TriageSourceInstanceDraftV1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, type TriageConfiguredSourceInstanceV1, type TriageSourceInstanceDraftV1 } from '@happier-dev/triage-protocol/v1';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import type { CorpusRowV1 } from '../corpus/collections/rowCodec.js';
 import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
@@ -11,7 +11,7 @@ export const INTERNAL_TASK_DRAFT_V1 = {
 } as const satisfies TriageSourceInstanceDraftV1;
 
 export const INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 = {
-  sourceInstanceId: '469228ab-360b-45c2-8b89-9b7ce0505797', configurationRowId: 'happier-personal-tasks', draft: INTERNAL_TASK_DRAFT_V1,
+  sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, configurationRowId: 'happier-personal-tasks', draft: INTERNAL_TASK_DRAFT_V1,
 } as const;
 
 export function isInternalTaskConfiguredInstanceV1(instance: TriageConfiguredSourceInstanceV1): boolean {

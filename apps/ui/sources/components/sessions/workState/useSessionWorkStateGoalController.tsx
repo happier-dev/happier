@@ -395,6 +395,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                 <SessionTaskListContent
                     snapshot={taskListSnapshot}
                     primaryItemId={taskListSnapshot?.primaryItemId ?? null}
+                    {...(continuation ? { session: { sessionId: continuation.sessionId, serverId: continuationServerId } } : {})}
                 />
             ),
         });
