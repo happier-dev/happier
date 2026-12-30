@@ -205,6 +205,8 @@ describe("workflow Run attention to Inbox through SQLite", () => {
                 workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
                 authorization: { principal: { kind: "host" } } },
         });
+        // A step fails before its Run does; a later failure would stand by itself.
+        const stepFailedAt = Date.now();
         const managedIds: string[] = [];
         for (let occurrence = 0; occurrence < 2; occurrence += 1) {
             const runId = randomUUID();
@@ -214,7 +216,7 @@ describe("workflow Run attention to Inbox through SQLite", () => {
             await db.automationRun.create({ data: { id: runId, accountId: account.id, originKind: "automation",
                 automationId: automation.id, causeKind: "manual", causeOccurredAt: new Date(),
                 workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowCustodyState: "settled",
-                state: "failed", scheduledAt: new Date(), dueAt: new Date(),
+                state: "failed", scheduledAt: new Date(), dueAt: new Date(), finishedAt: new Date(),
                 assignments: { create: { machineId: machine.id, priority: 0 } } } });
             managedIds.push(runId);
         }
@@ -237,6 +239,7 @@ describe("workflow Run attention to Inbox through SQLite", () => {
         const session: Session = { id: child.id, serverId: "home", origin: { kind: "run_step", runId: child.originRunId! },
             seq: child.seq, encryptionMode: "plain", createdAt: child.createdAt.getTime(), updatedAt: child.updatedAt.getTime(),
             active: child.active, activeAt: child.lastActiveAt.getTime(), metadata: null, metadataVersion: child.metadataVersion,
+            latestTurnStatus: "failed", latestTurnStatusObservedAt: stepFailedAt,
             agentState: null, agentStateVersion: child.agentStateVersion, thinking: child.thinking, thinkingAt: 0 };
         const entry: InboxSessionAttentionEntry = { candidate: {
             session, sessionId: session.id, serverId: "home", title: "Failed step", subtitle: "", attentionState: "failed",
