@@ -2,15 +2,20 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { DiscussionDraftAnswer, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
+import { type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/surfaceCardMetrics';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { describeDiscussionAudience, useDiscussionReviewedAudience } from './discussionAudience';
-import { DiscussionTaskEyebrow } from './DiscussionTaskResult';
+import { ParticipantAgentMark } from './DiscussionParticipantsPopover';
+import { DiscussionTaskEyebrow, DiscussionTaskResultWords } from './DiscussionTaskResult';
 import { useDiscussionTitles, useHomeDiscussionRepository } from './useDiscussionTitles';
 
+const DRAFT_LINES = 6;
 const NO_IDS: readonly string[] = Object.freeze([]);
 
 /**
@@ -38,13 +43,49 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
 
 export type DiscussionTaskReturnReviewState = NonNullable<ReturnType<typeof useDiscussionTaskReturnReview>>;
 
-/** The result as it would be posted, and under it where it goes and who can read it. */
-export function DiscussionTaskReturnReview(props: Readonly<{ testID: string; draft: DiscussionDraftApproval; review: DiscussionTaskReturnReviewState }>) {
-    const { draft, review, testID } = props;
+type ReviewProps = Readonly<{ testID: string; draft: DiscussionDraftApproval; review: DiscussionTaskReturnReviewState }>;
+
+/** On the request's page: the result as it would be posted, and under it where it goes and who can read it. */
+export function DiscussionTaskReturnReview(props: ReviewProps) {
     return <View style={styles.review}>
+        <DraftResult testID={props.testID} draft={props.draft} />
+        <DiscussionTaskReturnFacts testID={props.testID} review={props.review} />
+    </View>;
+}
+
+/** In the thread: what an agent's Task brought back, still a private draft that only this person sees. */
+export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
+    cardTestID: string;
+    serverId: string;
+    agent: Readonly<{ id: string | null; machineId: string | null; name: string }>;
+    /** What the thread insets its text by: the frame starts at the faces. */
+    outset: number;
+    footer: (facts: React.ReactElement) => React.ReactElement;
+}>) {
+    const { agent, testID } = props;
+    return <View testID={props.cardTestID} style={[styles.frame, { marginLeft: -props.outset }]}>
+        <View style={styles.head}>
+            <ParticipantAgentMark agentId={agent.id} machineId={agent.machineId} serverId={props.serverId} size={ICON_SIZE.md} />
+            <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.name}>{agent.name}</Text>
+            <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t('session.collaboration.discussion.work.draft')} />
+        </View>
+        <SurfaceCard style={styles.result}><DraftResult testID={testID} draft={props.draft} /></SurfaceCard>
+        {props.footer(<DiscussionTaskReturnFacts testID={testID} review={props.review} />)}
+    </View>;
+}
+
+function DraftResult(props: Readonly<{ testID: string; draft: DiscussionDraftApproval }>) {
+    const { draft, testID } = props;
+    return <>
         {draft.returnedTask ? <DiscussionTaskEyebrow testID={`${testID}-task`} title={draft.returnedTask.title} /> : null}
-        {draft.answer ? <DiscussionDraftAnswer testID={testID} answer={draft.answer} /> : null}
-        <View style={styles.facts}>
+        {draft.answer ? <DiscussionTaskResultWords testID={testID} words={draft.answer} lines={DRAFT_LINES} /> : null}
+    </>;
+}
+
+function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: DiscussionTaskReturnReviewState }>) {
+    const { review, testID } = props;
+    return <View style={styles.facts}>
+            <Fact testID={`${testID}-private`} icon="lock" text={t('session.collaboration.discussion.draftReview.onlyYou')} />
             <Fact testID={`${testID}-destination`} icon="chats-circle" text={review.discussionTitle} />
             {review.readers ? <Fact testID={`${testID}-readers`} icon="eye"
                 text={review.homeReadable ? `${review.readers} · ${t('session.collaboration.discussion.reviewedAudience.homeReadable')}` : review.readers} />
@@ -53,8 +94,7 @@ export function DiscussionTaskReturnReview(props: Readonly<{ testID: string; dra
                         <Fact testID={`${testID}-readers`} icon="eye" text={t('session.collaboration.discussion.reviewedAudience.unavailable')} />
                         <TextLinkButton testID={`${testID}-readers-retry`} size="meta" label={t('common.retry')} onPress={review.retry} />
                     </View>}
-        </View>
-    </View>;
+        </View>;
 }
 
 function Fact(props: Readonly<{ testID: string; icon: IconName; text: string }>) {
@@ -67,7 +107,12 @@ function Fact(props: Readonly<{ testID: string; icon: IconName; text: string }>)
 
 const styles = StyleSheet.create((theme) => ({
     review: { gap: theme.space.s8 },
-    facts: { gap: theme.space.s4, paddingBottom: theme.space.s8 },
+    facts: { gap: theme.space.s4, flexShrink: 1 },
+    frame: { gap: theme.space.s10, padding: theme.space.s12, borderRadius: SURFACE_CARD_RADIUS_PX + theme.space.s4,
+        borderWidth: 1.5, borderStyle: 'dashed', borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.inset },
+    head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    name: { flexShrink: 1 },
+    result: { gap: theme.space.s8 },
     fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1 },
     factText: { flexShrink: 1, color: theme.colors.text.secondary },
     unavailable: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },

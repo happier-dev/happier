@@ -21,6 +21,8 @@ export type RecipientMultiSelectModel<T> = Readonly<{
     summaryLabel?: string;
     /** Who is named, without the chip's "To:", for other lines that name them. */
     summaryNames?: string;
+    /** Who else reads it, after the summary ("now or added later"). */
+    summaryAudience?: string;
     /** A quiet fact after the summary ("1 skipped"), read in tertiary ink beside the count. */
     summaryDetail?: string;
     selectedIds: readonly string[];

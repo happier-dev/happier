@@ -87,7 +87,8 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const { theme } = useUnistyles();
     const { multi } = props;
     const label = resolveRecipientMultiSelectLabel(multi);
-    const accessibilityLabel = multi.summaryDetail ? `${label} · ${multi.summaryDetail}` : label;
+    const facts = [multi.summaryAudience, multi.summaryDetail].filter(fact => fact !== undefined && fact !== '');
+    const accessibilityLabel = [label, ...facts].join(' · ');
     const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.checkedIds ?? multi.selectedIds) }), [multi.checkedIds, multi.selectedIds]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
     return (
@@ -109,8 +110,8 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         {props.ctx.showLabel ? (
                             <Text numberOfLines={1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
                                 {label}
-                                {multi.summaryDetail ? (
-                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${multi.summaryDetail}`}</Text>
+                                {facts.length > 0 ? (
+                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${facts.join(' · ')}`}</Text>
                                 ) : null}
                             </Text>
                         ) : null}

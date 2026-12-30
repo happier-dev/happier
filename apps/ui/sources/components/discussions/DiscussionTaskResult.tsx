@@ -13,6 +13,33 @@ import { t } from '@/text';
 
 /** Posted, a result stays small: its first lines, the rest behind Show more. */
 const RESULT_LINES = 6;
+const LEAD_TEXT = Typography.variant('lead', 'semiBold');
+const REST_TEXT = Typography.variant('reading');
+/** Whole sentences up to a length that still reads as a headline, not a list, a table or a code block. */
+const LEAD = /^(?![-*+>|`]\s|\d+[.)]\s|```|\|)(.{24,180}?(?:[.!?](?=\s+\P{Ll}|\s*$)|[。！？]))/u;
+
+/** The sentence a result leads with, and what stands under it. No lead when the words don't open with one. */
+export function splitTaskResultLead(words: string): Readonly<{ lead: string | null; rest: string }> {
+    const text = words.trim();
+    const line = text.split('\n', 1)[0]!;
+    const heading = /^#{1,6}\s+(.+?)\s*#*$/u.exec(line)?.[1];
+    const lead = heading ?? LEAD.exec(line)?.[1] ?? null;
+    // Half of a bold run or a link would show its marks.
+    if (lead === null || heading === undefined && /[*_`[\]]/u.test(lead)) return { lead: null, rest: text };
+    return { lead, rest: text.slice(heading === undefined ? lead.length : line.length).trim() };
+}
+
+/** What a Task brought back: its first sentence large, the rest under it. */
+export function DiscussionTaskResultWords(props: Readonly<{ testID: string; words: string; lines: number }>) {
+    const { lead, rest } = React.useMemo(() => splitTaskResultLead(props.words), [props.words]);
+    const { theme } = useUnistyles();
+    return <View testID={props.testID} style={styles.words}>
+        {lead ? <ClippedMarkdown markdown={lead} lines={null} selectable textStyle={LEAD_TEXT} showMore="" showLess="" /> : null}
+        {rest ? <ClippedMarkdown markdown={rest} lines={props.lines} selectable
+            textStyle={lead ? { ...REST_TEXT, color: theme.colors.text.secondary } : REST_TEXT}
+            testID={`${props.testID}-words`} showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')} /> : null}
+    </View>;
+}
 
 /** The Task words belong to: its mark and the title it had. */
 export function DiscussionTaskEyebrow(props: Readonly<{ testID: string; title: string }>) {
@@ -36,8 +63,7 @@ export function DiscussionTaskResult(props: Readonly<{
     const testID = `session-discussion-task-result-${props.messageId}`;
     return <SurfaceCard testID={testID} style={styles.card}>
         <DiscussionTaskEyebrow testID={`${testID}-task`} title={props.title} />
-        <ClippedMarkdown markdown={props.words} lines={RESULT_LINES} selectable textStyle={Typography.variant('reading')}
-            testID={`${testID}-words`} showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')} />
+        <DiscussionTaskResultWords testID={`${testID}-result`} words={props.words} lines={RESULT_LINES} />
         {props.onOpen || props.onReply ? <View style={styles.actions}>
             {props.onReply ? <RoundButton testID={`${testID}-reply`} size="small" display="inverted"
                 title={t('session.collaboration.discussion.replyDraft.action')} onPress={props.onReply} /> : null}
@@ -48,16 +74,18 @@ export function DiscussionTaskResult(props: Readonly<{
 }
 
 /** Only for whoever made it: the Task this conversation led to, one line, opening it. */
-export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title: string; onOpen: () => void }>) {
+export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title: string; fromMessages?: number; onOpen: () => void }>) {
     const { theme } = useUnistyles();
     return <View testID={`session-discussion-made-task-${props.taskKey}`} style={styles.made}>
         <Icon name="check-square" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-        <Text variant="meta" style={styles.eyebrowText}>{t('session.collaboration.discussion.work.youMade')}</Text>
+        <Text variant="meta" style={styles.eyebrowText}>{props.fromMessages
+            ? t('session.collaboration.discussion.work.youMadeFrom', { count: props.fromMessages }) : t('session.collaboration.discussion.work.youMade')}</Text>
         <TextLinkButton testID={`session-discussion-made-task-${props.taskKey}-open`} size="meta" label={props.title} onPress={props.onOpen} />
     </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
+    words: { gap: theme.space.s6 },
     card: { gap: theme.space.s8, marginTop: theme.space.s6, maxWidth: 560 },
     eyebrow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     eyebrowText: { flexShrink: 1, color: theme.colors.text.secondary },

@@ -11,12 +11,13 @@ import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/f
 import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/ApprovalDecisionFooter';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision } from '@/components/approvals/ApprovalInlineDecision';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifact, useOpenApprovalArtifactBodyDemand, useSessionDisplayNameProjections } from '@/sync/store/hooks';
-import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
-import { DiscussionTaskReturnReview, useDiscussionTaskReturnReview } from './DiscussionTaskReturnReview';
+import { useDiscussionSessionAgentIdProjection, useDiscussionSessionLabelProjection } from './discussionSessionLabel';
+import { DiscussionTaskReturnDraft, useDiscussionTaskReturnReview } from './DiscussionTaskReturnReview';
 import { readApprovalDecisionFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
@@ -33,6 +34,8 @@ export const DiscussionWaitingApprovalCard = React.memo(function DiscussionWaiti
   approvalId: string;
   serverId: string;
   returnHref?: string;
+  /** What the host insets this card by, so a Task's draft can start at the thread's faces. */
+  textInset?: number;
   /** Rendered when the request cannot be decided here. */
   fallback?: React.ReactElement;
 }>) {
@@ -94,6 +97,7 @@ function Card(props: Readonly<{
   request: BuiltInApproval['request'];
   serverId: string;
   returnHref?: string;
+  textInset?: number;
   fallback: React.ReactElement;
 }>) {
   const router = useRouter();
@@ -122,6 +126,7 @@ function Card(props: Readonly<{
   );
   const waitingName = useSessionDisplayNameProjections(
     waitingSessionAddresses, useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
+  const agentId = useSessionDisplayNameProjections(waitingSessionAddresses, useDiscussionSessionAgentIdProjection())[0] ?? null;
   const title = waitingName
     ? t(draft ? 'session.collaboration.discussion.home.draftWaitingNamed' : 'session.collaboration.discussion.home.approvalPendingNamed', { name: waitingName })
     : requestTitle;
@@ -131,6 +136,21 @@ function Card(props: Readonly<{
     router.push(buildApprovalHref(artifact.id, props.serverId, props.returnHref) as Href);
   }, [artifact.id, props.returnHref, props.serverId, router]);
   if (!decision.decidesHere) return props.fallback;
+  const bar = (leading?: React.ReactElement) => <ApprovalInlineDecisionBar
+    decision={decision}
+    testIDPrefix="session-discussion-waiting-approval"
+    layout={phone ? 'stacked' : 'inline'}
+    onOpenPage={openPage}
+    openPageLabel={t('approvals.review')}
+    approveLabel={draftApproval?.postLabel}
+    declineLabel={draftApproval?.declineLabel}
+    approveDisabled={taskReturn !== null && taskReturn.approveOptions === null}
+    leading={leading}
+  />;
+  if (taskReturn && draftApproval) return <DiscussionTaskReturnDraft cardTestID="session-discussion-waiting-approval"
+    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset ?? 0}
+    agent={{ id: agentId, machineId: null, name: agentId ? resolveAgentCatalogTitle(agentId) : t('session.collaboration.discussion.viaAgent') }}
+    footer={bar} />;
   return (
     <ApprovalPromptChrome
       testID="session-discussion-waiting-approval"
@@ -142,21 +162,11 @@ function Card(props: Readonly<{
       tone="attention"
       footer={
         <View style={phone ? styles.stacked : undefined}>
-          <ApprovalInlineDecisionBar
-            decision={decision}
-            testIDPrefix="session-discussion-waiting-approval"
-            layout={phone ? 'stacked' : 'inline'}
-            onOpenPage={openPage}
-            openPageLabel={t('approvals.review')}
-            approveLabel={draftApproval?.postLabel}
-            declineLabel={draftApproval?.declineLabel}
-            approveDisabled={taskReturn !== null && taskReturn.approveOptions === null}
-          />
+          {bar()}
         </View>
       }
     >
-      {taskReturn && draftApproval ? <DiscussionTaskReturnReview testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} />
-        : draftAnswer !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={draftAnswer} /> : null}
+      {draftAnswer !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={draftAnswer} /> : null}
       <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone || draftAnswer !== null} summary={draftAnswer} />
     </ApprovalPromptChrome>
   );

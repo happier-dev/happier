@@ -1,13 +1,17 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { resolvePieceGroup } from '@happier-dev/plugin-ui/presentation';
 import { firstMarkdownProse } from '@happier-dev/protocol/messages/markdownPlainText';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { Text } from '@/components/ui/text/Text';
+import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
@@ -15,6 +19,9 @@ import { describeWorkflowRunState } from '@/components/workflows/presentation/wo
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
+import { useDiscussionSessionAgentIdProjection } from './discussionSessionLabel';
+import { ParticipantAgentMark } from './DiscussionParticipantsPopover';
+import { splitTaskResultLead } from './DiscussionTaskResult';
 import type { useDiscussionWork } from './useDiscussionWork';
 import type { DiscussionTaskSource } from './useDiscussionTaskSources';
 
@@ -36,22 +43,34 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         const task = readDiscussionReturnedTask(message);
         if (!task || !message.content || !('parts' in message.content)) return [];
         const words = readDiscussionReturnedTaskWords(message.content).parts.map(part => part.t === 'text' ? part.text : '').join('');
-        return [{ id: message.id, title: firstMarkdownProse(words) || task.title, task: task.title }];
+        return [{ id: message.id, title: splitTaskResultLead(words).lead ?? (firstMarkdownProse(words) || task.title), task: task.title, entryId: task.entry.entryId }];
     }).reverse(), [props.messages]);
     const mark = (name: IconName) => <Icon name={name} color={theme.colors.text.secondary} />;
+    // A Task's row ends in the face of the agent that did it.
+    const workers = React.useMemo(() => work.tasks.map(task => task.sessions[0]?.address ?? null), [work.tasks]);
+    const agentIds = useSessionDisplayNameProjections(
+        React.useMemo(() => workers.filter(address => address !== null), [workers]), useDiscussionSessionAgentIdProjection());
+    const agentOf = (index: number) => workers[index] ? agentIds[workers.slice(0, index).filter(address => address !== null).length] ?? null : null;
     const linked = work.tasks.length + work.workflowRuns.length;
     return <>
         {results.length > 0 ? <ItemGroup title={t('session.collaboration.discussion.work.results')}>
-            {results.map(result => <Item key={result.id} testID={`discussion-details-result-${result.id}`} title={result.title} titleLines={2}
-                subtitle={result.task} icon={mark('file-text')} onPress={() => props.onOpenMessage(result.id)} />)}
+            <View style={styles.results}>{results.map(result => <SurfaceCard key={result.id} testID={`discussion-details-result-${result.id}`}
+                style={styles.result} onPress={() => props.onOpenMessage(result.id)}>
+                <Text variant="heading" numberOfLines={4}>{result.title}</Text>
+                <Text variant="meta" numberOfLines={1} style={styles.quiet}>{result.task}</Text>
+            </SurfaceCard>)}</View>
         </ItemGroup> : null}
         {linked > 0 || work.status === 'unavailable' ? <ItemGroup title={t('session.collaboration.discussion.work.linked')}>
-            {work.tasks.map(task => {
+            {work.tasks.map((task, index) => {
                 const canOpen = Boolean(props.resolveTaskSource(task.entry)?.href);
                 const group = resolvePieceGroup(task);
+                const agentId = agentOf(index);
+                const returned = results.some(result => result.entryId === task.entry.entryId);
                 return <Item key={task.entry.entryId} testID={`discussion-details-task-${task.entry.entryId}`} title={task.title} titleLines={2}
-                    subtitle={group === null ? undefined : describePieceGroup(group)} icon={mark('check-square')}
-                    onPress={canOpen ? () => props.onOpenTaskSource(task.entry) : undefined} showChevron={canOpen} />;
+                    subtitle={returned ? t('session.collaboration.discussion.work.resultThere') : group === null ? undefined : describePieceGroup(group)}
+                    icon={returned ? <Icon name="check-circle" color={theme.colors.state.success.foreground} /> : mark('check-square')}
+                    rightElement={agentId ? <ParticipantAgentMark agentId={agentId} machineId={null} serverId={serverId} size={ICON_SIZE.sm} /> : undefined}
+                    onPress={canOpen ? () => props.onOpenTaskSource(task.entry) : undefined} showChevron={false} />;
             })}
             {work.workflowRuns.map(run => <Item key={run.id} testID={`discussion-details-run-${run.id}`}
                 title={formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(work.managedRuns.metadataByRunId?.[run.id]))} titleLines={2}
@@ -62,3 +81,9 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         </ItemGroup> : null}
     </>;
 });
+
+const styles = StyleSheet.create((theme) => ({
+    results: { gap: theme.space.s8 },
+    result: { gap: theme.space.s4 },
+    quiet: { color: theme.colors.text.secondary },
+}));

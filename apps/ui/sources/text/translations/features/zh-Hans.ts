@@ -18250,7 +18250,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
             homeReadable: '此 Home 可以读取内容', unavailable: '无法确认谁可以读取',
             changed: '未发送。现在有更多人可以读取。',
         },
-        work: { youMade: '你创建了一个任务：', results: '结果', linked: '与此关联的工作', tasksUnavailable: '无法读取任务' },
+        work: { youMadeFrom: ({ count }) => `你根据 ${count} 条消息创建了任务：`, draft: '草稿', resultThere: '结果已就绪', youMade: '你创建了一个任务：', results: '结果', linked: '与此关联的工作', tasksUnavailable: '无法读取任务' },
         outwardReply: ({ conversation }) => `你的回复也会发送到 Happier 之外的 ${conversation}。`, collaborator: '协作者', contentUnavailable: '消息不可用', rename: '重命名讨论', archive: '归档讨论', restore: '恢复讨论', draftDetails: "开始后即可重命名、归档或保存为模式。", selection: { copy: '复制', askAgent: '询问 Agent', sendToSession: '发送到会话', handoffError: '无法将所选消息添加到会话编辑器。', makeTask: "创建任务", makeTaskError: "无法打开任务。你的选择仍然保留。" }, titleRequired: '添加标题以开始此讨论。', encryptedTitle: '加密讨论', rowOnDoc: "关于文档", rowFreshOpinions: ({ count }, formatNumber: FormatNumber) => `独立意见 · ${`${formatNumber(count)} 条回答`}`, rowFreshOpinionsSynthesis: ({ count }, formatNumber: FormatNumber) => `独立意见 · ${`${formatNumber(count)} 条回答`}和一份综合`, rowAnswerReviewSettled: '回答 + 审阅 · 已完成', rowOpenComments: ({ count }, formatNumber: FormatNumber) => `${formatNumber(count)} 条未解决的评论`, archivedNotice: '此讨论已归档。', sessionArchived: '此会话已归档。', postDenied: '你已无法在此会话中发布消息。', invalidMention: '你提及的人无权访问此讨论。', mentionsMissing: ({ names }) => `${names} 不在此讨论中。`, inviteAndSend: '邀请并发送', invalidContent: '此消息无法按当前内容发送。它可能为空或过长。', idempotencyConflict: '此标识已用于发送另一条不同的消息。', sendFailed: '此消息无法发送。', dismiss: '关闭', loadMore: '加载更多讨论' } } };
 
 return { sessionCollaborationTranslations };

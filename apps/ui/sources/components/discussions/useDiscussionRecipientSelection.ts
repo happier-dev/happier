@@ -117,7 +117,9 @@ export function useDiscussionRecipientSelection(input: Readonly<{
         const viewerId = input.viewerAccountId === undefined ? null : `account:${input.viewerAccountId}`;
         const model = { ...selection, ...answers, targets: selection.targets.filter(target => target.id !== viewerId),
             selectedIds: selection.selectedIds.filter(id => id !== viewerId) };
-        const nobody = { checkedIds: [RECIPIENT_NOBODY_ID], summaryLabel: resolveRecipientNamesLabel([]),
+        // Nobody is named: whoever is here reads it, and whoever is added later.
+        const everyone = { summaryAudience: t('session.collaboration.discussion.controls.andLater') };
+        const nobody = { ...everyone, checkedIds: [RECIPIENT_NOBODY_ID], summaryLabel: resolveRecipientNamesLabel([]),
             summaryDetail: t('session.collaboration.discussion.controls.asksNobody') };
         const pending = (state: 'loading' | 'unavailable') => ({ checkedIds: [], summaryLabel: t('session.participants.to'),
             summaryDetail: state === 'loading' ? t('common.loading') : t('session.collaboration.discussion.controls.answererUnknown') });
@@ -128,9 +130,9 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             if (askNobody) return nobody;
             if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), ...nameRecipients(saved.map(input.label)) };
             if (choice?.unresolved) return pending(choice.unresolved);
-            if (inherited && inheritedId) return { checkedIds: [inheritedId],
+            if (inherited && inheritedId) return { ...everyone, checkedIds: [inheritedId],
                 summaryDetail: t('session.collaboration.discussion.controls.asks', { name: input.label(inherited) }) };
-            return answers.answers ? { checkedIds: [RECIPIENT_NOBODY_ID] } : {};
+            return answers.answers ? { ...everyone, checkedIds: [RECIPIENT_NOBODY_ID] } : everyone;
         })();
         const base = { ...model, ...ordinary };
         return {

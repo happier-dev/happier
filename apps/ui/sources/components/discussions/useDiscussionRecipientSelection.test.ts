@@ -109,6 +109,8 @@ describe('Discussion recipient chip model', () => {
         // Inherited: shown as asked, never written into the message by the App.
         expect(now().checkedIds).toEqual(['session:claude']);
         expect(now().summaryDetail).toContain('claude');
+        // Asking one agent doesn't narrow who reads it; naming somebody does.
+        expect(now().summaryAudience).toBeTruthy();
         expect(now().prepareContent(plain)).toBe(plain);
         // Pressing it leaves it out this once; the Discussion's setting is untouched.
         act(() => now().toggle('session:claude'));
@@ -118,6 +120,7 @@ describe('Discussion recipient chip model', () => {
         act(() => now().toggle('session:codex'));
         expect(hook.getCurrent().askNobody).toBe(false);
         expect(now().checkedIds).toEqual(['session:codex']);
+        expect(now().summaryAudience).toBeUndefined();
         expect(now().prepareContent(plain)).toMatchObject({ parts: [{ t: 'mention', participant: { sessionId: 'codex' } }, {}, {}] });
         // Nobody holds back the saved choice for this message and keeps it for the next.
         act(() => now().answers?.onNobody());

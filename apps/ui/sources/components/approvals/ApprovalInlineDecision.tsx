@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import type { ApprovalRequest} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 
@@ -93,6 +95,8 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
   approveLabel?: string;
   /** What approving needs isn't in view yet. */
   approveDisabled?: boolean;
+  /** What is read before deciding, at the start of the bar's own line; declining is plain text there. */
+  leading?: React.ReactNode;
 }>) {
   const { decision } = props;
   useCurrentUiContextLocalCommands(!decision.decidesHere && decision.deciding === null ? [{
@@ -104,10 +108,9 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
     ? presentActionExecutionFailure(refusal, failure.reason, { closedCodesOnly: true }).technicalDetails
         .filter(line => line.key !== 'code').map(line => `${line.label}: ${line.value}`).join('\n')
     : undefined;
-  return (
-    <>
-    <ApprovalDecisionBar
+  const bar = <ApprovalDecisionBar
       size="small"
+      quiet={props.leading ? 'reject' : undefined}
       layout={props.layout}
       disabled={decision.deciding !== null}
       irreversible={decision.decidesHere && decision.review?.irreversible === true}
@@ -128,7 +131,13 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
         busy: decision.deciding === 'reject',
         onPress: () => { void decision.answer('reject'); },
       }}
-    />
+    />;
+  return (
+    <>
+    {props.leading ? <View style={props.layout === 'stacked' ? styles.stacked : styles.line}>
+      {props.leading}
+      {bar}
+    </View> : bar}
     {failure && decision.failure ? <SurfaceStateCard
       testID={`${props.testIDPrefix}-failure`}
       size="line"
@@ -143,3 +152,8 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
     </>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  line: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: theme.space.s12 },
+  stacked: { gap: theme.space.s10 },
+}));

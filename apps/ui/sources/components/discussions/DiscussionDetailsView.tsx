@@ -2024,7 +2024,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Approval content shares the transcript scroll owner; it must not grow the composer band.
     const waitingApprovalCard = waitingApprovalId && attention ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
         {/* The waiting draft or request is decided here like a Session decides its own; one that needs its page keeps the line. */}
-        <DiscussionWaitingApprovalCard approvalId={waitingApprovalId} serverId={props.scope.serverId} returnHref={buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId } })}
+        <DiscussionWaitingApprovalCard approvalId={waitingApprovalId} serverId={props.scope.serverId}
+            textInset={items.length > 0 ? THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 : 0} returnHref={buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId } })}
             fallback={<DiscussionWaitingApprovalNotice
                 title={attention.attentionReason === 'draft_waiting'
                     ? t('session.collaboration.discussion.home.draftWaiting')
@@ -2048,7 +2049,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         if (item.kind === 'participant_reply') return null;
         if (item.kind === 'made_task') return <View style={[styles.reference, threadColumn, styles.threadTextLine]}><DiscussionMadeTaskLine
-            taskKey={item.task.entry.entryId} title={item.task.title} onOpen={() => openTaskSource(item.task.entry)} /></View>;
+            taskKey={item.task.entry.entryId} title={item.task.title} fromMessages={item.task.fromMessages} onOpen={() => openTaskSource(item.task.entry)} /></View>;
         if (item.kind === 'workflow_round') {
             const digest = item.rows.find(row => row.message.id === item.round.digestMessageId);
             return <DiscussionWorkflowRoundRow round={item.round} resolveSessionLabel={resolveSessionLabel}
@@ -2420,13 +2421,14 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     // An inbound channel message is posted by its connection's Account, but the outside sender speaks: their
     // self-chosen name shows with the channel mark and where it came from, never a member's face.
     const external = readDiscussionExternalSource(message);
-    const speaker = props.speakerLabel;
+    const returnedTask = React.useMemo(() => readDiscussionReturnedTask(message), [message]);
     // Which Agent speaks for that Session; an untitled Session already reads as its Agent.
     const agentName = props.agentId ? resolveAgentCatalogTitle(props.agentId) : t('session.collaboration.discussion.viaAgent');
+    // A Task's result is its agent's word: the card names the Task, so the Session's title would only repeat it.
+    const speaker = returnedTask && props.agentId ? agentName : props.speakerLabel;
     const producerLabel = message.producerV1?.kind === 'agent' ? agentName === speaker ? null : agentName
         : message.producerV1 && props.workflowRunNamed ? t('workflows.start.workflow') : null;
     const quotedAnswer = readDiscussionQuotedAnswer(props.anchor, message);
-    const returnedTask = React.useMemo(() => readDiscussionReturnedTask(message), [message]);
     const returnedWords = React.useMemo(() => returnedTask && message.content && 'parts' in message.content
         ? readDiscussionReturnedTaskWords(message.content).parts.map(part => part.t === 'text' ? part.text : '').join('').trim() : null, [message.content, returnedTask]);
     const renderContent = (shown: React.ComponentProps<typeof DiscussionMessageContent>['message']) => <DiscussionMessageContent

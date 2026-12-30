@@ -177,7 +177,7 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
         defaultPlacement: 'pinned',
         owner: 'builtin',
         railGroup: 'session',
-        icon: 'stack-simple',
+        icon: 'sliders-horizontal',
         order: 3,
         scopes: ['discussion'],
         // A phone shows the Discussion's tabs as its own surfaces, as a Session's (its cockpit bar).

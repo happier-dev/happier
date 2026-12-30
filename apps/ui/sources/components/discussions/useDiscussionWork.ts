@@ -28,6 +28,8 @@ type LinkedTask = Readonly<{
     readiness: Task['readiness'];
     mine: boolean;
     createdAt: number;
+    /** How many messages its notes quote. */
+    fromMessages: number;
     sessionIds: readonly string[];
     workerRun: { sessionId: string; runId: string } | null;
 }>;
@@ -52,6 +54,11 @@ function linkedSessionIds(task: Task, ownerAccountId: string, scope: TaskInvento
     return [...ids];
 }
 
+/** Make a task writes each message as a quote that opens with its author in bold; the person may have taken some out. */
+export function countQuotedMessages(notes: string | undefined): number {
+    return (notes ?? '').split(/\n{2,}/u).filter(block => /^> \*\*.+\*\*$/u.test(block.split('\n', 1)[0]!)).length;
+}
+
 function projectLinkedTasks(inventory: TaskInventory, discussionId: string, serverId: string): readonly LinkedTask[] {
     const { accountId } = inventory.scope;
     return inventory.todos.flatMap(task => {
@@ -66,6 +73,7 @@ function projectLinkedTasks(inventory: TaskInventory, discussionId: string, serv
             readiness: task.readiness,
             mine: (task.createdBy ?? owner) === accountId,
             createdAt: task.createdAt,
+            fromMessages: countQuotedMessages(task.notes),
             sessionIds: linkedSessionIds(task, owner, inventory.scope),
             workerRun: owner === accountId && worker?.runId ? { sessionId: worker.sessionId, runId: worker.runId } : null,
         }];
@@ -134,7 +142,7 @@ export function useDiscussionLinkedTasks({ discussion, accountLifetime, enabled 
     return snapshot?.lifetime === accountLifetime && snapshot.discussionId === discussionId ? snapshot.read : LOADING;
 }
 
-/** One mounted reader supplies the thread and its Overview. */
+/** One mounted reader supplies the thread and its Details. */
 export function useDiscussionWork(input: WorkTarget & Readonly<{ demanded?: boolean; companionPresented?: boolean }>) {
     const { discussion, accountLifetime, enabled } = input;
     const linked = useDiscussionLinkedTasks(input);
