@@ -21,6 +21,11 @@ describe('a suite asks for what its tests need', () => {
         expect(suite.blocks[0]).not.toHaveProperty('input.operand');
     });
 
+    it('goes on with the other tests when one fails', () => {
+        const suite = createWorkflowSuiteDraft('suite', [test('builtin:first', []), test('builtin:second', [])]);
+        expect(suite.blocks).toMatchObject([{ onFailure: { then: 'continue' } }, { onFailure: { then: 'continue' } }]);
+    });
+
     it('keeps a question of the same name that means something else', () => {
         const other = { name: 'app_url', valueType: 'json', required: true } as const;
         const suite = addWorkflowSuiteTest({ ...createWorkflowSuiteDraft('suite'), inputs: [other] }, test('builtin:first', [address]));

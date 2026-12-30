@@ -472,8 +472,8 @@ export function WorkflowRunComposer(
   const retained = props.retainedRequest ?? null;
   const reviewedDefinition = retained?.reviewedDefinition ?? props.definition;
   const reviewCompositionInputs = React.useMemo(() => readWorkflowReviewCompositionInputs(reviewedDefinition), [reviewedDefinition]);
-  const showsWorkflowAgent = React.useMemo(() => reviewedDefinition
-    ? readWorkflowBlockShape(reviewedDefinition).showsWorkflowAgent : false, [reviewedDefinition]);
+  const { showsWorkflowAgent, hasSteps } = React.useMemo(() => reviewedDefinition
+    ? readWorkflowBlockShape(reviewedDefinition) : { showsWorkflowAgent: false, hasSteps: false }, [reviewedDefinition]);
   const reviewedMachineId = retained?.project?.machineId ?? props.machineId;
   const agentReadinessCause = useWorkflowRunAgentReadiness({
     definition: definitionIssue === null ? reviewedDefinition : undefined,
@@ -607,6 +607,8 @@ export function WorkflowRunComposer(
         entry.override ? [[entry.roleId, entry.override] as const] : [])),
     } : undefined,
   }), [reviewedDefinition, props.materializedLeaves, reviewedExecutionTarget, roles.catalog, startRoleOverrides]);
+  // A test or suite of Actions alone runs none of its steps in a Session.
+  const sayWhereStepsRun = reviewedDefinition?.purpose === undefined || hasSteps || targetReview.length > 0;
   const [localRawTextValues, setLocalRawTextValues] = React.useState<
     Readonly<Record<string, string>>
   >({});
@@ -1378,9 +1380,9 @@ export function WorkflowRunComposer(
                       showChevron={false} rightElementOutsidePressable accessoryLayout="adaptive" rightElement={props.agentControl} />
                   : <WorkflowRunAgentSummary definition={reviewedDefinition} serverId={props.serverId}
                     testID={`${prefix}-review-agent`} /> : null}
-              <Item testID={`${prefix}-review-target`} title={t('workflows.page.sections.eachStepRunsIn')}
+              {!sayWhereStepsRun ? null : <Item testID={`${prefix}-review-target`} title={t('workflows.page.sections.eachStepRunsIn')}
                 subtitle={formatWorkflowRunTargetReviewSummary(targetReview, reviewedExecutionTarget)}
-                showChevron={false} subtitleLines={0} />
+                showChevron={false} subtitleLines={0} />}
             </HappierPageSectionContext.Provider> : null}
             {reviewCompositionInputs ? <HappierPageSectionContext.Provider value={REVIEW_ROWS_ON_COLUMN_EDGE}>
               <WorkflowReviewCompositionControl inputs={reviewCompositionInputs} values={reviewCompositionValues}

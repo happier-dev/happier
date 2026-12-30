@@ -61,6 +61,13 @@ it.each([
     expect(screen.getTextContent()).toContain(t('workflows.page.sections.aSession'));
 });
 
+it('says nothing about where steps run when no step runs in a Session', async () => {
+    const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}}
+        definition={createWorkflowDefinitionFixture({ purpose: 'suite', blocks: [
+            { kind: 'workflow', id: 'sign-in', name: 'Sign in', workflowRef: '00000000-0000-4000-8000-000000000001', input: {} }] })} />);
+    expect(screen.getTextContent()).not.toContain(t('workflows.page.sections.eachStepRunsIn'));
+});
+
 it('names its steps by what they ask for, as their cards do', async () => {
     const step = createWorkflowDefinitionFixture().blocks[0]!;
     if (step.kind !== 'step') throw new Error('invalid_step_fixture');

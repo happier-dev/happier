@@ -48,7 +48,10 @@ function askInSuite(suite: readonly Input[], wanted: Input): Readonly<{ name: st
     return { name, inputs: [...suite, { ...question, name }] };
 }
 
-/** Adds a test under its own name, so every view of the suite calls it that. What the test can't run without, the suite asks for. Unchanged where its tests can't be arranged. */
+/**
+ * Adds a test under its own name, so every view of the suite calls it that. What the test can't run without, the suite
+ * asks for, and when it fails the tests after it still run. Unchanged where its tests can't be arranged.
+ */
 export function addWorkflowSuiteTest(draft: WorkflowEditorDraft, { workflowRef, name, inputs: wanted }: WorkflowSuiteTestReference): WorkflowEditorDraft {
     const leaf = createWorkflowLeafBlock({ kind: 'workflow', workflowRef }, collectWorkflowBlockIds(draft));
     if (leaf.kind !== 'workflow') return draft;
@@ -60,7 +63,7 @@ export function addWorkflowSuiteTest(draft: WorkflowEditorDraft, { workflowRef, 
         input[need.name] = { kind: 'input', name: asked.name };
     }
     const named = name?.trim();
-    const next = addSuiteTest(draft, { ...leaf, input, ...(named ? { name: named } : {}) });
+    const next = addSuiteTest(draft, { ...leaf, input, onFailure: { then: 'continue' }, ...(named ? { name: named } : {}) });
     return next === draft || inputs === draft.inputs ? next : { ...next, inputs };
 }
 
