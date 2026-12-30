@@ -1,4 +1,4 @@
-import { GIT_SCM_COMMAND } from '@happier-dev/plugins-scm-git';
+import { GIT_SCM_COMMAND } from '@happier-dev/plugins-scm-git/installables/gitInstallable';
 import type { BackendCommandRunResult as ScmBackendCommandRunResult } from '@happier-dev/plugin-sdk/scm/backend';
 
 type ScmBackendContributionToolCommand = Readonly<{
