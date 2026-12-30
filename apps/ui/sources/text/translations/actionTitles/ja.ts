@@ -1455,6 +1455,7 @@ export const ja = {
     plugin_webhook_endpoint_credential_private_write: "非公開の Webhook 認証情報を更新",
     automation_run_reply_handoff_retry: "自動化の返信の引き継ぎを再試行",
     automation_run_result_redeliver: "自動化の結果を再送",
+    automation_run_move: "自動化の実行を移動",
     computer_clipboard_read: "コンピューターのクリップボードからコピー",
     computer_clipboard_write: "コンピューターのクリップボードに貼り付け",
     computer_recording_start: "コンピューターの録画を開始",

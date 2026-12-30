@@ -1455,6 +1455,7 @@ export const de = {
     plugin_webhook_endpoint_credential_private_write: "Private Webhook-Zugangsdaten aktualisieren",
     automation_run_reply_handoff_retry: "Übergabe der Automatisierungsantwort erneut versuchen",
     automation_run_result_redeliver: "Automatisierungsergebnis erneut zustellen",
+    automation_run_move: "Automatisierungslauf verschieben",
     computer_clipboard_read: "Aus der Zwischenablage des Rechners kopieren",
     computer_clipboard_write: "In die Zwischenablage des Rechners einfügen",
     computer_recording_start: "Rechneraufnahme starten",

@@ -1455,6 +1455,7 @@ export const pl = {
     plugin_webhook_endpoint_credential_private_write: "Zaktualizuj prywatne poświadczenie webhooka",
     automation_run_reply_handoff_retry: "Ponów przekazanie odpowiedzi automatyzacji",
     automation_run_result_redeliver: "Dostarcz ponownie wynik automatyzacji",
+    automation_run_move: "Przenieś wykonanie automatyzacji",
     computer_clipboard_read: "Skopiuj ze schowka komputera",
     computer_clipboard_write: "Wklej do schowka komputera",
     computer_recording_start: "Rozpocznij nagrywanie ekranu komputera",

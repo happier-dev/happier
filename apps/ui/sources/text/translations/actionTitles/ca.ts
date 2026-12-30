@@ -1455,6 +1455,7 @@ export const ca = {
     plugin_webhook_endpoint_credential_private_write: "Actualitza la credencial privada del webhook",
     automation_run_reply_handoff_retry: "Torna a intentar transferir la resposta de l’automatització",
     automation_run_result_redeliver: "Torna a lliurar el resultat de l’automatització",
+    automation_run_move: "Mou l’execució de l’automatització",
     computer_clipboard_read: "Copia des del porta-retalls de l’ordinador",
     computer_clipboard_write: "Enganxa al porta-retalls de l’ordinador",
     computer_recording_start: "Inicia un enregistrament de l’ordinador",

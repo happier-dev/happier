@@ -1455,6 +1455,7 @@ export const zhHans = {
     plugin_webhook_endpoint_credential_private_write: "更新私有 Webhook 凭据",
     automation_run_reply_handoff_retry: "重试转交自动化回复",
     automation_run_result_redeliver: "重新发送自动化结果",
+    automation_run_move: "迁移自动化运行",
     computer_clipboard_read: "从电脑剪贴板复制",
     computer_clipboard_write: "粘贴到电脑剪贴板",
     computer_recording_start: "开始录制电脑屏幕",

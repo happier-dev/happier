@@ -1455,6 +1455,7 @@ export const zhHant = {
     plugin_webhook_endpoint_credential_private_write: "更新私人 Webhook 憑證",
     automation_run_reply_handoff_retry: "重試轉交自動化回覆",
     automation_run_result_redeliver: "重新傳送自動化結果",
+    automation_run_move: "移轉自動化執行",
     computer_clipboard_read: "從電腦剪貼簿複製",
     computer_clipboard_write: "貼到電腦剪貼簿",
     computer_recording_start: "開始錄製電腦畫面",
