@@ -312,6 +312,49 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(screen.findByTestId('discussion-list-selection-failure-bulk-b')).not.toBeNull();
     });
 
+    it.each([
+        { verb: 'archive', state: 'active', change: 'pick B', succeeds: true },
+        { verb: 'restore', state: 'archived', change: 'press Escape', succeeds: false },
+    ] as const)('preserves a newer selection gesture when bulk $verb settles after $change', async ({ verb, state, change, succeeds }) => {
+        const outcome = createDeferred<void>();
+        const archivedAt = state === 'archived' ? 2 : null;
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === state
+            ? [summary('pending-a', { title: 'A', archivedAt }), summary('pending-b', { title: 'B', archivedAt })] : [], null));
+        discussionApi[verb].mockImplementation(async (id: string) => {
+            await outcome.promise;
+            return succeeds
+                ? { kind: 'succeeded', value: { v: 1, serverId: credentials.serverId,
+                    discussion: summary(id, { title: 'A', archivedAt: 3 }) } }
+                : { kind: 'failed', errorCode: 'discussion_manage_denied' };
+        });
+
+        const { screen } = await renderConversations({ homeList: true, column: true,
+            savedFilter: { state, attention: 'any', unreadOnly: false, commentsOnItems: false } });
+        await flushHookEffects();
+        const keyDown = async (id: string, key: string) => act(async () => {
+            screen.findByTestId(`session-discussion-row-pending-${id}`)!.props.onKeyDown({ key, preventDefault() {} });
+        });
+        await keyDown('a', 'x');
+        let mutation: Promise<unknown> | undefined;
+        await act(async () => { mutation = screen.findByTestId(`discussion-list-selection-${verb}`)!.props.onPress(); });
+        expect(discussionApi[verb]).toHaveBeenCalledExactlyOnceWith('pending-a', undefined);
+
+        const row = (id: string) => screen.findByTestId(`session-discussion-row-pending-${id}`)!;
+        const isSelected = (id: string) => row(id).props.accessibilityState?.checked === true;
+        const pickedB = change === 'pick B';
+        if (pickedB) {
+            await act(async () => row('b').props.onPress({}));
+            expect(isSelected('b')).toBe(true);
+        } else {
+            await keyDown('a', 'Escape');
+            expect(isSelected('a')).toBe(false);
+        }
+
+        await act(async () => { outcome.resolve(); await mutation; });
+        expect(isSelected(pickedB ? 'b' : 'a')).toBe(pickedB);
+        expect(Boolean(screen.findByTestId('discussion-list-selection-failure-pending-a'))).toBe(!succeeds);
+    });
+
     it('keeps eligible hidden picks when narrowed and selects only loaded filtered pages', async () => {
         discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
             ? [{ ...summary('hidden-pick', { title: 'Read' }), unreadCount: 0 },
