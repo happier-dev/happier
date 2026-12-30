@@ -7,9 +7,7 @@ import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machin
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { storage } from '@/sync/domains/state/storageStore';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
-import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
+import { createPluginFileViewerProjectionFixture } from '@/dev/testkit/fixtures/pluginFileViewerProjectionFixture';
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
@@ -69,32 +67,10 @@ describe('SessionDetailsPanel plugin runtime wiring', () => {
     it('shows a file through its plugin viewer when the file stands alone in its own tab', async () => {
         const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces');
-        const pluginId = 'com.external.prices';
-        const occurrenceId = `${pluginId}#1`;
-        const executionOrigin = { serverIdentityId: runtime.serverIdentityId,
-            materializationRef: { machineId: 'm1', materializationId: `${pluginId}-installed`, pluginId } };
-        const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'price-viewer',
-            rendererId: 'price-renderer', container: 'detailsTab', target: { kind: 'session' }, instancePolicy: 'singleton' });
-        if (!binding) throw new Error('The viewer fixture must have an admitted destination');
-        const viewerId = `openableContentViewer:${pluginId}:prices`;
-        const placementId = `surfacePlacement:${pluginId}:price-viewer`;
+        const { projection: described, placementId } = createPluginFileViewerProjectionFixture({ target: 'session',
+            serverIdentityId: runtime.serverIdentityId, machineId: 'm1', relativePathPattern: 'shop/*/prices.xlsx' });
         // The daemon's answer is the boundary; matching, launching and mounting stay real.
-        const projection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({ v: 2, generation: 1,
-            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Prices', version: '1.0.0', enabled: true, occurrenceId,
-                source: { kind: 'path', locator: `/plugins/${pluginId}` },
-                sourceCustody: { kind: 'development', registeredRootId: `${pluginId}-root` }, declaresContributionPoints: false } },
-            actionsById: {}, familiesById: { pluginUi: { family: 'pluginUi', entriesById: {
-                [viewerId]: { id: viewerId, pluginId, occurrenceId, executionOrigin, contributionKind: 'openableContentViewer',
-                    descriptorId: 'prices', identity: { pluginId, localId: 'prices' },
-                    viewer: { contentClasses: ['binary'], relativePathPattern: 'shop/*/prices.xlsx' },
-                    destination: { pluginId, localId: 'price-viewer' } },
-                [placementId]: { id: placementId, pluginId, occurrenceId, executionOrigin, contributionKind: 'surfacePlacement',
-                    descriptorId: 'price-viewer', binding, target: binding.target,
-                    renderer: { kind: 'declarative', contributionId: 'price-renderer', model: createPluginDeclarativeModelFixture({
-                        pluginId, localId: 'price-renderer', occurrenceId,
-                        document: { version: 1, root: { kind: 'text', text: 'Prices viewer mounted' } } }) },
-                    display: { developerFallback: 'Prices' }, availability: { state: 'available', reason: 'available', diagnostics: [] } },
-            } } } }), 'web');
+        const projection = normalizePluginUiProjection(described, 'web');
         // The Session's own computer and folder: without them a file page has nowhere to read from.
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId, active: true,
             metadata: { machineId: 'm1', path: '/repo', host: 'test-machine' } })]);

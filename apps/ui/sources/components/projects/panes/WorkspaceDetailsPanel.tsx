@@ -22,7 +22,8 @@ import {
     readBrowserViewLaunchpadResource,
     type BrowserSurfaceProductModels,
 } from '@/components/browser/surfaces';
-import { normalizePluginDetailsDestinationResource } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
+import { normalizePluginDetailsDestinationResource, PluginDetailsDestinationLaunchScope } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
+import { useFileViewerInPlace } from '@/components/appShell/panes/details/surfaces/useFileViewerInPlace';
 import { resolveBrowserSurfacePlatform } from '@/components/browser/surfaces/useBrowserSurfaceHostProps';
 import { useOpenBrowserTargetInWorkspace } from '@/components/browser/surfaces/useOpenBrowserTargetInWorkspace';
 import {
@@ -137,8 +138,10 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     // generic details surfaces. An optional explicit projection remains a
     // test/embedding override, while interaction/currentness comes from the
     // canonical scoped projection owner rather than a guessed `true` bit.
-    const detailsTabs = props.destinationTab !== undefined
-        ? (props.destinationTab ? [props.destinationTab] : [])
+    const standsAlone = props.destinationTab !== undefined;
+    const { destinationTab, replaceInPlace } = useFileViewerInPlace(props.destinationTab);
+    const detailsTabs = standsAlone
+        ? (destinationTab ? [destinationTab] : [])
         : (pane.scopeState?.details.tabs ?? []);
     const hasBrowserDetailsTab = detailsTabs.some(
         (tab) => readBrowserViewDetailsResource(tab.resource) !== null || readBrowserViewLaunchpadResource(tab.resource) !== null,
@@ -278,7 +281,9 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         focusTab: pane.setActiveDetailsTab,
         pinTab: pane.pinDetailsTab,
         unpinTab: pane.unpinDetailsTab,
-        replaceTab: pane.replaceDetailsTab,
+        replaceTab: (tabKey, tab, options) => {
+            if (!standsAlone || !replaceInPlace(tabKey, tab, options)) pane.replaceDetailsTab(tabKey, tab, options);
+        },
     }), [
         pane.closeDetailsTab,
         pane.openDetailsOverlay,
@@ -287,6 +292,8 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         pane.replaceDetailsTab,
         pane.setActiveDetailsTab,
         pane.unpinDetailsTab,
+        replaceInPlace,
+        standsAlone,
     ]);
 
     const openBrowserViewTarget = useOpenBrowserTargetInWorkspace({
@@ -515,7 +522,11 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         });
     }, [effectiveRootPath, props.activeWorktreeId, props.scopeId, props.workspaceRef.id, props.workspaceRef.serverId, props.workspaceRef.rootPath]);
 
-    if (props.destinationTab !== undefined) return props.destinationTab ? renderTabContent(props.destinationTab, { active: true }) : renderEmptyState();
+    if (standsAlone) return destinationTab
+        ? <PluginDetailsDestinationLaunchScope scopeId={props.scopeId} accountLifetime={scopedPluginProjection.accountLifetime}>
+            {renderTabContent(destinationTab, { active: true })}
+        </PluginDetailsDestinationLaunchScope>
+        : renderEmptyState();
 
     return (
         <DetailsSplitWorkspace

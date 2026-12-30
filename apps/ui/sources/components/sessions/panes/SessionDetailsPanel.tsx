@@ -5,7 +5,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
-import { arePaneStateJsonValuesEqual } from '@/components/appShell/panes/model/paneStateStructuralEquality';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { getRightSidebarBuiltinTab } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import type { PaneSurfaceScope } from '@/components/appShell/panes/types';
@@ -14,6 +13,7 @@ import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/works
 import { PluginDetailsPaneOverlay } from '@/components/appShell/panes/details/surfaces/PluginDetailsPaneOverlay';
 import { DetailsSurfaceFallback } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback';
 import { PluginDetailsDestinationLaunchScope } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
+import { useFileViewerInPlace } from '@/components/appShell/panes/details/surfaces/useFileViewerInPlace';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { SurfaceStateSizeProvider, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
@@ -153,12 +153,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
     }), [detailsView, pane]);
     const { open: openWorkspaceFile } = useWorkspaceFileOpener();
     const controlledDestination = props.destinationTab !== undefined;
-    const sourceTab = props.destinationTab;
-    // A file's viewer takes the file's place inside this one tab. The page's address keeps naming the file,
-    // so the viewer's tab is held here for as long as the address names that same file.
-    const [viewerInPlace, setViewerInPlace] = React.useState<Readonly<{ source: DetailsTabState; tab: DetailsTabState }> | null>(null);
-    const viewerTab = viewerInPlace && arePaneStateJsonValuesEqual(viewerInPlace.source, sourceTab) ? viewerInPlace.tab : null;
-    const destinationTab = viewerTab ?? sourceTab;
+    const { destinationTab, replaceInPlace } = useFileViewerInPlace(props.destinationTab);
     const requestClose = props.onRequestClose ?? pane.closeDetails;
     const sessionScreenTestIdsEnabled = useSessionScreenTestIdsEnabled();
     const showHeaderActions = props.showHeaderActions !== false;
@@ -239,17 +234,11 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
     const closeDetailsTab = pane.closeDetailsTab;
     const replaceDetailsTab = React.useCallback<typeof pane.replaceDetailsTab>((tabKey, tab, options) => {
         if (controlledDestination) {
-            if (sourceTab && options?.restoreSourceOnRehydrate) {
-                setViewerInPlace({ source: sourceTab, tab: { ...tab, isPinned: sourceTab.isPinned, isPreview: sourceTab.isPreview } });
-            } else if (viewerTab?.key === tabKey && sourceTab?.key === tab.key) {
-                setViewerInPlace(null);
-            } else {
-                props.onOpenDestinationTab?.(tab);
-            }
+            if (!replaceInPlace(tabKey, tab, options)) props.onOpenDestinationTab?.(tab);
             return;
         }
         pane.replaceDetailsTab(tabKey, tab, options);
-    }, [controlledDestination, pane.replaceDetailsTab, props.onOpenDestinationTab, sourceTab, viewerTab?.key]);
+    }, [controlledDestination, pane.replaceDetailsTab, props.onOpenDestinationTab, replaceInPlace]);
 
     const openFileTab = React.useCallback((path: string, intent: 'default' | 'pinned' = 'default') => {
         const serverId = props.paneSurfaceScope?.serverId ?? props.routeServerId ?? pluginRuntime.serverId;

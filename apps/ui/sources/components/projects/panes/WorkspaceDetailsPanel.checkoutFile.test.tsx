@@ -2,6 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createPluginFileViewerProjectionFixture } from '@/dev/testkit/fixtures/pluginFileViewerProjectionFixture';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
@@ -9,6 +12,7 @@ import type { DetailsTabState } from '@/components/appShell/panes/details/worksp
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
 const { WorkspaceDetailsPanel } = await import('./WorkspaceDetailsPanel');
+const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { FileFindSeedHost } = await import('@/components/appShell/panes/fileFindSeedHost');
 const { FilePageHeader, FilePageToolbar } = await import('@/components/workspaces/files/file/FilePageHeader');
@@ -147,5 +151,41 @@ describe('a Project file of another checkout', () => {
         await show(featureTab);
         if (screen.findAllByType(FileEditorPanel).length === 0) await act(async () => { await screen.findByType(FilePageHeader).props.edit.onPress(); });
         await vi.waitFor(() => expect(screen.findByType(FileEditorPanel).props.value).toBe('feature copy, edited\n'));
+    });
+
+    it('is shown by its plugin viewer when it stands alone in its own window', async () => {
+        const path = 'shop/suppliers/prices.xlsx';
+        const viewer = createPluginFileViewerProjectionFixture({ target: 'project', serverIdentityId: 'srv_file_viewer',
+            machineId: 'm1', relativePathPattern: 'shop/*/prices.xlsx' });
+        fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_file_viewer', rootPath: '/repo',
+            request: async url => new URL(String(url)).pathname === '/v1/account/project-rows/list'
+                ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [ref()] })) : new Response('{}', { status: 404 }),
+            rpc: ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: viewer.projection });
+                }
+                if (method === 'daemon.filesystem.readFile') return { success: true, content: Buffer.from([80, 75, 3, 4, 0]).toString('base64') };
+                return { success: true, exists: true, kind: 'file', sizeBytes: 5 };
+            } });
+        function ref() {
+            return { id: 'project-a', serverId: fixture?.scope.serverId ?? 'srv_file_viewer', machineId: fixture?.scope.machineId ?? 'm1',
+                rootPath: '/repo', createdAtMs: 1 };
+        }
+        const workspaceRef = ref();
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [workspaceRef] });
+        const page = (file: string) => {
+            const link = new URL(buildWorkspaceFileLink({ target: { kind: 'project', workspaceRefId: workspaceRef.id,
+                serverId: workspaceRef.serverId, machineId: workspaceRef.machineId, rootPath: '/repo' }, path: file }), 'https://happier.test');
+            const resource = readProjectFileRouteTarget(Object.fromEntries(link.searchParams));
+            const tab = resource ? createSessionPaneDetailsTab(resource) : null;
+            if (!tab) throw new Error('Expected a file tab');
+            return <WorkspaceDetailsPanel workspaceRef={workspaceRef} scopeId={buildProjectPaneScopeId(workspaceRef.id, workspaceRef.serverId)}
+                destinationTab={{ ...tab, isPinned: true, isPreview: false }} />;
+        };
+        const screen = await fixture.render(page(path));
+        const viewers = () => screen.findAllByType(PluginSurfacePlacementHost).map(host => host.props.placement.id);
+        await vi.waitFor(() => expect(viewers()).toEqual([viewer.placementId]), { timeout: 5000 });
+        await act(async () => { screen.tree.update(fixture.wrap(page('README.md'))); });
+        expect(viewers()).toEqual([]);
     });
 });
