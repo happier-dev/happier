@@ -4,6 +4,7 @@ import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { R11StoryIsland } from '../r11/components/R11StoryIsland';
 import { UseCaseStory } from '../r11/components/UseCaseStory';
+import { UseCaseWeek } from '../r11/components/UseCaseWeek';
 import { STORIES } from '../r11/scenes/stories';
 import { USE_CASES, USE_CASE_GROUPS, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
 import { fitted, heroFigureHTML, spotlightsHTML } from '../r11/editorialRenderer';
@@ -175,6 +176,8 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                 ) : (
                     <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: stepsHTML(useCase) }} />
                 )}
+
+                {story && useCase.more ? <UseCaseWeek more={useCase.more} /> : null}
 
                 {useCase.convergence ? (
                     <section className="ed-sec uc-cv" id="convergence" aria-labelledby="uc-cv-h">

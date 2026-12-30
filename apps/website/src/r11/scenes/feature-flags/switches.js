@@ -27,7 +27,7 @@ const item = (_, i) => { const n = NOTES[i]; return `<li${n ? ` data-note="${n[2
 export const html = `<div class="ws" data-p="1"><ul>${Array.from({ length: 28 }, item).join('')}</ul><div class="ws__f"><p class="ed-reserve"><span aria-live="polite">${PHASES[1].says}</span>${reserveHTML([...PHASES.map((p) => p.says), ...Object.values(ODD)])}</p><button type="button" class="ws__go">${PHASES[1].key}</button></div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.ws'), items = [...el.querySelectorAll('li')], says = el.querySelector('.ws__f p span'), key = el.querySelector('.ws__go'); let phase = STILL ? 1 : 0, held = false, idle = 0, n = 0, turn = 0;
+  const el = host.querySelector('.ws'), items = [...el.querySelectorAll('li')], says = el.querySelector('.ws__f p span'), key = el.querySelector('.ws__go'); let phase = STILL ? 1 : 0, held = false, idle = 0.9, n = 0, turn = 0;
   const show = () => { el.dataset.p = phase; says.innerHTML = PHASES[phase].says; set(key, PHASES[phase].key); items.forEach((li) => { li.querySelector('button').disabled = phase === 2 && li.dataset.note === 'out'; }); };
   const flick = (i) => { const li = items[i]; li.toggleAttribute('data-up'); if (i === LAMP) el.toggleAttribute('data-dark', li.hasAttribute('data-up')); set(says, ODD[i] || NOTHING);
     el.querySelector('.ws__a')?.remove(); if (STILL) return; const a = document.createElement('span'); a.className = 'ws__a'; a.setAttribute('aria-hidden', 'true'); a.textContent = HEAR[i] || 'Nothing'; a.onanimationend = () => a.remove(); li.append(a);

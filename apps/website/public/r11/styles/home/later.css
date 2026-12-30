@@ -32,10 +32,6 @@
 .sc .note span { font-size: 14.5px; color: var(--fg-2); }
 /* Shared by the scenes below */
 .sc .rest { opacity: 0; font-style: normal; }
-.sc .tm__a { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-weight: 600; font-size: 14px; color: #fff; background: var(--a); }
-.sc .tm__a--g { background: var(--fill-2); color: var(--fg); }
-.sc .tm__a--g.mk--claude { color: var(--claude); }
-.sc .tm__a--g svg { width: 19px; height: 19px; }
 /* Phone */
 .sc--phone { padding-bottom: clamp(80px, 11vh, 130px); }
 .sc .po { position: relative; height: 640px; margin-top: 52px; touch-action: pan-y; cursor: grab; outline-offset: -4px; }
@@ -145,7 +141,6 @@
 /* Reviews · team: text on one side, the thing on the other */
 .sc .sc__two { width: min(1192px, calc(100% - 2 * var(--gutter))); margin: 0 auto; display: grid; align-items: center; gap: 72px; padding: clamp(90px, 13vh, 150px) 0; }
 .sc .rv { grid-template-columns: 1fr 1.25fr; }
-.sc .tm { grid-template-columns: 1.15fr 1fr; }
 .sc .sc__two .sc__h { padding: 0; }
 .sc .sc__two h2 { font-size: clamp(30px, min(3.2vw, 6.4svh), 48px); }
 .sc .rv__c { padding: 8px 0 16px; }
@@ -166,19 +161,6 @@
 .sc .rv__y { margin-top: 24px; font-size: 15px; color: var(--fg-3); }
 .sc .rv__y .act { height: 44px; padding: 0 20px; border-radius: 12px; font-size: 15px; font-weight: 500; }
 .sc .rv__y .act:disabled { opacity: .35; }
-.sc .tm__r { border-radius: 22px; padding: 18px 22px 16px; }
-.sc .tm__r header { display: flex; align-items: center; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.sc .tm__r header span { display: flex; }
-.sc .tm__r header .tm__a + .tm__a { margin-left: -7px; }
-.sc .tm__r header .tm__a { box-shadow: 0 0 0 2.5px var(--card); }
-.sc .tm__r header .tm__a--g { background: color-mix(in oklab, var(--card), var(--fg) 10%); }
-.sc .tm__r header em { margin-left: auto; font-style: normal; font-size: 14px; color: var(--fg-3); }
-.sc .tm__r ol { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 17px; }
-.sc .tm__r li { display: flex; gap: 13px; }
-.sc .tm__r li p { margin: 0; font-size: 16px; line-height: 1.42; }
-.sc .tm__r li p > b:first-child { display: block; font-weight: 600; font-size: 14px; line-height: 1.3; }
-.sc .tm__r li p b { font-weight: 500; }
-.sc .tm__r footer { min-height: 22px; margin-top: 16px; font-size: 14px; color: var(--fg-3); }
 /* Slack and the others: a stairwell, seen from the top */
 .sc--slack { --s0: #eacb9a; --s1: #f6dfb6; --s2: #f1d5a6; --s3: #dfbb87; --step: rgba(120, 70, 30, .2); --rail: #a8412f; --post: #7c3a2a; --floor: #fff1bf; padding-bottom: clamp(64px, 9vh, 110px); }
 :root[data-theme="dark"] .sc--slack { --s0: #3d2f4b; --s1: #4f3d5e; --s2: #473655; --s3: #34273f; --step: rgba(255, 220, 190, .13); --rail: #d9805a; --post: #8a5548; --floor: #ffd98a; }
@@ -448,10 +430,8 @@
   .sc .ds__k { left: 16px; right: 16px; top: 348px; height: 306px; padding: 16px 18px; }
   .sc .ds__k pre { font-size: 12.5px; margin-top: 12px; }
   .sc .sc__two { width: calc(100% - 32px); grid-template-columns: minmax(0, 1fr); gap: 34px; padding: 72px 0; }
-  .sc .tm .sc__h { order: -1; }
   .sc .rv__l > p { font-size: 11px; line-height: 27px; gap: 8px; padding: 0 12px; }
   .sc .rv__n { margin: 8px 12px 10px; }
-  .sc .tm__r li p { font-size: 15.5px; }
   .sc .bd { width: calc(100% - 32px); grid-template-columns: 1fr; }
   .sc .bd__a svg { min-height: 170px; }
   .sc .ya { width: calc(100% - 32px); }
@@ -1046,7 +1026,7 @@
 }
 /* Home, added scenes: people, old-computers. */
 /* Two quiet links side by side. */
-.scenes .map__more, .sc--team .sc__more { display: flex; flex-wrap: wrap; column-gap: 26px; }
+.scenes .map__more { display: flex; flex-wrap: wrap; column-gap: 26px; }
 .scenes .map__more { justify-content: center; }
 /* People: the checkout belt. --g is one customer's width, --stop where the first one stands, --till where the belt ends. */
 .sc--people { --wall: #cde8da; --shelf: #b5dac8; --steel: #dfe3e4; --front: #f4f1ea; --front-2: #dcd7cb; --rubber: #3a3d42; --floor: #a9cfbd; --said: #ffffff; padding-bottom: 0; background: var(--wall); color: #17231d; }

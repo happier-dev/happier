@@ -7,6 +7,13 @@ import { scenesHTML } from '../../home/html.js';
 // from the first paint (home.js paints the same markup again; after launch it fills the slots with the visitor's downloads).
 const CTA = (place: string) => (ALPHA_MODE ? alphaCtaHTML(place) : '');
 
+/** The line above the headline. While the alpha is not out there is no release to announce, so it says what holds from the first day;
+ *  after launch it is the latest release again (home.js fills in the version and the day). */
+const ARROW = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
+const EYEBROW = ALPHA_MODE
+  ? `<a class="eyebrow" href="/security#post-quantum"><i class="pip"></i><span>End-to-end encrypted, and post-quantum ready</span>${ARROW}</a>`
+  : `<a class="eyebrow" href="/changelog" id="fresh"><i class="pip"></i><span><span id="freshVersion">Changelog</span><time id="freshDate" hidden></time></span>${ARROW}</a>`;
+
 export const STYLE = `
   /* Round 5, on the round 4 shell. Round 4: Atmosphere refined, with the best of Instrument. One quiet material behind the page (warm neutral, a
      slow sky, the dot field), one framed hero where the planet becomes the wallpaper and the real app rises in front
@@ -314,7 +321,7 @@ export const HTML = `<svg width="0" height="0" style="position:absolute" aria-hi
       <div class="frame rim" id="frame">
         <div class="world" id="world"><div class="stage" id="stage"></div></div>
         <div class="hero__copy" id="heroCopy" data-quiet>
-          <a class="eyebrow" href="/changelog" id="fresh"><i class="pip"></i><span><span id="freshVersion">Changelog</span><time id="freshDate" hidden></time></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+          ${EYEBROW}
           <h1 id="hero-h"><span class="sr">Orchestrate teams of agents. Everywhere you go.</span><span aria-hidden="true"><span class="hl" id="hl"><span class="hl__part" id="hlRun"><span class="lead" id="lead">Orchestrate</span></span> <span class="hl__part" id="hlName"><span class="agent" id="agent">teams of agents.</span></span></span><span class="hl2">Everywhere you go.</span></span></h1>
           <script>window.HappierHeadline && HappierHeadline.apply();</script>
           <p class="hero__sub">Run one coding agent or <a href="/features/agent-swarms">a whole swarm</a>, from any device, on computers you control.</p>

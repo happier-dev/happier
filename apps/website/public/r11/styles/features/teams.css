@@ -453,3 +453,27 @@
 }
 
 .ed--teams .ed-hero__lede a, .ed--teams .ed-lede a { color: var(--fg); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--fg) 35%, transparent); text-underline-offset: 3px; }
+
+/* c1 forgotten: a DJ who still plays although everybody went home */
+.ed--teams .dj { --roof: #15131b; --hall: #262330; --rug: #3b2f45; text-align: center; } :root[data-theme="light"] .ed--teams .dj { --roof: #4a3a4c; --hall: #e9ddd0; --rug: #cdb49e; }
+.ed--teams .dj :is(p, ul) { margin: 0; padding: 0; list-style: none; } .ed--teams #forgotten .ed-head { margin-bottom: 38px; } .ed--teams #forgotten { padding-bottom: clamp(56px, 6vw, 96px); }
+.ed--teams .dj__v { --u: max(.9px, 100vw / 2000); position: relative; height: calc(562 * var(--u)); overflow: clip; background: var(--hall); }
+.ed--teams .dj__s { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(562 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.ed--teams .dj__b { animation: dj-nod .46s ease-in-out infinite alternate; } @keyframes dj-nod { to { transform: translateY(6px); } } .ed--teams .dj__r--lost .dj__b { animation-duration: .92s; }
+.ed--teams .dj__disc { animation: dj-disc .46s linear infinite; } @keyframes dj-disc { 50% { transform: translateX(5px); } }
+.ed--teams .dj__d { animation: dj-hop .46s calc(var(--i) * -.17s) cubic-bezier(.3, 0, .5, 1) infinite alternate; } @keyframes dj-hop { from { transform: rotate(-5deg); } to { transform: translateY(-20px) rotate(5deg); } }
+.ed--teams .dj__ray { opacity: .3; transform-origin: 0 62px; animation: dj-ray 1.84s calc(var(--i) * -.61s) ease-in-out infinite alternate; } @keyframes dj-ray { from { transform: rotate(-42deg); } to { transform: rotate(38deg); } }
+.ed--teams .dj__sp { animation: dj-bob .92s ease-in-out infinite alternate; } @keyframes dj-bob { to { transform: translateY(22px); } }
+.ed--teams .dj__r[data-off] :is(.dj__rays, .dj__zz), .ed--teams .dj__r--lost:not([data-off]) .dj__yay, .ed--teams .dj__dark { opacity: 0; } .ed--teams .dj__r[data-off] :is(.dj__sp, .dj__b, .dj__disc) { animation-play-state: paused; }
+.ed--teams .dj__torch { opacity: .2; } :root[data-theme="light"] .ed--teams .dj__torch { opacity: .75; } .ed--teams .dj[data-s="found"] .dj__torch { transform: rotate(-48deg); transform-origin: 58px -68px; } .ed--teams .dj__torch { transition: transform .3s; }
+.ed--teams .dj li { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(341 * var(--u)); display: grid; justify-items: center; width: max-content; padding: 8px 15px 9px; border-radius: 12px; background: var(--card); color: var(--fg); font-size: 14.5px; line-height: 1.35; transform: translateX(-50%); transition: background .2s, color .2s; } .ed--teams .dj li b { font-size: 16px; } .ed--teams .dj li span { color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.ed--teams .dj li b::after { content: ""; display: inline-block; width: 11px; height: 6px; margin: 0 0 4px 8px; border: solid var(--live); border-width: 0 0 2.5px 2.5px; transform: rotate(-45deg) scale(0); transition: transform .25s cubic-bezier(.3, 1.8, .5, 1); } .ed--teams .dj li[data-ok] b::after { transform: rotate(-45deg) scale(1); } .ed--teams .dj li:not([data-ok]) b { margin-right: -19px; } .ed--teams .dj li[data-i="3"] b::after { display: none; } .ed--teams .dj li[data-i="3"] b { margin: 0; }
+.ed--teams .dj li[data-ask] { background: #ffd45e; color: #2a1c05; } .ed--teams .dj li[data-ask] span { color: #4a3510; } .ed--teams .dj li[data-gone] { opacity: 0; transition: opacity .3s .9s; }
+.ed--teams .dj__y { position: absolute; left: calc(50% + 34 * var(--u)); top: calc(148 * var(--u)); padding: 7px 14px 8px; border-radius: 15px 15px 15px 4px; background: #fff; color: #17181f; font-size: 17px; opacity: 0; transform: translateY(-80%) scale(.7); transform-origin: 0 100%; transition: opacity .12s, transform .28s cubic-bezier(.3, 1.7, .5, 1); } .ed--teams .dj__y[data-on] { opacity: 1; transform: translateY(-100%); }
+.ed--teams .dj > button { min-width: 176px; min-height: 46px; margin-top: 28px; padding: 0 22px; border-radius: 13px; background: var(--btn); color: var(--on-btn); font-size: 15.5px; font-weight: 500; transition: transform .14s; } .ed--teams .dj > button:active { transform: scale(.97); } .ed--teams .dj > button:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; }
+.ed--teams .dj .dj__a { justify-items: center; max-width: 720px; margin: 15px auto 0; padding: 0 var(--gutter); font-size: 17px; line-height: 1.5; color: var(--fg-2); text-wrap: balance; }
+@media (max-width: 819px) {
+  .ed--teams .dj__v { --u: .6px; } .ed--teams .dj li { padding: 6px 10px 7px; font-size: 13px; } .ed--teams .dj li b { font-size: 14.5px; } .ed--teams .dj li[data-i="3"] { max-width: 124px; } .ed--teams .dj__y { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) { .ed--teams .dj * { animation: none; transition: none; } }
+/* end of c1 forgotten */

@@ -13,7 +13,7 @@ it('keeps every place other pages and saved links point to', () => {
 
 it('reads completely before a script runs', () => {
     const said = open();
-    for (const text of ['84 rows', 'Expected: still 42 rows', 'without a model', 'its own branch', 'caught in a local inbox', 'only a new run can turn the test green', 'Playwright', '.happier/workflows', 'as far as the phones know', 'send a push to the iPhone']) expect(said).toContain(text);
+    for (const text of ['84 rows', 'Expected: still 42 rows', 'without a model', 'its own branch', 'caught in a test inbox', 'only a new run can turn the test green', 'Playwright', '.happier/workflows', 'as far as the phones know', 'send a push to the iPhone']) expect(said).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 

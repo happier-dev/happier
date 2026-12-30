@@ -8,7 +8,7 @@ import { who } from './read.js';
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const diff = (l) => { const c = l[0]; return `<span${c === '+' ? ' data-d="+"' : c === '-' ? ' data-d="-"' : ''}>${esc(c === '-' ? `−${l.slice(1)}` : l)}</span>`; };
 const files = (s) => s.files.map((f) => f.split('/').at(-1)).join(', ');
-const VISITORS = 13, STAY = 8.5;
+const VISITORS = 13, STAY = 7;
 const person = (i) => `<i style="--h: ${(0.86 + hash(i, 2) * 0.28).toFixed(2)}; --z: ${i % 3}"></i>`;
 
 export const html = `<div class="mu"><div class="mu__w"><ol>${TOUR.map((s, i) => `<li><button type="button"${i ? '' : ' aria-current="step"'} aria-label="Stop ${s.k}: ${s.t}"><span class="mu__f">${s.diff.map(diff).join('')}</span></button><p><b>${s.k}</b><span>${s.t}<small>${files(s)}</small></span></p></li>`).join('')}</ol>
@@ -31,7 +31,7 @@ export function mount(host) {
     pan = STILL ? to : pan + (to - pan) * (1 - Math.exp(-dt * 3)); track.style.transform = `translateX(${pan.toFixed(1)}px)`;
     const s = stops[cur], w = s.offsetWidth, mid = s.offsetLeft + w / 2 + to;
     folk.forEach((p, i) => {
-      const goal = mid + p.off * w; if (p.x === null || STILL) p.x = goal; const d = goal - p.x, step = Math.sign(d) * Math.min(Math.abs(d), Math.min(360, 60 + Math.abs(d) * p.pace) * dt); p.x += step;
+      const goal = mid + p.off * w; if (p.x === null || STILL) p.x = STILL ? goal : goal - w; /* they walk in when you arrive */ const d = goal - p.x, step = Math.sign(d) * Math.min(Math.abs(d), Math.min(360, 60 + Math.abs(d) * p.pace) * dt); p.x += step;
       const hop = dt && Math.abs(step) > 0.4 ? Math.abs(Math.sin(t * 9 + i)) * 5 : 0; p.node.style.transform = `translate(${p.x.toFixed(1)}px, ${(-hop).toFixed(1)}px)`;
     });
   } });

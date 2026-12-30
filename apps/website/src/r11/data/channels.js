@@ -13,6 +13,7 @@ import * as carwash from '../scenes/channels/carwash.js';
 import * as treehouse from '../scenes/channels/treehouse.js';
 import * as yoyo from '../scenes/channels/yoyo.js';
 import * as setup from '../scenes/channels/setup.js';
+import * as station from '../scenes/channels/station.js';
 
 // The app's screens. Every crop ends in a gap of the app, with some of its own background around what it shows.
 const LINKED = { r11: 'discussions/discussion-bridge', size: [2880, 2360] };
@@ -187,6 +188,20 @@ export default {
       ],
     },
     {
+      type: 'custom',
+      id: 'wake',
+      title: 'A mail at night.<br>One computer gets&nbsp;up.',
+      lede: 'Your cloud computer sleeps, and somebody writes to it. Your Home checks who it is, starts the computer, and the answer is there before the coffee.',
+      html: station.html + facts([
+        ['Mail to an address of your own', 'You connect it through Resend and say who may wake the computer. It counts only if the mail is really from them.'],
+        ['From chats as well', 'Slack and Discord through your Home’s app, or a Telegram bot in a chat, a group or one topic of it.'],
+        ['In doubt, it waits', 'A mail that isn’t clear starts nothing. It’s kept, and the computer looks at it the next time it’s on.'],
+        ['Asleep again by itself', 'After an hour without work, or whenever you say. Your own laptop is never woken. <a href="/features/always-on#wake">How computers wake and sleep</a>.'],
+      ]),
+      mount: station.mount,
+      bleed: true,
+    },
+    {
       type: 'spotlights',
       id: 'spotlights-session',
       label: 'Linked conversations inside Happier',
@@ -298,6 +313,12 @@ export default {
           href: '#thread-router',
           title: 'A fresh Session for every thread',
           text: 'Route each new email thread, Slack/Discord thread, or Telegram topic to its own clean Session.',
+        },
+        {
+          icon: 'clock',
+          href: '#wake',
+          title: 'A message wakes a sleeping cloud computer',
+          text: 'Mail from people you allow, Slack, Discord, or a Telegram chat, group or topic. In doubt, it waits.',
         },
         {
           icon: 'team',
@@ -619,6 +640,10 @@ export default {
         [
           'Do I need to expose a public webhook URL or open firewall ports?',
           `The default setup uses outbound connections from your machine. GitHub's optional App webhook needs a reachable Home endpoint. To keep a channel answering while your machine sleeps, use <a href="/features/always-on">Always-On</a> on your own always-on computer or with Happier Cloud.`,
+        ],
+        [
+          'Can an email or a chat message start my cloud computer?',
+          'Yes, a cloud computer you set to wake for messages. Mail wakes it when it comes to an address of your own connected through Resend, from a sender you allowed, and is really from them. In Slack and Discord it works through your Home’s own app. In Telegram it works for a private chat, a group or one forum topic you paired. A mail that leaves any doubt waits and starts nothing. A closed laptop of yours is never woken.',
         ],
         [
           'How do I control who is allowed to talk to my agent?',

@@ -25,7 +25,7 @@ function decide(place, { name, boss }) {
 const BELL = '<svg class="gl__bell" viewBox="0 0 48 34" aria-hidden="true"><path d="M21 5h6v5h-6z" fill="#8a6a2c"/><circle cx="24" cy="5" r="4" fill="#f2c869"/><path d="M6 27C6 15 13 9 24 9s18 6 18 18z" fill="#e3ab3f"/><path d="M12 23c1-6 5-9 10-10" fill="none" stroke="#fbe3a3" stroke-width="3" stroke-linecap="round"/><path d="M3 27h42v5H3z" fill="#8a6a2c"/></svg>';
 const BACK = [2, 1, 4, 6, 5, 3, 7, 1, 2, 6, 4, 5, 1, 7, 2, 3, 6, 5, 1, 2, 4, 7, 6, 1];
 /** Seconds: when somebody's turn starts, how long the glass takes to answer, and how long one database is shown. */
-const TURN = 0.75, ANSWER = 0.45, STAY = 9;
+const TURN = 0.6, ANSWER = 0.4, STAY = 7.5;
 
 export const html = `<div class="gl"><div class="gl__k" role="group" aria-label="Which database">${PLACES.map((p, i) => `<button type="button" aria-pressed="${!i}">${p.name}</button>`).join('')}</div>
   <div class="gl__b" aria-hidden="true">${BACK.map((id) => bread(id)).join('')}</div>
@@ -37,7 +37,7 @@ export function mount(host) {
   let scene; go(0);
   scene = timeline({ el, still: 0, frame(t) {
     if (STILL) return; const u = t - since; if (!held && u > STAY) { go((place + 1) % PLACES.length); return; }
-    folk.forEach((li, k) => { const v = u - 0.5 - k * TURN, next = v < 0 ? 'wait' : v < ANSWER ? 'reach' : 'done'; if (li.dataset.s !== next) li.dataset.s = next; });
+    folk.forEach((li, k) => { const v = u - 0.1 - k * TURN, next = v < 0 ? 'wait' : v < ANSWER ? 'reach' : 'done'; if (li.dataset.s !== next) li.dataset.s = next; });
   } });
   keys.forEach((b, i) => { b.onclick = () => { held = true; go(i); }; });
   yes.forEach((b, i) => { b.onclick = () => { held = true; folk[i].toggleAttribute('data-yes', true); b.inert = true; set(folk[i].querySelector('.gl__v b'), 'You said yes'); }; });

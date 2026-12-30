@@ -3,7 +3,7 @@
 import { RUNNER_HTML } from '../../shared/happierRunner.js';
 import { STILL, set, timeline } from '../scene.js';
 
-const AT = [0, 2.2, 4.4, 7.4, 13], END = 18;
+const AT = [0, 0.5, 2.3, 5, 10], END = 14.5;
 const SAYS = ['The package is on its way.', 'It opens. Nothing has started.', 'Allow this exact request?', 'Allowed. Claude works as their user.', 'Stopped. Access ended with the session.'], DECLINED = 'Declined. Nothing was created.';
 
 export const html = (steps) => `<div class="vi" data-step="3"><div class="vi__s"><ol>${steps.map(([title], i) => `<li${i === 3 ? ' data-on' : i < 3 ? ' data-done' : ''}>${title}</li>`).join('')}</ol><div class="vi__t">${steps.map(([, text], i) => `<p${i === 3 ? ' data-on' : ''}>${text}</p>`).join('')}</div></div>

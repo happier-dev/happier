@@ -1,14 +1,23 @@
-// Projects and worktrees (/features/projects): one place for each repository, and a copy of the code for each agent. The scenes are everyday places
-// (a holiday house, a town hall, a pantomime horse, a cinema, a line dance, a desk full of mugs), except the setup review, which is the app itself.
+// Projects (/features/projects): what a project is, everything that belongs to one, and how it starts. The scenes are everyday places (a garage, a town
+// hall, a furniture shop, a bed full of coats, a dinner table, three houses with one cat, a holiday house, a line dance, a pantomime horse, a cinema,
+// a desk full of mugs), except the Overview and the setup review, which are the app itself.
 // Truth: apps/docs organize/projects-and-worktrees, the projects.* Actions and the app's own words; the screenshots are the app's.
 import { facts } from '../scenes/markup.js';
+import * as cat from '../scenes/projects/cat.js';
+import * as chair from '../scenes/projects/chair.js';
+import * as coats from '../scenes/projects/coats.js';
 import * as dance from '../scenes/projects/dance.js';
+import * as garage from '../scenes/projects/garage.js';
 import * as horse from '../scenes/projects/horse.js';
 import * as house from '../scenes/projects/house.js';
 import * as mugs from '../scenes/projects/mugs.js';
+import * as overview from '../scenes/projects/overview.js';
 import * as review from '../scenes/projects/review.js';
 import * as seats from '../scenes/projects/seats.js';
+import * as shop from '../scenes/projects/shop.js';
+import * as who from '../scenes/projects/who.js';
 import * as windows from '../scenes/projects/windows.js';
+import * as words from '../scenes/projects/words.js';
 
 const scene = (s, list) => ({ html: s.html + facts(list), mount: s.mount });
 const FIRST_DAY = (id, size) => ({ r11: `team-first-day/${id}`, size });
@@ -20,10 +29,10 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Open a project.<br>It knows how to start.',
-    lede: 'Three weeks later, on another computer: the code, the changes, the scripts and the dev servers are in one place, and one press gets them going.',
-    scene: house.html,
-    mount: house.mount,
+    title: 'A project is more<br>than its code.',
+    lede: 'It’s also everything you and your agents said about it, what is running, what is live and what you decided. In Happier, all of it is in one place, on your computer and on your phone.',
+    scene: garage.html,
+    mount: garage.mount,
   },
 
   sections: [
@@ -42,28 +51,66 @@ export default {
     },
     {
       type: 'custom',
-      id: 'worktrees',
+      id: 'just-look',
       bleed: true,
-      title: 'Every agent gets<br>a copy of its own.',
-      lede: 'That copy is a Git worktree: the same code in a second folder, with a branch of its own. Two agents can work at once, and nobody types over anybody.',
-      ...scene(horse, [
-        ['You choose when you start', 'A new copy, one you already have, or none. Or every new session gets its own, or only while another one is working there.'],
-        ['Your local files come along', 'Git leaves files like <code>.env.local</code> behind. Name them once in <code>.worktreeinclude</code>, and each new copy gets them.'],
-        ['Notes stay with their copy', 'Comments on a diff belong to the copy you wrote them in. Start a session there, and they go along.'],
-        ['Somebody’s pull request', 'Open it in a copy of its own and try it. What you were doing stays as it is.'],
+      title: 'Just looking, thanks.',
+      lede: 'Open a folder on any of your computers and read its code. Nothing starts: no session, no agent, no setup. The same on your phone.',
+      ...scene(shop, [
+        ['Every folder tells its story', 'Beside each file and folder stands its last commit, and the README is below. Press History for the rest.'],
+        ['Find it by name or by word', 'Go to a file, or search the text of all of them. <a href="/features/search">See Search</a>.'],
+        ['Not only for reading', 'Edit, stage single lines, commit and push, or open a terminal in the same folder. <a href="/features/files">See Files</a>.'],
+        ['A note for later', 'Comment on lines while you read. Start a session from there, and it gets all of your comments.'],
       ]),
     },
     {
       type: 'custom',
-      id: 'ports',
+      id: 'monday',
+      title: 'Monday, nine o’clock.<br>What did I miss?',
+      lede: 'Open the project, and it tells you: what needs you, what didn’t work, and what came back. Not session by session, but all of them together.',
+      ...scene(overview, [
+        ['The version they gave back', 'A result opens as the agent returned it, also when its computer is off and the work has gone on.'],
+        ['Everything that ever came back', '<b>All results</b> lists every page, picture and file from any session of the project. <a href="/features/artifacts#sources">See Artifacts</a>.'],
+        ['Arrange it your way', 'Add, move or hide widgets, or make a second dashboard for the launch. <a href="/features/boards">See Boards</a>.'],
+        ['Why did we do that?', 'History shows what you were asked here, and what was decided. <a href="/features/decisions">See Decisions</a>.'],
+      ]),
+    },
+    {
+      type: 'custom',
+      id: 'sessions',
       bleed: true,
-      title: 'Three dev servers.<br>No fight over port 3000.',
-      lede: 'A port is the number at which your browser finds an app, and only one app can have it. So each worktree gets numbers of its own.',
-      ...scene(seats, [
-        ['The numbers stay', 'Stop a server today and start it tomorrow: the copy keeps its ports until you remove it or choose new ones.'],
-        ['One line in the project file', 'Say how many ports a copy needs. Your commands receive them as <code>PORT</code> and as numbered values.'],
-        ['What it can’t change', 'If 3000 is written into your code, it stays 3000. Let your app read <code>PORT</code>, and it moves.'],
-        ['Logs beside the server', 'Start, stop and restart from the project, follow the output, and <a href="/features/browser">open the app</a> next to it.'],
+      title: 'Which chat was it<br>about the cart?',
+      lede: 'Every conversation belongs to the project it’s about. It doesn’t matter which agent you had it with, on which computer, or in which copy of the code.',
+      ...scene(coats, [
+        ['Start where you left off', 'Press + beside a project. The next <a href="/features/sessions">session</a> starts in its folder, with the agent, model and settings you used there last.'],
+        ['Folders and colours', 'Sort a project’s sessions into folders. Give the project a colour, and all of its sessions wear it.'],
+        ['One that belongs nowhere', 'A question about dinner needs no project. Start without a folder, and it stays by itself.'],
+        ['An agent worked somewhere else?', 'The folder waits under <b>From your sessions</b>. Make it a project, or leave it.'],
+      ]),
+    },
+    {
+      type: 'custom',
+      id: 'memory',
+      bleed: true,
+      title: 'Everybody knows.<br>Except the new one.',
+      lede: 'Why are prices in cents? Why must nobody touch that file? Write the decision down once, and every agent that starts in this project knows it.',
+      ...scene(chair, [
+        ['A reason with every fact', 'You see why, since when, who approved it and the session it came from. Correct it, or let it be forgotten. <a href="/use-cases/the-club">So that next year somebody else can do it</a>'],
+        ['Agents remember, too', 'With memory on, they add what they learned. You choose whether they ask first.'],
+        ['Papers they read first', 'Attach documents and skills in your order: how you test, how you write, what the shop sells. <a href="/use-cases/project-context">See what a project remembers</a>.'],
+        ['Ask it yourself', 'Search the memory and the past sessions of this one project.'],
+      ]),
+    },
+    {
+      type: 'custom',
+      id: 'wherever',
+      bleed: true,
+      title: 'Three folders.<br>It’s one project.',
+      lede: 'The same repository lies on your laptop, on a devbox and on a server, each time in another folder? Happier sees that it’s one project and puts them together.',
+      ...scene(cat, [
+        ['Everything is off?', 'Conversations, what your agents gave back, memory, documents and deployments are there. Files say when their computer was last seen.'],
+        ['You have the last word', 'Group two folders that belong together, or separate one that should stand alone.'],
+        ['Without Happier on it', 'A folder on a server or in a Coder workspace joins as well. <a href="/features/remote-workspaces">See Remote workspaces</a>.'],
+        ['Without Git', 'An ordinary folder is a project, too: the menu for a birthday, a pile of invoices, a novel.'],
       ]),
     },
     {
@@ -91,6 +138,31 @@ export default {
     },
     {
       type: 'custom',
+      id: 'who',
+      title: 'They get the recipe.<br>Not your kitchen.',
+      lede: 'A project is yours alone until you share something. A team gets what it needs to open it, and everybody cooks in a kitchen of their own.',
+      html: who.html,
+      mount: who.mount,
+    },
+    {
+      type: 'custom',
+      id: 'words',
+      title: 'Project, repository,<br>worktree, session?',
+      lede: 'Six words that people mix up. Here is the sofa again, one part of it for each.',
+      html: words.html,
+      mount: words.mount,
+    },
+    {
+      type: 'custom',
+      id: 'start',
+      bleed: true,
+      title: 'Open a project.<br>It knows how to start.',
+      lede: 'Three weeks later, on another computer: the code, the changes, the scripts and the dev servers are in one place, and one press gets them going.',
+      html: house.html,
+      mount: house.mount,
+    },
+    {
+      type: 'custom',
       id: 'project-file',
       bleed: true,
       title: 'It works on<br>everybody’s computer.',
@@ -111,6 +183,33 @@ export default {
         ['Changed means ask again', 'Another command, another tool, or an edit in a script that the setup runs: your yes is used up.'],
         ['Agents can’t say yes', 'They can run your scripts and read the output. Approving the setup is up to you.'],
         ['Secrets by name', 'The file says that a project needs <code>STRIPE_KEY</code>. The value stays in your <a href="/features/secrets">saved secrets</a>.'],
+        ['A key is missing? The rest goes on', 'Work starts anyway. Only the part that needs the key waits, and it names it.'],
+      ]),
+    },
+    {
+      type: 'custom',
+      id: 'worktrees',
+      bleed: true,
+      title: 'Every agent gets<br>a copy of its own.',
+      lede: 'That copy is a Git worktree: the same code in a second folder, with a branch of its own. Two agents can work at once, and nobody types over anybody.',
+      ...scene(horse, [
+        ['You choose when you start', 'A new copy, one you already have, or none. Or every new session gets its own, or only while another one is working there. <a href="/features/parallel-agents#which-way">Which way suits you?</a>'],
+        ['Your local files come along', 'Git leaves files like <code>.env.local</code> behind. Name them once in <code>.worktreeinclude</code>, and each new copy gets them.'],
+        ['Notes stay with their copy', 'Comments on a diff belong to the copy you wrote them in. Start a session there, and they go along.'],
+        ['Somebody’s pull request', 'Open it in a copy of its own and try it. What you were doing stays as it is.'],
+      ]),
+    },
+    {
+      type: 'custom',
+      id: 'ports',
+      bleed: true,
+      title: 'Three dev servers.<br>No fight over port 3000.',
+      lede: 'A port is the number at which your browser finds an app, and only one app can have it. So each worktree gets numbers of its own.',
+      ...scene(seats, [
+        ['The numbers stay', 'Stop a server today and start it tomorrow: the copy keeps its ports until you remove it or choose new ones.'],
+        ['One line in the project file', 'Say how many ports a copy needs. Your commands receive them as <code>PORT</code> and as numbered values.'],
+        ['What it can’t change', 'If 3000 is written into your code, it stays 3000. Let your app read <code>PORT</code>, and it moves.'],
+        ['Logs beside the server', 'Start, stop and restart from the project, follow the output, and <a href="/features/browser">open the app</a> next to it.'],
       ]),
     },
     {
@@ -151,18 +250,37 @@ export default {
     },
     {
       type: 'gets',
+      id: 'ways',
+      title: 'Seven ways to open one.',
+      lede: 'Opening one only gets the files ready. Work starts when you say so.',
+      items: [
+        { icon: 'folder', title: 'A folder you have', text: 'Pick it on any of your computers, also from your phone. It stays where it is.' },
+        { icon: 'store', title: 'A repository', text: 'Give its address or choose it from your GitHub account. All of it, or just one folder.' },
+        { icon: 'branch', href: '#worktrees', title: 'A new copy', text: 'A worktree on a branch of its own, made from a folder you have.' },
+        { icon: 'devices', href: '/features/remote-workspaces', title: 'From another computer', text: 'Copied once, or kept in sync with the folder over there.' },
+        { icon: 'cloud', href: '/features/remote-workspaces', title: 'A folder on a server', text: 'Over SSH or in a Coder workspace, without installing Happier there.' },
+        { icon: 'sessions', href: '#sessions', title: 'From a session', text: 'An agent has worked in a folder? One press, and it’s a project.' },
+        { icon: 'rocket', href: '/features/deployments', title: 'From one sentence', text: 'Describe an app. Happier suggests a starter and a place to run, and makes repository and project.' },
+      ],
+    },
+    {
+      type: 'gets',
       id: 'capabilities',
       title: 'Everything in a project.',
-      lede: 'One place for each repository, with or without an agent.',
+      lede: 'One place for each piece of work, with or without an agent, on every device.',
       items: [
-        { icon: 'folder', href: '#one-place', title: 'A page for each question', text: 'Overview, code, changes, scripts, dev servers, deployments, context and memory.' },
+        { icon: 'folder', href: '#one-place', title: 'A page for each question', text: 'Overview, code, changes, scripts, dev servers, deployments, context, memory, experiments and how sessions start. For GitHub, Actions and releases, too.' },
+        { icon: 'search', href: '#just-look', title: 'Read without an agent', text: 'Open any folder, see its history and search its text, also from your phone.' },
+        { icon: 'sessions', href: '#sessions', title: 'All of its sessions', text: 'From every computer and every copy, in one group, with folders and a colour of their own.' },
+        { icon: 'book', href: '#memory', title: 'What it remembers', text: 'Decisions with their reasons, facts, and documents each session reads first.' },
+        { icon: 'shield', href: '#who', title: 'Shared piece by piece', text: 'Give a team the start of a project, or somebody one single session.' },
         { icon: 'branch', href: '#worktrees', title: 'Worktrees', text: 'Create one with a session, switch between them, and remove them from the same menu.' },
         { icon: 'server', href: '#ports', title: 'Dev servers', text: 'Start them in the copy you are looking at, open them, share them and read their logs.' },
         { icon: 'terminal', title: 'Run any script', text: 'From the Scripts page, from search, or again with one shortcut. The output stays where you can find it.' },
         { icon: 'devices', href: '#on-every-computer', title: 'Several computers', text: 'The same repository on a laptop, a devbox and a server is one project.' },
         { icon: 'file', href: '#project-file', title: 'A project file', text: 'Tools, setup, scripts, dev servers and cleanup steps, in the repository or just for you.' },
         { icon: 'check', href: '#review', title: 'A review before it runs', text: 'Approve the setup for this time, or until something in it changes.' },
-        { icon: 'store', title: 'Four ways to open one', text: 'Use a folder you have, make a worktree, clone the repository, or copy it from another computer.' },
+        { icon: 'store', href: '#ways', title: 'Seven ways to open one', text: 'A folder you have, a clone, a worktree, a copy, a server, a session, or one sentence.' },
         { icon: 'review', title: 'Notes that become work', text: 'Comment on lines while you read, then start a session that has them all.' },
         { icon: 'rocket', href: '/features/deployments', title: 'What is live', text: 'Deployments of the project, their state and their history, beside the code they came from.' },
         { icon: 'database', href: '/features/databases', title: 'Its databases', text: 'Open the database a dev server uses, for exactly the copy you picked.' },
@@ -176,7 +294,7 @@ export default {
       items: [
         { icon: 'file', href: '/features/files', title: 'Files and editor', text: 'Edit, search and commit in the project, on a computer or a phone.' },
         { icon: 'sessions', href: '/features/sessions', title: 'Sessions', text: 'Hand a task to an agent, in the copy you have open.' },
-        { icon: 'subagents', href: '/features/agent-swarms', title: 'Agent swarms', text: 'A lead with many workers, each in a worktree of its own.' },
+        { icon: 'subagents', href: '/features/agent-swarms', title: 'Agent swarms', text: 'A lead with many workers, in one folder or each in a worktree of its own.' },
         { icon: 'cloud', href: '/features/remote-workspaces', title: 'Remote folders', text: 'A folder on a server as a project, without installing Happier there.' },
         { icon: 'machines', href: '/features/machines', title: 'Machines and sandboxes', text: 'Run a project on another computer, in a container or in the cloud.' },
         { icon: 'agent', href: '/features/agents', title: 'Agents', text: 'Claude Code, Codex and the others, all in the same project.' },
@@ -234,6 +352,11 @@ export default {
       id: 'faq',
       title: 'Questions about projects and worktrees',
       items: [
+        ['What is a project in Happier?', 'One place for everything that belongs to one piece of work: its code on all of your computers, the sessions with your agents, what is running, what is deployed, its documents, and what was decided. You open it to look, or to go on. For most people it’s one repository, but it can be any folder.'],
+        ['Is a project the same as a repository?', 'No. The repository is the code and its history. The project has the repository and everything around it, such as conversations, dev servers, deployments and memory. You can also have a project without a repository.'],
+        ['What is there when my computer is off?', 'The project, its sessions, what your agents gave back, memory, attached documents, settings and deployments. Files, changes, scripts and terminals are on that computer, so they wait for it. What you had open already stays on the screen.'],
+        ['Who can see my project?', 'You. To open it with a team, share its source: name, address, setup, and the documents and dashboards you attach. That doesn’t give anybody access to the code, to your sessions or to your computer. Each of those is shared by itself. See <a href="/features/teams">Teams</a>.'],
+        ['How does Happier know that two folders are one project?', 'By the address of the repository they come from, not by the name of the folder. Worktrees belong to their repository. If you see it differently, group two folders yourself, or separate one.'],
         ['What is a Git worktree?', 'A second folder of the same repository, with another branch checked out. Both folders share the history, so a commit made in one is known in the other. Git has had them for years. Happier creates them with a session, shows them in one list, gives them ports and helps you get rid of them.'],
         ['Do I have to write a project file?', 'No. Add a folder, and you have its files, changes, terminal and sessions. Happier also finds scripts by itself. The file helps when you want one start for everything: tools, setup, dev servers and their ports.'],
         ['Does opening a project start an agent?', 'No. You look, edit, commit and run scripts by yourself. An agent starts when you start a session.'],
@@ -252,7 +375,7 @@ export default {
   ],
 
   close: {
-    title: 'Come back in three weeks.<br>It still starts.',
-    text: 'One place for each repository, a copy for each agent, and a start you write down once.',
+    title: 'Come back in three weeks.<br>It’s all there.',
+    text: 'The code, the conversations, what runs, what is live and what you decided, in one place. And it still starts.',
   },
 };

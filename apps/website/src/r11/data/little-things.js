@@ -56,7 +56,7 @@ export default {
       html: sky.html + facts([
         ['Nineteen, or your own', 'Photos and paintings, from balloons at dawn to Courbet’s calm sea, each with its maker’s name. A picture you add yourself stays on your device.'],
         ['It gets dark there, too', 'In a dark theme the same picture turns to dusk or night, with its own horizon glowing.'],
-        ['Drawn the way you like', 'Fine grain, halftone, mosaic, engraving, paint or haze. Each picture remembers your look, and a project can have a picture of its own.'],
+        ['Drawn the way you like', 'Fine grain, halftone, mosaic, engraving, paint or haze. Each picture remembers your look, and a project can have a picture of its own. What stands in front of it is <a href="/features/your-home">your Home page</a>.'],
         ['It notices things', 'A ripple when a session finishes. The picture dissolves as your message leaves. Prefer a plain page, or our planet? Both are there.'],
       ]),
       mount: sky.mount,
@@ -70,7 +70,7 @@ export default {
       html: trampoline.html + facts([
         ['Five come with Happier', 'Blink, Fury, Milo, Oli and Titi, from 75 to 150 percent of their size. Off until you invite one.'],
         ['It knows the mood', 'It runs while a session runs, looks up when something waits for you, and droops when something failed.'],
-        ['Bring yours', 'Pets you made in Codex are found when you ask for them. More wait in the <a href="/store">Store</a>.'],
+        ['Bring yours', 'Pets you made in Codex are found when you ask for them. More wait in the <a href="/store">Store</a>, also from OpenPets. A theme you made can <a href="/community#what">go to everybody</a>.'],
         ['Or let it out', 'On a computer it can sit on your desktop, outside the window. <a href="/features/desktop#pet">See it there</a>'],
       ]),
       mount: trampoline.mount,

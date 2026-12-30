@@ -7,7 +7,7 @@ import { attr, pose, robot, tell } from './parts.js';
 
 const DOTS = 14, SAY = { ask: 'Deploying to staging needs the Stripe secret key.', busy: 'La la la la la', done: 'It worked. The deploy goes on.' };
 /** Seconds: hands over the ears, the typing, Approve, the whisper on its way, and it is done. */
-const T = { ears: 0.9, type: 1.2, typed: 2.6, press: 3, told: 4.1, done: 4.5, end: 8.6 };
+const T = { ears: 0.5, type: 0.5, typed: 1.5, press: 1.8, told: 2.9, done: 3.3, end: 7.2 };
 const screen = `<div class="wh__app aui">${head({ mark: 'm:claude', title: 'Ship the billing fix', sub: 'happier · main', pill: { tone: 'needs', text: 'Needs you' } })}
   <div class="wh__feed">${say('Deploying to staging. The deploy needs the Stripe secret key, so I have asked you for it.')}<div class="wh__ok">${say(`${ok('Credential entered')} Deploy continues on staging.`)}</div></div>
   <div class="wh__comp">${composer({ placeholder: 'Message Claude', chips: [{ g: 'm:claude', label: 'Claude' }] })}</div><div class="wh__sheet"><p><b>Credential</b></p><p>Type it for this exact field, or use a Saved Secret. The model never has to read or store this credential.</p>

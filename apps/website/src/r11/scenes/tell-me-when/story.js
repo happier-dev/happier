@@ -24,6 +24,6 @@ export function mount(host) {
   const el = host.querySelector('.ln'), marks = [...el.querySelectorAll('.ln__k')], on = el.querySelector('.ln__on'), box = el.querySelector('.ln__card'), stage = el.querySelector('.ln__c'); let now = 1, held = false;
   const place = () => { const m = MARKS[now], W = stage.offsetWidth, w = box.offsetWidth, c = (x(m.to ? (m.at + m.to) / 2 : m.at) / 100) * W; box.style.transform = `translateX(${(clamp(c, w / 2 + 20, W - w / 2 - 20) - W / 2).toFixed(1)}px)`; };
   const go = (i) => { if (i === now) return; now = i; press(marks, i); on.innerHTML = card(MARKS[i]); place(); };
-  const line = timeline({ el, len: MARKS.length * 3.2, frame(t) { if (!held && !STILL) go(Math.min(MARKS.length - 1, Math.floor(t / 3.2))); place(); } });
+  const line = timeline({ el, len: MARKS.length * 3.2, frame(t) { if (!held && !STILL) go(Math.min(MARKS.length - 1, Math.floor(((t + 2.8) % (MARKS.length * 3.2)) / 3.2))); place(); } });
   marks.forEach((b, i) => { b.onclick = () => { held = true; go(i); line.redraw(); }; });
 }

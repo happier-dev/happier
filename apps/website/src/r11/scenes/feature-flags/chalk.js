@@ -24,5 +24,5 @@ export function mount(host) {
     slate.dataset.wipe = ''; clearTimeout(timer); timer = setTimeout(() => { show(); slate.dataset.write = ''; }, 420); setTimeout(() => { delete slate.dataset.wipe; delete slate.dataset.write; }, 1050);
   };
   keys.forEach((b, i) => { b.onclick = () => { held = true; write(AMOUNTS[i]); }; });
-  timeline({ el, len: 14, frame(t) { if (STILL || held) return; const i = t < 1.4 ? 0 : t < 6 ? 1 : t < 10.5 ? 2 : 3; if (i === step) return; step = i; if (i) write([0, 25, 60, 40][i]); else { el.toggleAttribute('data-eat', false); set(bubble, MASON.before); } } });
+  timeline({ el, len: 11.5, frame(t) { if (STILL || held) return; const i = t < 0.3 ? 0 : t < 4 ? 1 : t < 7.6 ? 2 : 3; if (i === step) return; step = i; if (i) write([0, 25, 60, 40][i]); else { el.toggleAttribute('data-eat', false); set(bubble, MASON.before); } } });
 }

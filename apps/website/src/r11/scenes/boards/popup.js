@@ -34,8 +34,8 @@ export function mount(host) {
   merge.onclick = () => { over = MERGED; tell(); el.dataset.over = 'yes'; }; back.onclick = () => { touched = true; over = BACK; tell(); setTimeout(() => { over = ''; tell(); }, 4200); };
   if (!STILL) el.removeAttribute('data-up'); let open = STILL;
   timeline({ el, frame(t) {
-    now = t; if (STILL) return; if (!open && t > 0.5) { open = true; el.setAttribute('data-up', ''); from = t; } if (touched || !open) return; const u = t - from;
-    if (at === 0) { houses.forEach((h, i) => { if (i < 3 && u > 1.6 + i * 0.7 && h.getAttribute('aria-pressed') !== 'true') { h.setAttribute('aria-pressed', 'true'); tell(); } }); if (u > 5.2) turn(1); }
+    now = t; if (STILL) return; if (!open && t > 0.15) { open = true; el.setAttribute('data-up', ''); from = t; } if (touched || !open) return; const u = t - from;
+    if (at === 0) { houses.forEach((h, i) => { if (i < 3 && u > 1 + i * 0.6 && h.getAttribute('aria-pressed') !== 'true') { h.setAttribute('aria-pressed', 'true'); tell(); } }); if (u > 5.2) turn(1); }
     else if (at === 1) { load(Math.round(clamp(ease((u - 0.9) / 2.4)) * 7)); if (u > 5.4) turn(2); } else if (u > 4.4) turn(0);
   } });
 }

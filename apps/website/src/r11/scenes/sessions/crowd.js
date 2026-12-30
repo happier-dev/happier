@@ -72,7 +72,7 @@ export function mount(host) {
     },
     frame(c, t, dt) {
       if (!STILL && !held) {
-        const now = t % 27, n = now < 2 ? 0 : now < 9 ? 1 : now < 15 ? 2 : now < 20 ? 3 : 4;
+        const now = (t + 1.6) % 27, n = now < 2 ? 0 : now < 9 ? 1 : now < 15 ? 2 : now < 20 ? 3 : 4;
         if (n < 4 && n !== step) { step = n; input.value = ''; show(n); } else if (n === 4) { const text = FIND.slice(0, Math.floor((now - 20) / 0.3) + 1); step = 4; if (text !== input.value) { input.value = text; show(way, text); } }
       }
       const k = STILL ? 1 : clamp(dt * 7);

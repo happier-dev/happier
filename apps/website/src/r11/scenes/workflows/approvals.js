@@ -17,10 +17,10 @@ export const html = `<div class="st"><div class="st__p"><p class="st__h"><b>Prep
   <div class="st__w">${LINES.map(([, says, , title, text, href, go], i) => `<div${i === 0 ? ' data-on' : ''}><h3>${title}</h3><p>${text}</p>${href ? `<a class="wf-more" href="${href}">${go}<span aria-hidden="true"> →</span></a>` : ''}</div>`).join('')}</div>
   <p class="st__f">Every waiting step also lands in Inbox and on your phone. Each Action in a Run follows <a href="/features/actions">your approval rules</a>, and a Team can share <a href="/features/teams">one approval profile</a>.</p></div>`;
 
-const ALONE = 2.6, AUTO = 7, AFTER = 0.9, REST = 5; // seconds a line works by itself, until the stamp comes down for you, after a stamp, and at the end
+const ALONE = 2, AUTO = 3.6, AFTER = 0.9, REST = 5; // seconds a line works by itself, until the stamp comes down for you, after a stamp, and at the end
 export function mount(host) {
   const el = host.querySelector('.st'), lines = [...el.querySelectorAll('li')], words = [...el.querySelectorAll('.st__w > div')], boxes = lines.map((li) => li.querySelector('button'));
-  let at = STILL ? 2 : 0, since = 0, stamped = false;
+  let at = STILL ? 2 : boxes.findIndex(Boolean), since = STILL ? 0 : AUTO - 0.4, /* the first stamp comes down as you arrive */ stamped = false;
   function render() { lines.forEach((li, i) => { const state = i < at || (i === at && stamped) ? 'done' : i > at ? 'next' : boxes[i] ? 'you' : 'run'; if (li.dataset.s !== state) li.dataset.s = state; if (boxes[i]) boxes[i].inert = state !== 'you'; }); words.forEach((w, i) => { const on = i === Math.min(at, LINES.length - 1); w.toggleAttribute('data-on', on); w.inert = !on; }); }
   const step = () => { at = (at + 1) % (LINES.length + 1); since = 0; stamped = false; render(); }, stamp = () => { stamped = true; since = 0; render(); };
   const scene = timeline({ el, still: 1, frame(_, dt) { if (STILL) return; since += dt; if (at === LINES.length) { if (since > REST) step(); } else if (stamped) { if (since > AFTER) step(); } else if (boxes[at]) { if (since > AUTO) stamp(); } else if (since > ALONE) step(); } });

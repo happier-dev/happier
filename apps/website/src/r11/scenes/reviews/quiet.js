@@ -18,13 +18,13 @@ const LOUD = [3, 1], ALL = WEEK.flatMap(([, list]) => list).length, BEFORE = WEE
 const EACH = 0.12, HEARD = BEFORE * EACH + 1, OVER = ALL * EACH + 1.4;
 const ASK = { title: 'Pressing Refund twice pays twice.', text: 'Claude found it, and Codex agrees. Everything else this week was clean.' };
 const CALM = ['Nothing for you.', 'Every change is read as it lands, and nobody disturbs you.'];
-const DONE = { fix: ['Sent to your agent.', 'You’ll hear about it again only if something is still wrong.'], skip: ['Ignored. Your call.', 'It stays in the review, in case you change your mind.'] };
+const DONE = { fix: ['Sent to your agent.', 'You’ll hear about it again only if something is still wrong.'], skip: ['Left as it is. Your call.', 'It stays in the review, in case you change your mind.'] };
 const count = (n) => `<b class="tnum">${n}</b> clean reviews`;
 
 const CAT = `<svg class="qt__c" viewBox="0 0 230 150" aria-hidden="true"><path class="qt__tail" d="M190 92C216 96 222 116 208 138"/><path d="M66 104C46 62 88 32 134 36C180 40 208 68 202 104z"/><ellipse cx="90" cy="98" rx="19" ry="8"/><g class="qt__h"><path d="M38 74L38 40L58 53Q66 50 74 53L95 40L94 74A28 25 0 0 1 38 74z"/><path class="qt__e" d="M47 77q6 5 12 0M73 77q6 5 12 0M63 87h6"/><g class="qt__o"><ellipse cx="53" cy="74" rx="6" ry="7"/><ellipse cx="79" cy="74" rx="6" ry="7"/><path d="M53 69v10M79 69v10"/></g></g><ellipse cx="54" cy="100" rx="17" ry="7"/><g class="qt__z"><path d="M12 48h9l-9 11h9"/><path d="M-6 24h12l-12 14h12"/></g></svg>`;
 
 export const html = `<div class="qt"><div class="qt__w">${WEEK.map(([day, list], d) => `<p><b>${day}</b>${list.map((x, i) => `<span${d === LOUD[0] && i === LOUD[1] ? ' data-loud' : ''}>${x}</span>`).join(' ')}</p>`).join('')}</div>
-  <div class="qt__a" data-s="ask">${CAT}<div class="ed-reserve"><div data-say><p class="qt__m">${mark('claude')}${mark('codex')}<span>Thursday, 16:20</span></p><h3>${ASK.title}</h3><p class="qt__d">${ASK.text}</p></div></div><p class="qt__b"><button type="button">Fix it</button><button type="button">Ignore it</button></p></div>
+  <div class="qt__a" data-s="ask">${CAT}<div class="ed-reserve"><div data-say><p class="qt__m">${mark('claude')}${mark('codex')}<span>Thursday, 16:20</span></p><h3>${ASK.title}</h3><p class="qt__d">${ASK.text}</p></div></div><p class="qt__b"><button type="button">Fix it</button><button type="button">Leave it</button></p></div>
   <p class="qt__n"><span>${count(ALL - 1)}</span><button type="button" aria-pressed="false">Turn it up</button></p></div>`;
 
 export function mount(host) {

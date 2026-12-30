@@ -17,7 +17,7 @@ export const html = `<div class="mp-k"><div class="aui mp-k__w"><div class="mp-k
 
 export function mount(host) {
   const el = host.querySelector('.mp-k'), keys = [...el.querySelectorAll('button')], lists = [el.querySelectorAll('.mp-k__r li'), el.querySelectorAll('.mp-k__c > div')], agents = el.querySelectorAll('.mp-k__m > ul li'), efforts = el.querySelectorAll('.mp-k__e i'), cmd = el.querySelector('kbd');
-  let at = 0, wait = 1.3;
+  let at = 0, wait = 0.4;
   const mine = (list, i) => list.forEach((n, j) => n.toggleAttribute('data-on', j === i));
   const go = (i) => { at = i; lists.forEach((l) => mine(l, i)); mine(agents, STARS[i].by); mine(efforts, STARS[i].effort); keys.forEach((b, j) => b.setAttribute('aria-pressed', String(j === i))); for (const b of [keys[i], cmd]) { delete b.dataset.hit; void b.offsetWidth; b.dataset.hit = ''; } };
   keys.forEach((b, i) => { b.onclick = () => { go(i); wait = 9; }; });

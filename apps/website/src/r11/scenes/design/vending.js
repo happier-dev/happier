@@ -98,7 +98,7 @@ export const html = `<div class="vm">
 
 export function mount(host) {
   const el = host.querySelector('.vm'), $ = (s) => el.querySelector(s), slots = [...el.querySelectorAll('.vm__s')], shown = $('.vm__side b'), tray = $('.vm__tray span'), out = $('.vm__out'), pre = $('pre'), pic = $('.vm__pic'), copy = $('[data-copy]');
-  let now = 0, used = false, next = 0.9, step = 0, falling = [];
+  let now = 0, used = false, next = 0.2, step = 0, falling = [];
   const give = () => { const f = FORMS[now]; $('.vm__name b').textContent = f.name; $('.vm__name span').textContent = f.file; copy.hidden = !f.code; copy.textContent = 'Copy'; pre.hidden = !f.code; pic.hidden = !!f.code; if (f.code) pre.firstElementChild.innerHTML = hi(f.code); else pic.querySelector('p').textContent = f.say; out.classList.remove('is-in'); void out.offsetWidth; out.classList.add('is-in'); };
   /** The spiral turns, a copy of the pack falls into the tray, and then you have it. */
   const buy = (i) => {

@@ -17,6 +17,7 @@ import * as chain from '../scenes/servers/chain.js';
 import * as doorman from '../scenes/servers/doorman.js';
 import * as doors from '../scenes/servers/doors.js';
 import * as fleetScene from '../scenes/servers/fleet.js';
+import * as goat from '../scenes/servers/goat.js';
 import * as key from '../scenes/servers/key.js';
 import * as logs from '../scenes/servers/logs.js';
 import * as night from '../scenes/servers/night.js';
@@ -184,6 +185,7 @@ export default {
         ['One outage, one message', 'One Inbox item for the whole outage, not a flood. Then read the logs yourself or let an agent diagnose it.'],
         ['Everything that runs', 'Live CPU, RAM and disk, systemd units, Docker containers, alerts and active processes. <a href="/features/monitoring">Uptime checks and alerts in Monitoring</a>'],
         ['Secrets stay out', 'Tokens and database URLs are stripped before the agent gets a line. <a href="/features/telemetry">OpenTelemetry in Telemetry</a>'],
+        ['Any program on a port', 'The old print server somebody started by hand can be watched like a service: it is there, it is gone, or nobody can tell. A colleague who may use the app sees its services live, with their history.'],
       ])}`,
       mount: logs.mount,
       bleed: true,
@@ -220,12 +222,27 @@ export default {
       title: 'Look after your servers.<br>Even while you sleep.',
       lede: 'Set a maintenance window, such as Sunday from 3 to 5, and say what may run in it.',
       html: `${night.html}${facts([
-        ['Upkeep under your rules', 'Choose per job whether security updates, Happier updates and restarts run by themselves, ask first or stay off. Nothing runs while an agent is working.'],
+        ['Upkeep under your rules', 'Choose per job whether security updates, Happier updates and restarts run by themselves, ask first or stay off, and when: daily, weekly or on one night you pick. Nothing runs while an agent is working.'],
         ['Who makes the round', 'Your own machines, or Happier Cloud while your laptop is closed, so you don’t keep a second machine online for it. Any Linux server you enrolled over SSH or created at Hetzner or DigitalOcean stays in your own provider account. <a href="/plans">Compare Cloud plans</a>'],
         ['Power and recovery', 'See whether Happier has provider power access before you rely on it. You get one notification when a server stays offline or an update fails. <a href="/features/always-on#where">See how Always-On works</a>'],
         ['An agent when it’s ill', 'When a service stops or a health check fails, open Investigate with the redacted logs and deployment history attached, or let an armed Workflow start the diagnosis Session for you.'],
       ])}`,
       mount: night.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'restart',
+      title: 'Your server hangs.<br>Stay on the sofa.',
+      lede: 'It is Saturday, and it stands 300 km away. Your Home can start Happier there again, or reboot the whole server. You press it on your phone.',
+      html: `${goat.html}${facts([
+        ['A key that can do two things', 'Start Happier again, and reboot. It can’t open a terminal or read a file.'],
+        ['You see what happened', 'Whether it worked, and until when your Home waits for the server to come back. If it doesn’t come back in time, the page says so.'],
+        ['Set up once', 'For a Linux server your Home looks after and can reach over SSH. Do it while the server is online: an administrator says yes there one time.'],
+        ['Turned off at once', 'Turn it off, and your Home deletes its key the same moment. A reboot always asks first, because everything on the server stops until it’s back. <a href="/features/always-on#monitors">See what watches your servers</a>'],
+      ])}`,
+      mount: goat.mount,
       bleed: true,
     },
 
@@ -376,6 +393,7 @@ export default {
         { icon: 'gauge', href: '#services-logs', title: 'Processes view &amp; cleanup', text: 'See what Happier started, and clean up what ended sessions left behind as one reviewed set.' },
         { icon: 'key', href: '#approval-sim', title: 'Per-machine agent approval rules', text: 'Ask first or Allowed per Action, overridden per server, with administrator access you choose.' },
         { icon: 'lock', href: '#private', title: 'Private access with no public SSH', text: 'Reach each server through Happier, Tailscale or Cloudflare Tunnel, with no inbound ports.' },
+        { icon: 'pointer', href: '#restart', title: 'Restart a server from your phone', text: 'Let your Home start Happier again or reboot the server with a key that can do these two things and nothing else.' },
         { icon: 'heart', href: '#space', title: 'Disk cleanup &amp; Guard RAM protection', text: 'Reviewed cleanups with a way back, and Guard for idle work under memory pressure.' },
         { icon: 'rocket', href: '#fleet-ops', title: 'Zero-downtime fleet updates', text: 'Roll out Happier updates while Caddy, containers and tunnels keep serving.' },
         { icon: 'homes', href: '#self-hosted-home', title: 'Self-hosted Personal Home', text: 'Run your own Happier Home on a server you control, and back it up from your laptop.' },

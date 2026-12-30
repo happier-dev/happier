@@ -27,5 +27,5 @@ export function mount(host) {
   };
   keys.forEach((k, i) => { k.onclick = () => { held = true; on[i] = !on[i]; show(); }; });
   if (STILL) on.fill(true); show(); if (STILL) return;
-  timeline({ el, len: 11, frame(t) { if (held) return; const n = t < 2.6 ? 0 : t < 5.2 ? 1 : 2; if (n !== step) { step = n; on[1] = n > 0; on[0] = n > 1; show(); } } });
+  timeline({ el, len: 8.6, frame(t) { if (held) return; const n = t < 0.5 ? 0 : t < 3 ? 1 : 2; if (n !== step) { step = n; on[1] = n > 0; on[0] = n > 1; show(); } } });
 }

@@ -35,7 +35,7 @@ export const html = `<div class="bt"><div class="bt__s">${shelf(0, 1)}</div>
   <ul class="bt__t">${ALL.map(([, name, text], i) => `<li${i === FIRST[0] ? ' data-on' : ''}><b>${name}.</b> ${text}</li>`).join('')}</ul></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.bt'), buttons = [...el.querySelectorAll('.bt__s button')], pile = el.querySelector('ol'), texts = [...el.querySelectorAll('.bt__t li')], SELF = [10, 1, 5, 11, 3, 13, 6, 12, 4, 15, 14, 7]; let held = 0, next = 2.4, beat = 0;
+  const el = host.querySelector('.bt'), buttons = [...el.querySelectorAll('.bt__s button')], pile = el.querySelector('ol'), texts = [...el.querySelectorAll('.bt__t li')], SELF = [10, 1, 5, 11, 3, 13, 6, 12, 4, 15, 14, 7]; let held = 0, next = 0.3, beat = 0;
   const top = () => el.style.setProperty('--n', pile.children.length);
   /** Put one more part under the upper bread. It comes flying from its place on the shelf; when the bread can't close any more, the lowest one goes. */
   function add(i) {
@@ -43,6 +43,6 @@ export function mount(host) {
     const t = document.createElement('template'); t.innerHTML = layer(i); const node = t.content.firstChild; pile.prepend(node); if (pile.children.length > MOST) pile.lastElementChild.remove(); top();
     if (STILL) return; const from = buttons.find((b) => +b.dataset.i === i).getBoundingClientRect(), to = node.getBoundingClientRect(); node.animate([{ transform: `translate(${from.x + from.width / 2 - to.x - to.width / 2}px,${from.y - to.y}px) scale(.35)`, opacity: 0.4 }, { transform: 'translateY(-34px)', opacity: 1, offset: 0.7 }, { transform: 'none' }], { duration: 620, easing: 'cubic-bezier(.3, .7, .3, 1)' });
   }
-  const scene = timeline({ el, still: 1, frame(t) { if (STILL || t < next || t < held) return; next = t + 2.6; if (beat && beat % SELF.length === 0) { pile.innerHTML = FIRST.map(layer).join(''); top(); } add(SELF[beat % SELF.length]); beat += 1; } });
+  const scene = timeline({ el, still: 1, frame(t) { if (STILL || t < next || t < held) return; next = t + 2.2; if (beat && beat % SELF.length === 0) { pile.innerHTML = FIRST.map(layer).join(''); top(); } add(SELF[beat % SELF.length]); beat += 1; } });
   buttons.forEach((b) => { b.onclick = () => { held = scene.t + 22; add(+b.dataset.i); }; }); top();
 }

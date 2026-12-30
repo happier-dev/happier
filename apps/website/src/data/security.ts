@@ -157,6 +157,11 @@ export const SECURITY_VISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
         body: 'For end-to-end encrypted content, message rows contain ciphertext alongside readable metadata. The relay can also hold a sealed copy of the Session key.',
     },
     {
+        id: 'credentials',
+        title: 'A sealed copy of your provider credentials',
+        body: 'On an encrypted Account, connected provider credentials are sealed on your device before upload, and the relay stores the sealed copy. If you share one, the people you share it with can use it. If you let your Home use one while your computers are off, your Home can open it.',
+    },
+    {
         id: 'ids',
         title: 'Identifiers and shape',
         body: 'Account, device and session ids, a random tag per session, sequence numbers, timestamps and sizes. This is the part encryption does not cover on any system that syncs, and it is worth being plain about: the relay knows how much you sent and when.',
@@ -203,11 +208,6 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
         id: 'metadata',
         title: 'Where the session is running',
         body: 'In an encrypted account, the project path, your hostname and your home directory are sealed before the session is created. They are fields inside a sealed blob, not columns the server can sort on.',
-    },
-    {
-        id: 'credentials',
-        title: 'Your provider credentials',
-        body: 'A connected account, the Claude or ChatGPT credential a session runs under, is sealed on the device before it is uploaded, under a key derived for that one purpose from your account secret. The relay stores an envelope and hands it back to your own devices.',
     },
     {
         id: 'code',

@@ -17,7 +17,7 @@ export const html = `<div class="ph" data-blur data-sent>
 
 export function mount(host) {
   const el = host.querySelector('.ph'), photo = el.querySelector('.ph__p'), flash = el.querySelector('.ph__f'), ink = el.querySelector('.ph__m path'), words = el.querySelector('.ph__w'), keys = [...el.querySelectorAll('.ph__k button')];
-  let used = false, shot = -9, clock = 0;
+  let used = false, shot = -9, clock = 1.7 /* the flash comes soon after you arrive */;
   const on = (name, v) => { if (el.hasAttribute(name) !== v) el.toggleAttribute(name, v); };
   /** `s` seconds after the flash. */
   const draw = (s) => {
@@ -31,7 +31,7 @@ export function mount(host) {
   el.toggleAttribute('data-blur', false); el.toggleAttribute('data-sent', false);
   timeline({ el, frame(_, dt) {
     clock += dt; const s = clock - shot;
-    if (!used) { const t = clock % 19; if (t < 3.4) { shot = 1e9; on('data-blur', false); on('data-sent', false); } else if (shot > 1e8) shot = clock; on('data-blur', t > 8.4); on('data-sent', t > 10.6); }
+    if (!used) { const t = clock % 14; if (t < 2.4) { shot = 1e9; on('data-blur', false); on('data-sent', false); } else if (shot > 1e8) shot = clock; on('data-blur', t > 6.4); on('data-sent', t > 8.4); }
     draw(clock - shot > 1e8 || shot > 1e8 ? -1 : used && s < 0 ? -1 : clock - shot);
   } });
 }

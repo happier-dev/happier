@@ -148,3 +148,15 @@
   .ed--providers .mp-s > canvas { height: 330px; } .ed--providers .mp-h > canvas { height: 320px; }
   .ed--providers .mp-h button { font-size: 12.5px; white-space: nowrap; } .ed--providers .mp-h button b { font-size: 15px; }
 }
+
+/* ── A team on one gateway: a jukebox ── */
+.ed--providers .jb { --wall: #efd9c0; --plank: #e2c8ab; --floor: #a9553f; --tile: #f4e4cf; --wood: #7a4730; --wood-2: #935839; } :root[data-theme="dark"] .ed--providers .jb { --wall: #331d28; --plank: #291620; --floor: #1f1118; --tile: #3b222e; --wood: #55301f; --wood-2: #704129; }
+.ed--providers .jb { --song: #4f8cff; } .ed--providers .jb[data-song="1"] { --song: #e8794a; } .ed--providers .jb[data-song="2"] { --song: #35b58d; } .ed--providers .jb[data-song="3"] { --song: #9b7fe0; } .ed--providers .jb[data-song="4"] { --song: #5f7dff; }
+.ed--providers .jb-tu { stroke: var(--song); transition: stroke .3s; animation: jb-tu .9s calc(var(--i) * -.45s) ease-in-out infinite alternate; } @keyframes jb-tu { from { stroke-opacity: .55; } to { stroke-opacity: 1; } } .ed--providers .jb-tu + .jb-tu { stroke: #ffd34d; }
+.ed--providers .jb-lab { fill: var(--song); transition: fill .3s; } .ed--providers .jb-l { opacity: 0; } .ed--providers :is([data-song="0"] [data-l="0"], [data-song="1"] [data-l="1"], [data-song="2"] [data-l="2"], [data-song="3"] [data-l="3"], [data-song="4"] [data-l="4"]) { opacity: 1; }
+.ed--providers .jb-neon { stroke: #ff6fa3; } .ed--providers .jb-open { fill: #ff6fa3; } :root[data-theme="light"] .ed--providers :is(.jb-neon, .jb-open) { stroke: #c23a68; } :root[data-theme="light"] .ed--providers .jb-open { fill: #c23a68; stroke: none; }
+.ed--providers .jb-notes { color: var(--song); } .ed--providers .jb-notes path { stroke: var(--song); } .ed--providers .jb-notes ellipse { fill: var(--song); }
+.ed--providers .jb .jb-now { z-index: 3; margin: 0; padding: 7px 18px 9px; border-radius: 14px; text-align: center; line-height: 1.2; color: #2b1218; background: #ffd34d; box-shadow: 0 8px 20px -10px rgba(0, 0, 0, .6); } .ed--providers .jb-now small { display: block; font-size: 13.5px; } .ed--providers .jb-now b { font-size: 19px; font-weight: 600; }
+.ed--providers .jb .sa-k button { display: flex; align-items: center; gap: 9px; } .ed--providers .jb .sa-k .mk { width: 18px; height: 18px; color: inherit; }
+@media (max-width: 819px) { .ed--providers .jb-q2 { display: none; } }
+@media (prefers-reduced-motion: reduce) { .ed--providers .jb-tu { animation: none; } }

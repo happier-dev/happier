@@ -35,21 +35,21 @@ export const html = `<div class="shp" data-s="done"><div class="shp__plan"><head
     <div class="shp__p">${PIECES.map((p) => `<div class="shp__z shp__z--${p.key}" data-e="${p.id}" data-s="done"><div class="shp__in" aria-hidden="true">${INSIDE[p.key]}</div><p class="shp__wait"><i aria-hidden="true">${mark(p.id)}</i><b>${p.task}</b><span>${p.plan}</span></p><code>${p.branch}</code></div>`).join('')}
       ${PIECES.map((p) => `<i class="shp__m" data-e="${p.id}" aria-hidden="true">${mark(p.id)}</i>`).join('')}<p class="shp__ask" aria-hidden="true">Prices with cents?</p></div></div></div>`;
 
-const OWN = 5, THINKS = 1.7, REST = 7;
+const OWN = 0.6, YOURS = 5, THINKS = 1.7, REST = 7;
 
 export function mount(host) {
   const el = host.querySelector('.shp'), page = el.querySelector('.shp__p'), says = el.querySelector('.shp__says'), key = el.querySelector('button'), ask = el.querySelector('.shp__ask'), rows = [...el.querySelectorAll('.shp__plan li')], zones = [...el.querySelectorAll('.shp__z')], marks = [...el.querySelectorAll('.shp__m')];
   const all = PIECES.map((piece, i) => ({ piece, row: rows[i], zone: zones[i], mark: marks[i], note: rows[i].querySelector('em'), wait: zones[i].querySelector('.shp__wait span'), parts: [...zones[i].querySelectorAll('[data-p]')], spots: [], home: [0, 0], x: 0, y: 0, shown: -1 }));
   // When each piece starts and ends, in seconds after you approve.
   const times = []; all.forEach(({ piece, parts }, i) => { const from = piece.after === undefined ? 0.5 : times[piece.after][1] + 0.5; times[i] = [from, from + parts.length * piece.pace + (piece.asks ? THINKS : 0)]; });
-  const over = Math.max(...times.map(([, end]) => end)); let started = STILL ? 0.01 : 0, wide = 0;
+  const over = Math.max(...times.map(([, end]) => end)); let started = STILL ? 0.01 : 0, wait = OWN, wide = 0;
   const measure = () => {
     wide = page.clientWidth; const box = page.getBoundingClientRect();
     all.forEach((a) => { const z = a.zone, zx = z.offsetLeft, zy = z.offsetTop, zr = z.getBoundingClientRect(); a.home = [zx + z.offsetWidth / 2, zy + z.offsetHeight / 2]; a.spots = a.parts.map((p) => { const r = p.getBoundingClientRect(); return [zx + r.left - zr.left + Math.min(r.width, 150) + 6, zy + r.top - zr.top + r.height / 2 + 8]; }); }); return box;
   };
   const scene = timeline({ el, still: 200, frame(t, dt) {
     if (page.clientWidth !== wide || !dt) measure();
-    if (!STILL) { if (!started && t > OWN) started = t; else if (started && t > started + over + 1.6 + REST) { started = 0; scene.t = 0; t = 0; } }
+    if (!STILL) { if (!started && t > wait) started = t; else if (started && t > started + over + 1.6 + REST) { started = 0; scene.t = 0; t = 0; } }
     const run = started ? t - started : -1; let asking = false;
     all.forEach((a, i) => {
       const { piece } = a, [from, end] = times[i], stop = piece.asks ? from + piece.asks * piece.pace : Infinity, asks = run > stop && run < stop + THINKS, own = run - from - (run > stop ? Math.min(THINKS, run - stop) : 0);
@@ -65,5 +65,5 @@ export function mount(host) {
     const phase = run < 0 ? 'plan' : run > over + 1.5 ? 'done' : run > over + 0.4 ? 'join' : 'run'; if (el.dataset.s !== phase) { el.dataset.s = phase; set(key, KEYS[phase] || KEYS.run); }
     set(says, SAYS[asking ? 'ask' : phase]); key.inert = phase === 'run' || phase === 'join';
   } });
-  key.onclick = () => { if (el.dataset.s === 'plan') { started = STILL ? 0.01 : scene.t; if (STILL) scene.t = 200; } else { started = 0; scene.t = 0; } scene.redraw(); };
+  key.onclick = () => { if (el.dataset.s === 'plan') { started = STILL ? 0.01 : scene.t; if (STILL) scene.t = 200; } else { started = 0; wait = YOURS; scene.t = 0; } scene.redraw(); };
 }

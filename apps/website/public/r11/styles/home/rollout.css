@@ -1,0 +1,25 @@
+/* Home, step by step: a hundred people on a square in the sun. */
+.sc--rollout { --sky: #4a3a14; --h1: #8a5a34; --h2: #6f4a52; --h3: #7a6a3a; --pane: #ffdf8e; --square: #6b5522; --kerb: #2b210b; --shade: rgba(20, 12, 0, .35); color: #fff6dd; background: linear-gradient(var(--sky) 60%, var(--square) 60%); }
+:root[data-theme="light"] .sc--rollout { --sky: #ffe08c; --h1: #f3a26d; --h2: #e58f8f; --h3: #f4c26a; --pane: #fff3cf; --square: #f6cd6b; --kerb: #7a5418; --shade: rgba(110, 66, 0, .22); color: #33230a; }
+.scenes .sc--rollout :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--rollout .nsq { --u: max(1px, 100vw / 2000); position: relative; height: calc(580 * var(--u)); margin-top: -84px; overflow-x: clip; }
+.sc--rollout .nsq > svg { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(620 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--rollout .nsq__p:not([data-new]) :is(.nsq__sp, .nsq__shoe) { visibility: hidden; }
+.sc--rollout .nsq__sp { transform-origin: 60px 238px; }
+.sc--rollout .nsq__p .nsq__shoe { translate: 0 0; }
+.sc--rollout .nsq__sign rect { fill: #fffaf0; } .sc--rollout .nsq__sign text { font-size: 22px; font-weight: 600; line-height: 1; text-anchor: middle; fill: #33230a; }
+.sc--rollout .nsq__line[data-crossed] .nsq__sign rect { fill: #d2362d; } .sc--rollout .nsq__line[data-crossed] .nsq__sign text { fill: #fff; }
+.sc--rollout .nsq__you { fill: #17130b; } .sc--rollout .nsq__you text { font-size: 18px; font-weight: 600; line-height: 1; text-anchor: middle; fill: #fff; }
+.sc--rollout .nsq__up { fill: #fffaf0; opacity: 0; } .sc--rollout .nsq__up text { font-size: 18px; font-weight: 600; line-height: 1; text-anchor: middle; fill: #33230a; }
+.sc--rollout .nsq__say { position: relative; z-index: 2; display: grid; justify-items: center; gap: 14px; padding: 6px 20px 36px; text-align: center; background: var(--square); }
+.sc--rollout .nsq__say p { margin: 0; min-height: 26px; font-size: 18px; font-weight: 500; line-height: 1.4; }
+.sc--rollout .nsq__say div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.sc--rollout .nsq__say button { height: 44px; padding: 0 20px; border-radius: 22px; background: color-mix(in oklab, var(--square), #fff 26%); color: inherit; font-size: 16px; font-weight: 500; }
+:root[data-theme="dark"] .sc--rollout .nsq__say button { background: color-mix(in oklab, var(--square), #000 26%); }
+.sc--rollout .nsq__say button[aria-pressed="true"] { background: #17130b; color: #fff; }
+:root[data-theme="dark"] .sc--rollout .nsq__say button[aria-pressed="true"] { background: #ffdf8e; color: #33230a; }
+@media (max-width: 819px) {
+  .sc--rollout .nsq { --u: .74px; margin-top: -52px; }
+  .sc--rollout .nsq__say p { min-height: 50px; font-size: 17px; text-wrap: balance; }
+  .sc--rollout .nsq__say button { padding: 0 12px; font-size: 15px; }
+}

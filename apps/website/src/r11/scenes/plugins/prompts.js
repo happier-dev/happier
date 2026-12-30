@@ -27,6 +27,6 @@ export function mount(host) {
   keys.onclick = () => { held = true; strike(); if ('open' in el.dataset) open(false); else { write(''); open(true); } };
   options.forEach((o, i) => { o.onclick = () => { held = true; take(i); keys.focus({ preventScroll: true }); }; });
   if (STILL) { choose(PICK); return; }
-  const script = [() => { open(false); write(''); }, () => { strike(); choose(0); open(true); }, () => choose(1), () => { open(false); write(ALL[PICK][2], 'version'); }, () => write(ALL[PICK][2], '2'), () => write(ALL[PICK][2], '2.4'), () => write(ALL[PICK][2], '2.4.0')], when = [0, 0.9, 3.2, 5.6, 7, 7.3, 7.7];
-  timeline({ el, len: 11, frame(t) { if (held) return; const next = when.findLastIndex((x) => t >= x); if (next !== step) { step = next; script[step](); } } });
+  const script = [() => { open(false); write(''); }, () => { strike(); choose(0); open(true); }, () => choose(1), () => { open(false); write(ALL[PICK][2], 'version'); }, () => write(ALL[PICK][2], '2'), () => write(ALL[PICK][2], '2.4'), () => write(ALL[PICK][2], '2.4.0')], when = [0, 0.35, 1.6, 2.8, 4, 4.3, 4.7];
+  timeline({ el, len: 8, frame(t) { if (held) return; const next = when.findLastIndex((x) => t >= x); if (next !== step) { step = next; script[step](); } } });
 }

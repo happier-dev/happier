@@ -26,8 +26,8 @@ export function mount(host) {
   const choose = (i) => { if (picked.delete(i)) return show(); picked.add(i); if (STILL) return show(); keys[i].setAttribute('aria-pressed', 'true'); setTimeout(() => fly(i), 520); };
   keys.forEach((key, i) => { key.onclick = () => { held = true; choose(i); }; }); ways.forEach((b, i) => { b.onclick = () => { held = true; way = b.dataset.w; press(ways, i); show(); }; }); to.querySelector('input').onfocus = () => { held = true; };
   // By itself the pen marks two of them, waits, and starts on a clean page.
-  timeline({ el, len: 13, still: 0, frame(t) {
-    pen.style.opacity = STILL || held ? 0 : 1; if (STILL || held) return; const now = t < 1.4 ? 0 : t < 4.2 ? 1 : 2; if (now !== step) { step = now; if (!now) { picked.clear(); show(); } else choose(FIRST[now - 1]); }
-    const i = FIRST[t < 3.4 ? 0 : 1], a = keys[i].querySelector('span').getBoundingClientRect(), v = view.getBoundingClientRect(), start = t < 3.4 ? 1.4 : 4.2, k = clamp((t - start) / 0.5), away = t > 5.4 ? clamp((t - 5.4) / 0.6) : 0; pen.style.transform = `translate(${(a.left - v.left + a.width * k + away * 60).toFixed(1)}px, ${(a.top - v.top + a.height * 0.7 - 150 - away * 30).toFixed(1)}px) rotate(16deg)`;
+  timeline({ el, len: 10.5, still: 0, frame(t) {
+    pen.style.opacity = STILL || held ? 0 : 1; if (STILL || held) return; const now = t < 0.3 ? 0 : t < 2.4 ? 1 : 2; if (now !== step) { step = now; if (!now) { picked.clear(); show(); } else choose(FIRST[now - 1]); }
+    const i = FIRST[t < 1.8 ? 0 : 1], a = keys[i].querySelector('span').getBoundingClientRect(), v = view.getBoundingClientRect(), start = t < 1.8 ? 0.3 : 2.4, k = clamp((t - start) / 0.5), away = t > 3.6 ? clamp((t - 3.6) / 0.6) : 0; pen.style.transform = `translate(${(a.left - v.left + a.width * k + away * 60).toFixed(1)}px, ${(a.top - v.top + a.height * 0.7 - 150 - away * 30).toFixed(1)}px) rotate(16deg)`;
   } });
 }

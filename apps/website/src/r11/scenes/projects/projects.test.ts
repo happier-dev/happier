@@ -20,7 +20,7 @@ const press = (section: HTMLElement, text: string) => [...section.querySelectorA
 it('has every chapter a jump link points to', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(6);
-    for (const id of [...jumps, 'worktrees', 'ports', 'project-file', 'cleanup']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'just-look', 'who', 'worktrees', 'ports', 'project-file', 'cleanup']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('reads completely before a script runs', () => {
@@ -49,4 +49,44 @@ it('asks again when a step changed after the approval', () => {
     press(section, 'Let Maya change step 2');
     expect(run.disabled).toBe(false);
     expect(section.querySelector('[role="status"]')!.textContent).toBe('Setup changed. Review it again');
+});
+
+it('says what each thing in the garage is, and where to read on', () => {
+    const hero = document.querySelector<HTMLElement>('header')!;
+    projects.hero.mount(hero);
+    press(hero, 'Decisions');
+    expect(hero.querySelector('.pj-f p span')!.textContent).toContain('What was decided, and why.');
+    for (const a of hero.querySelectorAll<HTMLAnchorElement>('.pj-f a[href^="#"]')) expect(document.querySelector(a.getAttribute('href')!), a.href).not.toBeNull();
+});
+
+it('starts no agent while you look, and one when you ask', () => {
+    const section = open('just-look'), line = () => section.querySelector('.pj-f p span')!.textContent;
+    press(section, 'Find “postcode”');
+    expect(section.querySelectorAll('.fs__p[data-on]')).toHaveLength(2);
+    expect(section.querySelector('.fs__d1')!.hasAttribute('data-on')).toBe(false);
+    press(section, 'Ask for help');
+    expect(line()).toContain('That is a session');
+});
+
+it('shows only the conversations of the project you choose', () => {
+    const section = open('sessions'), shown = () => [...section.querySelectorAll('.ct__n[data-on]')].map((n) => n.textContent);
+    press(section, 'booking-app');
+    expect(shown()).toEqual(['booking-app']);
+    press(section, 'All in a heap');
+    expect(shown()).toEqual([]);
+});
+
+it('answers a question in the Overview, once', () => {
+    const section = open('monday'), [first, second] = section.querySelectorAll<HTMLButtonElement>('.ov__q button');
+    first!.click(); second!.click();
+    expect(section.querySelector('.ov__q em')!.textContent).toBe('After 3 years');
+    expect(section.querySelector('.ov__q0')!.textContent).toBe('Nothing needs you');
+});
+
+it('gives a team the start of a project, and a guest one session', () => {
+    const section = open('who'), theirs = () => [...section.querySelectorAll('.wo li[data-on]')].map((n) => n.textContent);
+    expect(theirs()).not.toContain('All your sessions');
+    expect(theirs()).not.toContain('The values of secrets');
+    press(section, 'One guest');
+    expect(theirs()).toEqual(['One session you pick']);
 });

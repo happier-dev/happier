@@ -1,0 +1,21 @@
+/* Home, built as designed: a gingerbread house on a table as wide as the screen, and the picture on its box. */
+.sc--built .bui { --k: 1; --table: #7a4f33; --edge-t: #93633f; }
+:root[data-theme="light"] .sc--built .bui { --table: #d9aa7b; --edge-t: #e8c49c; }
+.sc--built .bui__s { position: relative; height: calc(480px * var(--k)); margin-top: 18px; overflow: hidden; }
+.sc--built .bui__w { position: absolute; left: 50%; bottom: 0; width: 0; height: 480px; transform: scale(var(--k)) translateX(var(--cam, 0)); transform-origin: 0 100%; }
+.sc--built .bui__w i { font-style: normal; } .sc--built .bui__w svg { display: block; width: 100%; overflow: visible; }
+.sc--built .bui__w > .bui__v { position: absolute; left: -1300px; bottom: 0; width: 2600px; height: 480px; pointer-events: none; }
+.sc--built .bui__b { position: absolute; left: -492px; bottom: 66px; width: 262px; rotate: -3deg; filter: drop-shadow(0 16px 18px rgba(0, 0, 0, .35)); }
+.sc--built .bui__r { position: absolute; left: 0; bottom: 60px; width: 108px; transform-origin: 50% 100%; will-change: transform; }
+.sc--built .bui__n { position: absolute; left: 102px; bottom: 296px; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; font-size: 17px; font-weight: 600; color: #fff; background: #0a6ff0; box-shadow: 0 0 0 4px #fff, 0 6px 14px rgba(0, 0, 0, .35); opacity: 0; transform: scale(.4); transition: opacity .15s, transform .3s var(--ease-out); }
+.sc--built .bui[data-s="ask"] .bui__n { opacity: 1; transform: none; }
+.sc--built .bui__t { justify-items: center; margin: 24px auto 0; padding: 0 20px; text-align: center; font-size: 17px; line-height: 1.5; color: var(--fg-2); text-wrap: balance; } .sc--built .bui__t b { font-weight: 500; color: var(--fg); }
+.sc--built .bui__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 20px auto 0; padding: 0 20px; }
+.sc--built .bui__k button { min-height: 46px; padding: 0 22px; border-radius: 13px; font-size: 16px; font-weight: 500; color: var(--fg); background: var(--fill-2); transition: opacity .25s, background .2s, transform .12s; } .sc--built .bui__k button:active { transform: scale(.97); }
+.sc--built .bui__k button[aria-pressed="true"] { background: var(--btn); color: var(--on-btn); } .sc--built .bui__k button:focus-visible { outline: 3px solid var(--azure); outline-offset: 3px; }
+@media (min-width: 820px) and (max-width: 1500px) { .sc--built .bui { --k: .86; } }
+@media (max-width: 819px) { .sc--built .bui { --k: .53; --cam: 84px; } .sc--built .bui__s { margin-top: 34px; } .sc--built .bui__b { width: 240px; left: -446px; } .sc--built .bui__k button { padding: 0 16px; } }
+.sc--built .bui__t { display: grid; } .sc--built .bui__t > * { grid-area: 1 / 1; } .sc--built .ed-ghost { visibility: hidden; }
+.sc--built { padding-bottom: clamp(72px, 10vh, 120px); }
+/* White icing needs a wall behind it on a white page. */
+:root[data-theme="light"] .sc--built .bui__s { margin-top: 34px; background: #bcd6e2; }

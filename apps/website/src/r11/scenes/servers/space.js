@@ -16,8 +16,8 @@ export function mount(host) {
   const el = host.querySelector('.sp'), number = el.querySelector('.sp__n b'), bars = [...el.querySelectorAll('.sp__b > div')], free = bars.at(-1), goes = bars.filter((b) => b.dataset.k === 'go'), [all, ...keys] = el.querySelectorAll('button'), gone = new Set(STILL ? GO : []); let held = false, shown = STILL ? FREE + 11.3 : FREE;
   const total = () => FREE + [...gone].reduce((sum, p) => sum + p.size, 0);
   const show = () => { GO.forEach((p, i) => { goes[i].style.setProperty('--g', gone.has(p) ? 0 : p.size); keys[i].setAttribute('aria-pressed', String(gone.has(p))); }); free.style.setProperty('--g', total()); set(all, gone.size === GO.length ? 'Fill it up again' : gone.size ? 'Free up the rest' : 'Free up 11.3 GB'); };
-  const scene = timeline({ el, len: 13, still: 0, frame(t, dt) {
-    if (!held && !STILL) { const n = t < 2.4 ? 0 : t < 3.6 ? 1 : 2; if (gone.size !== n) { gone.clear(); GO.slice(0, n).forEach((p) => gone.add(p)); show(); } }
+  const scene = timeline({ el, len: 10.5, still: 0, frame(t, dt) {
+    if (!held && !STILL) { const n = t < 0.4 ? 0 : t < 1.6 ? 1 : 2; if (gone.size !== n) { gone.clear(); GO.slice(0, n).forEach((p) => gone.add(p)); show(); } }
     shown += (total() - shown) * (STILL ? 1 : clamp(dt * 3.2)); set(number, (Math.abs(total() - shown) < 0.05 ? total() : shown).toFixed(1));
   } });
   show();

@@ -6,6 +6,7 @@ import { row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn } 
 import { facts } from '../scenes/markup.js';
 import * as bill from '../scenes/providers/bill.js';
 import * as hide from '../scenes/providers/hide.js';
+import * as jukebox from '../scenes/providers/jukebox.js';
 import * as picker from '../scenes/providers/picker.js';
 import * as pumps from '../scenes/providers/pumps.js';
 import * as straws from '../scenes/providers/straws.js';
@@ -74,7 +75,7 @@ const POOL_SHEET = `<div class="aui pv-sheet"><div class="aui-body">
 export default {
   docs: 'https://docs.happier.dev/models/providers',
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'shared-access'],
 
   hero: {
     layout: 'center',
@@ -104,6 +105,21 @@ export default {
         ['Local stays local', 'A local server is found automatically and confirmed once for that machine. If mac-studio sleeps, the session stops instead of switching to a paid API.'],
       ])}`,
       mount: bill.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'one-for-all',
+      title: 'One account pays.<br>Everybody&nbsp;picks.',
+      lede: 'Put the whole team on one Vercel AI Gateway or OpenRouter key, or on a plan. They choose the model, you see who chose what, and the key stays with&nbsp;you.',
+      html: `${jukebox.html}${facts([
+        ['No key to pass around', 'The computer that holds the key sends the requests. Your teammates find its models in their own picker, with your name beside them.'],
+        ['You say what is on it', 'Allow every model or a few, up to the effort you want. Give one group the big ones and everybody the fast ones.'],
+        ['A limit for each of them', 'Requests, tokens or cost, by day, week or month. At the limit their next request waits, and yours don’t.'],
+        ['A plan works, too', 'If its provider allows sharing it. Some sign-ins only work for the person they belong to, and the app says so. <a href="/features/shared-access">Everything about shared access</a>'],
+      ])}`,
+      mount: jukebox.mount,
       bleed: true,
     },
 
@@ -154,7 +170,7 @@ export default {
           id: 'account-pools',
           flip: false,
           title: 'Switch before the limit, pick up when it resets',
-          text: 'Put accounts from one vendor in a pool and choose which goes next: the one whose window resets soonest, the one with most left, a fixed order, or your pick. A new pool switches by itself at 15% quota left, and you can change that. If every account is out, sessions set to wait can continue when a known limit resets. <a class="ed-inline-link" href="/features/usage-limits">How usage limits work →</a>',
+          text: 'Put accounts from one vendor in a pool and choose which goes next: <a class="ed-inline-link" href="/features/usage-limits#soonest-first">the one whose window resets soonest</a>, the one with most left, a fixed order, or your pick. A new pool switches by itself at 15% quota left, and you can change that. If every account is out, sessions set to wait can continue when a known limit resets. <a class="ed-inline-link" href="/features/usage-limits">How usage limits work →</a>',
           points: [
             'Codex and Claude switch mid-turn without restarting; Antigravity switches between turns',
             'Busy provider servers are retried for you, at the pace the provider asks',
@@ -397,7 +413,7 @@ export default {
         ],
         [
           'Can Claude Code and Codex use the same OpenRouter connection?',
-          'Both agents can use compatible OpenRouter models with the same saved connection key. You can sign in to OpenRouter from Connected Accounts or paste a key there to use with a managed gateway. Pick your agent, then choose its OpenRouter model in the session picker.',
+          'Both agents can use compatible OpenRouter models with the same saved connection key. You can connect OpenRouter with a sign-in in your browser, without copying a key. Or paste one to use with a managed gateway. Pick your agent, then choose its OpenRouter model in the session picker.',
         ],
         [
           'What happens if a provider, local server, or team broker goes offline mid-session?',

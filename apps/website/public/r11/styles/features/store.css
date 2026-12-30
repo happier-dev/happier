@@ -1,0 +1,91 @@
+/* The Store page only. The stage, the row of keys and the line under it are in shared/stage.css. Each scene's rules carry its prefix. */
+
+/* ── Opening: heads turn on the terrace ── */
+.ed--store .ds { --wall: #f3b98f; --ground: #d8895f; --pane: #7a4b56; --sill: #fff3e2; --wire: #8a5147; }
+:root[data-theme="dark"] .ed--store .ds { --wall: #3a2636; --ground: #2a1b28; --pane: #f0b45c; --sill: #6d4b5b; --wire: #14090f; }
+.ed--store .ds em { font-style: normal; font-weight: 700; }
+.ed--store :is(.ds-d:not([data-mine]), .ds-on:not([data-mine])) .ds-mine { display: none; }
+.ed--store .ds-syrup { fill: #a8561f; } .ed--store [data-mine] .ds-syrup { fill: #3f76e0; }
+.ed--store [data-mine] .ds-bun { transform: translateY(-30px); }
+.ed--store .ds-d { transition: opacity .12s; }
+.ed--store .ds-spark g { animation: ds-spark .5s infinite steps(2); }
+@keyframes ds-spark { 0% { transform: rotate(0) scale(1); } 50% { transform: rotate(18deg) scale(.72); } 100% { transform: rotate(36deg) scale(1.08); } }
+.ed--store .ds-bulb { animation: ds-bulb 2.4s calc(var(--i) * -.8s) infinite ease-in-out; }
+@keyframes ds-bulb { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .ed--store :is(.ds-spark g, .ds-bulb) { animation: none; } }
+@media (max-width: 819px) { .ed--store .ds { --k: .82 !important; } .ed--store .ds .sg__w { --cam: -120; } }
+
+/* ── The pad everybody tries the pens on ── */
+.ed--store .pn { --paper: #fffdf7; --rule: #dfe6f0; --old: .55; position: relative; height: 560px; overflow: hidden; }
+:root[data-theme="dark"] .ed--store .pn { --paper: #22242d; --rule: #30333f; --old: .75; }
+.ed--store .pn__pad { position: absolute; inset: 0 0 130px; background: var(--paper); box-shadow: 0 18px 30px -22px rgba(0, 0, 0, .6); }
+.ed--store .pn__pad::before { content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: 14px; background: repeating-linear-gradient(90deg, #8c919d 0 5px, transparent 5px 26px); opacity: .5; }
+.ed--store .pn__old { position: absolute; left: calc(50% - 1300px); top: 0; width: 2600px; height: 430px; overflow: visible; }
+.ed--store .pn__old text { font-family: "Bradley Hand", "Segoe Print", "Comic Sans MS", cursive; }
+:root[data-theme="dark"] .ed--store .pn__old [stroke="#22242c"] { stroke: #c9cfdd; } :root[data-theme="dark"] .ed--store .pn__old [fill="#22242c"] { fill: #c9cfdd; } :root[data-theme="dark"] .ed--store .pn__old [stroke="#3f76e0"] { stroke: #6f98ee; } :root[data-theme="dark"] .ed--store .pn__old [fill="#3f76e0"] { fill: #6f98ee; }
+.ed--store .pn canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: pan-y; }
+.ed--store .pn__go { position: absolute; right: var(--gutter); bottom: 14px; margin: 0; font-size: 15px; font-weight: 500; color: var(--fg-2); opacity: var(--go, 1); pointer-events: none; transition: opacity .3s; }
+.ed--store .pn__p { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; justify-content: center; gap: clamp(8px, 2.4vw, 44px); height: 176px; margin: 0; padding: 0; list-style: none; overflow: hidden; }
+.ed--store .pn__p button { position: relative; display: block; width: 104px; height: 200px; padding: 0; cursor: pointer; transform: translateY(58px); transition: transform .35s var(--ease-out); }
+.ed--store .pn__p button:hover { transform: translateY(40px); }
+.ed--store .pn__p button[aria-pressed="true"] { transform: translateY(6px); }
+.ed--store .pn__p svg { position: absolute; left: 22px; top: 0; width: 60px; height: 200px; filter: drop-shadow(0 6px 8px rgba(0, 0, 0, .25)); }
+.ed--store .pn__p span { position: absolute; left: 50%; top: 76px; translate: -50% 0; padding: 4px 11px 5px; border-radius: 9px; font-size: 15px; font-weight: 600; color: #1d1a22; background: #fff; box-shadow: 0 2px 8px -2px rgba(0, 0, 0, .4); }
+.ed--store .pn__d { position: absolute; }
+.ed--store .pn__n { margin: 10px auto 0; text-align: center; }
+.ed--store .pn__x { min-height: 44px; padding: 0 16px; font-size: 15px; font-weight: 500; color: var(--fg-2); border-radius: 12px; } .ed--store .pn__x:hover { color: var(--fg); background: var(--fill); }
+@media (max-width: 819px) { .ed--store .pn { height: 500px; } .ed--store .pn__p { gap: 0; } .ed--store .pn__p button { width: 74px; } .ed--store .pn__p svg { left: 13px; width: 48px; } .ed--store .pn__p span { padding: 3px 7px 4px; font-size: 13px; } .ed--store .pn__old { transform: scale(.8); transform-origin: 50% 0; } }
+
+/* ── Batteries not included ── */
+.ed--store .ty { --wall: #cfe3dd; --strip: rgba(255, 255, 255, .3); --floor: #c99763; --skirt: #fff; --sofa: #6f8fc4; --sofa2: #5b7ab0; --rug: #f3e3c6; --rug2: #e2857a; --rail: #7b6a5a; }
+:root[data-theme="dark"] .ed--store .ty { --wall: #1f3438; --strip: rgba(255, 255, 255, .025); --floor: #4a3322; --skirt: #3c5257; --sofa: #3c5488; --sofa2: #314674; --rug: #7a6a52; --rug2: #a8554e; --rail: #2a211a; }
+.ed--store .ty-news { transition: transform .2s; }
+.ed--store .ty-k { margin: 26px auto 0; text-align: center; }
+.ed--store .ty-k button, .ed--store .bg-k button, .ed--store .sm-k button { min-width: 230px; min-height: 46px; padding: 0 22px; border-radius: 14px; font-size: 16px; font-weight: 500; background: var(--btn); color: var(--on-btn); }
+
+/* ── The rabbit you have had for years ── */
+.ed--store .rb { --back: #f7c9b8; --board: #b06a49; --under: #8c4f35; }
+:root[data-theme="dark"] .ed--store .rb { --back: #4a2c33; --board: #7a4a38; --under: #3a2220; }
+/* ── The handbag, upside down ── */
+.ed--store .bg { --room: #f5dc9a; --boards: #c98f5b; --edge: #fff6df; --glass: #bfe4f5; --case: #a8713f; }
+:root[data-theme="dark"] .ed--store .bg { --room: #3b3352; --boards: #2a2336; --edge: #6a5f86; --glass: #232a4a; --case: #4a3a4e; }
+.ed--store .bg-who .ao-r__a { display: none; }
+.ed--store .bg-k { margin: 26px auto 0; text-align: center; }
+@media (max-width: 819px) { .ed--store .bg-tip { display: none; } }
+
+/* ── Who hears it: singing in the car ── */
+.ed--store .sn { --sky: #ffcf9e; --h1: #e89a7a; --h2: #d9826f; --h3: #f0b184; --lit: #fff3c4; --dim: #b8604f; --walk: #d9c3a6; --road: #6b6570; --in: #7a4b56; }
+:root[data-theme="dark"] .ed--store .sn { --sky: #1f2350; --h1: #2f3570; --h2: #272c5f; --h3: #384084; --lit: #ffd97a; --dim: #1a1e44; --walk: #4a4870; --road: #20203a; --in: #14152e; }
+/* Before the script runs: the last of the four, with the street that sings */
+.ed--store .sn:not([data-m]) :is(.sn-v:not([data-v="3"]), .sn-crowd[data-up="false"], .sn-n) { display: none; }
+/* ── The smell of a pie ── */
+.ed--store .sm { --sky: #a9dcef; --sun: #ffe08a; --pane: #5b7f97; --path: #e3cba4; --street: #b9a48c; --air: #fff; }
+:root[data-theme="dark"] .ed--store .sm { --sky: #23355e; --sun: #f3ead0; --pane: #ffcf7a; --path: #5b5368; --street: #3b3650; --air: #cfe0ff; }
+.ed--store .sm-k { margin: 26px auto 0; text-align: center; }
+:root[data-theme="dark"] .ed--store .sm-c { opacity: .25; }
+@media (max-width: 819px) { .ed--store .sm .sg__w { --cam: 130; } }
+/* ── Pick and mix ── */
+.ed--store .px { --shelf: #f7b7c5; --edge: #e08aa0; --bin: rgba(255, 255, 255, .55); --name: #4a1526; position: relative; overflow: hidden; }
+:root[data-theme="dark"] .ed--store .px { --shelf: #4a2036; --edge: #6d3350; --bin: rgba(255, 255, 255, .1); --name: #ffe3ea; }
+.ed--store .px__w { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 16px max(16px, (100vw - 1700px) / 2) 20px; list-style: none; background: var(--shelf); }
+.ed--store .px__w li { padding: 0 0 8px; border-bottom: 9px solid var(--edge); }
+.ed--store .px__w button { position: relative; display: block; width: 100%; height: 106px; padding: 0; border-radius: 12px 12px 8px 8px; background: var(--bin); overflow: hidden; cursor: pointer; }
+.ed--store .px__w svg { position: absolute; left: 0; right: 0; bottom: 34px; width: 100%; height: 72px; transform-origin: 50% 100%; }
+.ed--store .px__w b { position: absolute; left: 0; right: 0; bottom: 0; height: 34px; font-size: clamp(13px, 1.12vw, 15px); font-weight: 600; line-height: 33px; letter-spacing: -.01em; white-space: nowrap; color: var(--name); background: var(--shelf); box-shadow: 0 -2px 0 var(--edge); transition: background .15s; }
+.ed--store .px__w button:hover b { background: #fff; color: #4a1526; }
+.ed--store .px__b { display: flex; justify-content: center; align-items: center; gap: 34px; min-height: 226px; padding: 14px var(--gutter) 0; }
+.ed--store .px__s { flex: none; width: 190px; height: 200px; overflow: visible; transform-origin: 50% 100%; }
+.ed--store .px__t { width: min(520px, 100%); text-align: left; } .ed--store .px__t p { margin: 0; }
+.ed--store .px__l { min-height: 2.8em; font-size: 20px; line-height: 1.4; color: var(--fg-2); } .ed--store .px__l b { font-weight: 500; color: var(--fg); }
+.ed--store .px__h { min-height: 3em; margin-top: 8px !important; font-size: 16px; line-height: 1.5; color: var(--fg-2); }
+.ed--store .px__a { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; margin-top: 8px !important; font-size: 15.5px; } .ed--store .px__a a { padding: 10px 0; font-weight: 500; color: var(--fg); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--line-2); }
+.ed--store .px__a button { min-height: 44px; padding: 0 12px; border-radius: 12px; color: var(--fg-2); } .ed--store .px__a button:hover { color: var(--fg); background: var(--fill); }
+.ed--store .px__f { position: absolute; left: 0; top: 0; z-index: 3; width: 40px; height: 40px; pointer-events: none; } .ed--store .px__f svg { width: 40px; height: 40px; overflow: visible; }
+@media (max-width: 819px) {
+  .ed--store .px__w { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; padding: 10px; } .ed--store .px__w li { padding-bottom: 5px; border-bottom-width: 6px; } .ed--store .px__w button { height: 92px; }
+  .ed--store .px__w svg { bottom: 32px; height: 60px; } .ed--store .px__w b { display: grid; place-items: center; height: 32px; padding: 0 2px; font-size: 11.5px; line-height: 1.1; white-space: normal; }
+  .ed--store .px__b { gap: 14px; align-items: flex-start; } .ed--store .px__s { width: 104px; height: 110px; margin-top: 24px; } .ed--store .px__l { font-size: 17px; min-height: 5.6em; } .ed--store .px__h { min-height: 4.5em; font-size: 15px; }
+}
+/* ── The shop between the printer and the plant ── */
+.ed--store .sh { --wall: #dfe8ec; --floor: #a9b7bd; --glass: #aad8ec; --hill: #8fbf86; --desk: #d9b07c; --leg: #7d8791; }
+:root[data-theme="dark"] .ed--store .sh { --wall: #26303a; --floor: #1b232b; --glass: #35507c; --hill: #2b4a4a; --desk: #8a6a44; --leg: #4b5661; }

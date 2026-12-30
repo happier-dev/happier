@@ -398,3 +398,32 @@
   .ed--servers :is(.up__m, .up__m *, .lo s::after, .lo__f p) { transition: none !important; animation: none !important; }
   .ed--servers :is(.fl__c, .dr__w li > i::after, .sp__b > div) { transition: none; }
 }
+
+/* c1 restart: a goat on an alp that can do two things */
+.ed--servers #restart { --ink: #fff; --ink-2: rgba(255, 255, 255, .84); --rule: rgba(255, 255, 255, .22); --sky: #253a6b; --far: #3b5790; --snow: #c9d8f2; --mid: #2a5a62; --meadow: #1f4d3c; --fir: #173f3c; --blade: #3c7a5a; --hole: #10291f; --room: #f4c978; overflow: clip; margin-top: clamp(96px, 9vw, 148px); padding-block: clamp(76px, 7vw, 112px) 0; background: var(--sky); color: var(--ink); }
+/* The sky ends where the picture ends: from there on the section is meadow. */
+.ed--servers #restart .ed-edge { --u: max(.9px, 100vw / 2000); --tall: calc(540 * var(--u)); padding-bottom: clamp(56px, 5.4vw, 88px); background: linear-gradient(transparent calc(var(--tall) - 2px), var(--meadow) 0); }
+:root[data-theme="light"] .ed--servers #restart { --ink: #14301f; --ink-2: rgba(20, 48, 31, .86); --rule: rgba(20, 48, 31, .24); --sky: #b9e2f5; --far: #93bfdd; --snow: #fff; --mid: #86c6a0; --meadow: #a5d98a; --fir: #3f8a63; --blade: #5fa04e; --hole: #4a6b36; --room: #ffe2a4; }
+.ed--servers #restart :is(h2, .sc-facts b, .sc-facts a) { color: var(--ink); } .ed--servers #restart :is(.ed-lede, .sc-facts) { color: var(--ink-2); } .ed--servers #restart .sc-facts { border-color: var(--rule); margin-top: clamp(44px, 4.4vw, 72px); } .ed--servers #restart .sc-facts a { text-decoration-color: var(--rule); }
+.ed--servers #restart .ed-head { margin-bottom: 0; }
+.ed--servers .gt__v { position: relative; height: var(--tall); overflow: clip; }
+.ed--servers .gt__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(540 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.ed--servers .gt text { font-family: inherit; } .ed--servers .gt :is(p, i, b) { margin: 0; font-style: normal; }
+.ed--servers .gt__s { transform-origin: 0 -112px; } .ed--servers .gt__sb { transform-origin: 0 -20px; } .ed--servers .gt__hd { transform-origin: 56px -100px; transition: transform .16s; }
+.ed--servers .gt__l { transform-box: fill-box; transform-origin: 50% 0; transform: rotate(var(--a, 0deg)); } .ed--servers .gt__l--b { transform: rotate(calc(var(--a, 0deg) * -1)); } .ed--servers .gt__jaw { transform: translateX(var(--jaw, 0)); }
+.ed--servers .gt__shut, .ed--servers .gt[data-e="shut"] .gt__open { opacity: 0; } .ed--servers .gt[data-e="shut"] .gt__shut { opacity: 1; }
+.ed--servers .gt__led { fill: #46e08e; animation: gt-led .9s calc(var(--i) * -.31s) steps(1) infinite; } .ed--servers .gt[data-led="slow"] .gt__led { fill: #f0a83c; animation-duration: 2.8s; } .ed--servers .gt[data-led="off"] .gt__led { fill: #4c5463; animation: none; } @keyframes gt-led { 0%, 70% { opacity: 1; } 71%, 90% { opacity: .35; } }
+.ed--servers .gt__snore { transform-box: fill-box; transform-origin: 50% 50%; animation: gt-snore 1.7s ease-in-out infinite; } @keyframes gt-snore { 50% { transform: scale(1.7); } }
+.ed--servers .gt__glow { opacity: 0; } .ed--servers .gt[data-press] .gt__glow { opacity: .5; }
+.ed--servers .gt__b { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); padding: 8px 15px 9px; border-radius: 16px 16px 16px 4px; background: #fff; color: #17181f; font-size: 17px; font-weight: 500; line-height: 1.3; white-space: nowrap; opacity: 0; transform: translateY(-80%) scale(.7); transform-origin: 0 100%; transition: opacity .12s, transform .28s cubic-bezier(.3, 1.7, .5, 1); } .ed--servers .gt__b[data-on] { opacity: 1; transform: translateY(-100%); }
+.ed--servers .gt__z { position: absolute; left: calc(50% + 330 * var(--u)); top: calc(168 * var(--u)); opacity: 0; font-size: 24px; font-weight: 600; } .ed--servers .gt[data-s="asleep"] .gt__z { opacity: 1; } .ed--servers .gt__z i { position: absolute; left: 0; top: 0; opacity: 0; animation: gt-z 2.4s linear infinite; } .ed--servers .gt__z i:nth-child(2) { animation-delay: -.8s; } .ed--servers .gt__z i:nth-child(3) { animation-delay: -1.6s; } @keyframes gt-z { 0% { opacity: 0; transform: translate(0, 10px) scale(.6); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(46px, -62px) scale(1.4); } }
+.ed--servers .gt__k { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 22px; padding: 0 var(--gutter); } .ed--servers .gt__k button { min-width: 172px; min-height: 46px; padding: 0 20px; border-radius: 13px; background: rgba(0, 0, 0, .28); color: #fff; font-size: 15.5px; font-weight: 500; transition: transform .14s, background .2s, color .2s; } .ed--servers .gt__k button[data-on] { background: #fff; color: #14301f; } .ed--servers .gt__k button:active { transform: scale(.97); } .ed--servers .gt__k button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+:root[data-theme="light"] .ed--servers .gt__k button { background: rgba(20, 48, 31, .12); color: #14301f; } :root[data-theme="light"] .ed--servers .gt__k button[data-on] { background: #14301f; color: #fff; }
+.ed--servers .gt .gt__a { justify-items: center; text-align: center; max-width: 720px; margin: 15px auto 0; padding: 0 var(--gutter); font-size: 17px; line-height: 1.5; text-wrap: balance; }
+@media (max-width: 1023px) { .ed--servers #restart .ed-edge { --u: .66px; } }
+@media (max-width: 819px) {
+  .ed--servers #restart .ed-edge { --u: .42px; --tall: 246px; } .ed--servers .gt__d { top: 20px; } .ed--servers .gt__k button { min-width: 0; padding: 0 16px; } .ed--servers .gt__h { translate: 136px 0; } .ed--servers .gt__sg { display: none; }
+  .ed--servers .gt__b { padding: 5px 10px 6px; font-size: 14.5px; } .ed--servers .gt__b--you { --x: -330 !important; } .ed--servers .gt__b--it { left: auto; right: 10px; border-radius: 14px 14px 4px 14px; } .ed--servers .gt__z { font-size: 17px; }
+}
+@media (prefers-reduced-motion: reduce) { .ed--servers .gt * { animation: none; transition: none; } }
+/* end of c1 restart */

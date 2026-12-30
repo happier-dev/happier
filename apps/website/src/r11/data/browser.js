@@ -472,6 +472,7 @@ export default {
       lede: 'More built into Browser Preview: details for daily frontend and full-stack work.',
       items: [
         { icon: 'chat', title: 'Compact browser tool cards in chat', text: 'See "Clicked Sign in" with a ringed thumbnail and a Watch button right in the transcript.' },
+        { icon: 'image', href: '/features/built-as-designed', title: 'Holds the page up against its design', text: 'An agent that builds from a design takes a picture here, compares the two and repairs what you would notice.' },
         { icon: 'browser', title: 'Popups open as Browser tabs', text: 'OAuth popups and new windows open cleanly as tabs and survive pane hides.' },
         { icon: 'pulse', title: 'Picks up after a restart', text: 'Reopen the browser where you were after Happier restarts, and idle browsers are closed to save memory.' },
         { icon: 'search', title: 'Open in your own browser', text: 'Send any page to your usual browser, or open the desktop DevTools, in one click.' },

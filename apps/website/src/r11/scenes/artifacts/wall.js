@@ -31,7 +31,7 @@ export const html = `<div class="wl"><canvas role="img" aria-label="A wall with 
 export function mount(host) {
   const el = host.querySelector('.wl'), canvas = el.querySelector('canvas'), keys = [...el.querySelectorAll('.wl__k > div button')], over = el.querySelector('.wl__o'), says = el.querySelector('.wl__t span');
   // `top` is the paper that is current, `under` the one you look at. Every strip has come down by `down` (0 to 1); fresh rolls have covered `fresh` of the wall.
-  let W, H, size = SIZE, strips = [], images = [], top = NOW, under = NOW, version = 7, fresh = -1, held = false, now = 0, next = 1, beat = 0, hover = -1;
+  let W, H, size = SIZE, strips = [], images = [], top = NOW, under = NOW, version = 7, fresh = -1, held = false, now = 0, next = 0.2, beat = 0, hover = -1;
   const middle = (i) => { const x = (i + 0.5) / strips.length; return x > 0.2 && x < 0.8; };
   function look(k) { if (fresh >= 0) settle(); if (k === top) { strips.forEach((s, i) => { s.to = 0; s.at = now + Math.abs(i - strips.length / 2) * 0.05; }); } else { const was = under; under = k; strips.forEach((s, i) => { s.to = middle(i) ? 0.86 + hash(i, 4) * 0.1 : 0; s.at = now + Math.abs(i - strips.length / 2) * 0.07; if (was !== k && was !== top && s.down > 0.5) s.old = was; s.swap = s.old == null ? 1 : 0; }); } press(keys, k); over.disabled = k === top; set(over, PUT); set(says, PAPERS[k].says); chosen = k; }
   let chosen = NOW;
@@ -47,7 +47,7 @@ export function mount(host) {
     },
     frame(c, t, dt) {
       now = t; const w = W / strips.length, dark = isDark();
-      if (!STILL && !held && t > next) { const step = [() => look(2), () => look(BEST), putBack, () => { top = NOW; under = NOW; version = 7; fresh = -1; strips.forEach((s) => { s.down = 0; s.to = 0; }); look(NOW); }][beat % 4]; step(); next = t + [2.4, 2.6, 5, 1.6][beat % 4]; beat += 1; }
+      if (!STILL && !held && t > next) { const step = [() => look(2), () => look(BEST), putBack, () => { top = NOW; under = NOW; version = 7; fresh = -1; strips.forEach((s) => { s.down = 0; s.to = 0; }); look(NOW); }][beat % 4]; step(); next = t + [2, 2.2, 4.2, 1][beat % 4]; beat += 1; }
       strips.forEach((s, i) => {
         const x = Math.floor(i * w), wide = Math.ceil(w) + 1; if (t > s.at) s.down += (s.to - s.down) * (1 - Math.exp(-dt * (s.to > s.down ? 5 : 8))); if (s.old != null) { s.swap = clamp(s.swap + dt * 1.6); if (s.swap >= 1) s.old = null; }
         const lifted = Math.max(s.down, hover === i && !STILL && fresh < 0 && s.to === 0 ? 0.05 : 0), y = lifted * H; if (y < 1) { paper(c, top, x, 0, wide, H); return; }

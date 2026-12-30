@@ -10,6 +10,7 @@
 // Captures: r11/media/issues, 2x exports (2880x1800 desk, 780x1688 phone) of LAB:prs-and-issues c7-merged, c8-alert and t1-tasks.
 import { CODE_HOSTS, ERROR_SOURCES, TRACKERS, wallOf } from '../engines/works-with.js';
 import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 import * as bike from '../scenes/issues/bike.js';
 import * as coffee from '../scenes/issues/coffee.js';
 import * as dandelion from '../scenes/issues/dandelion.js';
@@ -177,9 +178,10 @@ export default {
       title: 'Where does it hurt?',
       lede: 'From production alert to confirmed resolution. An agent goes down the stack trace until it finds the spot, and the fix stays with the error.',
       html: giraffe.html + facts([
-        ['It comes in once', 'A watched alert becomes one Inbox item when it escalates, however often it fires after that.'],
+        ['It comes in once', 'A watched alert becomes one Inbox item when it escalates, however often it fires after that. ' + bellLink('No answer for two days? Hear that, too', '#lists') + '.'],
         ['The whole story in one place', 'The cause, the session, the fix PR and its checks stay on the error that started them.'],
         ['Back to where it came from', 'Once the fix ships, Resolve asks you first, then changes the issue in Sentry.'],
+        ['“Not a bug” is an answer, too', 'If the agent finds nothing to fix, you get the reason and a comment that is ready to send.'],
       ]),
       mount: giraffe.mount,
       bleed: true,
@@ -447,7 +449,7 @@ app ──OTLP──▶ Happier collector
         ['How does an entry become an agent session?', 'Press an Action on any entry. <strong>Ask</strong> and <strong>Fix</strong> draft a prompt in your composer until you press Send; <strong>Investigate</strong> and <strong>Explain this PR</strong> send right away; <strong>Review</strong> prepares the pull request’s exact head; <strong>Orchestrate this</strong> plans a large issue. The evidence comes attached, and the session runs on any agent you use, such as Claude Code, Codex or Antigravity.'],
         ['Can errors be investigated automatically?', 'Yes, when you opt in. Watched Sentry and PostHog alerts check every 5 minutes by default and reuse one Inbox item per source and issue. They wait in your Inbox unless you configure an Action that starts a session on your chosen Machine and agent.'],
         ['Does Happier copy my GitHub, Linear, Jira or Sentry data?', 'No. Entries are read live from their source through your own machine running the Happier daemon. Only configured sources, pins, saved Views, Session links and Actions sync, end-to-end encrypted. Native exceptions and Happier tasks are stored in your Account, end-to-end encrypted.'],
-        ['Can I act on many entries at once?', 'Yes. Select several entries and pick an Action, then choose <strong>One session for all</strong>, <strong>A session each</strong>, or <strong>Attach to New Session</strong> to put them all in one draft. Progress shows as each one starts, you can stop it, and any start Happier could not confirm offers Try again.'],
+        ['Can I act on many entries at once?', 'Yes. Select several entries and pick an Action, then choose <strong>One session for all</strong>, <strong>A session each</strong>, or <strong>Attach to New Session</strong> to put them all in one draft. With <strong>A session each</strong>, the new sessions stand together in one folder, as a list or a board. Nobody leads them. Later you can let one agent do that, and they keep their chats and their work. Progress shows as each one starts, you can stop it, and any start Happier could not confirm offers Try again.'],
         ['Can one agent sort many issues and hand them out?', 'Yes. Select them and let an agent organise it. It reads them, puts those about the same thing together, answers what only needs an answer and gives each fix to one agent, usually with a pull request of its own. You see the split and the number of agents first, and you can change both while they work.'],
         ['Can I create and update Linear, Jira or GitHub issues from Happier?', 'Yes. Tasks lists Linear, Jira, GitHub issues and Happier tasks beside your pull requests. Create a task where it belongs, edit, transition and comment from its detail, or make one from an error, linked to its origin. Every write confirms first.'],
         ['Can I delete a GitHub comment from Happier?', 'Yes. You can delete your own issue and pull request comments, including line-review replies. Happier asks you to confirm before deleting.'],

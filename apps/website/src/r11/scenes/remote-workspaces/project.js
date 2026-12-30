@@ -23,5 +23,5 @@ export function mount(host) {
   let at = 0, held = false, since = 0;
   const show = (i, now) => { at = i; since = now; press(tabs, i); panes.forEach((p, n) => { p.toggleAttribute('data-on', n === i); p.inert = n !== i; }); };
   const scene = timeline({ el, frame(t) { if (!STILL && !held && t - since > STAY + (at === 3 ? 1.2 : 0)) show((at + 1) % 4, t); const u = STILL ? 9 : t - since; lines.forEach((l, i) => { l.style.opacity = clamp((u - [0.2, 1, 1.4, 1.9][i]) / 0.12); }); } });
-  tabs.forEach((b, i) => { b.onclick = () => { held = true; show(i, scene.t); scene.redraw(); }; }); show(0, 0);
+  tabs.forEach((b, i) => { b.onclick = () => { held = true; show(i, scene.t); scene.redraw(); }; }); show(0, -2.4); // the first change of tab comes soon after you arrive
 }

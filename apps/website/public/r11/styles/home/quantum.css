@@ -1,0 +1,27 @@
+/* Home, cats and tins: a kitchen floor at night, on the page's own ground (the school yard before it has a strong one). */
+.sc--quantum { --floor: #24303a; --lines: #30404c; }
+:root[data-theme="light"] .sc--quantum { --floor: #d5e6df; --lines: #bcd4ca; }
+.sc--quantum .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: 0; overflow-x: clip; }
+.sc--quantum .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--quantum .nqt__fl { fill: var(--floor); } .sc--quantum .nqt__li { fill: none; stroke: var(--lines); stroke-width: 3; }
+.sc--quantum .nqt__st { opacity: .3; } :root[data-theme="light"] .sc--quantum .nqt__st { opacity: .34; }
+.sc--quantum .crw text { font-size: 25px; font-weight: 600; letter-spacing: -.02em; text-anchor: middle; fill: #fff; }
+.sc--quantum .nqt :is(.nqt__say, .nqt__w) { position: absolute; z-index: 2; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: -50% -100%; margin: 0; white-space: nowrap; opacity: 0; transition: opacity .16s, transform .24s cubic-bezier(.3, 1.7, .5, 1); }
+.sc--quantum .nqt .is-on { opacity: 1; transform: none; }
+.sc--quantum .nqt__say { padding: 10px 17px 11px; border-radius: 17px; background: #fffaf0; color: #1c1a17; font-size: 18px; font-weight: 600; line-height: 1.3; transform: translateY(8px) scale(.92); transform-origin: 50% 100%; box-shadow: 0 1px 2px rgba(20, 24, 30, .25); }
+.sc--quantum .nqt__say::after { content: ""; position: absolute; left: 50%; top: calc(100% - 1px); width: 18px; height: 11px; margin-left: -9px; background: inherit; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.sc--quantum .nqt__w { padding: 5px 11px 6px; border-radius: 10px; background: #17212a; color: #f3f7f5; font-size: 15px; font-weight: 600; line-height: 1.3; transform: translateY(6px); }
+.sc--quantum .nqt__w--b { background: #f2b53a; color: #241803; } .sc--quantum .nqt__w[data-off] { text-decoration: line-through; text-decoration-thickness: 2px; }
+.sc--quantum .nqt__nb { white-space: nowrap; }
+.sc--quantum .nqt__do { padding: 24px 24px 0; text-align: center; }
+.sc--quantum .nqt__do p { margin: 0; min-height: 1.5em; font-size: 18px; line-height: 1.5; color: var(--fg); text-wrap: balance; }
+.sc--quantum .nqt__do div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 16px; }
+.sc--quantum .nqt__do button { min-height: 46px; padding: 0 20px; border-radius: 23px; font-size: 16px; font-weight: 500; color: var(--fg); background: var(--fill-2); transition: background-color .15s, transform .12s; }
+.sc--quantum .nqt__do button[aria-pressed="true"] { background: var(--btn); color: var(--on-btn); } .sc--quantum .nqt__do button:active { transform: scale(.97); }
+.sc--quantum .nqt__do button:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+@media (max-width: 819px) {
+  .sc--quantum .crw { --u: .74px; }
+  .sc--quantum .nqt__do p { min-height: 4.5em; font-size: 17px; }
+  .sc--quantum .nqt__w--a { --x: -166 !important; --y: 226 !important; } .sc--quantum .nqt__w--b { --x: 172 !important; --y: 226 !important; }
+  .sc--quantum .nqt__c:nth-of-type(13) { translate: 146px 0; } .sc--quantum .nqt__c:nth-of-type(14) { translate: -148px -22px; }
+}

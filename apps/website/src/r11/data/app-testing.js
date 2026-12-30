@@ -38,7 +38,7 @@ export default {
       lede: 'The report says in one sentence what is wrong, then takes you to the exact moment: what was expected, what happened, and every step with its time.',
       ...scene(crime, [
         ['The recording opens there', 'No scrolling through two minutes of video. It starts at the moment it went wrong.'],
-        ['You decide what it is', 'Send the finding to your agent to fix, ignore it, or decide later.'],
+        ['You decide what it is', 'Send the finding to your agent to fix, leave it, or decide later.'],
         ['It also says what it couldn’t see', 'A faked map, a menu nobody opened: the report lists what the run did not cover.'],
       ]),
     },
@@ -60,7 +60,7 @@ export default {
           station: 'See what broke',
           icon: 'pulse',
           title: 'A recording that opens at the moment it went wrong',
-          text: 'The report says in one sentence what is wrong, then shows what was expected, what happened and every step with its time. Send the finding to your agent to fix, ignore it, or decide later.',
+          text: 'The report says in one sentence what is wrong, then shows what was expected, what happened and every step with its time. Send the finding to your agent to fix, leave it, or decide later.',
           pic: pic('report', 2086, [800, 590, 1910, 1270], [812, 680, 1190, 1160], 'Importing the same CSV twice adds every row twice: the recording at 2:18, expected 42 rows, got 84, and the steps that led there.'),
         },
         {
@@ -127,7 +127,7 @@ export default {
       ...scene(slate, [
         ['A fresh database each time', 'Reset it with your script, or give each run its own branch and delete it after.'],
         ['Test data written for you', 'An agent writes the seed script; you review it and commit it or open a pull request.'],
-        ['No real side effects', 'Payments in test mode, email caught in a local inbox, other services answered from a saved run.'],
+        ['No real side effects', 'Payments in test mode, other services answered from a saved run. Email is caught in a test inbox, and the test reads the six-digit code from it.'],
         ['Not set up is not failed', 'If a test’s setup fails, independent tests keep running. If shared setup fails, the report shows which tests couldn’t start.'],
       ]),
     },
@@ -217,7 +217,7 @@ export default {
         ['In your hand, or on your desk', 'See its screen on your phone, your laptop or in a browser. Tap, type, pinch, and turn it on its side.'],
         ['What a phone runs into', 'Location, dark mode, text size, and what the app may use: camera, photos, microphone, contacts. Open a deep link, or send a push to the iPhone.'],
         ['Your agent has the same hands', 'It reads the screen like a screen reader does, taps, types and takes pictures. Only one of you drives at a time.'],
-        ['What it needs', 'A Mac for iPhone simulators. Android emulators run on macOS, Windows and Linux.'],
+        ['What it needs', 'A Mac for iPhone simulators. Android emulators run on macOS, Windows and Linux. <a href="/use-cases/phone-app">An app for both, from the first try to the testers</a>'],
       ]),
     },
 
@@ -244,7 +244,7 @@ export default {
           text: 'When a pull request opens, agents review the diff and a tester tries the change. Decide what it may post, and whether it asks you first.',
           points: [
             '<span><b>Only when it matters</b>. Run the tests that cover what changed.</span>',
-            '<span><b>Start one from a comment</b>. A teammate can ask for a run on the pull request itself.</span>',
+            '<span><b>One comment, kept up to date</b>. A later run changes the same comment, and only for the newest commit.</span>',
             '<span><b>Use it in CI</b>. Start a suite from your pipeline and let its result set the commit status.</span>',
           ],
           pic: pic('automation', S[1], [960, 110, 1590, 1300], [985, 720, 1260, 680], 'A workflow that reviews and tries pull requests: the app, the tester, what to post to the pull request, which pictures, and a commit status.'),
@@ -260,6 +260,7 @@ export default {
         { icon: 'review', href: '/features/reviews', title: 'From a review', text: 'Add a tester next to your code reviewers. What it finds sits in the same list of findings.' },
         { icon: 'chat', href: '/features/sessions', title: 'From a session', text: 'Type /qa, use the session menu, or have a tester check every finished turn.' },
         { icon: 'browser', href: '/features/browser', title: 'From the open page', text: 'Using the app yourself? Start a check or a recording from the browser pane you have open.' },
+        { icon: 'image', href: '/features/built-as-designed', title: 'Does it look right, too?', text: 'When an agent builds from a design, it holds the running app up against it before it calls you.' },
         { icon: 'workflow', href: '/features/workflows', title: 'Tests are Workflows', text: 'Put a suite before a deploy, after a merge or in the middle of a longer job.' },
         { icon: 'rocket', href: '/features/deployments', title: 'On a preview', text: 'Point a run at the preview of a pull request instead of your own computer.' },
         { icon: 'bell', href: '/features/decisions', title: 'Failures come to you', text: 'A stopped suite lands in your inbox with its cause and the repair to accept.' },

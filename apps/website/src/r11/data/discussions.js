@@ -193,14 +193,14 @@ function mountWorkflows(sec) {
     if (!reduced()) { body.classList.remove('is-in'); void body.offsetWidth; body.classList.add('is-in'); }
     paintAll(body);
   };
-  const arm = () => {
+  const arm = (soon) => {
     clearTimeout(timer);
     if (touched || !visible || reduced()) return;
     timer = setTimeout(() => {
       const ids = Object.keys(WF);
       if (step < WF[kind].steps.length - 1) step += 1; else { kind = ids[(ids.indexOf(kind) + 1) % ids.length]; step = 0; }
       render(); arm();
-    }, step === WF[kind].steps.length - 1 ? 5200 : 3600);
+    }, soon ? 500 : step === WF[kind].steps.length - 1 ? 4600 : 3000);
   };
   const touch = () => { touched = true; clearTimeout(timer); };
   kinds.forEach((b) => b.addEventListener('click', () => { touch(); kind = b.dataset.dwfKind; step = 0; render(); }));
@@ -211,7 +211,7 @@ function mountWorkflows(sec) {
   });
   steps.addEventListener('click', (e) => { const b = e.target.closest('[data-dwf-step]'); if (!b) return; touch(); step = +b.dataset.dwfStep; render(); steps.querySelector(`[data-dwf-step="${step}"]`)?.focus(); });
   render();
-  new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible) arm(); else clearTimeout(timer); }, { threshold: 0.4 }).observe(root.querySelector('.dwf__win'));
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible) arm(true); else clearTimeout(timer); }, { threshold: 0.4 }).observe(root.querySelector('.dwf__win'));
 }
 
 /* ── Ledger code proof panels ────────────────────────────────────────────────────────────────────────────────────────── */
@@ -352,6 +352,7 @@ export default {
         ['Private until you press Post', 'Other people in the room never see the draft text until you explicitly approve it.'],
         ['It never impersonates you', 'Approved replies keep the agent as author, recheck current access, and stay gated even if you turn off ordinary Action confirmations.'],
         ['Post, Decline or Review', 'The private approval card waits in the room, in your Inbox and on your phone. One tap on Post unblocks your release Bot or coding agent on the go; Decline discards the draft.'],
+        ['It wasn’t meant for them', 'If more people can read it than when you wrote it, nothing goes out. You see who can read it now, and your text stays. If you lost access meanwhile, you can still copy your words.'],
       ]),
       mount: theatre.mount,
       bleed: true,
@@ -613,6 +614,7 @@ export default {
         { icon: 'lock', href: '#room-tools', title: 'Independent encrypted rooms', text: 'Each Discussion has its own owner, access grants, and encryption key, so it outlives any Session.' },
         { icon: 'team', href: '#room-tools-t-lifecycle', title: 'Invite people, Sessions, Bots & models', text: 'Mix teammates, repo-aware Sessions, persistent Bots, and fresh models in one thread.' },
         { icon: 'chat', href: '#ask-by-name', title: 'Ask by @mention or Send to', text: 'Agents stay quiet unless addressed; set default Send to recipients for rapid back-and-forth.' },
+        { icon: 'agent', href: '#ask-by-name', title: 'Somebody who usually answers', text: 'Set one agent as the one who answers in a room, or choose Nobody for one message. Ask a crew something it has already answered, and it points there and offers to look again.' },
         { icon: 'check', href: '#ask-by-name', title: 'Honest per-agent outcomes', text: 'See clearly when an agent answered, Passed, couldn’t answer, or stopped mid-reply.' },
         { icon: 'gauge', href: '#policies', title: 'Four answer policies per agent', text: 'Choose When addressed, Reads only, Drafts for approval, or Watches and speaks up.' },
         { icon: 'review', href: '#drafts', title: 'Private drafts before posting', text: 'Review your agent’s or Bot’s reply privately, then tap Post or Decline from desktop or phone.' },

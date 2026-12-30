@@ -16,7 +16,7 @@ const STOPS = [
   { id: 'offline', x: 0.875, pass: [[icon('phone', 24), 'You, on the go'], [icon('laptop', 24), 'MacBook Pro']], key: 'While it’s offline', title: 'Send even when the machine is offline', text: 'Messages wait in Pending, so nothing is lost. Resume now, retry, or let Happier send them as soon as the machine is back.', link: ['/features/machines', 'Your machines'], done: 'Back online. 1 message sent',
     ui: card('<i></i>MacBook Pro is offline', `<p class="rl__t">1 message waiting in Pending</p><div class="rl__row"><button type="button" data-go>Retry</button><button type="button" data-go>Resume</button>${go('Process when online')}</div>`) },
 ];
-const GAP = 0.052, RUN = 1.5, PASS = 4.2, EVERY = 7, BEND = 74, TURN = 41, LANES = [0, 1, 2, 3, 4, 5];
+const GAP = 0.052, RUN = 1.1, PASS = 3.2, EVERY = 6, BEND = 74, TURN = 41, LANES = [0, 1, 2, 3, 4, 5];
 /** The track bends a little: how far down it is at `x` across the screen. */
 const dip = (x) => BEND * (2 * x - 1) ** 2;
 /** Where the giving (0) or the taking (1) hand stands. A phone has room for one pair at a time. */
@@ -34,7 +34,7 @@ export const words = STOPS.map((s) => [s.title, `${s.text} <a href="${s.link[0]}
 
 export function mount(host) {
   const el = host.querySelector('.rl'), cards = [...el.querySelectorAll('.rl__c')], keys = [...el.querySelectorAll('.rl__k button')], baton = el.querySelector('.rl__b'), count = baton.querySelector('span'), state = el.querySelector('.rl__s'), people = [...el.querySelectorAll('.rl__p')];
-  let at = 0, since = 0, passed = 0, small = innerWidth < 820, from = placeOf(0, 0, small), x = from, held = false, turn = TURN, shown = '';
+  let at = 0, since = 0, passed = 0, small = innerWidth < 820, from = small ? -0.3 : placeOf(0, 0, small) - 0.12, /* it is on its way when you arrive */ x = from, held = false, turn = TURN, shown = '';
   const move = (i, t) => { from = small ? -0.3 : x; at = i; since = t; passed = 0; el.dataset.at = i; };
   const scene = timeline({ el, frame(t) {
     small = innerWidth < 820; const s = STOPS[at], give = placeOf(at, 0, small), take = placeOf(at, 1, small), k = t - since;

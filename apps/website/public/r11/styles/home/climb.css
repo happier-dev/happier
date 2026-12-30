@@ -1,0 +1,27 @@
+/* Home, a hill climb: a night on a mountain that ends in a morning. */
+.sc--climb { --sky: #18204a; --far: #27336a; --rock: #3a2f56; --rock-2: #46396a; --front: #231b3a; --grass: #4f8a6a; --snow: #7c8cc4; --cloud: rgba(255, 255, 255, .14); color: #f6f5ff; background: var(--sky); }
+:root[data-theme="light"] .sc--climb { --sky: #33448f; --far: #4a5fae; --rock: #5a4a80; --rock-2: #67568f; --front: #35295a; --grass: #69ab7c; --snow: #a9b8ea; --cloud: rgba(255, 255, 255, .26); }
+.scenes .sc--climb :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--climb .ncl { --u: max(1px, 100vw / 2000); position: relative; height: calc(674 * var(--u)); margin-top: -76px; overflow-x: clip; background: linear-gradient(transparent 96%, var(--front) 96%); }
+.sc--climb .ncl > svg { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(700 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--climb .ncl__dawn { position: absolute; inset: -40px 0 0; opacity: var(--dawn, 1); background: linear-gradient(transparent, #e8749a 46%, #ffb36b 74%); }
+.sc--climb .ncl__flag text { font-size: 21px; font-weight: 600; line-height: 1; fill: #2a2140; text-anchor: middle; font-variant-numeric: tabular-nums; }
+.sc--climb .ncl__flag > g { transform-origin: 0 0; transition: transform .28s cubic-bezier(.3, 1.8, .5, 1); }
+.sc--climb .ncl__quilt { transform-origin: 0 -14px; }
+.sc--climb .ncl__awake { opacity: 0; }
+.sc--climb .ncl__tag { transition: opacity .1s; }
+.sc--climb .ncl__tag text { font-size: 21px; font-weight: 600; line-height: 1; text-anchor: middle; font-variant-numeric: tabular-nums; }
+.sc--climb .ncl__tag { fill: #fff; } .sc--climb .ncl__tag text { fill: #1f1a30; }
+.sc--climb .ncl__tag[data-is="kept"] :is(rect, path) { fill: #ffd257; }
+.sc--climb .ncl__say { position: absolute; z-index: 3; left: 0; right: 0; bottom: 24px; display: grid; justify-items: center; gap: 14px; padding: 0 20px; text-align: center; }
+.sc--climb .ncl__say p { margin: 0; min-height: 26px; font-size: 18px; font-weight: 500; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.sc--climb .ncl__say div { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
+.sc--climb .ncl__say span { margin-right: 8px; font-size: 16px; }
+.sc--climb .ncl__say button { height: 44px; padding: 0 18px; border-radius: 22px; background: rgba(255, 255, 255, .14); color: #fff; font-size: 16px; font-weight: 500; }
+.sc--climb .ncl__say button[aria-pressed="true"] { background: #ffd257; color: #2a2140; }
+@media (max-width: 819px) {
+  .sc--climb .ncl { --u: .72px; height: 528px; margin-top: -30px; }
+  .sc--climb .ncl__say p { min-height: 50px; font-size: 17px; }
+  .sc--climb .ncl__say span { flex-basis: 100%; margin: 0; }
+  .sc--climb .ncl__say button { padding: 0 15px; }
+}

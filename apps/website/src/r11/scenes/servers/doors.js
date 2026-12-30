@@ -11,7 +11,7 @@ const CHECKS = [
   { id: 'updates', weight: 2, bad: 'Security updates are waiting', good: 'Up to date', doors: [] },
   { id: 'restart', weight: 1, bad: 'Needs a restart to finish updating', good: 'No restart waiting', doors: [] },
 ];
-const GRADES = ['A', 'B', 'C', 'D', 'F'], KEPT = [22, 80, 443], ROW = 8, FIRST = 2.6, EVERY = 1.25;
+const GRADES = ['A', 'B', 'C', 'D', 'F'], KEPT = [22, 80, 443], ROW = 8, FIRST = 0.4, EVERY = 1.1;
 const LEFT = [21, 22, 23, 25, 53, 80, 110, 111, 139, 443, 445, 631, 1433, 2049, 2375, 3000, 3001, 3306, 3389, 4000, 4200, 5000, 5173, 5432], RIGHT = [5601, 5672, 5900, 5984, 6379, 6443, 7000, 7700, 8000, 8080, 8081, 8086, 8123, 8443, 8888, 9000, 9090, 9092, 9200, 9418, 11211, 15672, 25565, 27017];
 const gradeOf = (fixed) => GRADES[Math.min(4, CHECKS.reduce((sum, c) => sum + (fixed.has(c.id) ? 0 : c.weight), 0))];
 const countOf = (fixed) => { const n = CHECKS.length - fixed.size; return n ? `${n} ${n === 1 ? 'thing' : 'things'} to fix` : 'Nothing left to fix'; };

@@ -62,9 +62,9 @@ export function mount(host) {
   start(); if (STILL) { go('open'); }
   timeline({ el, frame(t) {
     now = t; if (STILL || looking && state !== 'end') return; const u = t - since;
-    if (state === 'asked' && u > 1.5) go('open');
-    else if (state === 'open' && !held && !over && u > 3) accept();
-    else if (state === 'accepted' && u > (held ? 3 : 1.5) || (state === 'declined' || state === 'undone') && u > 2.6) on();
-    else if (state === 'end' && !held && u > 7) start();
+    if (state === 'asked' && u > (now < 2 ? 0.4 : 1.2)) go('open');
+    else if (state === 'open' && !held && !over && u > 2.2) accept();
+    else if (state === 'accepted' && u > (held ? 3 : 1.3) || (state === 'declined' || state === 'undone') && u > 2.6) on();
+    else if (state === 'end' && !held && u > 5.5) start();
   } });
 }

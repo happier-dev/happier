@@ -33,6 +33,16 @@
 .st-say::after { content: ""; position: absolute; left: 50%; top: calc(100% - 1px); width: 14px; height: 9px; margin-left: -7px; background: inherit; clip-path: polygon(0 0, 100% 0, 50% 100%); }
 .st-pick { min-height: 44px; padding: 8px 14px; border: 0; border-radius: 14px; background: #fff; text-align: left; cursor: pointer; opacity: 0; visibility: hidden; transition: opacity .3s, visibility .3s, background-color .2s; }
 .st-pick:focus-visible { outline: 3px solid #1c1a18; outline-offset: 2px; }
+/* What else, after the story: one small world for each day */
+.st-week ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 32px; margin: 0; padding: 0; list-style: none; }
+.st-week a { display: block; height: 100%; border-radius: 22px; }
+.st-week a:focus-visible { outline: 3px solid var(--fg); outline-offset: 6px; }
+.st-week__pic { position: relative; display: block; aspect-ratio: 8 / 5; border-radius: 22px; overflow: hidden; background: var(--fill-2); isolation: isolate; }
+.st-week__pic img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.st-week img.is-live { opacity: 0; transition: opacity .3s; } .st-week img.is-live.is-in { opacity: 1; }
+.st-week__t { display: grid; gap: 4px; margin-top: 16px; }
+.st-week small { font-size: 14.5px; font-variant-numeric: tabular-nums; color: var(--fg-2); }
+.st-week b { font-size: var(--t3); font-weight: 500; line-height: 1.24; letter-spacing: -.024em; text-wrap: balance; }
 /* The way on */
 .st-more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 32px; margin-top: 72px; padding-top: 32px; border-top: 1px solid var(--line); text-align: left; }
 .st-more b { font-size: 15.5px; font-weight: 500; }
@@ -49,5 +59,11 @@
   #ending.st__place { min-height: 60svh; padding: 0; }
   .st-say, .st-pick { font-size: 14px; }
   .st-more { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 20px; }
+  .st-week ul { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 24px; }
+}
+@media (max-width: 679px) {
+  .st-week ul { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .st-week a { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 16px; align-items: center; border-radius: 16px; }
+  .st-week__pic { border-radius: 16px; } .st-week__t { margin: 0; gap: 2px; } .st-week b { font-size: 17px; }
 }
 @media (prefers-reduced-motion: reduce) { .st__stage *, .st__stage { animation: none !important; transition: none !important; } }

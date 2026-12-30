@@ -73,5 +73,5 @@ export function mount(stage) {
     addEventListener('pointermove', move, { passive: false }); addEventListener('pointerup', up); addEventListener('pointercancel', up);
   });
   api = timeline({ el, still: 6, frame: (t, dt) => { if (api) step(t, dt); else if (STILL) sel.style.opacity = 0; } });
-  if (!STILL) ask(0);
+  if (!STILL) { ask(0); since = -0.6; } // Claude is already drawing when you arrive
 }

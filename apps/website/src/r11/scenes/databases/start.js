@@ -1,7 +1,7 @@
 // Two halves of one thing: the file that starts a database, written out as you choose it, and the ways an app may reach it.
 import { reserveHTML } from '../../engines/reserve.js';
 import { logo } from '../markup.js';
-import { press, set } from '../scene.js';
+import { STILL, press, set, timeline } from '../scene.js';
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const SECRET = 'A Saved Secret, 32 random bytes', DISK = 'Your data, on a disk of its own';
@@ -50,5 +50,9 @@ export function mount(host) {
   const write = () => { const e = ENGINES[engine], on = pool.getAttribute('aria-checked') === 'true' && !engine; pool.toggleAttribute('data-away', engine > 0); pre.innerHTML = file(e.file) + (engine ? '' : file(POOL, !on)); pre.classList.remove('is-new'); void pre.offsetWidth; pre.classList.add('is-new'); };
   keys.forEach((b, i) => { b.onclick = () => { engine = i; press(keys, i); write(); }; });
   pool.onclick = () => { const on = pool.getAttribute('aria-checked') !== 'true'; pool.setAttribute('aria-checked', String(on)); pre.querySelectorAll('.st-l').forEach((l, i) => l.toggleAttribute('data-off', !on && i >= ENGINES[0].file.length)); };
-  ways.forEach((b, i) => { b.onclick = () => { press(ways, i); set(by, WAYS[i].by); set(says, WAYS[i].says); line.dataset.w = i; }; });
+  const way = (i) => { press(ways, i); set(by, WAYS[i].by); set(says, WAYS[i].says); line.dataset.w = i; };
+  // One way after the other, until somebody chooses.
+  let used = STILL, due = 0.4; ['pointerdown', 'focusin'].forEach((name) => line.addEventListener(name, () => { used = true; says.setAttribute('aria-live', 'polite'); })); if (!STILL) says.setAttribute('aria-live', 'off');
+  ways.forEach((b, i) => { b.onclick = () => way(i); });
+  timeline({ el: line, frame(t) { if (used || t < due) return; way((ways.findIndex((b) => b.getAttribute('aria-pressed') === 'true') + 1) % ways.length); due = t + 3; } });
 }

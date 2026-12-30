@@ -27,7 +27,7 @@ const SAYS = {
   once: ['You ask in a normal Claude Code session. No builder, no setup.', 'Claude drafts a four-stage plan and picks an engine for each step. You approve the start.', 'Research runs first and hands back a typed result, not pasted prose.', 'Two Implement lanes start in parallel, each reading Research’s result.', 'You steer Add a test from its own conversation. It takes the note and keeps going.', 'Codex and Antigravity review side by side, each on its own engine.', 'Antigravity found an edge case. Verify fixes it and runs the tests again.', 'One clean result lands in your thread. Nothing was saved, unless you want to keep it.'],
   save: ['Saved as a Workflow. It starts on every pull request to main, and weekdays at 9:00.', 'A pull request opens, and the saved Workflow starts on your Machine.', 'Research runs first and hands back a typed result, not pasted prose.', 'Two Implement lanes run in parallel, each reading Research’s result.', 'Every stage stays visible from the session. Open any step’s conversation to steer it.', 'Codex and Antigravity review side by side, each on its own engine.', 'Antigravity found an edge case. Verify fixes it and runs the tests again.', 'Results post to the pull request and the session, on every pull request.'],
 };
-const LAST = 7, STAY = [2.6, 2.6, 2.3, 2.3, 2.6, 2.6, 2.6, 6];
+const LAST = 7, STAY = [0.6, 1.8, 2.1, 2.1, 2.3, 2.3, 2.3, 5];
 const side = (from) => `<ol start="${from + 1}">${CREW.slice(from, from + 3).map(([name, id, engine, , , , back]) => `<li data-s="done">${mark(id)}<p><b>${name}</b><small>${engine}</small></p><span>${back}</span></li>`).join('')}</ol>`;
 
 export const html = `<div class="ss" data-mode="once"><div class="ss__m">${side(0)}

@@ -32,11 +32,11 @@ export const html = `<div class="cth" data-limit="${START}"><div class="cth__s">
   ${keys('The most the agent may do for them', DECKS.map((d) => d.name), START)}<p class="cth__t ed-reserve"><span aria-live="polite">${DECKS[START].why}</span>${reserveHTML(DECKS.map((d) => d.why))}</p></div>`;
 
 /** Seconds, while nobody touches it: Sam is let up, then the ladder is set lower, higher, and back. */
-const PLAY = [[3.4, 'yes'], [6.4, 0], [9.6, 2], [12.8, 1], [15.6, 'again']];
+const PLAY = [[2, 'yes'], [4.6, 0], [7.4, 2], [10.2, 1], [12.8, 'again']];
 export function mount(host) {
   const el = host.querySelector('.cth'), folk = [...el.querySelectorAll('.cth__p')], ladder = el.querySelector('.cth__l'), bubble = el.querySelector('.cth__b'), yes = bubble.querySelector('button'), buttons = [...el.querySelectorAll('.c-keys button')], told = el.querySelector('.cth__t span');
   const foot = () => (innerWidth < 1024 ? -118 : -170);
-  const at = FRIENDS.map((_, i) => (i === NEW ? { x: STILL ? foot() : -900, y: GROUND } : { x: SPOTS[i], y: DECKS[START].y })); let limit = START, inside = false, held = false, began = 0, done = 0;
+  const at = FRIENDS.map((_, i) => (i === NEW ? { x: STILL ? foot() : -660, y: GROUND } : { x: SPOTS[i], y: DECKS[START].y })); let limit = START, inside = false, held = false, began = 0, done = 0;
   const pick = (i) => { limit = i; el.dataset.limit = i; press(buttons, i); set(told, DECKS[i].why); ladder.style.top = `${DECKS[i].y}px`; ladder.style.height = `${GROUND - DECKS[i].y}px`; };
   const letUp = () => { inside = true; };
   const scene = timeline({ el, still: 0, frame(t, dt) {

@@ -19,5 +19,5 @@ export function mount(host) {
   const el = host.querySelector('.ak'), who = el.querySelector('[data-who]'), [next, off] = el.querySelectorAll('.ak__k button'); let n = 1, held = false, at = 0;
   const go = (v) => { n = v; el.dataset.n = n; set(who, WHO[n]); set(next, NEXT[n]); next.disabled = n === 4; off.disabled = n === 0; };
   next.onclick = () => { held = true; go(n + 1); }; off.onclick = () => { held = true; go(0); };
-  timeline({ el, len: 14, frame(t) { if (STILL || held) return; const i = t < 2 ? 1 : t < 5 ? 2 : t < 8 ? 3 : 4; if (i !== at) { at = i; go(i); } } });
+  timeline({ el, len: 9.5, frame(t) { if (STILL || held) return; const i = t < 0.4 ? 1 : t < 2.8 ? 2 : t < 5.2 ? 3 : 4; if (i !== at) { at = i; go(i); } } });
 }

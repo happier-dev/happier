@@ -9,6 +9,10 @@ export const walker = (id, on = '') => {
   const body = INK[id] ? agent(id, { full: true }) : agent('claude', { full: true }).replace(sign('claude', 45, 37, 30), sign(id, 45, 37, 30, CURSOR)).replaceAll(INK.claude, CURSOR);
   return body.replace('<path d="M32 134', `${LEGS}<path d="M32 134`).replace(/<\/svg>$/, `${on}</svg>`);
 };
+/** An agent with two arms; `up` is the one it hands things on with. */
+export const robot = (id, { up = false, on = '' } = {}) => walker(id, `<path d="M33 104c-11 14-13 28-10 42${up ? 'M87 104c16-5 21-25 19-44' : 'M87 104c11 14 13 28 10 42'}" fill="none" stroke="#4a463f" stroke-width="11" stroke-linecap="round"/>${on}`);
+/** Something drawn onto a finished figure: a hat, a tie, what is in the hand. */
+export const wear = (svg, on) => svg.replace(/<\/svg>$/, `${on}</svg>`);
 /** What is inside a figure's drawing, to place it in a larger one. */
 export const inner = (svg) => svg.replace(/^<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '');
 

@@ -34,7 +34,7 @@ export const html = `<div class="nws" data-ready><div class="nws__k" role="group
   <p class="nws__l ed-reserve"><span aria-live="polite">${SAYS.all}</span>${reserveHTML([SAYS.none, SAYS.all, SAYS.own, SAYS.once(PRESETS[2].name, 'MacBook Pro')])}</p></div>`;
 
 /** The film, in seconds: a menu opens, the pick is pressed, the next one opens. Then everything is empty again, and one press does it. */
-const FIRST = 1.4, EACH = 1.15, CLEAR = FIRST + 5 * EACH + 1.3, PRESSED = CLEAR + 1.7, LEN = PRESSED + 6.4;
+const FIRST = 0.4, EACH = 0.62, CLEAR = FIRST + 5 * EACH + 0.6, PRESSED = CLEAR + 1, LEN = PRESSED + 5;
 
 export function mount(host) {
   const el = host.querySelector('.nws'), keys = [...el.querySelectorAll('.nws__k button')], options = [...el.querySelectorAll('.nws__o')], chips = options.map((o) => o.firstElementChild), menus = options.map((o) => o.lastElementChild), box = el.querySelector('.nws__c'), text = el.querySelector('.nws__t'), send = el.querySelector('.nws__s'), says = el.querySelector('.nws__l span');

@@ -15,7 +15,7 @@ const WORK = [
 ];
 const DONE = ['Nightly backup', 'Morning report', 'Review pull request 141', 'Test after every turn', 'Release tests', 'Restore drill', 'Order emails', 'Find why a check failed', 'Repository review', 'Tidy the old branches', 'Daily health digest', 'Deploy on push', 'Triage four issues', 'Memory upkeep', 'Answer in Discord', 'Look for drift', 'Update the changelog', 'Plan with a panel', 'Fix a flaky test', 'Work the labelled queue', 'Smoke tests', 'Prices on the cart page', 'Three plans for search', 'Install on a fresh copy', 'Repair until it passes', 'Weekly numbers', 'Clean up previews', 'Debate the data model', 'Check the certificates', 'Summarise a file'];
 const NOTHING = [15, 28], FLAWED = [12]; // finished without waking an agent; finished without the result it owed
-const PASS = 9, REST = 16, KEPT = 214; // seconds until a question is answered for you, seconds the last answer stays, how many had finished before
+const FIRST = 0.4, PASS = 6, REST = 12, KEPT = 214; // seconds until the first question is answered for you, between two answers, seconds the last answer stays, how many had finished before
 const work = ([name, id, step], i, extra = '') => `<li${extra} data-w="${i}">${mark(id)}<b>${name}</b><span>${step}</span><i style="--k:${WORK[i]?.[3] ?? 0.5}"></i></li>`;
 const band = (kind, n, label, body) => `<section class="rw__b rw__b--${kind}"><p><b class="tnum">${n}</b><span>${label}</span></p>${body}</section>`;
 
@@ -28,7 +28,7 @@ export function mount(host) {
   const show = (node, on) => { if (node.hasAttribute('data-off') === on) node.toggleAttribute('data-off', !on); };
   const scene = timeline({ el, still: 4, frame(t) {
     if (!STILL) {
-      const next = answered.indexOf(0); if (!held && next >= 0 && t > PASS * (next + 1)) answered[next] = t;
+      const next = answered.indexOf(0); if (!held && next >= 0 && t > FIRST + PASS * next) answered[next] = t;
       if (next < 0 && t > Math.max(...answered) + REST) { answered.fill(0); held = false; scene.t = 0; t = 0; }
     }
     const over = [];

@@ -1,0 +1,23 @@
+/* Home, one limit for twelve: the tube men, their two blowers, and one press. */
+.sc--limit { --lot: #201f1d; }
+:root[data-theme="light"] .sc--limit { --lot: #e9e5dd; }
+.sc--limit .tub { position: relative; height: clamp(470px, 58svh, 590px); margin-top: 6px; }
+.sc--limit .tub .sc__c { top: -90px; height: calc(100% + 90px); }
+.sc--limit .tub__p { position: absolute; bottom: 34px; display: grid; gap: 1px; width: 170px; margin: 0; font-size: 15px; line-height: 1.35; }
+.sc--limit .tub__p--0 { right: calc(50% + 268px); text-align: right; }
+.sc--limit .tub__p--1 { left: calc(50% + 268px); }
+.sc--limit .tub__p b { font-weight: 600; }
+.sc--limit .tub__p span { color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.sc--limit .tub__p[data-out] span { color: var(--attention); font-weight: 500; }
+.sc--limit .tub__do { display: flex; align-items: center; justify-content: center; gap: 22px; padding: 26px 20px clamp(52px, 7vh, 84px); background: var(--lot); }
+.sc--limit .tub__do p { width: 232px; margin: 0; font-size: 17px; line-height: 1.4; text-align: right; font-variant-numeric: tabular-nums; }
+.sc--limit .tub__do b { font-weight: 500; }
+.sc--limit .tub__do button { min-width: 204px; height: 46px; padding: 0 22px; border-radius: 13px; font-size: 15.5px; font-weight: 500; }
+@media (max-width: 819px) {
+  .sc--limit .tub { height: 440px; }
+  .sc--limit .tub__p { bottom: 0; text-align: center; font-size: 14px; }
+  .sc--limit .tub__p--0 { left: calc(20% - 85px); right: auto; }
+  .sc--limit .tub__p--1 { left: calc(80% - 85px); }
+  .sc--limit .tub__do { flex-direction: column-reverse; gap: 12px; }
+  .sc--limit .tub__do p { width: auto; text-align: center; }
+}

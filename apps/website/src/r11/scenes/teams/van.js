@@ -30,7 +30,7 @@ export const html = `<div class="vn" data-way="0"><div class="vn__r1">${VAN}<ul>
   <div class="vn__f"><div class="vn__k1" role="group" aria-label="How the account is shared">${WAYS.map((w, i) => `<button type="button" aria-pressed="${!i}"><b>${w.name}</b><small>${w.tag}</small></button>`).join('')}</div><p class="ed-reserve"><span aria-live="polite">${WAYS[0].say}</span>${reserveHTML([...WAYS.map((w) => w.say), LIMIT])}</p></div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.vn'), van = el.querySelector('.vn__v'), guests = [...el.querySelectorAll('li')], keys = [...el.querySelectorAll('.vn__k1 button')], say = el.querySelector('.vn__f p span'), had = [...HAD]; let next = 2, turn = 0, held = false, now = 0;
+  const el = host.querySelector('.vn'), van = el.querySelector('.vn__v'), guests = [...el.querySelectorAll('li')], keys = [...el.querySelectorAll('.vn__k1 button')], say = el.querySelector('.vn__f p span'), had = [...HAD]; let next = 0.1, turn = 0, held = false, now = 0;
   const tell = (inner) => { if (say.innerHTML !== inner) say.innerHTML = inner; };
   const draw = (k) => { guests[k].querySelector('.vn__sc').outerHTML = scoops(had[k], k); };
   const nod = (k) => { if (!STILL) guests[k].querySelector('.pp').animate([{ transform: 'none' }, { transform: 'translateX(-4px) rotate(-2deg)' }, { transform: 'translateX(4px) rotate(2deg)' }, { transform: 'none' }], { duration: 420 }); };

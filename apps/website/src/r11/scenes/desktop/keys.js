@@ -53,5 +53,5 @@ export function mount(host) {
   addEventListener('keydown', real); addEventListener('keyup', (e) => { if (seen && MODS.includes(e.key) && e.key !== 'Shift') real(e); });
   if (!/Mac|iPhone|iPad/.test(navigator.platform)) system('pc');
   if (STILL) return;
-  timeline({ el, len: PLAY.length * 2.8, frame(t) { if (used) return; const i = Math.floor(t / 2.8), step = i * 2 + (t % 2.8 > 1.1 ? 1 : 0); if (step === at) return; at = step; held = PLAY[i][0].map((m) => (m === 'main' ? main(os) : m)); down = step % 2 ? PLAY[i][1] : ''; draw(); } });
+  timeline({ el, len: PLAY.length * 2.4, frame(t) { if (used) return; const i = Math.floor(t / 2.4), step = i * 2 + (t % 2.4 > 0.5 ? 1 : 0); if (step === at) return; at = step; held = PLAY[i][0].map((m) => (m === 'main' ? main(os) : m)); down = step % 2 ? PLAY[i][1] : ''; draw(); } });
 }

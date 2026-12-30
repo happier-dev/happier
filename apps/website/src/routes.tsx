@@ -53,6 +53,7 @@ import { TerminalPage } from './pages/TerminalPage';
 import { UsageLimitsPage } from './pages/UsageLimitsPage';
 import { VsRemoteControlPage } from './pages/VsRemoteControlPage';
 import { WhyPage } from './pages/WhyPage';
+import { CommunityPage } from './pages/CommunityPage';
 import { preloadTagsFor } from './components/Picture';
 import { EditorialFeaturePage } from './r11/components/EditorialFeaturePage';
 import { R11_FEATURE_ROUTES, terminalData, usageData } from './r11/featureRoutes';
@@ -550,7 +551,7 @@ const SECURITY: Route = {
     path: '/security',
     title: 'End-to-end encryption in Happier — what the relay sees',
     description:
-        'See how encrypted Accounts protect Session content end to end, what the relay can read, and what changes when your Home stores content in plaintext.',
+        'End-to-end encrypted sessions, with post-quantum-ready encryption for Session keys. See what is covered, what the relay can read, and what it can’t.',
     ogTitle: 'End-to-end encryption in Happier',
     ogDescription:
         'Happier encrypts supported Session content end to end on encrypted Accounts. Learn how keys are shared and which data the relay can read.',
@@ -639,16 +640,31 @@ const DOWNLOAD: Route = {
 const WHY: Route = {
     path: '/why',
     locales: ['en'],
-    title: 'Why Happier — 20 reasons people switch and stay',
+    title: 'Why Happier: the reasons people switch and stay',
     description:
         `Run ${NAMED_AGENTS.length} coding agents with ${ACTIONS_TOTAL.toLocaleString('en-US')} actions, ${BUNDLED_PLUGIN_COUNT} built-in plugins, end-to-end encryption, and zero vendor lock-in.`,
     ogTitle: 'Why Happier — Same agents, a far better workspace',
     ogDescription:
-        'Twenty concrete reasons people run Claude Code, Codex, OpenCode, Cursor, and Antigravity inside Happier.',
+        'From swarms and goals to shared keys and a phone app: why people run Claude Code, Codex, OpenCode, Cursor, and Antigravity inside Happier.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/why', 'webpage', 'Why Happier')],
     render: () => <WhyPage />,
+};
+
+const COMMUNITY: Route = {
+    path: '/community',
+    locales: ['en'],
+    title: 'The Happier community: share what you make with AI agents',
+    description:
+        'First-time builders, engineers, designers and hobbyists share workflows, Bots, designs and prompts. Ask anything, take what helps, and give some back.',
+    ogTitle: 'There’s a seat for you',
+    ogDescription:
+        'Whoever you are and whatever you make: bring it, take what others made, and ask when you’re stuck.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/community', 'webpage', 'The Happier community')],
+    render: () => <CommunityPage />,
 };
 
 const FEATURES_HUB: Route = {
@@ -978,6 +994,7 @@ const TOOL_ROUTES: ReadonlyArray<Route> = [
 export const ROUTES: ReadonlyArray<Route> = [
     HOME,
     WHY,
+    COMMUNITY,
     FEATURES_HUB,
     INTEGRATIONS,
     PLANS,

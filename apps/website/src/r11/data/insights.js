@@ -14,6 +14,7 @@ import * as posts from '../scenes/insights/posts.js';
 import * as squirrel from '../scenes/insights/squirrel.js';
 import * as store from '../scenes/insights/store.js';
 import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 
 const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} <span aria-hidden="true">→</span></a>`).join('')}</p>`;
 
@@ -105,7 +106,7 @@ export default {
       html: `<div class="ins-ask">${investigate}</div>${facts([
         ['Nothing to copy into a chat', 'The windows before and after, the release receipt, the event shifts, the commits and the <a href="/features/telemetry">Telemetry</a> errors come attached.'],
         ['The same numbers you see', 'Agents read them through the same Actions as you.'],
-        ['An alert that starts it', 'Try it on past data before you switch it on. Or send a snapshot on a schedule. <a href="/features/tell-me-when#look-back">See when it would have told you</a>.'],
+        ['An alert that starts it', 'Try it on past data before you switch it on. Or send a snapshot on a schedule. ' + bellLink('See when it would have told you', '#look-back') + '.'],
         ['You decide what goes live', 'Any code change, rollback or deploy waits for your review and approval. <a href="/features/feature-flags">Or switch only the new part off</a>.'],
       ])}`,
       mount: mountInvestigate,

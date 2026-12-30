@@ -22,7 +22,7 @@ export const html = `<div class="bo" data-s="ask"><div class="bo__b"><canvas cla
   <p class="bo__s ed-reserve"><span aria-live="polite">${says(SAYS.ask)}</span>${reserveHTML(Object.values(SAYS).map(says))}</p></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.bo'), canvas = el.querySelector('canvas'), [yes, no] = el.querySelectorAll('button'), first = el.querySelector('input'), line = el.querySelector('.bo__s > span'), notes = [...el.querySelectorAll('li')]; let W, H, cell, tall, across, left, small, ink1, now = 0, state = 'ask', since = 0, held = false, shake = -9;
+  const el = host.querySelector('.bo'), canvas = el.querySelector('canvas'), [yes, no] = el.querySelectorAll('button'), first = el.querySelector('input'), line = el.querySelector('.bo__s > span'), notes = [...el.querySelectorAll('li')]; let W, H, cell, tall, across, left, small, ink1, now = 0, state = 'ask', since = -3.3, /* your yes comes soon after you arrive */ held = false, shake = -9;
   const prices = Object.fromEntries(PRODUCTS.map((p) => [p.id, p.price])), turned = new Map(), still = document.createElement('canvas');
   /** What the board says in one place: names on the left, prices on the right, blanks to both edges of the screen. */
   const text = (p) => { const name = p.name.toUpperCase(), price = money(prices[p.id]); return name + ' '.repeat(Math.max(1, (small ? 19 : WIDE) - name.length - price.length)) + price; };
@@ -41,7 +41,7 @@ export function mount(host) {
       // Each note sticks behind its price, or in front of it where the screen ends too soon.
       const x0 = (W - across * cell) / 2, end = x0 + (left + span) * cell; notes.forEach((n) => { const r = PRODUCTS.findIndex((p) => p.id === +n.dataset.p); n.style.left = `${W - end > 140 ? end + 16 : end - 5 * cell - n.offsetWidth - (phone ? 4 : 16)}px`; n.style.top = `${r * tall + 2}px`; n.style.height = `${tall - 3}px`; }); },
     frame(c, t) {
-      now = t; if (!STILL && !held) { if (state === 'ask' && t > since + 5) apply(); else if (state !== 'ask' && t > since + 7) reset(); }
+      now = t; if (!STILL && !held) { if (state === 'ask' && t > since + 4) apply(); else if (state !== 'ask' && t > since + 6) reset(); }
       c.font = `500 ${Math.round(cell * 0.78)}px ${getComputedStyle(el).getPropertyValue('--mono')}`; c.textAlign = 'center'; c.textBaseline = 'middle'; const x0 = (W - across * cell) / 2, jolt = t - shake > 0 && t - shake < 0.5 ? Math.sin((t - shake) * 60) * 5 * (1 - (t - shake) * 2) : 0;
       // The leaves that hang still are painted once; a frame draws only the ones that turn.
       const key = `${W}|${H}|${isDark()}|${JSON.stringify(prices)}`, each = (fn) => PRODUCTS.forEach((p, r) => { const words = text(p); for (let i = 0; i < across; i++) fn(p, r, i - left, words[i - left] || ' ', x0 + i * cell, r * tall + 2); });

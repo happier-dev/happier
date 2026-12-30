@@ -1073,7 +1073,7 @@ export default {
         ['Every client', 'Mermaid diagrams render in the transcript everywhere, iOS and Android included.'],
         ['Bundled runtime, no CDN', 'Diagrams are drawn by the app itself. Nothing is fetched while you read.'],
         ['Charts, documents and live widgets', 'Agents post them as Session visuals. A live widget keeps updating in place.'],
-        ['Keep the good ones', 'Pin to the session’s <a href="/features/boards">Board</a>, or keep them as <a href="/features/artifacts">Artifacts</a>.'],
+        ['Keep the good ones', 'Pin them to the session’s <a href="/features/boards">Widgets</a>, or keep them as <a href="/features/artifacts">Artifacts</a>.'],
       ])}`,
       mount: mountRich,
     },
@@ -1281,7 +1281,7 @@ export default {
         { icon: 'machines', href: '#resources', title: 'Session Resources', text: 'CPU, memory, processes and ports of a running session. Stop a process while the session stays open, and sort sessions by CPU or memory.' },
         { icon: 'chat', href: '/features/agents#session-tools', title: 'Compose to many sessions', text: 'Send one message or settings change to many sessions and retry the ones that failed.' },
         { icon: 'bookmark', href: '/features/agents#launch-profiles', title: 'Reuse a Session preset', text: 'Choose a saved Session preset from Start as and review the session choices before sending.' },
-        { icon: 'apps', href: '/features/boards', title: 'Session Board and Overview', text: 'Charts, notes and live widgets the agent posts, pinned beside the chat.' },
+        { icon: 'apps', href: '/features/boards', title: 'Session Widgets and Overview', text: 'Charts, notes and live widgets the agent posts, pinned beside the chat.' },
         { icon: 'team', href: '/features/teams', title: 'Share a live session', text: 'Can view, Can steer or Admin for teammates, and read-only links for anyone.' },
         { icon: 'key', href: '/features/machines#places', title: 'Temporary computer', text: 'Run one session on a teammate’s computer after they approve it; it ends with the session.' },
         { icon: 'terminal', href: '/features/terminal', title: 'Claude’s own terminal, shared', text: 'Drive the real Claude Code terminal from the app and your keyboard at the same time.' },
@@ -1386,7 +1386,7 @@ export default {
         ],
         [
           'Can a session show diagrams and charts?',
-          'Yes. Mermaid diagrams in a transcript render as diagrams on every client, including iOS and Android, from a runtime bundled with the app, so nothing is fetched from a CDN. Agents can also post Session visuals into the transcript: declarative documents and charts in bar, line or area style, HTML bundles, or live widgets. Pin one to put the same item on the session’s Board; unpinning leaves it in the transcript.',
+          'Yes. Mermaid diagrams in a transcript render as diagrams on every client, including iOS and Android, from a runtime bundled with the app, so nothing is fetched from a CDN. Agents can also post Session visuals into the transcript: declarative documents and charts in bar, line or area style, HTML bundles, or live widgets. Pin one to put the same item among the session’s Widgets; unpinning leaves it in the transcript.',
         ],
         [
           'Can one session run a bigger, multi-agent job?',

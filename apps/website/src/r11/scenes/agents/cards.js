@@ -26,7 +26,7 @@ export const html = `<div class="wlt"><div class="wlt__c" role="group" aria-labe
   <div class="wlt__p"><p class="ed-reserve"><span aria-live="polite">${says(CARDS[FIRST])}</span>${reserveHTML(CARDS.map(says))}</p></div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.wlt'), cards = [...el.querySelectorAll('button')], text = el.querySelector('.wlt__p span'); let on = FIRST, held = STILL, since = 0;
+  const el = host.querySelector('.wlt'), cards = [...el.querySelectorAll('button')], text = el.querySelector('.wlt__p span'); let on = FIRST, held = STILL, since = EVERY - 0.5;
   const take = (i) => { on = i; since = 0; press(cards, i); text.innerHTML = says(CARDS[i]); };
   cards.forEach((b, i) => { b.onclick = () => { held = true; take(i); }; });
   // It takes the cards out by itself, a few apart, so every kind has its turn.

@@ -798,3 +798,13 @@
   .ed--design .dbu__ai { left: auto; right: 14px; bottom: 336px; width: 74px; }
   .ed--design .dbu__k { display: grid; width: auto; margin-inline: var(--gutter); }
 }
+
+/* ── What comes back after "Build this": the conversation with its pair of pictures, prefix dbk ── */
+.ed--design .dbk { width: min(720px, 100% - 2 * var(--gutter)); margin-inline: auto; }
+.ed--design .dbk .aui-body { display: grid; gap: 16px; padding: 6px 20px 18px; }
+.ed--design .dbk__a { display: grid; gap: 12px; } .ed--design .dbk .aui-say { font-size: 15.5px; } .ed--design .dbk .aui-say b { font-weight: 600; }
+.ed--design .dbk__p { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; padding: 8px; border-radius: 16px; text-align: left; box-shadow: inset 0 0 0 1px var(--aui-hair); transition: background .2s; } .ed--design .dbk__p:hover { background: var(--aui-fill); } .ed--design .dbk__p:focus-visible { outline: 3px solid var(--azure); outline-offset: 3px; }
+.ed--design .dbk__p i { font-style: normal; position: relative; display: block; overflow: hidden; aspect-ratio: 1.5; border-radius: 10px; background: #fff8ec; } .ed--design .dbk__p u { text-decoration: none; } .ed--design .dbk__p small { display: block; padding: 7px 4px 1px; font-size: 13.5px; font-weight: 500; color: var(--fg-2); }
+.ed--design .dbk__p svg { position: absolute; left: 0; top: 0; width: 200%; height: auto; transform: translate(calc(25% - var(--x)), calc(26.7% - var(--y))); transition: transform .55s var(--ease-out); }
+.ed--design .dbk[data-s="work"] [data-d="good"], .ed--design .dbk[data-s="done"] [data-d="bad"] { visibility: hidden; }
+@media (max-width: 819px) { .ed--design .dbk { width: calc(100% - 24px); } .ed--design .dbk .aui-body { padding: 4px 14px 16px; } }

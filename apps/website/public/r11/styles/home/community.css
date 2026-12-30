@@ -1,0 +1,29 @@
+/* Home, the community: an orchestra in a red hall, and you with the triangle. */
+.sc--community { --wall: #5d1530; --fold: #6b1a38; --step0: #4a1226; --step1: #3f0f20; --step2: #350c1b; --edge: #c9973f; color: #fff1e2; background: linear-gradient(#5d1530 70%, #350c1b 70%); }
+:root[data-theme="light"] .sc--community { --wall: #a83049; --fold: #b63a54; --step0: #8c2740; --step1: #7d2138; --step2: #6d1b30; --edge: #f0c060; background: linear-gradient(#a83049 70%, #6d1b30 70%); }
+.scenes .sc--community :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--community .orc { --u: max(1px, 100vw / 2000); position: relative; height: calc(560 * var(--u)); margin-top: calc(-86 * var(--u)); overflow-x: clip; }
+.sc--community .orc > svg { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--community .sc__h { position: relative; z-index: 2; }
+.sc--community .orc .m { animation: orc-m .34s calc(var(--i) * -.13s) ease-in-out infinite alternate; }
+.sc--community .orc .m2 { animation-direction: alternate-reverse; }
+@keyframes orc-m { from { transform: translate(-7px, 3px); } to { transform: translate(7px, -4px); } }
+.sc--community .orc__p > use { animation: orc-p .68s calc(var(--i) * -.13s) ease-in-out infinite alternate; }
+@keyframes orc-p { from { transform: rotate(-2.6deg); } to { transform: rotate(2.6deg); } }
+/* All at once they stop, and every pair of eyes goes to the middle. */
+.sc--community .orc[data-hush] :is(.m, .orc__p > use) { animation-play-state: paused; }
+.sc--community .pp__e { transform: translateX(var(--look, 0)); }
+.sc--community .orc[data-hush] .orc__p { --look: var(--eye); }
+.sc--community .orc[data-glad] .orc__all > g { animation: orc-g .3s ease-in-out infinite alternate; }
+.sc--community .orc[data-glad] .orc__all > g:nth-of-type(2) { animation-delay: -.12s; } .sc--community .orc[data-glad] .orc__all > g:nth-of-type(3) { animation-delay: -.22s; }
+@keyframes orc-g { to { translate: 0 -12px; } }
+.sc--community .orc__q { position: absolute; margin: 0; padding: 8px 16px 10px; border-radius: 17px; font-size: 18px; font-weight: 500; line-height: 1.25; color: #2a1018; background: #fff; opacity: 0; transition: opacity .15s, transform .25s cubic-bezier(.3, 1.5, .5, 1); transform: translateY(8px) scale(.94); }
+.sc--community .orc__q[data-on] { opacity: 1; transform: none; }
+.sc--community .orc__q::after { content: ""; position: absolute; left: 26px; top: calc(100% - 1px); border: 8px solid; border-color: #fff transparent transparent #fff; }
+.sc--community .orc__q--1 { left: calc(50% + 176 * var(--u)); top: calc(204 * var(--u)); }
+.sc--community .orc__q--2 { left: calc(50% - 440 * var(--u)); top: calc(96 * var(--u)); }
+.sc--community .orc__do { position: relative; z-index: 2; display: grid; justify-items: center; gap: 14px; padding: 26px 20px 40px; text-align: center; background: var(--step2); }
+.sc--community .orc__do p { margin: 0; min-height: 26px; font-size: 18px; font-weight: 500; line-height: 1.4; }
+.sc--community .orc__do .act { height: 46px; padding: 0 22px; border-radius: 13px; background: #ffd34d; color: #2a1018; font-size: 16px; font-weight: 500; }
+@media (max-width: 819px) { .sc--community .orc { --u: .72px; margin-top: 0; } .sc--community .orc__q { font-size: 16px; padding: 6px 13px 8px; } .sc--community .orc__q--1 { left: calc(50% + 60px); } .sc--community .orc__q--2 { left: calc(50% - 170px); } }
+@media (prefers-reduced-motion: reduce) { .sc--community .orc :is(.m, .orc__p > use, .orc__all > g) { animation: none !important; } .sc--community .orc__q { transition: none; } }

@@ -26,7 +26,7 @@ export const phone = {
     let mode = 0, from = 0, last = -1, held = false;
     const show = (n, on) => { const key = n + (on ? 100 : 0); if (key === last) return; last = key; cells.forEach((c, i) => { c.dataset.s = on || i < FIRST ? cell(i, n) : cell(i, FIRST); }); rows(n, on).forEach(([, s, k], i) => { lines[i].dataset.s = k; set(lines[i].lastElementChild, s); }); };
     const go = (m) => { mode = m; from = clock.t; press(buttons, m); set(ask, MODES[m].ask); set(tell, MODES[m].tell); start.hidden = m !== 1; show(m || !STILL ? FIRST : 42, !m); };
-    const clock = timeline({ el, still: 0, frame(t) { if (STILL) { show(mode ? FIRST : 42, !mode); return; } const u = t - from; if (mode) { show(FIRST, false); if (!held && u > 6) go(0); return; } const n = FIRST + Math.floor(clamp((u - 0.8) / 7) * (TESTS - FIRST) + 0.01); show(n, true); if (!held && u > 12.5) go(1); } });
+    const clock = timeline({ el, still: 0, frame(t) { if (STILL) { show(mode ? FIRST : 42, !mode); return; } const u = t - from; if (mode) { show(FIRST, false); if (!held && u > 6) go(0); return; } const n = FIRST + Math.floor(clamp((u + 0.1) / 3.4) * (TESTS - FIRST) + 0.01); show(n, true); if (!held && u > 8) go(1); } });
     buttons.forEach((b, i) => { b.onclick = () => { held = true; go(i); }; }); start.onclick = () => { held = true; go(0); buttons[0].focus({ preventScroll: true }); };
   },
 };
@@ -46,7 +46,9 @@ export const limits = {
   mount(host) {
     const el = host.querySelector('.gx-limits'), dots = [...el.querySelectorAll('.gx-row li')], rowsOf = [...el.querySelectorAll('label')], inputs = rowsOf.map((r) => r.querySelector('input')), text = el.querySelector('.gx-say span');
     const read = () => { const vals = inputs.map((x) => +x.value), f = first(vals); dots.forEach((d, i) => { d.toggleAttribute('data-on', i < f[0]); }); rowsOf.forEach((r, i) => { r.toggleAttribute('data-first', i === f[1]); set(r.querySelector('output'), LIMITS[i].show(vals[i])); }); text.innerHTML = verdict(f); };
-    inputs.forEach((x) => { x.oninput = read; }); read();
+    inputs.forEach((x) => { x.oninput = () => { held = true; read(); }; }); read();
+    // Until you take one yourself, the money goes down and up again: another limit comes first, and the best one stays.
+    let held = STILL, money = inputs[1], at = +money.value; money.step = 1; timeline({ el, len: 9, still: 0, frame(t) { if (held) return; const v = Math.round(t < 1.6 ? at - (at - 2) * clamp(t / 1.3) : t < 4.2 ? 2 : t < 6 ? 2 + 10 * clamp((t - 4.2) / 1.5) : 12 - (12 - at) * clamp((t - 8) / 0.9)); if (+money.value !== v) { money.value = v; read(); } } });
   },
 };
 

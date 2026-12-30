@@ -1,4 +1,4 @@
-// The opening. A ball is stuck in a tree. One agent throws a shoe, and the shoe stays up there, too. They go on until the ball is down, and
+// A ball is stuck in a tree. One agent throws a shoe, and the shoe stays up there, too. They go on until the ball is down, and
 // "done" has to wait a little longer: nothing else may be left in the tree. You can throw something as well, which makes it later still.
 import { STILL, TAU, clamp, ease, hash, isDark, lerp, run, set } from '../scene.js';
 import { bench, bubble, disc, figure, line, logos, mind, oval, robot, says, sign, thing, thrown } from './parts.js';
@@ -18,7 +18,7 @@ export const html = `<div class="gx gx-tree"><canvas aria-hidden="true"></canvas
 
 export function mount(host) {
   const el = host.querySelector('.gx-tree'), canvas = el.querySelector('canvas'), goals = [...el.querySelectorAll('.gx-sign li')], button = el.querySelector('button'), text = el.querySelector('.gx-say span');
-  let W, H, k, G, cx, faces, maya, back, front, small, clock = 0, said = -1, yours = [], count = 0;
+  let W, H, k, G, cx, faces, maya, back, front, small, clock = STILL ? 0 : 0.5, said = -1, yours = [], count = 0;
   const at = ([x, y]) => [cx + x * k, G + y * k];
   const tell = (i) => { if (said !== i) { said = i; text.innerHTML = SAY[i]; } };
   button.onclick = () => { if (clock > 14.6) clock = 0; const kind = YOURS[count % YOURS.length], spot = SPOTS[count % SPOTS.length]; count++; yours.push({ kind, spot, age: STILL ? 9 : 0 }); if (yours.length > SPOTS.length) yours.shift(); scene.redraw(); };
@@ -44,8 +44,8 @@ export function mount(host) {
     el, canvas, still: 13.4, threshold: 0.25,
     async layout(w, h, phone, dpr) { W = w; H = h; small = phone; k = Math.min((H - 40) / 500, small ? W / 470 : 1.1); G = H - 34 * k; cx = W / 2 + (small ? 20 * k : 0); [faces, maya] = await Promise.all([logos(46 * dpr), figure('maya', 86 * k * dpr)]); paint(dpr); if (STILL) clock = scene.still; },
     frame(c, t, dt) {
-      if (!STILL) clock += dt; if (clock > END) { clock = 0; yours = []; } yours.forEach((y) => { y.age += dt; });
-      const u = clock, far = small ? 130 : 220, shake = (u > 4 && u < 4.7 ? Math.sin(u * 34) * 3 : u > 14.1 && u < 15.1 ? Math.sin(u * 40) * 6 : 0) * k, gone = clamp((u - 14.5) / 0.75) ** 2;
+      if (!STILL) clock += dt * 1.25; if (clock > END) { clock = 0.5; yours = []; } yours.forEach((y) => { y.age += dt; });
+      const u = clock, far = small ? 130 : 220, shake = (u > 1.45 && u < 2.2 ? Math.sin(u * 36) * 3.4 : u > 4 && u < 4.7 ? Math.sin(u * 34) * 3 : u > 14.1 && u < 15.1 ? Math.sin(u * 40) * 6 : 0) * k, gone = clamp((u - 14.5) / 0.75) ** 2;
       const step = AT.findLastIndex((q) => u >= q); tell(step); mind(goals[0], u >= 11.6 && 'ok'); mind(goals[1], u >= 15.2 ? 'ok' : u >= 12.9 && 'no');
       c.drawImage(back, 0, 0, W, H);
       // You, on a bench, with one shoe.
@@ -73,7 +73,7 @@ export function mount(host) {
       if (!(small && u < 9)) one('opencode', base, 0, 99); one('claude', ax, ay, 0.6); one('codex', dx, dy, 3.4); one('antigravity', small ? 190 : 330, 0, u > 7 ? 7.9 : 6.5);
       if (tall[1] > 0.9 && down < 0.2) { const poke = Math.sin(clamp((u - 10.7) / 0.5) * Math.PI) * 16, [px, py] = at([TX + 30, -262 - poke]); line(c, [[px, py + 60 * k], [px + 5 * k, py - 28 * k]], '#c58a4a', 5 * k); c.fillStyle = '#e8c25a'; c.beginPath(); c.moveTo(px - 4 * k, py - 26 * k); c.lineTo(px + 13 * k, py - 27 * k); c.lineTo(px + 22 * k, py - 58 * k); c.lineTo(px - 14 * k, py - 56 * k); c.fill(); }
       // Leaves come loose, and somebody is too early.
-      for (let i = 0; i < 26; i++) { const from = i < 9 ? 4.1 : 14.2, q = (u - from - hash(i) * 0.4) / (1.3 + hash(i, 1)); if (q > 0 && q < 1) { const [x, y] = at([lerp(-190, 190, hash(i, 6)), lerp(-300, -4, q)]); c.save(); c.translate(x + Math.sin(q * 9 + i) * 14 * k, y); c.rotate(q * 6 + i); oval(c, 0, 0, 8 * k, 4 * k, isDark() ? '#3b7a58' : '#59a96b'); c.restore(); } }
+      for (let i = 0; i < 26; i++) { const from = i < 9 ? (u < 4 ? 1.45 : 4.1) : 14.2, q = (u - from - hash(i) * 0.4) / (1.3 + hash(i, 1)); if (q > 0 && q < 1) { const [x, y] = at([lerp(-190, 190, hash(i, 6)), lerp(-300, -4, q)]); c.save(); c.translate(x + Math.sin(q * 9 + i) * 14 * k, y); c.rotate(q * 6 + i); oval(c, 0, 0, 8 * k, 4 * k, isDark() ? '#3b7a58' : '#59a96b'); c.restore(); } }
       const [qx, qy] = at([lerp(-146, -250, ease(down)), -108]); bubble(c, 'Done!', qx, qy, (small ? 17 : 19) * k, ease((u - 12.2) / 0.3) * (1 - ease((u - 14) / 0.3)), { side: small ? 1 : -1 });
     },
   };

@@ -28,7 +28,7 @@ export const html = `<div class="tp" style="--v:1440">
 
 export function mount(host) {
   const el = host.querySelector('.tp'), hook = el.querySelector('.tp__hook'), label = hook.querySelector('span'), buttons = [...el.querySelectorAll('.dsk button')], say = el.querySelector('.tp__say span');
-  let v = 1440, to = 1440, held = false, used = false, next = 0.8, step = 0, told = 2, api = null;
+  let v = 1440, to = 1440, held = false, used = false, next = 0.2, step = 0, told = 2, api = null;
   /** A phone has no room for a desktop page at the same scale: there the page grows less than it says, and is shown smaller. */
   const small = () => innerWidth < 820, SPAN = 90 / 1050;
   /** How many pixels of the screen one pixel of the page takes, for the hand that pulls. */

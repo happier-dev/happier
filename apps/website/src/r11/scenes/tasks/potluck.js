@@ -22,7 +22,7 @@ export const html = `<div class="pl"><div class="pl__s"><ul>${DISHES.map((d, i) 
 
 export function mount(host) {
   const el = host.querySelector('.pl'), items = [...el.querySelectorAll('li')].map((li, i) => ({ d: DISHES[i], button: li.querySelector('button'), box: li.querySelector('.pl__box'), food: li.querySelector('.pl__food'), lid: li.querySelector('.pl__lid'), li, u: -1 })), says = el.querySelector('.tk-say span'), alone = el.querySelector('.pl__q');
-  const ORDER = [0, 1, 3, 2, 4]; let held = false, auto = 1.2, n = 0, talk = FIRST, rest = 0, scene;
+  const ORDER = [0, 1, 3, 2, 4]; let held = false, auto = 0.3, n = 0, talk = FIRST, rest = 0, scene;
   const eat = (it) => { if (it.u >= 0) { it.u = -1; talk = FIRST; return; } it.u = STILL ? 9 : 0; talk = STILL ? done(it.d) : ready(it.d); };
   scene = timeline({ el, still: 0, frame(t, dt) {
     if (!held && !STILL) { auto -= dt; if (auto < 0) { if (n < 5) { eat(items[ORDER[n]]); n += 1; auto = n === 5 ? 6 : 2.3; } else { items.forEach((it) => { it.u = -1; }); n = 0; auto = 1.6; talk = FIRST; } } }

@@ -61,5 +61,5 @@ export function mount(host) {
   things.forEach((b) => { b.onclick = () => { held = true; put(b.dataset.thing); }; });
   undo.onclick = () => { held = true; if (look === kept) { kept = before; before = 'plain'; } wear(kept, kept === 'plain' ? ASK : KEPT, [80, 60]); };
   keep.onclick = () => { held = true; before = kept; kept = look; line.textContent = KEPT; buttons(); };
-  if (!STILL) { win.style.cssText = vars(LOOKS.plain); el.dataset.look = look = 'plain'; line.textContent = ASK; things.forEach((b) => b.setAttribute('aria-pressed', 'false')); at = 0.9; } buttons(); scene.redraw();
+  if (!STILL) { win.style.cssText = vars(LOOKS.plain); el.dataset.look = look = 'plain'; line.textContent = ASK; things.forEach((b) => b.setAttribute('aria-pressed', 'false')); at = 0.2; } buttons(); scene.redraw();
 }

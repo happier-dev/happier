@@ -40,5 +40,5 @@ export function mount(host) {
     things.forEach((li, i) => { li.toggleAttribute('data-off', !THINGS[i].may[n]); li.querySelector('em').textContent = THINGS[i].may[n] || 'No access'; });
   };
   keys.forEach((k, i) => { k.onclick = () => { held = true; say.setAttribute('aria-live', 'polite'); look(i); }; });
-  timeline({ el, len: 22, frame(t) { if (!held && !STILL) look([2, 1, 3, 0][Math.floor(t / 5.5)]); } });
+  timeline({ el, len: 17.6, frame(t) { if (!held && !STILL) look([2, 1, 3, 0][Math.floor(((t + 4) % 17.6) / 4.4)]); } });
 }

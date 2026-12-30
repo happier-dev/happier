@@ -214,11 +214,11 @@ export default {
       type: 'custom',
       id: 'worker-pool',
       title: 'Too heavy for one laptop?<br>Call the others.',
-      lede: 'You and your agent edit locally. Tests, typechecks, builds and searches go to your other machines, and every result comes straight back.',
+      lede: 'You and your agent edit locally. Tests, typechecks, builds and searches go to your other machines, and you read the output while they run.',
       ...scene(tug, [
-        ['Everybody has the same code', 'Your repo stays in sync with every worker, so a job runs on what you just typed.'],
-        ['The best one gets the job', 'Each job lands on the best online worker, in the order you set. If one drops off, the next takes over. All asleep? A cloud computer wakes up for it.'],
-        ['Your laptop stays cool', 'And quiet. The heavy lifting happens somewhere with more fans.'],
+        ['Everybody has the same code', 'Before a job starts, its computer gets your folder as it is, so it runs on what you just typed.'],
+        ['The best one gets the job', 'Each job lands on the best online worker, in the order you set. One that is off is left out, and a busy one lets the job wait in line. All asleep? A cloud computer can start for it.'],
+        ['Your laptop stays cool', 'And quiet. The heavy lifting happens somewhere with more fans. <a href="/features/parallel-agents">Many agents, one quiet laptop</a>.'],
       ]),
     },
     {
@@ -238,7 +238,7 @@ export default {
       ...scene(twins, [
         ['Replica', 'Follows the source, and keeps files that exist only at the destination.'],
         ['Exact replica', 'Replaces the destination to match. It can remove files there, so it asks for your approval.'],
-        ['Editable copy', 'Edits on both sides sync. When a file changed on both, you see the two versions and choose.'],
+        ['Editable copy', 'Edits on both sides sync. When a file changed on both, you see the two versions <a href="/features/parallel-agents#both-changed">and choose</a>.'],
         ['What moves is up to you', 'Your .gitignore and patterns decide what travels over Happier’s encrypted connection.'],
       ]),
     },

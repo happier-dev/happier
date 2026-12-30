@@ -1,7 +1,7 @@
 // What the scenes of Goals and experiments share: the robots with an agent's logo for a face (from the Software Factory), people drawn whole,
 // something said out loud, and the line of words under a scene that keeps its room.
 import { reserveHTML } from '../../engines/reserve.js';
-import { TAU } from '../scene.js';
+import { TAU, ease } from '../scene.js';
 import { C, box, line, poly, words } from '../software-factory/parts.js';
 import { person } from '../teams/people.js';
 
@@ -54,3 +54,7 @@ export function bench(c, x, y, k, who, shoes = ['#d8433b', '#d8433b']) {
 /** The goal beside a scene: its lines, each `[text, what stands behind it, state]` with state 'ok', 'no' or ''. */
 export const sign = (title, lines) => `<div class="gx-sign"><p>${title}</p><ul>${lines.map(([text, note = '', s = '']) => `<li${s ? ` data-${s}` : ''}><i></i><span>${text}</span>${note ? `<em>${note}</em>` : ''}</li>`).join('')}</ul></div>`;
 export const mind = (li, s) => { li.toggleAttribute('data-ok', s === 'ok'); li.toggleAttribute('data-no', s === 'no'); };
+/** A second canvas for what doesn't move, painted once: [the canvas, its context]. */
+export function sheet(w, h, dpr) { const s = document.createElement('canvas'); s.width = Math.max(1, Math.round(w * dpr)); s.height = Math.max(1, Math.round(h * dpr)); const c = s.getContext('2d'); c.scale(dpr, dpr); return [s, c]; }
+/** A bubble that is only there between two moments. */
+export const spoken = (c, text, x, y, size, t, from, to, opts) => bubble(c, text, x, y, size, ease((t - from) / 0.22) * (1 - ease((t - to) / 0.18)), opts);

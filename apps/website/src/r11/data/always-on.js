@@ -56,7 +56,7 @@ export default {
       lede: 'Connect your chat channels and repository triggers once. Happier receives messages and triggers while your computer is&nbsp;closed.',
       ...scene(keeper, [
         ['Checked on arrival', 'Happier verifies the signature, deduplicates retries and queues the work reliably.'],
-        ['What can come in', 'A Telegram message, a Slack mention, a GitHub webhook, a Linear issue assignment or comment mention, or a scheduled automation.'],
+        ['What can come in', 'A Telegram message, from you, a group or one topic in it, a Slack mention, a mail to an address of your own, a GitHub webhook, a Linear issue assignment or comment mention, or a scheduled automation.'],
         ['Nothing to set up at home', 'Happier Cloud can catch every event for you, with nothing to keep online and no port forwarding to configure.'],
         ['Or on your own hardware', 'Run the same listener on your own home server or VPS.'],
       ]),
@@ -104,7 +104,7 @@ export default {
         ['No computer of yours needed', 'Deploys on Vercel, Railway and Cloudflare, the crawl after a release, Search Console numbers and approved posts run at Happier Cloud, or at a Home of your own.'],
         ['What still needs one', 'Building from files on your computer, and anything an agent does in your code. For that, <a href="#wake">a machine is started</a>.'],
         ['Only with keys you gave', 'Each of these jobs reads the one key you chose for it. <a href="#secrets">How that works</a>'],
-        ['In the morning', 'You see what ran, when, and what it found. <a href="/features/growth#deploy-crawls">More on the crawl after a release</a>'],
+        ['In the morning', 'You see what ran, when, and what it found. <a href="/use-cases/two-weeks-off">Go away for two weeks</a> · <a href="/features/growth#deploy-crawls">More on the crawl after a release</a>'],
       ]),
     },
 
@@ -129,7 +129,7 @@ export default {
       ...scene(reflex, [
         ['Five kinds of check', 'HTTP endpoints, TLS certificates, TCP ports, DNS records and heartbeats, probed continuously.'],
         ['Not at the first hiccup', 'You set how many checks have to fail. Here it’s three: alert after 3 failed checks, to Inbox and the ops chat on Telegram.'],
-        ['Somebody starts looking', 'When a check crosses its failure threshold, Happier fires your alert or kicks off an investigation Workflow automatically.'],
+        ['Somebody starts looking', 'When a check crosses its failure threshold, Happier fires your alert or kicks off an investigation Workflow automatically. <a href="/features/servers#restart">Restart a server from your phone</a>'],
         ['The whole picture', 'Uptime, logs and incidents have <a href="/features/monitoring">a page of their own</a>.'],
       ]),
     },
@@ -184,6 +184,14 @@ export default {
         [
           'Can GitHub start a Workflow without a webhook address and secret to copy?',
           'Yes, once your Home’s operator has set up its GitHub App. Choose the repository and “Home app” in the trigger, then approve the app on GitHub. Pushes, issues and pull requests then reach your trigger, even while your own computers are off. You need to own that GitHub account or be an owner of the organization. On any other Home, the trigger gives you an address and a secret to paste into GitHub.',
+        ],
+        [
+          'What happens to a scheduled run when its computer is off?',
+          'It waits. A daily run starts once when the computer is back, and a monthly report is made for each month that was missed. You can also run it somewhere else or skip it. A sleeping cloud computer is woken for it, if you allowed that.',
+        ],
+        [
+          'Can an email wake my cloud computer?',
+          'Yes. Write to an address of your own, connected through Resend, and the sleeping computer it belongs to starts. Only senders you allowed count, and only when the mail is really from them. If there is any doubt, the mail waits and nothing starts.',
         ],
         [
           'Who pays for the cloud machine or sandbox compute?',

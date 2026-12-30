@@ -47,7 +47,7 @@ export function mount(host) {
   const answer = (yes) => { well = yes; el.toggleAttribute('data-well', yes); say.innerHTML = yes ? HOME : STAYS; if (yes) card.innerHTML = `<b>${CHECK}Resolved in Sentry</b><em data-ok>By you, 15:02</em>`; since = now + 1; };
   card.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; held = true; answer('yes' in b.dataset); };
   buttons.forEach((b, i) => { b.onclick = () => { held = true; go(i); }; });
-  if (!STILL) go(0, 0);
+  if (!STILL) go(0, -2.2); // the agent soon listens further along the neck
   return timeline({ el, frame(t) {
     now = t; if (STILL) return; const u = t - since, s = STOPS[cur]; walk.toggleAttribute('data-walk', (cur === 1 && u < 1.7) || (cur === 2 && u < 0.8));
     if (held) return; if (cur === LAST && !well && u > 3.2) { answer(true); since = t - 3.2; } if (u > s.stay) go((cur + 1) % STOPS.length, t);

@@ -16,9 +16,9 @@ export function mount(host) {
   // The change lands on the section itself, so its colours reach the heading and both edges of the screen.
   const show = () => { CHANGES.forEach(([change], i) => { const done = merged.has(i); host.classList.toggle(change, done); items[i].toggleAttribute('data-done', done); set(buttons[i], done ? 'Merged' : 'Merge'); buttons[i].inert = done; }); set(version, versionOf(merged.size)); };
   buttons.forEach((b, i) => { b.onclick = () => { held = true; merged.add(i); show(); }; });
-  timeline({ el, len: 17, frame(t) {
-    if (STILL || (held && !(merged.size === CHANGES.length && t > 16.5))) return; held = false;
-    const next = t > 16.5 || t < 2.6 ? 0 : t < 6 ? 1 : t < 10 ? 2 : 3; if (next === step) return; step = next;
+  timeline({ el, len: 12.5, frame(t) {
+    if (STILL || (held && !(merged.size === CHANGES.length && t > 12.2))) return; held = false;
+    const next = t > 12.2 || t < 0.5 ? 0 : t < 3 ? 1 : t < 6 ? 2 : 3; if (next === step) return; step = next;
     if (next) merged.add(next - 1); else merged.clear(); show();
   } });
 }

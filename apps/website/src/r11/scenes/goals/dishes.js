@@ -36,7 +36,7 @@ export function mount(host) {
     el, canvas, still: 0, threshold: 0.3,
     async layout(w, h, phone, dpr) { W = w; H = h; small = phone; k = small ? Math.min(0.92, W / 400) : clamp(H / 480, 0.8, 1.12); T = H - 118 * k; cx = small ? W / 2 + 6 : W / 2 - 40 * k; faces = await logos(52 * dpr); build(dpr); },
     frame(c, t, dt) {
-      if (held < 0 || clock < (STEPS[held + 1]?.at ?? END) - 0.1) clock += dt; if (clock > END) clock = 0; const u = clock; show(held >= 0 ? held : STEPS.findLastIndex((s) => u >= s.at));
+      if (held < 0 || clock < (STEPS[held + 1]?.at ?? END) - 0.1) clock += dt * (clock < 3.3 ? 2 : 1.2); if (clock > END) clock = 0; const u = clock; show(held >= 0 ? held : STEPS.findLastIndex((s) => u >= s.at));
       c.drawImage(back, 0, 0, W, H); const sx = cx - (small ? 20 : 130) * k, wide = (small ? 118 : 142) * k, look = ease((u - 3.4) / 0.7) * (1 - ease((u - 11) / 0.6)), open = ease((u - 7.2) / 0.6) * (1 - ease((u - 11.2) / 0.5)), washed = clamp((u - 12.4) / 0.4), scrub = u > 11 && u < 12.6;
       // The pot, its lid, and what is in it.
       const px = cx - (small ? 158 : 372) * k; if (open > 0 && u < 11.6) for (let i = 0; i < 7; i++) { c.strokeStyle = '#f0c766'; c.lineWidth = 5 * k; c.beginPath(); c.arc(px + (i - 3) * 13 * k, T - 74 * k, (8 + (i % 3) * 4) * k * open, Math.PI, 0); c.stroke(); } if (open > 0.4 && u < 11.6) { disc(c, px - 12 * k, T - 88 * k, 9 * k * open, '#a5532f'); disc(c, px + 18 * k, T - 86 * k, 8 * k * open, '#a5532f'); }

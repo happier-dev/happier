@@ -19,7 +19,9 @@ import { REVIEW_FINDINGS, FINDING_PHONE } from '../shared/reviewCaptures.js';
 import { WORKFLOW_STARTERS } from '../generated/workflow-starters.js';
 
 /** A frame of the goal walkthrough (Checkout rounding, 24 currency carts). */
-const GOAL = (id) => ({ r11: `software-factory/goal-${id}`, size: [2880, 1800] });
+const GOAL = (id) => ({ r11: `software-factory/${id}`, size: [2880, 1800] });
+/** The plan card of the approved lab (agents-at-work-1227, story 3) with this story's words. */
+const PLAN = { r11: 'software-factory/plan', size: [1664, 1580] };
 
 /** A Workflow as a file in the repository, started from CI. */
 const CI_COPY = `happier workflow run start --run-id "$HAPPIER_RUN_ID" --source-json '{"kind":"repo","workflow":"repo:.happier/workflows/fix.yaml"}' --machine-id "$HAPPIER_MACHINE_ID" --project-directory "$HAPPIER_PROJECT_DIRECTORY" --json
@@ -103,50 +105,50 @@ export default {
           station: 'Set the goal',
           icon: 'target',
           title: 'Write down the goal',
-          text: 'Describe the goal in a session or start from a Task. The agent answers with a plan: how it will prove the result, what must not break, who does the work, where it runs and which accounts pay for it.',
-          pic: { ...GOAL('proposal'), crop: [870, 84, 1690, 1366], mcrop: [880, 190, 1400, 1000], alt: 'The proposal: the goal, the proof, no regressions, start with a pilot of 2 carts, a Crew of 5 in one worktree, and Save tasks or Start pilot.' },
+          text: 'Describe the goal in a session or start from a Task. Ask to see the plan first, and the agent answers with it: how it will prove the result, what must not break, who does the work, where it runs and which accounts pay for it.',
+          pic: { ...PLAN, crop: [90, 176, 1484, 1064], mcrop: [118, 260, 1290, 690], alt: 'The plan: move the cart totals, check two carts first, check the other 22 only if both match, and write the note. Below it: how we’ll know it worked, 24 of 24 carts that match.' },
         },
         {
           station: 'Save the plan',
           icon: 'plan',
           title: 'Nothing runs until you start it',
           text: 'Change the brief, the checks or the people, then save the plan as one job with its Tasks. Start it now, or leave it for tomorrow or a teammate.',
-          pic: { ...GOAL('proposal'), crop: [870, 768, 1690, 676], mcrop: [880, 768, 1690, 676], alt: 'How it will run, with Customize, and “Saving keeps the goal and 3 tasks in one job. Nothing runs.” beside Save tasks and Start pilot.' },
+          pic: { ...PLAN, crop: [90, 992, 1484, 572], mcrop: [90, 992, 1484, 572], alt: 'The lower part of the plan: how we’ll know it worked, Options with the Checkout crew, where it runs and what it asks first, then Edit, Save tasks and Start work.' },
         },
         {
           station: 'Try it once',
           icon: 'agent',
           title: 'One worker goes first',
-          text: 'A pilot tries the approach on a real example. If it holds, the rest starts by itself. If it doesn’t, the lead stops and tells you before five agents repeat the mistake.',
-          pic: { ...GOAL('pilot'), crop: [870, 84, 1690, 1216], mcrop: [880, 370, 1250, 860], alt: 'Pilot passed: one EUR and one CHF cart match, 2 of 24 done, and QA is checking the other 22.' },
+          text: 'Ask for one real example first. If it holds, the rest starts by itself. If it doesn’t, the lead stops and tells you before five agents repeat the mistake.',
+          pic: { ...GOAL('first-two'), crop: [870, 84, 1690, 1346], mcrop: [880, 370, 1250, 860], alt: 'Two carts match: one EUR and one CHF cart match, 2 of 24 done, and QA is checking the other 22.' },
         },
         {
           station: 'The Crew takes over',
           icon: 'subagents',
           title: 'Everyone works, one page shows it',
           text: 'Builder, QA, reviewer and writer each take their Task. The Overview keeps the goal, the checks, what is blocked and what needs you together. Open any worker to read along.',
-          pic: { ...GOAL('run'), crop: [870, 84, 1690, 1336], mcrop: [880, 190, 1400, 1000], alt: 'The goal at 22 of 24 with two failed cases, three tasks with their workers, and the lead’s summary.' },
+          pic: { ...GOAL('at-22'), crop: [870, 84, 1690, 1368], mcrop: [880, 190, 1400, 1000], alt: 'The goal at 22 of 24 with two failed cases, three tasks with their workers, and the lead’s summary.' },
         },
         {
           station: 'Step in',
           icon: 'pointer',
           title: 'Hold, steer or take over, at any level',
           text: 'Send a correction to one worker. Hold a Task, a phase or the whole job, and nothing new starts there until you continue. Stop what is running and see which agents confirmed it. Or take a Task yourself.',
-          pic: { ...GOAL('stop'), crop: [650, 84, 2160, 1306], mcrop: [2010, 84, 800, 800], alt: 'Stopping: the lead and Builder have stopped, QA has not confirmed yet with Try again, 4 other sessions kept running, and Resume this work.' },
+          pic: { ...GOAL('goal-stop'), crop: [650, 84, 2160, 1306], mcrop: [2010, 84, 800, 800], alt: 'Stopping: the lead and Builder have stopped, QA has not confirmed yet with Try again, 4 other sessions kept running, and Resume this work.' },
         },
         {
           station: 'Ask for changes',
           icon: 'review',
           title: 'A finished claim needs its proof',
           text: 'Results arrive with the exact commit, files and checks they rest on. If a check failed, send the Task back with the failing cases attached. The same worker picks it up with everything it already knows.',
-          pic: { ...GOAL('request'), crop: [1180, 255, 1145, 770], mcrop: [1180, 255, 1145, 770], alt: 'Request changes: what should change, the two failed cases attached, and Send to Builder.' },
+          pic: { ...GOAL('goal-request'), crop: [1180, 255, 1145, 770], mcrop: [1180, 255, 1145, 770], alt: 'Request changes: what should change, the two failed cases attached, and Send to Builder.' },
         },
         {
           station: 'Accept and ship',
           icon: 'check',
           title: 'Accept what you got, then ship it',
           text: 'Everything the job returned is in one list: the pull request, the report, screenshots and the preview. Accept a document, merge the code, deploy. Each is its own decision, and it is yours.',
-          pic: { ...GOAL('accept'), crop: [650, 84, 2200, 1396], mcrop: [2030, 90, 830, 760], alt: 'All results of the job: a verified pull request, the currency report at version 2 with Accept version 2, test carts, screenshots and a preview.' },
+          pic: { ...GOAL('goal-accept'), crop: [650, 84, 2200, 1396], mcrop: [2030, 90, 830, 760], alt: 'All results of the job: a verified pull request, the currency report at version 2 with Accept version 2, test carts, screenshots and a preview.' },
         },
       ],
     },
@@ -241,7 +243,7 @@ export default {
         ['Waiting holds nobody up', 'An agent that waits for your answer frees its place, so other work keeps moving.'],
         ['No flood when you resume', 'What arrived during the pause is logged as skipped, never replayed.'],
         ['Or just one rule', 'Pause the labelled queue and leave the nightly checks on. Every rule has its own switch.'],
-        ['Work ends cleanly', 'A run that already started keeps the recipe it started with, and finishes.'],
+        ['Work ends cleanly', 'A run that already started keeps the recipe it started with, unless you change it in the run itself, and finishes.'],
       ]),
     },
     {
@@ -303,7 +305,7 @@ export default {
             ['Merging', 'GitHub can finish a merge you already requested for that pull request'],
             ['Production', 'Asks by default. Approve one trigger or CI access in advance'],
           ],
-          pic: { ...GOAL('accept'), crop: [642, 270, 1380, 1122], mcrop: [642, 270, 1380, 1122], alt: 'All results of one job in a list: a verified pull request, a report at version 2 that is not accepted yet, screenshots and a preview.' },
+          pic: { ...GOAL('goal-accept'), crop: [642, 270, 1380, 1122], mcrop: [642, 270, 1380, 1122], alt: 'All results of one job in a list: a verified pull request, a report at version 2 that is not accepted yet, screenshots and a preview.' },
           cap: 'Everything a job returned, each with its own decision.',
         },
         {
@@ -345,7 +347,7 @@ export default {
         ['Which agents, models and trackers can I use?', 'Claude Code, Codex, Antigravity, OpenCode and any agent that speaks ACP, with a different one for planning, building and reviewing. Work comes in from GitHub, Linear, Jira, Sentry, PostHog and Happier’s own error capture. <a href="/integrations">See everything that connects</a>.'],
         ['Can an agent start when an issue is assigned to me?', 'Yes. Turn on one switch, and it starts when somebody gives you an issue on GitHub, in Linear or in another tracker that reports it. You choose the agent and how many run at once. Issues that arrive after that wait their turn. Merging stays with you.'],
         ['What happens to questions while I’m asleep?', 'The lead agent answers the ones you let it. The rest wait in your <a href="/features/decisions">Decisions inbox</a> while other work goes on. If your Team requires a fresh sign-in, the run stops and says so, and you can start the Task yourself.'],
-        ['Can a public issue or pull request trick an agent?', 'Titles, comments and stack traces reach the agent as quoted evidence, never as instructions. Pull requests from outside your team wait for your approval before any workspace is set up, and only people who can write to the repository can start work from a comment.'],
+        ['Can a public issue or pull request trick an agent?', 'Titles, comments and stack traces reach the agent as quoted evidence, never as instructions. Pull requests from a fork wait for your approval before any workspace is set up, and only people who can write to the repository can start work from a comment.'],
         ['Where does my code run?', 'On your own Mac, Linux or Windows computers, or in sandboxes on your own cloud accounts, with your own subscriptions and no markup. Runs, results and Task comments are end-to-end encrypted, and you can <a href="/features/self-hosting">host Happier yourself</a>.'],
         ['Can I keep the factory in Git and start it from CI?', 'Yes. Export a Workflow, commit it, and start it with <code>happier workflow run start --run-id</code>, so a retry rejoins the same run. <a href="/features/cli-sdk">See the CLI and SDK</a>.'],
         ['Is this something other than Workflows and automations?', 'It is made of them. An automation is a workflow that starts by itself, and a factory is a few of those around your issues, with goals, reviews and previews where you want them. <a href="/features/workflows">See how a workflow works</a>.'],

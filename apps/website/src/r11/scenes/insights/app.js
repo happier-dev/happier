@@ -239,6 +239,8 @@ export function mountWeek(stage) {
   const yBox = root.querySelector('[data-y]');
   const label = root.querySelector('[data-chart-label]');
   const prevLegend = root.querySelector('[data-prev-legend]');
+  // The week draws itself once, when you arrive.
+  if (!reduced() && line.animate && typeof IntersectionObserver === 'function') { const seen = new IntersectionObserver((es) => { if (!es.at(-1).isIntersecting) return; seen.disconnect(); [line, area].forEach((n) => n.animate([{ clipPath: 'inset(-10% 100% -10% 0)' }, { clipPath: 'inset(-10% 0 -10% 0)' }], { duration: 1600, easing: 'cubic-bezier(.4,0,.3,1)' })); }, { threshold: 0.4 }); seen.observe(line.ownerSVGElement); }
   const select = (btn, focus) => {
     const set = CHART_SETS[btn.dataset.kpi];
     tabs.forEach((b) => {
@@ -345,10 +347,10 @@ export function mountInvestigate(sec) {
     toolRows.forEach((r) => (r.dataset.state = 'idle'));
     const at = (ms, fn) => timers.push(setTimeout(fn, ms));
     toolRows.forEach((r, i) => {
-      at(350 + i * 750, () => (r.dataset.state = 'run'));
-      at(350 + i * 750 + 650, () => (r.dataset.state = 'done'));
+      at(150 + i * 480, () => (r.dataset.state = 'run'));
+      at(150 + i * 480 + 400, () => (r.dataset.state = 'done'));
     });
-    at(350 + toolRows.length * 750 + 200, () => {
+    at(150 + toolRows.length * 480 + 150, () => {
       delete steps[1].dataset.hidden;
       delete pill.dataset.hidden;
       delete root.dataset.run;

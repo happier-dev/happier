@@ -28,7 +28,7 @@ export const html = `<div class="sn"><div class="sn__r">${wheel('when', 'When', 
 
 export function mount(host) {
   const el = host.querySelector('.sn'), wheels = [...el.querySelectorAll('.sn__w')], options = wheels.map((w) => [...w.querySelectorAll('button')]), lines = [...el.querySelectorAll('.sn__s p')], events = [...el.querySelectorAll('.sn__k button')], at = [...START];
-  let held = 0, next = 2.6, beat = 0;
+  let held = 0, next = 0.4, beat = 0;
   function render() {
     const trigger = KEYS[at[0]], then = THEN[at[2]][0]; set(options[1][0], TRIGGERS[trigger].one); set(options[1][1], TRIGGERS[trigger].any);
     wheels.forEach((w, g) => { w.firstElementChild.style.setProperty('--at', at[g]); options[g].forEach((b, i) => { b.setAttribute('aria-checked', String(i === at[g])); b.tabIndex = i === at[g] ? 0 : -1; b.dataset.d = Math.min(3, Math.abs(i - at[g])); }); });

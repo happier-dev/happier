@@ -10,7 +10,7 @@ const ROADS = [
   { name: 'From a prepared image', len: 0.4, steps: [['Creating sandbox', '5 s', 45], ['Copying project files', '3 s', 55]], at: [0, 1, 1.8], more: 'Happier and setup are in the image' },
 ];
 const BILL = ['<b>Nothing exists yet, so nothing is billed.</b>', 'Creating vercel-1. <b>Vercel starts billing once it exists.</b>', '<b>vercel-1 exists.</b> Vercel bills it from 10:42.'];
-const WAIT = 2.2, END = 17;
+const WAIT = 0.5, END = 17;
 
 export const html = `<div class="snd"><div class="snd__c card"><p>${TASK}</p><small><span>${logo('vercel')}Vercel Sandbox</span><span>storefront</span><span>${mark('claude')}Claude Code · Opus 5.5</span></small><button type="button" class="go" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></div>
   <p class="snd__b" role="status">${BILL[2]}</p>

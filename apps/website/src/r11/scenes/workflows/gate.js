@@ -9,7 +9,7 @@ const STOPS = [
   { at: 'emailing customers', ask: 'The newsletter is ready. Send it to 4,210 people?', yes: 'Send', done: 'Sent. The work goes on.', no: 'Nobody got an email.' },
 ];
 const CROWD = ['claude', 'codex', 'antigravity', 'claude', 'codex', 'cursor'], WAITING = 'Waiting for you. Nothing moves until you say so.';
-const AUTO = 15, LEAVE = 5.4; // seconds until it is pressed for you, seconds the others take to get through
+const AUTO = 8.5, LEAVE = 5.4; // seconds until it is pressed for you, seconds the others take to get through
 
 export const html = `<div class="gt"><p class="gt__w" role="group" aria-label="Stop before">Stop before ${STOPS.map((s, i) => `<button type="button" aria-pressed="${!i}">${s.at}</button>`).join('')}</p><p class="gt__a">${STOPS[0].ask}</p>
   <div class="gt__s"><canvas aria-hidden="true"></canvas><button type="button" class="gt__b"><b>${STOPS[0].yes}</b></button></div>
@@ -26,7 +26,7 @@ export function mount(host) {
       // Seats behind the button, the nearest first: close together around it, and thinner towards the edge of the screen.
       for (let y = size; y < h - size; y += gap * 0.9) for (let x = -gap; x < cx - 4; x += gap) { const sx = x + (Math.round((y - size) / gap / 0.9) % 2) * gap * 0.5 + (hash(x, y) - 0.5) * gap * 0.34, sy = y + (hash(y, x) - 0.5) * gap * 0.34, far = Math.hypot(sx - cx, (sy - cy) * 1.25); if (far > R && sx < cx - 16 && hash(x + 3, y) > ease((far - h * 0.42) / (cx * 1.05 - h * 0.42)) * 0.82) seats.push({ x: sx, y: sy, far }); }
       seats.sort((a, b) => a.far - b.far); const last = seats.at(-1).far;
-      seats.forEach((s, i) => { s.id = i % CROWD.length; s.k = (s.far - R) / (last - R); s.comes = 0.2 + s.k * 7 + hash(i, 3) * 1.2; s.goes = s.k * 2.4 + hash(i, 4) * 0.35; s.lane = cy + (hash(i, 5) - 0.5) * (h - size * 2); s.pace = hash(i, 6); });
+      seats.forEach((s, i) => { s.id = i % CROWD.length; s.k = (s.far - R) / (last - R); s.comes = -0.9 + s.k * 5 + hash(i, 3) * 1.2; s.goes = s.k * 2.4 + hash(i, 4) * 0.35; s.lane = cy + (hash(i, 5) - 0.5) * (h - size * 2); s.pace = hash(i, 6); });
       images = await Promise.all(CROWD.map((id) => bitmap(id, 60, '#1c1204')));
     },
     frame(c, t) {

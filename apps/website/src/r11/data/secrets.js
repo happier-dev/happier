@@ -14,6 +14,7 @@ import * as disco from '../scenes/secrets/disco.js';
 import * as dragon from '../scenes/secrets/dragon.js';
 import * as ducks from '../scenes/secrets/ducks.js';
 import * as oysters from '../scenes/secrets/oysters.js';
+import * as pen from '../scenes/secrets/pen.js';
 import * as singers from '../scenes/secrets/singers.js';
 import * as slipper from '../scenes/secrets/slipper.js';
 import * as sneeze from '../scenes/secrets/sneeze.js';
@@ -81,7 +82,7 @@ const { secrets, sharedSecrets, teamCredentials, apiTokens } = FEATURE_ACTION_CO
 
 export default {
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'shared-access'],
   docs: 'https://docs.happier.dev/security/secrets',
 
   hero: {
@@ -131,7 +132,7 @@ export default {
       lede: 'Connect every account once and pool your agent accounts. A usage limit hands the session to the next account instead of stopping it.',
       html: `${singers.html}${facts([
         ['One at a time', 'Group Claude, ChatGPT (for Codex), Antigravity, Grok, Kimi Code or Muse accounts into a pool, each service in its own. A pool never splits your work between them. At the 15% line, the default, the request in flight finishes on the first one and the next request goes to the other.'],
-        ['You pick who goes next', 'Expiring first is the default: Personal Max’s allowance resets sooner than Team Backup’s. Or choose Least limited, In order, or Manual.'],
+        ['You pick who goes next', 'Expiring first is the default: Personal Max’s allowance resets sooner than Team Backup’s. <a href="/features/usage-limits#soonest-first">What that saves</a>. Or choose Least limited, In order, or Manual.'],
         ['The turn keeps going', 'Claude and Codex switch mid-turn without a restart; Antigravity switches at the end of the turn. New pools switch on their own.'],
         ['No account left?', 'The session waits for the reset, never silently switching to a login you did not choose. A plain rate limit waits for its reset instead of burning through your other accounts. <a href="/features/usage-limits">See live quotas and pool strategies</a>'],
       ])}`,
@@ -266,6 +267,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'use-it-here',
+      title: 'They write with it.<br>It’s on a&nbsp;chain.',
+      lede: 'An account can be used without being handed over: like the pen at the bank. Teammates and their agents get what it does, and not what opens&nbsp;it.',
+      html: `${pen.html}${facts([
+        ['Accounts work like this', 'Models, deployments, a new cloud computer, a pull request: the Action runs where the account is, and only its result comes back.'],
+        ['Agents never had it', 'They ask for “the Vercel account”, by name. There is nothing in the chat to copy.'],
+        ['A secret is different', 'A saved secret is a value. Whoever you share it with can read and copy it, and the sheet says so before you press.'],
+        ['One page for all of it', 'Who may use what, with which limit, and what happens when somebody leaves. <a href="/features/shared-access">Shared access</a>'],
+      ])}`,
+      mount: pen.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'boundaries',
       title: 'Stop sharing.<br>Who keeps dancing?',
       lede: 'Know who holds the key, and what removing access does. Every way of sharing says so before you confirm.',
@@ -359,8 +375,8 @@ export default {
     {
       type: 'custom',
       id: 'e2ee-seat',
-      title: 'The server holds ciphertext,<br>never your keys.',
-      lede: 'End-to-end encryption is the default. Your devices hold the keys; to the server, your secrets are alphabet soup.',
+      title: 'On an encrypted Account,<br>the server holds ciphertext.',
+      lede: 'End-to-end encryption is the default. Your devices hold the keys; on an encrypted Account, your secrets are alphabet soup to the server. If you share one, the people you share it with can use it. If you let your Home use one while your computers are off, your Home can open it. <a class="sec-inline-link" href="/security#post-quantum">How Happier gets ready for quantum computers</a>.',
       html: `${soup.html}${facts([
         ['Require it on each device', 'Each device can refuse a switch to plaintext, so even a compromised server cannot quietly turn encryption off. If anything tries, your other key-holding devices pause until you confirm Keep keys and continue.'],
         ['Server-sealed is never called end-to-end', 'Accounts without end-to-end encryption still have sensitive data encrypted at rest on the server, which protects backups, and Happier never calls that end to end.'],

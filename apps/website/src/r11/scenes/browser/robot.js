@@ -52,7 +52,7 @@ export function mount(host) {
   act.onclick = () => { mine(); go(state === 'agent' || state === 'back' ? 'you' : state === 'passed' ? 'back' : 'agent'); if (state === 'you') { press(tiles, -1); set(hint, 'To show that you are a person'); } };
   /** One round by itself: Claude comes close, thinks better of it, and somebody else picks the croissants. */
   const STEPS = {
-    agent: [[0.2, () => goTo(agent, tiles[2])], [1, () => goTo(agent, tiles[1], 0.4, 0.4)], [1.7, () => goTo(agent, tiles[5], 0.8, -0.3)], [2.7, () => goTo(you, act)], [3.5, () => { tap(you); go('you'); }]],
+    agent: [[0.1, () => goTo(agent, tiles[2])], [0.5, () => goTo(agent, tiles[1], 0.4, 0.4)], [0.9, () => goTo(agent, tiles[5], 0.8, -0.3)], [1.2, () => goTo(you, act)], [1.7, () => { tap(you); go('you'); }]],
     you: [...RIGHT.flatMap((i, k) => [[0.35 + k * 0.62, () => goTo(you, tiles[i])], [0.85 + k * 0.62, () => { tap(you); toggle(i); }]]), [3, () => goTo(you, verify)], [3.7, () => { tap(you); check(); }]],
     passed: [[0.5, () => goTo(you, act)], [1.4, () => { tap(you); go('back'); }]],
     back: [[0.4, () => goTo(agent, order, 0.7, 0.6)], [1.3, () => { tap(agent); order.textContent = 'Ordered ✓'; }]],

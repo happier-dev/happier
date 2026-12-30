@@ -1,7 +1,7 @@
 // The two sides of one public link, both working: what its owner sets, as the app's Share sheet has it, and the page a guest sees.
 import { icon } from '../../engines/aui.js';
 import { reserveHTML } from '../../engines/reserve.js';
-import { press, set } from '../scene.js';
+import { STILL, press, set, timeline } from '../scene.js';
 
 const URL = 'happier.dev/a/7f3kq2', WHO = ['Anyone with the link', 'Signed-in viewers'], LASTS = ['7 days', '30 days', 'Never'], OPENS = ['Unlimited', '10', '50'];
 const pick = (id, label, list, on) => `<div class="lk__r"><span>${label}</span><div class="lk__g" role="group" aria-label="${label}" data-pick="${id}">${list.map((x, i) => `<button type="button" aria-pressed="${i === on}">${x}</button>`).join('')}</div></div>`;
@@ -26,7 +26,12 @@ export function mount(host) {
   const picked = { who: 0, lasts: 0, opens: 1 }, flips = { on: true, comments: true, consent: true, net: true };
   const tell = () => { set(sum, flips.on ? sums(picked.who, picked.lasts, picked.opens, flips.consent, flips.net) : OFF); card.toggleAttribute('data-off', !flips.on); el.querySelector('.lk__o').inert = !flips.on; };
   views.forEach((b, i) => { b.onclick = () => { press(views, i); sides.forEach((s, k) => { s.inert = k !== i; s.toggleAttribute('data-on', k === i); }); }; });
-  el.querySelectorAll('[data-pick]').forEach((g) => { const all = [...g.children]; all.forEach((b, i) => { b.onclick = () => { picked[g.dataset.pick] = i; press(all, i); tell(); }; }); });
+  const groups = Object.fromEntries([...el.querySelectorAll('[data-pick]')].map((g) => [g.dataset.pick, [...g.children]])), choose = (id, i) => { picked[id] = i; press(groups[id], i); tell(); };
+  Object.entries(groups).forEach(([id, all]) => all.forEach((b, i) => { b.onclick = () => choose(id, i); }));
   el.querySelectorAll('[data-flip]').forEach((b) => { b.onclick = () => { const id = b.dataset.flip; flips[id] = !flips[id]; b.setAttribute('aria-checked', String(flips[id])); tell(); }; });
+  // Until somebody touches it, the owner tries the choices, and the sentence follows.
+  const PLAY = [['lasts', 1], ['who', 1], ['opens', 0], ['lasts', 0], ['who', 0], ['opens', 1]]; let used = STILL, step = 0, due = 0.4; if (!STILL) sum.setAttribute('aria-live', 'off');
+  ['pointerdown', 'focusin'].forEach((name) => el.addEventListener(name, () => { used = true; sum.setAttribute('aria-live', 'polite'); }));
+  timeline({ el, frame(t) { if (used || t < due) return; choose(...PLAY[step++ % PLAY.length]); due = t + 2.4; } });
   form.onsubmit = (e) => { e.preventDefault(); set(form.querySelector('[data-done]'), SENT); form.querySelector('button').disabled = true; };
 }

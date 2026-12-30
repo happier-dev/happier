@@ -30,7 +30,7 @@ export const html = `<div class="sso" data-place="chat"><div class="sso__bar">${
 const STAY = 2.1;
 export function mount(host) {
   const el = host.querySelector('.sso'), seats = [...el.querySelectorAll('.sso__seat li')], count = el.querySelector('[data-count]'), say = el.querySelector('.sso__s span'), buttons = [...el.querySelectorAll('.se-keys button')], [prev, next] = el.querySelectorAll('.se-f button');
-  let place = 0, at = 0, since = 0, held = false; const hits = () => PLACES[place].on.map(([, x], i) => (LOST[x] ? -1 : i)).filter((i) => i >= 0);
+  let place = 0, at = 0, since = -1.6, held = false; const hits = () => PLACES[place].on.map(([, x], i) => (LOST[x] ? -1 : i)).filter((i) => i >= 0);
   const lift = (seat) => { if (seat >= 0) el.style.setProperty('--at', seat); seats.forEach((s, i) => s.toggleAttribute('data-up', i === seat)); const n = hits().indexOf(seat); if (n >= 0) { at = n; set(count, `${n + 1} of ${hits().length}`); } };
   const show = (i) => { place = i; el.dataset.place = PLACES[i].id; press(buttons, i); set(say, PLACES[i].say); seats.forEach((s, n) => { const [name, what] = PLACES[i].on[n]; s.querySelector('.sso__u').innerHTML = under(what); set(s.querySelector('button span'), name); }); lift(hits()[0]); };
   const step = (d) => { const all = hits(); lift(all[(at + d + all.length) % all.length]); };

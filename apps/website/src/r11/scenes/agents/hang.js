@@ -47,7 +47,7 @@ export function mount(host) {
   const ask = () => { if (!order.length) return; const routine = count++ % 2 === 0; asks = { i: order[order.length - 1], t: 0, top: !routine }; say(routine ? SAYS.routine : SAYS.yours); };
   const frame = (_, dt) => {
     const box = area.clientWidth; if (box !== W || !dt) { W = box; H = area.clientHeight; small = innerWidth < 820; svg.setAttribute('viewBox', `0 0 ${W} ${H}`); }
-    if (auto) { const was = clock; clock += dt; const at = (t, fn) => { if (was < t && clock >= t) fn(); }; at(1.6, lead); at(3.2, () => put(0, true)); at(4.8, () => put(1, true)); at(6.4, () => put(3, true)); } else clock += dt;
+    if (auto) { const was = clock; clock += dt; const at = (t, fn) => { if (was < t && clock >= t) fn(); }; at(0.3, lead); at(1.1, () => put(0, true)); at(2, () => put(1, true)); at(3, () => put(3, true)); } else clock += dt;
     // A question comes up once nobody has moved anything for a while.
     quiet += dt; if (up && order.length && !asks && quiet > (auto ? 3 : 6)) ask();
     swing += (-sway * 26 - swing * 2.1) * dt; sway += swing * dt;

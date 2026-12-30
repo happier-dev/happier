@@ -1,0 +1,15 @@
+/* Home, together or each on its own: sandcastles on a beach. */
+.sc--ways { padding-bottom: 104px; --sky: #2c4f80; --sun: #ffd98a; --cloud: rgba(255, 255, 255, .16); --sea: #1d6f8f; --sand: #b9925c; --sand-2: #a27d4a; --castle: #dcb473; --castle-2: #c4995a; --castle-3: #7d5c32; }
+:root[data-theme="light"] .sc--ways { --sky: #b4e0f7; --sun: #ffd15c; --cloud: rgba(255, 255, 255, .9); --sea: #46b3cf; --sand: #f0d6a0; --sand-2: #dfbf83; --castle: #e3b46c; --castle-2: #cf9c53; --castle-3: #94692f; }
+.sc--ways .hwy { --k: 1; position: relative; height: calc(600px * var(--k)); margin-top: 44px; overflow: hidden; background: linear-gradient(var(--sky) 39%, var(--sea) 39% 63%, var(--sand) 63%); } .sc--ways .hwy i { font-style: normal; }
+.sc--ways .hwy__w { position: absolute; left: 50%; bottom: 0; width: 0; height: 600px; transform: scale(var(--k)); transform-origin: 0 100%; }
+.sc--ways .hwy__v { position: absolute; left: -1300px; bottom: 0; width: 2600px; height: 600px; overflow: visible; }
+.sc--ways .hwy__p { position: absolute; } .sc--ways .hwy__p > svg { display: block; width: 100%; overflow: visible; }
+.sc--ways .hwy__a { transform-origin: 50% 100%; will-change: transform; } .sc--ways .hwy__v:not(:first-child) { z-index: 2; } .sc--ways .hwy__b { z-index: 4; transform: translateY(170px); } .sc--ways .hwy__v.hwy__fly { z-index: 5; fill: var(--castle); stroke: var(--castle-2); pointer-events: none; }
+.sc--ways .hwy-t__b { fill: var(--castle); stroke: var(--castle-2); stroke-width: 3; stroke-linejoin: round; } .sc--ways .hwy-t__s { fill: var(--castle-2); opacity: .55; } .sc--ways .hwy-t__d { fill: var(--castle-3); }
+.sc--ways .hwy-surf { animation: hwy-surf 5s ease-in-out infinite alternate; } @keyframes hwy-surf { to { transform: translateX(88px); } }
+.sc--ways .hwy__say { display: grid; justify-items: center; gap: 18px; margin-top: 28px; padding: 0 20px; text-align: center; } .sc--ways .hwy__say p { margin: 0; min-height: 26px; font-size: 17px; line-height: 1.5; text-wrap: balance; } .sc--ways .hwy__say b { font-weight: 500; }
+.sc--ways .hwy__say div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; } .sc--ways .hwy__say button { min-height: 44px; padding: 0 18px; border-radius: 22px; font-size: 16px; font-weight: 500; background: var(--fill); color: var(--fg); transition: background .2s; } .sc--ways .hwy__say button[aria-pressed="true"] { background: var(--btn, var(--fg)); color: var(--on-btn, var(--bg)); }
+@media (min-width: 820px) and (max-width: 1500px) { .sc--ways .hwy { --k: .86; } } @media (min-width: 820px) and (max-width: 1300px) { .sc--ways .hwy { --k: .8; } }
+@media (max-width: 819px) { .sc--ways .hwy { --k: .58; } .sc--ways .hwy__say button { padding: 0 13px; font-size: 15px; } .sc--ways .hwy__say p { min-height: 76px; } }
+@media (prefers-reduced-motion: reduce) { .sc--ways .hwy-surf { animation: none; } }

@@ -5,6 +5,7 @@
 // Product truth: apps/docs/content/docs/apps/design*.mdx and packages/plugins/design (frame presets in artifacts/designFramePresets.ts,
 // formats in artifacts/designExport.ts, fill and bulk in ui/editor/DesignFill.tsx, Figma import in sources/figmaImport.ts). All designs,
 // people and brands on this page are fictional.
+import * as back from '../scenes/design/back.js';
 import * as blocks from '../scenes/design/blocks.js';
 import * as burger from '../scenes/design/burger.js';
 import * as flatlay from '../scenes/design/flatlay.js';
@@ -25,7 +26,7 @@ const dim = (s) => `<span class="c-dim">${s}</span>`, key = (s) => `<span class=
 const code = (title, copy, html = copy) => ({ title, copy, html });
 const BULK = code('campaign.csv', 'headline,picture,date\nSqueeze the day,lemon.png,3 May\nCherry season,cherry.png,14 June\nMint condition,mint.png,2 August', `${dim('# The header row holds the parameter keys')}\n${key('headline,picture,date')}\nSqueeze the day,lemon.png,3 May\nCherry season,cherry.png,14 June\nMint condition,mint.png,2 August\n\n${dim('# Three rows, three slides, or one design per row')}`);
 const KEYS = code('In Studio', 'I  C  Shift  Esc', `${key('I')}      open or close Insert\n${key('C')}      then a layer: leave a comment\n${key('+')}      pick a shape\n${key('Shift')}  press layers under one parent, then Group\n${key('Esc')}    finish typing; the text stays`);
-const ASK = code('In a session', 'Show me three different designs for the sign-in screen of a bakery app.', `${key('You')}     Show me three different designs for\n        the sign-in screen of a bakery app.\n\n${dim('# The agent asks once')}\n${key('Ask')}     Draw designs?\n\n${dim('# Each one appears on the Board as it is done')}`);
+const ASK = code('In a session', 'Show me three different designs for the sign-in screen of a bakery app.', `${key('You')}     Show me three different designs for\n        the sign-in screen of a bakery app.\n\n${dim('# The agent asks once')}\n${key('Ask')}     Draw designs?\n\n${dim('# Each one appears under Widgets as it is done')}`);
 const REPO = code('northwind-web', '.happier/designs/', `northwind-web/\n  ${key('.happier/designs/')}   ${dim('changes along with your code')}\n  DESIGN.md\n  tokens.css\n  tailwind.config.ts`);
 const STORE = code('Update available', 'Docs starter', `Docs starter\n${dim('A new version is in the Store')}\n\n${key('What changed')}\n  Introduction    ${dim('You edited this too')}\n  Quickstart\n\nKeep mine as a separate copy\nReplace my changes\nCancel`);
 
@@ -51,12 +52,26 @@ export default {
       title: 'Ask for several.<br>Keep the best of each.',
       lede: 'Your agents draw the same page, each its own way. Slide the ribbons, and mix one design out of all of them.',
       html: `${mix.html}${facts([
-        ['Approaches or Styles', 'Approaches tries different ways through the screen. Styles keeps the structure and changes how it looks. Claude, Codex and Gemini can take one direction each.'],
+        ['Approaches or Styles', 'Approaches tries different ways through the screen. Styles keeps the structure and changes how it looks. Claude, Codex and Gemini can take one direction each. <a href="/use-cases/from-sketch-to-live">From a napkin to a live page in one day</a>.'],
         ['Keep improving', 'Set the number of rounds: one agent redraws, and a separate Judge compares the rendered designs. Read its evidence, and choose the version yourself.'],
         ['Refine in Side Chat', 'Say what should change about the one you like, see it before and after, and accept or decline.'],
-        ['Then hand it off to code', '<b>Implement</b> sends the design system, the structure and both viewports to your coding agent. It edits <code>PricingPage.tsx</code> and <code>PlanCard.tsx</code> with your CSS variables.'],
+        ['Then hand it off to code', '<b>Build this</b> sends the design system, the structure and both viewports to your coding agent. It edits <code>PricingPage.tsx</code> and <code>PlanCard.tsx</code> with your CSS variables. It comes back with a picture of the real page beside your design, and repairs what you would notice. <a href="/features/built-as-designed">Built as designed</a>'],
       ])}${more(['/features/ab-testing', 'Can’t decide? Let your visitors'])}`,
       mount: mix.mount,
+      bleed: true,
+    },
+    {
+      type: 'custom',
+      id: 'built',
+      title: 'Say “build this”.<br>See if it came out right.',
+      lede: 'The agent builds the page, opens it and holds it up against your design. What you would have noticed is repaired before you look.',
+      html: `${back.html}${facts([
+        ['Two pictures, one place', 'The design on the left, the running page on the right. Press them, and both go to the next remark.'],
+        ['Three answers', 'What the agent can’t know, it asks: <b>Repair</b>, <b>It’s fine so</b>, or <b>Change the design</b>.'],
+        ['Not only websites', 'iPhone, iPad and Android apps in the Simulator or the emulator, programs on your desktop, and your own screenshots.'],
+        ['Kept beside the design', 'Built 1, Built 2, Built 3: open each one later, next to the design it was made from.'],
+      ])}${more(['/features/built-as-designed', 'See how it looks and repairs'])}`,
+      mount: back.mount,
       bleed: true,
     },
     {
@@ -191,7 +206,7 @@ export default {
       type: 'custom',
       id: 'community-sharing',
       label: 'Publish and import designs',
-      html: `<div class="ed-spot ed-spot--flip"><div class="ed-spot__text" data-quiet><h3 id="community-sharing-h">Publish reusable designs. Start from somebody else’s.</h3><p>Share a design by direct link, publish it to the Store, or feature it on your public profile, so anyone can import an editable copy.</p><ul class="ed-spot__pts"><li><b>Direct links:</b> anyone with a read-only link can inspect it in Studio and choose <b>Duplicate to my Works</b></li><li><b>Store and public profiles:</b> publish a licensed template or design system, pin it on your <code>@handle</code> profile, and visitors import an editable copy in one step</li><li>Run the Store and public links on your own Home, or publish through Happier Cloud</li></ul><a class="ed-quiet" href="${storeKindHref('designTemplate')}">Explore design templates in the Store <span class="arrow" aria-hidden="true">→</span></a></div><figure class="ed-spot__fig">${blocks.shareHTML}</figure></div>`,
+      html: `<div class="ed-spot ed-spot--flip"><div class="ed-spot__text" data-quiet><h3 id="community-sharing-h">Publish reusable designs. Start from somebody else’s.</h3><p>Share a design by direct link, publish it to <a href="/features/store">the Store</a>, or feature it on your public profile, so anyone can import an editable copy.</p><ul class="ed-spot__pts"><li><b>Direct links:</b> anyone with a read-only link can inspect it in Studio and choose <b>Duplicate to my Works</b></li><li><b>Store and public profiles:</b> publish a licensed template or design system, pin it on your <code>@handle</code> profile, and visitors import an editable copy in one step</li><li>Run the Store and public links on your own Home, or publish through Happier Cloud</li></ul><a class="ed-quiet" href="${storeKindHref('designTemplate')}">Explore design templates in the Store <span class="arrow" aria-hidden="true">→</span></a></div><figure class="ed-spot__fig">${blocks.shareHTML}</figure></div>`,
       mount: blocks.mountShare,
     },
     {
@@ -228,7 +243,7 @@ export default {
       title: 'For the people who read the docs first.',
       rows: [
         { title: 'Ask for designs', claim: 'From a session, or from the canvas', body: 'Write what you want in a session, and the agent asks <b>Draw designs?</b> once, then draws them with the session’s own model. In Studio, choose <b>Start a Design panel…</b>, describe what to try and pick the agents.',
-          specs: [['Board', 'Each design appears on the session’s Board as soon as it is finished, with a sentence about its idea'], ['Compare', 'Flip through them, open one in Details, or slide between As drawn and Your refinement'], ['Select parts', 'Mix copies those exact parts into one design; Explore again uses them as inspiration for a new round'], ['If one fails', 'Its card says so, and Try again draws only that one'], ['Where it runs', 'On a connected Machine, with its accounts and limits']],
+          specs: [['Widgets', 'Each design appears among the session’s Widgets as soon as it is finished, with a sentence about its idea'], ['Compare', 'Flip through them, open one in Details, or slide between As drawn and Your refinement'], ['Select parts', 'Mix copies those exact parts into one design; Explore again uses them as inspiration for a new round'], ['If one fails', 'Its card says so, and Try again draws only that one'], ['Where it runs', 'On a connected Machine, with its accounts and limits']],
           code: ASK, cap: 'Three directions for one screen, asked for in plain words.' },
         { title: 'On the canvas', claim: 'Layers, groups, locks and history', body: 'Draw with Rectangle and Text, or open Insert for icons, photos, your uploads and library components. Studio saves while you work.',
           specs: [['Layers', 'Shift-press layers under one parent and group them. Lock, unlock or ungroup from the group’s menu'], ['Draw', 'Mark an area, add a note and choose Send to session. The marks stay with their page until you clear them'], ['History', 'Look at an earlier version, or restore it. Undo is for a single change'], ['Agent saves', 'Undo and Redo step through what an agent saved, one save at a time']],

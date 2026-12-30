@@ -150,5 +150,5 @@ export function mount(host) {
     if (t > 2 && t < 4.1) pull(px - tx, py - ty, px, py);
     if (t > 11.4 && !docked) { put(px - 150, py - 18); if (t > 12.9) { dock(true); say(SAYS.back(bot)); } }
   } });
-  if (!STILL) play.t = 7; // the page arrives with the window out
+  if (!STILL) play.t = 10.9; // you arrive as the hand takes the window back to the tabs
 }

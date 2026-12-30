@@ -159,7 +159,7 @@ const dusk = createStage($('#duskStage'), { ...PLANET(), geo: low, comp: 'horizo
 const INTRO_Q = new URLSearchParams(location.search);
 // While it runs, it owns the planet's pose and the words' fade; paintHero asks it first.
 const introOpts = () => ({ text: `${HEADS[headMode].phrases[0].lead}|${HEADS[headMode].phrases[0].vary}`, line: Math.min(2, Math.max(0, (parseInt(INTRO_Q.get('line'), 10) || 1) - 1)), via: INTRO_Q.get('via') === 'mark' ? 'mark' : 'direct', style: ['type', 'digits'].includes(INTRO_Q.get('introstyle')) ? INTRO_Q.get('introstyle') : 'overlay', tail: INTRO_Q.get('introtail') === 'carry' ? 'carry' : 'none', keep: headMode === 'era' });
-const intro = createIntro({ frame, stage, theme, copy: { h1: $('#hero-h'), box: heroCopy, hl: $('#hl'), line1: () => (headMode === 'era' ? [...document.querySelectorAll('#hl .hl__era')] : [$('#hlRun'), $('#hlName')]), line2: $('#hero-h .hl2'), rest: [$('#fresh'), $('.hero__sub'), $('#install')], items: [$('#hero-h'), $('#fresh'), $('.hero__sub'), $('#install')] }, hooks: { frame: () => paintHero(heroP ?? 0), settled: () => layoutHero(), hold: (on) => { const m = !on && motionOn(); field.set({ motion: m }); sky.set({ motion: m }); } } }); // hold: the field and sky stand still under the glass
+const intro = createIntro({ frame, stage, theme, copy: { h1: $('#hero-h'), box: heroCopy, hl: $('#hl'), line1: () => (headMode === 'era' ? [...document.querySelectorAll('#hl .hl__era')] : [$('#hlRun'), $('#hlName')]), line2: $('#hero-h .hl2'), rest: [$('.eyebrow'), $('.hero__sub'), $('#install')], items: [$('#hero-h'), $('.eyebrow'), $('.hero__sub'), $('#install')] }, hooks: { frame: () => paintHero(heroP ?? 0), settled: () => layoutHero(), hold: (on) => { const m = !on && motionOn(); field.set({ motion: m }); sky.set({ motion: m }); } } }); // hold: the field and sky stand still under the glass
 // A return from the Discord join (?alpha=) opens straight on its result, never behind the first-visit intro.
 if (INTRO_Q.get('intro') === '1' || (INTRO_Q.get('intro') !== '0' && !INTRO_Q.has('alpha') && !reduced() && !sessionStorage.getItem('happier-r11-intro-seen'))) {
   root.dataset.intro = 'pending';
@@ -712,8 +712,8 @@ readArchitecture().then((a) => { if (a !== arch) { arch = a; paintCtas(); stage.
 
 paintIcons(); paintMarkIcons();
 
-// ── Freshness: the latest promoted public release ──────────────────────────────────────────────────────────────────
-fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
+// ── Freshness: the latest promoted public release, once there is one to announce (html/home.ts) ──────────────────────────────────────────────────────────────────
+if ($('#fresh')) fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
   const rel = latest && selectPromotedRelease(latest);
   if (!rel) return;
   const t = $('#freshDate');

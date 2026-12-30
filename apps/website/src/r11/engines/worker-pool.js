@@ -27,7 +27,7 @@ const WORKER_POOL_SCENARIOS = [
     label: 'Tests & typechecks',
     badge: 'Project Workers',
     bridge: 'Your edits reach every worker',
-    status: 'Commands run in order on synced copies. Your laptop stays at 4% CPU while the pool does the heavy lifting.',
+    status: 'Commands run in order on synced copies. Your laptop stays free while the pool does the heavy lifting.',
     workers: [
       { name: 'linux-build-1', spec: '16 vCPU', task: 'yarn test --filter auth', delay: 300, dur: 2600, result: '142 passed · 4.2 s' },
       { name: 'linux-build-2', spec: '16 vCPU', task: 'tsc --noEmit', delay: 500, dur: 3400, result: '0 errors · 6.8 s' },
@@ -43,7 +43,7 @@ const WORKER_POOL_SCENARIOS = [
     workers: [
       { name: 'linux-build-1', spec: '16 vCPU · tier 1', task: 'rg "WorkspaceSource"', delay: 300, dur: 900, result: '38 hits · 0.14 s' },
       { name: 'linux-build-2', spec: '16 vCPU · tier 1', task: 'docker build --target server', delay: 450, dur: 3600, result: 'Built from cache · 11 s' },
-      { name: 'gpu-box', spec: 'Workstation · tier 2', standby: 'Standing by', note: 'Takes over if a tier 1 worker goes offline' },
+      { name: 'gpu-box', spec: 'Workstation · tier 2', standby: 'Standing by', note: 'Gets the next job if no tier 1 worker is online' },
     ],
   },
   {

@@ -20,6 +20,6 @@ export function mount(host) {
   if (!STILL) begin();
   timeline({ el, frame(t, dt) {
     if (STILL) return; since += dt; if (hold > 0) { hold -= dt; if (hold <= 0) begin(); return; }
-    if (el.dataset.s === 'before' && since > 0.8) state('open'); if (since > 2.6 + step * 1.15 && step < 6) { step += 1; show(at + 1); } if (since > 11.5) begin();
+    if (el.dataset.s === 'before' && since > 0.45) state('open'); if (since > 1.7 + step * 1.05 && step < 6) { step += 1; show(at + 1); } if (since > 10) begin();
   } });
 }

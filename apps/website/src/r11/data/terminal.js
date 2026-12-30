@@ -8,6 +8,8 @@ import * as snake from '../scenes/terminal/snake.js';
 import * as meerkats from '../scenes/terminal/meerkats.js';
 import * as beach from '../scenes/terminal/beach.js';
 import * as dock from '../scenes/terminal/dock.js';
+import * as tomb from '../scenes/terminal/tomb.js';
+import * as crepes from '../scenes/terminal/crepes.js';
 import * as tortoise from '../scenes/terminal/tortoise.js';
 import { facts } from '../scenes/markup.js';
 
@@ -237,6 +239,21 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'ask-a-line',
+      title: 'One red line.<br>What does it say?',
+      lede: 'A build fails while you stand in the queue. Hold your finger on what you don’t understand, press Ask, and it’s a question to your&nbsp;agent.',
+      html: `${tomb.html}${facts([
+        ['A word, or ten lines', 'Holding picks the word under your finger. Drag to take as much around it as you want.'],
+        ['It lands in your session', 'The agent gets the exact text together with your question, in the session the terminal belongs to.'],
+        ['On a computer, too', 'Select something in the terminal, and the same Ask stands right beside it.'],
+        ['Or only copy it', 'The same bar copies what you selected. A tap still opens links, and a swipe still scrolls.'],
+      ])}`,
+      mount: tomb.mount,
+      bleed: true,
+    },
+
+    {
       type: 'spotlights',
       id: 'highlights',
       label: 'Splits, and the addresses a terminal prints',
@@ -309,6 +326,21 @@ export default {
         ['Know its name already?', 'Run <code>happier attach</code> with the session’s name, and skip the list.'],
       ])}`,
       mount: dock.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'home-away',
+      title: 'Your Home is down.<br>You still work.',
+      lede: 'Your server restarts, or the train goes into a tunnel. Type <code>happier claude</code> as always: the agent opens, and the session shows up on your other devices when your Home is&nbsp;back.',
+      html: `${crepes.html}${facts([
+        ['Nothing to do again', 'When your Home answers, the session is made there and filled with what you wrote meanwhile.'],
+        ['Yours, from your own terminal', 'It works for what you start yourself, on your own computer, with the agent’s own sign-in there.'],
+        ['What has to wait', 'A sign-in you connected to Happier, a Project with a saved setup, and starts from your phone or for somebody else.'],
+        ['Met once before', 'The computer has to have reached your Home once. If it can’t start without it, it says why.'],
+      ])}`,
+      mount: crepes.mount,
       bleed: true,
     },
 
@@ -449,6 +481,18 @@ export default {
           title: 'Keeps your place when Wi-Fi drops',
           text: 'Output stays readable offline, and anything you typed that may not have arrived waits for you to copy or discard it.',
           href: '#offline',
+        },
+        {
+          icon: 'pulse',
+          title: 'Works while your Home is away',
+          text: 'Start an agent from your own terminal as always. The session is made at your Home when it answers.',
+          href: '#home-away',
+        },
+        {
+          icon: 'chat',
+          title: 'Ask about any line',
+          text: 'Hold or select an error in the terminal, and send it to your agent as a question.',
+          href: '#ask-a-line',
         },
         {
           icon: 'server',
@@ -602,6 +646,10 @@ export default {
         [
           'What happens to my terminals if I hide the panel, refresh the app, or lose Wi-Fi?',
           'Every terminal runs on your machine, not in the app, so hiding the panel or reloading never stops your process and you come back to the exact line you left. If you go offline, the last output stays readable with Check again, and uncertain keystrokes pause with Copy or Discard so nothing fires twice.',
+        ],
+        [
+          'Can I start an agent when my Happier server is down?',
+          'Yes, from your own terminal on your own computer. Type <code>happier claude</code>, <code>happier codex</code> or <code>happier opencode</code>. The agent opens, Happier says that your Home is away, and the session is made there and filled when it answers. It works with the agent’s own sign-in on that computer, once the computer has reached your Home before. A sign-in you connected to Happier, a Project with a saved setup, and starts from another device or for another person wait for the Home, and you are told why.',
         ],
         [
           'Which coding agents support happier attach?',

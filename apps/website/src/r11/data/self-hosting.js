@@ -9,6 +9,7 @@ import { facts } from '../scenes/markup.js';
 import * as cabins from '../scenes/self-hosting/cabins.js';
 import * as jelly from '../scenes/self-hosting/jelly.js';
 import * as jumper from '../scenes/self-hosting/jumper.js';
+import * as stones from '../scenes/self-hosting/stones.js';
 import * as tree from '../scenes/self-hosting/tree.js';
 import * as walk from '../scenes/self-hosting/walk.js';
 import * as wardrobes from '../scenes/self-hosting/wardrobes.js';
@@ -103,6 +104,21 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'go-back',
+      title: 'The update went wrong?<br>Step back.',
+      lede: 'The version you had stays where it is until the new one has answered. So on update day, nobody has to hold their breath.',
+      html: `${stones.html}${facts([
+        ['It never started?', 'If an update fails before the new version was started, the one you had comes back by itself, and Happier tells you why.'],
+        ['It started, and hangs?', 'If the new version started and doesn’t answer, press Go back. Happier says from when the copy of your data is and what would be lost, and asks first.'],
+        ['Nothing is thrown away early', 'Your present data is kept until the version before answers again. If going back fails, you have lost nothing.'],
+        ['From a terminal, too', '<code>happier relay host install --go-back</code> does the same. Once the new version has answered, the update is finished and there is no way back. A Home on PGlite keeps no such copy: there you try the update again.'],
+      ])}`,
+      mount: stones.mount,
+      bleed: true,
+    },
+
+    {
       type: 'spotlights',
       id: 'home-administration',
       label: 'Home administration',
@@ -160,7 +176,7 @@ export default {
         ['End-to-end encrypted, the default', 'Your Home stores only ciphertext. It can’t read transcripts, diffs, or secrets, and neither can its owner.'],
         ['Each account chooses', 'Accounts choose encrypted or plain mode when the operator enables opt-out. Changing mode applies to new sessions without rewriting older ones.'],
         ['Plain and searchable', 'Optional local or server plaintext where you manage encryption at the infrastructure layer. Credentials and sensitive settings stay sealed at rest.'],
-      ])}${more(['/security', 'How the encryption works'])}`,
+      ])}${more(['/security', 'How the encryption works'], ['/security#post-quantum', 'Post-quantum-ready encryption'])}`,
       mount: cabins.mount,
       bleed: true,
     },

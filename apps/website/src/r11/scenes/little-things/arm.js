@@ -27,5 +27,5 @@ export function mount(host) {
   const set = (n) => { at = clamp(n, 0, 8); slider.value = String(Math.round(at)); slider.setAttribute('aria-valuetext', SIZES[Math.round(at)][0]); text.textContent = SIZES[Math.round(at)][0]; };
   slider.addEventListener('input', () => { held = true; set(+slider.value); if (STILL) { now = at; draw(); } });
   set(at); new ResizeObserver(fit).observe(stage); fit(); if (STILL) return;
-  timeline({ el, len: 14, frame(t, dt) { if (!held) { const n = t < 0.9 ? 0 : t < 9 ? Math.min(7, Math.floor((t - 0.9) / 0.75) + 1) : Math.max(0, 7 - Math.floor((t - 9) / 0.4)); if (n !== at) set(n); } const was = now; now += (at - now) * Math.min(1, dt * 7); if (Math.abs(now - was) > 0.0005) draw(); } });
+  timeline({ el, len: 12.6, frame(t, dt) { if (!held) { const n = t < 0.3 ? 0 : t < 7.6 ? Math.min(7, Math.floor((t - 0.3) / 0.6) + 1) : Math.max(0, 7 - Math.floor((t - 7.6) / 0.4)); if (n !== at) set(n); } const was = now; now += (at - now) * Math.min(1, dt * 7); if (Math.abs(now - was) > 0.0005) draw(); } });
 }

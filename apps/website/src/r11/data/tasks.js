@@ -104,7 +104,7 @@ export default {
       lede: 'Every task knows what it is waiting for. At the top of the list stands the one that the others need the most. Press anything in the van to see what goes before it.',
       ...scene(van, [
         ['Draw it or say it', 'Pull a line between two tasks in the flow, set it on the task, or tell the agent. A plan that would go round in circles isn’t accepted.'],
-        ['People and agents wait for each other', 'Your yes before a phase is a task like any other. So is “all tests pass”.'],
+        ['People and agents wait for each other', 'Your yes before a phase is a task like any other. So is “all tests pass”. <a href="/use-cases/meeting-to-done">From a meeting on Monday to Friday</a>'],
         ['A phase ends when its tasks do', 'Then whatever waits for the phase can start. A result that nobody has accepted yet doesn’t count as finished.'],
         ['And who starts it?', 'The agent that leads the job, or an automation you switched on. Otherwise a free task waits under “Can start” until somebody takes it.'],
       ]),

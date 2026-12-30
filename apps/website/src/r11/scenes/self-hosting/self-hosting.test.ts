@@ -20,7 +20,7 @@ const open = (id: string) => {
 const press = (section: Element, name: string) => [...section.querySelectorAll('button')].find((b) => b.textContent!.includes(name))!.click();
 
 it('keeps every chapter other pages and saved links point to', () => {
-    for (const id of ['personal-home', 'personal-home-lifecycle', 'home-console', 'linked-homes', 'find-homes', 'unlink-sign-in', 'topology-sim', 'privacy-seat', 'ops-tabs', 'under-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['personal-home', 'personal-home-lifecycle', 'go-back', 'home-console', 'linked-homes', 'find-homes', 'unlink-sign-in', 'topology-sim', 'privacy-seat', 'ops-tabs', 'under-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     for (const link of document.querySelectorAll('a[href^="#"]')) expect(document.getElementById(link.getAttribute('href')!.slice(1))).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
@@ -54,4 +54,15 @@ it('leaves an unlinked Home out of the list on a new device', () => {
     expect(listed()).toEqual(['Personal Home', 'Work Home', 'Lab Home']);
     press(homes, 'Link Acme again');
     expect(listed()).toContain('Acme');
+});
+
+it('goes back to the version before when the new one does not answer', () => {
+    const river = open('go-back');
+    const said = () => river.querySelector('.st__a')!.firstElementChild!.textContent, x = () => Number.parseFloat(river.querySelector<SVGElement>('.st__h')!.style.transform.slice('translate('.length)), before = x();
+    press(river, 'Update again');
+    expect(said()).toContain('doesn’t answer');
+    expect(x()).toBeGreaterThan(before);
+    press(river, 'Go back');
+    expect(said()).toContain('Back in the version from before');
+    expect(x()).toBe(before);
 });

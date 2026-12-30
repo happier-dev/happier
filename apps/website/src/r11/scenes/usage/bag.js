@@ -9,11 +9,11 @@ const sum = (i) => PARTS.reduce((n, p) => n + p[i], 0), BEFORE = sum(1), AFTER =
 const SAY = [`<b>${BEFORE}K tokens, and nobody at the desk.</b> The prompt cache expires after ${LIFE} minutes.`, `<b>Compacting while idle.</b> At ${FIRE} minutes, once, just before the cache would expire.`, `<b>${BEFORE}K → ${AFTER}K.</b> Your next message starts from the smaller conversation. No unread badge, no push.`, '<b>/compact keep the auth decisions and open TODOs.</b> It waits for the current turn, then goes to work.', `<b>${BEFORE}K → ${AFTER}K, and what you asked for is still there.</b> Your agents can ask for it the same way.`];
 export const html = `<div class="us-v"><canvas aria-hidden="true"></canvas><ul>${PARTS.map((p) => `<li${p[4] ? ' data-stays' : ''}><b>${p[0]}</b><span>${p[2]}K</span></li>`).join('')}</ul><p class="us-v__t"><b>${AFTER}K</b> tokens</p>${keysHTML('How it starts', ['While you’re away', '/compact'], 0, 'us-keys')}${sayHTML(SAY, 2, 'mp-say')}</div>`;
 
-const IDLE = 1.9, SUCK = 2.3, HOLD = 3.6;
+const IDLE = 1.4, SUCK = 2.3, HOLD = 3.6;
 
 export function mount(host) {
   const el = host.querySelector('.us-v'), canvas = el.querySelector('canvas'), labels = [...el.querySelectorAll('li')], total = el.querySelector('.us-v__t b'), size = el.querySelector('.us-v__t'), keys = [...el.querySelectorAll('button')], text = el.querySelector('.mp-say span'), quiet = patience(IDLE + SUCK + HOLD);
-  let W, H, k, small, back, floor, X, clock = STILL ? 9 : 0, mode = 0;
+  let W, H, k, small, back, floor, X, clock = STILL ? 9 : 1, /* the hour is nearly over when you arrive */ mode = 0;
   keys.forEach((b, i) => { b.onclick = () => { mode = i; clock = STILL ? 9 : 0; keys.forEach((q, j) => q.setAttribute('aria-pressed', String(j === i))); quiet.wait(text); scene.redraw(); }; });
   function build(c) {
     const night = isDark(), wall = night ? '#27424b' : '#cfe3e6'; box(c, 0, 0, W, H, wall); box(c, 0, floor - 14 * k, W, 14 * k, night ? '#3a5b66' : '#f2fafb'); box(c, 0, floor, W, H - floor, night ? '#9a6a45' : '#d7a878'); for (let x = 0, i = 0; x < W; x += 190 * k, i++) { box(c, x, floor, 2, H - floor, 'rgba(60,30,10,.2)'); box(c, x + 95 * k, floor + 26 * k, 190 * k, 2, 'rgba(60,30,10,.14)'); }

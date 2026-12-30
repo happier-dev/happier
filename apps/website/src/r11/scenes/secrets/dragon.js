@@ -32,7 +32,7 @@ export const html = `<div class="dg"><div class="dg__s"><svg class="dg__v" viewB
 
 export function mount(host) {
   const el = host.querySelector('.dg'), guests = [...el.querySelectorAll('li button')], body = el.querySelector('.dg__bd'), head = el.querySelector('.dg__h'), smoke = el.querySelector('.dg__m'), fire = el.querySelector('.dg__fire');
-  const lit = GUESTS.map(() => STILL), job = { i: -1, at: 0 }; let next = 0.5, clear = 0, held = false, now = 0;
+  const lit = GUESTS.map(() => STILL), job = { i: -1, at: 0 }; let next = 0.1, clear = 0, held = false, now = 0;
   smoke.innerHTML = [0, 1, 2].map(() => '<circle r="8" fill="currentColor"/>').join('');
   const show = () => guests.forEach((g, i) => { g.toggleAttribute('data-lit', lit[i]); pose(g.firstElementChild, '', lit[i] ? 'glad' : 'open'); });
   /** One breath for the i-th guest: the eye opens, the fire flies, the torch burns. */

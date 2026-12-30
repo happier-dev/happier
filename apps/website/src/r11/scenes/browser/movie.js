@@ -4,7 +4,7 @@ import { reserveHTML } from '../../engines/reserve.js';
 import { STILL, clamp, ease, hash, lerp, set, timeline } from '../scene.js';
 
 /** The film: a card is words, a scene is the page. `for` is how long it runs. */
-const FILM = [{ card: ['The Button', 'That Did Nothing'], for: 1.7 }, { act: 'walk', for: 2.1 }, { card: ['“Click.”'], for: 1 }, { act: 'press', for: 1.9 }, { card: ['“Click! Click!”'], for: 1 }, { act: 'kick', for: 2.3 }, { card: ['Here somebody typed', 'a password.', 'We don’t show that.'], for: 2 }, { card: ['The End'], end: true, for: 3.6 }];
+const FILM = [{ card: ['The Button', 'That Did Nothing'], for: 1.4 }, { act: 'walk', for: 2.1 }, { card: ['“Click.”'], for: 1 }, { act: 'press', for: 1.9 }, { card: ['“Click! Click!”'], for: 1 }, { act: 'kick', for: 2.3 }, { card: ['Here somebody typed', 'a password.', 'We don’t show that.'], for: 2 }, { card: ['The End'], end: true, for: 3.6 }];
 const TOTAL = FILM.reduce((n, f) => n + f.for, 0), START = FILM.map((_, i) => FILM.slice(0, i).reduce((n, f) => n + f.for, 0)), LAST = FILM.length - 1;
 const SAYS = { run: 'A silent clip, with every click and key in it.', end: '<b>order-button.mp4</b> is in the conversation, ready to attach.' };
 const clock = (t) => `0:${String(Math.floor(t)).padStart(2, '0')}`;
@@ -24,7 +24,7 @@ export const html = `<div class="mv" data-act="kick"><div class="mv__s"><div cla
 
 export function mount(host) {
   const el = host.querySelector('.mv'), cards = [...el.querySelectorAll('.mv__card')], man = el.querySelector('.mv__he'), hat = el.querySelector('.mv__hat'), rec = el.querySelector('.mv__rec'), time = rec.querySelector('span'), word = rec.querySelector('b'), says = el.querySelector('.mv__c p span');
-  const cardOf = FILM.map((f, i) => (f.card ? FILM.slice(0, i).filter((x) => x.card).length : -1)); let t = STILL ? START[5] + 1.4 : 0, now = -1, stopped = 0;
+  const cardOf = FILM.map((f, i) => (f.card ? FILM.slice(0, i).filter((x) => x.card).length : -1)); let t = STILL ? START[5] + 1.4 : 0.9, /* the title has been read when he walks in */ now = -1, stopped = 0;
   function show(i) {
     now = i; cards.forEach((c, n) => c.toggleAttribute('data-on', n === cardOf[i])); el.dataset.act = FILM[i].end ? 'end' : FILM[i].act || 'card'; const end = !!FILM[i].end; if (says.innerHTML !== SAYS[end ? 'end' : 'run']) says.innerHTML = SAYS[end ? 'end' : 'run']; set(word, end ? 'Play again' : 'Stop'); rec.toggleAttribute('data-end', end);
   }

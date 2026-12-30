@@ -33,11 +33,11 @@ export function mount(host) {
   const go = (i, by) => { way = i; t = 0; sent = -1; held = by; mine = []; el.dataset.w = i; press(ways, i); setBlur(false); set(note, SAY[i][0]); set(reply, SAY[i][1]); set(send, 'Send'); frameAt(i === 2 ? 0 : 4); };
   const post = () => { if (sent >= 0) { go(way, true); return; } sent = t; if (mine.length) { set(note, `${mine.length === 1 ? 'One arrow' : `${mine.length} arrows`} on the picture.`); set(reply, 'I see what you point at. The total didn’t fit either. Fixed.'); } };
   const scene = timeline({ el, frame(_, dt) {
-    t += dt; const cut = STILL || t > 1.1, done = sent >= 0 ? (STILL ? 9 : t - sent) : -1;
+    t += dt; const cut = STILL || t > 0.4, done = sent >= 0 ? (STILL ? 9 : t - sent) : -1;
     if (!STILL) {
-      if (way < 2 && !held && t > 2.3 && t - dt <= 2.3 && way === 0) setBlur(true);
-      if (way === 2 && sent < 0 && t > 1.4 && t < 5.4 && !held) frameAt(Math.min(4, Math.floor((t - 1.4) / 0.8)));
-      if (sent < 0 && !held && t > (way === 2 ? 6.6 : 4.6)) post(); if (!held && done > 6) go((way + 1) % 3, false);
+      if (way < 2 && !held && t > 1.3 && t - dt <= 1.3 && way === 0) setBlur(true);
+      if (way === 2 && sent < 0 && t > 0.9 && t < 4.9 && !held) frameAt(Math.min(4, Math.floor((t - 0.9) / 0.8)));
+      if (sent < 0 && !held && t > (way === 2 ? 6 : 2.9)) post(); if (!held && done > 6) go((way + 1) % 3, false);
     }
     const s = done > 1.7 ? 'fixed' : done >= 0 ? 'sent' : cut ? 'mark' : 'idle'; if (el.dataset.s !== s) { el.dataset.s = s; set(send, done >= 0 ? 'Again' : 'Send'); if (s === 'fixed') frameAt(4); }
     marks(way === 2 ? [] : mine.length ? mine : way === 1 && cut ? FIRST : [], true);

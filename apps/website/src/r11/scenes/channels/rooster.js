@@ -23,7 +23,7 @@ export const html = `<div class="cro" data-s="answer"><div class="cro__s"><i cla
   ${keys('Where the brief goes', HOUSES.map((h) => h.key))}<p class="cro__t ed-reserve"><span aria-live="polite">${HOUSES[0].how}</span>${reserveHTML(HOUSES.map((h) => h.how))}</p></div>`;
 
 /** From which second on the scene is in which state. */
-const DAY = [[0, 'night'], [1.1, 'crow'], [2, 'brief'], [4.6, 'reply'], [6, 'answer']], LEN = 9.6;
+const DAY = [[0, 'night'], [0.4, 'crow'], [1.3, 'brief'], [3.6, 'reply'], [4.9, 'answer']], LEN = 8.4;
 export function mount(host) {
   const el = host.querySelector('.cro'), houses = [...el.querySelectorAll('[data-n]')], buttons = [...el.querySelectorAll('.c-keys button')], told = el.querySelector('.cro__t span'), clock = el.querySelector('.cro__k'); let at = 0, since = 0;
   const go = (i) => { at = i; since = scene.t; press(buttons, i); set(told, HOUSES[i].how); el.dataset.to = i; houses.forEach((h, n) => h.toggleAttribute('data-on', n === i)); scene.redraw(); };

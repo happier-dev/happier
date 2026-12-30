@@ -189,3 +189,22 @@
 .ed--self-hosting .ed-more { padding-inline: var(--gutter); }
 .ed--self-hosting #ops-tabs-p-people .ed-fit { width: min(100%, 280px); margin-inline: auto; }
 @media (max-width: 760px) { .ed--self-hosting #ops-tabs-p-people .ed-fit { width: min(100%, 220px); } }
+
+/* c1 go back: stepping stones, and one of them is a turtle */
+.ed--self-hosting #go-back { overflow: clip; padding-bottom: clamp(48px, 5vw, 80px); } .ed--self-hosting #go-back .ed-head { margin-bottom: 6px; }
+.ed--self-hosting .st { --sun: #f7d58a; --hill: #1b2c3a; --bank: #21443a; --tree: #2a5a48; --reed: #3d6b4a; --water: #1f5a72; --water-2: #17485f; --rip: rgba(255, 255, 255, .16); --foam: #d6eef5; --stone: #56616b; --moss: #6d7c74; text-align: center; }
+:root[data-theme="light"] .ed--self-hosting .st { --sun: #ffd35c; --hill: #d5e8e0; --bank: #a9d497; --tree: #6fb474; --reed: #5c9a55; --water: #8fd0e6; --water-2: #68b9d8; --rip: rgba(255, 255, 255, .6); --foam: #fff; --stone: #98a3aa; --moss: #b2bfb6; }
+.ed--self-hosting .st__v { --u: max(.9px, 100vw / 2000); position: relative; height: calc(520 * var(--u)); overflow: clip; }
+.ed--self-hosting .st__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(520 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.ed--self-hosting .st svg { overflow: visible; } .ed--self-hosting .st .sh-lit { fill: #8a6a3c; transition: fill .3s; } .ed--self-hosting .st[data-lit] .sh-lit { fill: #ffd36e; }
+.ed--self-hosting .st__ch { opacity: 0; transform: scale(.4); transform-box: fill-box; transform-origin: 50% 50%; transition: opacity .15s, transform .25s; } .ed--self-hosting .st[data-puff] .st__ch { opacity: 1; transform: none; } .ed--self-hosting .st__puff, .ed--self-hosting .st[data-puff] .sh-body > path:last-child { opacity: 0; } .ed--self-hosting .st[data-puff] .st__puff { opacity: 1; }
+.ed--self-hosting .st__tn { transform: translateX(-74px); transition: transform .35s cubic-bezier(.3, 1.3, .5, 1); } .ed--self-hosting .st[data-awake] .st__tn { transform: none; } .ed--self-hosting .st__tl { opacity: 0; } .ed--self-hosting .st[data-under] .st__te { opacity: 0; } .ed--self-hosting .st[data-under] .st__tl { opacity: 1; }
+.ed--self-hosting .st__w { opacity: var(--w, 0); transform: translate(136px, -28px); } .ed--self-hosting .st__rd { transform-box: fill-box; transform-origin: 50% 100%; animation: st-reed 3s calc(var(--i) * 1s) ease-in-out infinite alternate; } @keyframes st-reed { from { rotate: -3deg; } to { rotate: 4deg; } }
+.ed--self-hosting .st__r1 { animation: st-rip 7s linear infinite; } .ed--self-hosting .st__r2 { animation: st-rip 5s linear infinite; } @keyframes st-rip { to { transform: translateX(200px); } }
+.ed--self-hosting .st__bub circle { opacity: 0; } .ed--self-hosting .st[data-under] .st__bub circle { animation: st-bub 1.1s calc(var(--i) * -.29s) ease-out infinite; } @keyframes st-bub { 0% { opacity: 0; transform: translateY(20px); } 30% { opacity: .9; } 100% { opacity: 0; transform: translateY(-60px); } }
+.ed--self-hosting .st__t { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); padding: 7px 14px 8px; border-radius: 12px; background: rgba(6, 24, 34, .5); color: #fff; font-size: 15.5px; font-weight: 500; line-height: 1.3; white-space: nowrap; opacity: .0; transform: translateX(-50%); transition: opacity .3s, background .2s, color .2s; } .ed--self-hosting .st__t:is([data-on], [data-try]) { opacity: 1; } .ed--self-hosting .st__t[data-on] { background: #fff; color: #10303f; }
+.ed--self-hosting .st > button { min-width: 156px; min-height: 46px; margin-top: 26px; padding: 0 22px; border-radius: 13px; background: var(--btn); color: var(--on-btn); font-size: 15.5px; font-weight: 500; transition: transform .14s; } .ed--self-hosting .st > button:active { transform: scale(.97); } .ed--self-hosting .st > button:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; }
+.ed--self-hosting .st .st__a { justify-items: center; max-width: 780px; margin: 15px auto 0; padding: 0 var(--gutter); font-size: 17px; line-height: 1.5; color: var(--fg-2); text-wrap: balance; }
+@media (max-width: 819px) { .ed--self-hosting .st__v { --u: .5px; } .ed--self-hosting .st__t { font-size: 14px; padding: 5px 10px 6px; } }
+@media (prefers-reduced-motion: reduce) { .ed--self-hosting .st * { animation: none; transition: none; } }
+/* end of c1 go back */

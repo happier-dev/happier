@@ -104,3 +104,22 @@ it('sorts the files by name or in reading order, and says what each one does', a
     button('Add the candles').click();
     expect(says()).toContain('ci.yml These tests run on the version production uses.');
 });
+
+it('hangs every remark at its sentence, and shows in version 2 what stood there before', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
+    vi.resetModules();
+    const letter = await import('./letter.js');
+    document.body.innerHTML = letter.html;
+    letter.mount(document.body);
+    const press = (name: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === name)!.click(), says = () => document.querySelector('[role="status"]')!.textContent;
+    expect([...document.querySelectorAll('.lv__l aside')].map((a) => a.parentElement!.querySelector('del')!.textContent)).toEqual(['Anna', 'March', 'roses']);
+    press('Fix these 3');
+    expect(says()).toContain('Version 2.');
+    expect(document.querySelector('.lv__h')!.textContent).toBe('Version 2Checked by Codex');
+    press('What did it say before?');
+    expect(document.querySelector<HTMLElement>('.lv')!.dataset.s).toBe('before');
+    press('Post it');
+    press('Write another one');
+    press('Post it as it is');
+    expect(says()).toContain('“Dear Anna” is in the post.');
+});

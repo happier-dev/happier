@@ -27,7 +27,7 @@ const LIST = [
 const SHOW = [['Everything', () => true], ['Needs your decision', (r) => !!r[2]], ['Release week', (r) => !!r[3]]];
 const TABS = [
   { id: 'habits', label: 'After every turn', title: 'Every turn, checked as it ends.', text: 'A fresh, read-only reviewer reads the change the moment your coding agent stops, while the session still knows why it wrote it that way.',
-    points: ['Starts by itself after every turn that edits files', 'Finds regressions while they are still easy to fix', 'Turn it on for all your presets or for one you choose, or press <b>Review them</b> on a finished turn'] },
+    points: ['Starts by itself after every turn that edits files, or after every commit', 'Finds regressions while they are still easy to fix', 'Turn it on for all your presets or for one you choose, or press <b>Review them</b> on a finished turn'] },
   { id: 'panels', label: 'Specialist panels', title: 'Send in the specialists.', text: 'For sign-in, billing, infrastructure or anything else that worries you, add engines that each look for one kind of problem. Every one gives its own answer.',
     points: ['CodeRabbit, DeepSec, RoboRev panels, Bots and fresh read-only agents on one diff', 'You see what each one said, beside a read-only Double-check', 'If one hits a rate limit or a timeout, that gap has a name and its own Retry'] },
   { id: 'inbox', label: 'Needs your decision', title: 'No news is good news.', text: 'Every review, manual or automatic, is in one list you can search. Only blockers and open questions show up under Needs your decision.',

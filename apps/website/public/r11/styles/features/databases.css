@@ -483,3 +483,8 @@
   .ed--databases .bv__s::before { height: 74px; } .ed--databases .bv__s::after { bottom: 82px; }
 }
 .ed--databases .bv-mouth { transform-box: fill-box; transform-origin: 50% 50%; transition: transform .25s; } .ed--databases .bv[data-lost] .bv-mouth { transform: scaleY(-1); }
+
+/* ── A login that can only read: the toy steering wheel ── */
+.ed--databases .dw { --sky: #c5e6f3; --sun: #fff0b8; --hill: #a9cf9a; --fir: #5f9a6b; --fir-2: #4c8659; --grass: #8fc06b; --road: #7b8293; } :root[data-theme="dark"] .ed--databases .dw { --sky: #274a72; --sun: #f6d894; --hill: #2f5f62; --fir: #24584b; --fir-2: #1d4b41; --grass: #2f6a4c; --road: #353b4e; }
+.ed--databases .dw .dw-sql { z-index: 5; margin: 0; padding: 0; opacity: 0; transition: opacity .15s; } .ed--databases .dw-sql[data-on] { opacity: 1; } .ed--databases .dw-sql code { display: block; padding: 8px 14px; border-radius: 12px; font: 500 15px/1.3 var(--mono, ui-monospace, monospace); color: #ffe3a0; background: #1b1d29; white-space: nowrap; }
+@media (max-width: 819px) { .ed--databases .dw .sa-s { --u: .5px; } }

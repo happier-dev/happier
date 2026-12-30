@@ -93,6 +93,7 @@ export default {
         ['Exactly that place', 'The same words may stand ten times in the file. Only the ones you pointed at change.'],
         ['Told before, not after', 'If saving would touch something else, Happier says what, before the file is replaced, and offers to save a copy.'],
         ['Never half done', 'The change is made on a copy. If it fails, your file hasn’t been touched.'],
+        ['The old picture is really gone', 'Swap a picture in a presentation, and the old one leaves the file when nothing in it uses it any more. If it could still be inside, you read that before you download or share.'],
       ]),
     },
 

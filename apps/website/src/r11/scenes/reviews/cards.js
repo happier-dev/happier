@@ -16,7 +16,7 @@ const FINDINGS = [
 const NAME = { claude: 'Claude', codex: 'Codex', maya: 'Maya', deepsec: 'DeepSec' }, N = FINDINGS.length, NUMBER = ['none', 'one', 'two', 'three', 'four', 'five'];
 const face = (id) => (id === 'maya' ? '<i class="cg__face">MR</i>' : who(id));
 /** Seconds: a card is there, it is asked, it goes. */
-const EACH = 5, ASK = 1.1, GO = 4, REST = 6, WORK = 2.4;
+const EACH = 4.2, ASK = 0.55, GO = 3.3, REST = 6, WORK = 2.4;
 const say = (fix, stay) => {
   if (!fix && !stay) return ['Five findings.', 'What happens to each one is up to you.'];
   if (fix + stay < N) return [fix ? `Claude has ${NUMBER[fix]}, and is at work.` : 'Nothing to fix so far.', stay ? `${NUMBER[stay][0].toUpperCase()}${NUMBER[stay].slice(1)} stay${stay === 1 ? 's' : ''} as ${stay === 1 ? 'it is' : 'they are'}.` : ''];

@@ -51,7 +51,7 @@ export const html = `<div class="plc" data-at="desk"><div class="plc__k" role="g
 export function mount(host) {
   const el = host.querySelector('.plc'), m = el.querySelector('.plc__m'), says = [...m.querySelectorAll(':scope > ol > li')], fixed = [m.querySelector('.pa-h'), m.querySelector('.plc__c')], keys = [...el.querySelectorAll('.plc__k button')];
   const far = [...el.querySelectorAll('.plc__far')], near = [...el.querySelectorAll('.plc__near')], tail = el.querySelector('.plc__tail');
-  let now = 0, pace = 1, step = 0, place = 0;
+  let now = STILL ? 0 : 1.15, /* you arrive just before it leaves the desk */ pace = 1, step = 0, place = 0;
   const scale = () => parseFloat(getComputedStyle(m).zoom) || 1, body = (n) => (n.dataset.who === 'you' ? n.firstElementChild : n);
 
   /** Everything that stays on the screen glides from where it was to where it is, whatever happened to the frame round it. */
@@ -81,7 +81,7 @@ export function mount(host) {
 
   timeline({ el: el.querySelector('.plc__k'), frame(_, dt) {
     if (!dt) return;
-    now += dt / pace; if (now >= LEN) { now = 0; pace = LATER; }
+    now += dt / pace; if (now >= LEN) { now = 0.4; pace = LATER; }
     const next = STEPS.findLastIndex((s) => s[0] <= now); if (next !== step) turn(next);
     if (PLACES[place].id === 'phone') { far.forEach((g) => g.setAttribute('transform', `translate(${(-(now * 26) % 340).toFixed(1)} 0)`)); near.forEach((g) => g.setAttribute('transform', `translate(${(-(now * 190) % 340).toFixed(1)} 0)`)); }
     if (PLACES[place].id === 'term') el.style.setProperty('--led', (0.5 + 0.5 * Math.sin(now * 5)).toFixed(2));

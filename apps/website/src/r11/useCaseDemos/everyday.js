@@ -65,8 +65,8 @@ const ALIKE = fig(
   ${acts(btn('Change the split'), btn('Start', 'primary'))}`,
 );
 const STRANGER = fig(
-  'Pull request #2512, Add Redis session store, from an outside contributor. Setup waits for you: no workspace is prepared until you approve, and the next commit asks again. Approve setup, or not now.',
-  `<div class="aui-head"><span class="aui-head__mark">${icon('branch', 18)}</span><span class="aui-head__t"><b>Add Redis session store</b><small>#2512 · outside contributor</small></span></div>
+  'Pull request #2512, Add Redis session store, from a fork. Setup waits for you: no workspace is prepared until you approve, and the next commit asks again. Approve setup, or not now.',
+  `<div class="aui-head"><span class="aui-head__mark">${icon('branch', 18)}</span><span class="aui-head__t"><b>Add Redis session store</b><small>#2512 · from a fork</small></span></div>
   ${group({ rows: [row({ g: 'search', title: 'Review', sub: 'Commit 4e1c9a2', meta: 'Quick' })] })}
   ${notice({ title: 'Setup waits for you', text: 'No workspace is prepared until you approve. The next commit asks again.', acts: `${btn('Approve setup', 'primary')}${btn('Not now')}` })}`,
 );

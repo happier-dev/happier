@@ -28,7 +28,7 @@ export function mount(host) {
   timeline({ el, len: 1e6, frame(t, dt) {
     if (STILL) return; since += dt;
     if (state === 'run') { const n = Math.floor(since / 0.42); rows.forEach((r, i) => r.toggleAttribute('data-ok', i < n)); if (n > 6) be('ready'); }
-    if (held) return; if (state === 'wait' && since > 1.3) start(); else if (state === 'ready' && since > 3) change(); else if (state === 'changed' && since > 3.6) start();
+    if (held) return; if (state === 'wait' && since > 0.45) start(); else if (state === 'ready' && since > 3) change(); else if (state === 'changed' && since > 3.6) start();
   } });
   scopes.forEach((b, i) => { b.onclick = () => { held = true; pick(i); }; }); run.onclick = () => { held = true; start(); }; no.onclick = () => { held = true; be(state); }; maya.onclick = () => { held = true; change(); };
 }

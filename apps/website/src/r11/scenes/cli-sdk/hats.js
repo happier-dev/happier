@@ -25,7 +25,7 @@ const DOWN = 0.28, UP = 0.62, STAY = 3;
 
 export function mount(host) {
   const el = host.querySelector('.cx-hat'), canvas = el.querySelector('canvas'), cards = [...el.querySelectorAll('.cx-hat__c')], keys = [...el.querySelectorAll('.cx-hat__k button')], text = el.querySelector('.cx-say span');
-  let W, H, k, small, xs = [], brim, high, from = 0, at = 0, since = STILL ? 2 : 1.1, extra = -0.6;
+  let W, H, k, small, xs = [], brim, high, from = 0, at = 0, since = STILL ? 2 : 1.1, extra = -2.1;
   const go = (i, mine) => { if (i === at && since > UP) { since = UP - 0.02; } else { from = at; at = i; since = STILL ? 2 : 0; } extra = mine ? 3 : 0; press(keys, i); tell(text, PLACES[i].say); };
   keys.forEach((b, i) => { b.onclick = () => { go(i, true); scene.redraw(); }; });
 

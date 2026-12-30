@@ -22,8 +22,8 @@ export function mount(host) {
   const el = host.querySelector('.rbe'), start = el.querySelector('.rbe__st button'), line = el.querySelector('[data-line]'), say = el.querySelector('.rw-say span'), forget = el.querySelector('.rbe__k button');
   let at = 'asleep';
   const be = (state) => { if (at === state) return; at = state; el.dataset.at = state; set(line, LINE[state]); set(say, SAYS[state]); set(forget.firstElementChild, state === 'gone' ? 'Add it again' : 'Forget api-dev'); };
-  const scene = timeline({ el, len: 12.6, frame(t) { if (!STILL) be(t < 2 ? 'asleep' : t < 6 ? 'awake' : t < 8 ? 'asleep' : t < 11.8 ? 'gone' : 'asleep'); } });
+  const scene = timeline({ el, len: 11, frame(t) { if (!STILL) be(t < 0.5 ? 'asleep' : t < 4.5 ? 'awake' : t < 6.4 ? 'asleep' : t < 10.2 ? 'gone' : 'asleep'); } });
   /** Go to that part of the story; it goes on from there. */
   const play = (state, t) => { scene.t = t; be(state); };
-  start.onclick = () => play('awake', 2.01); forget.onclick = () => (at === 'gone' ? play('asleep', 11.9) : play('gone', 8.01));
+  start.onclick = () => play('awake', 0.51); forget.onclick = () => (at === 'gone' ? play('asleep', 10.3) : play('gone', 6.41));
 }

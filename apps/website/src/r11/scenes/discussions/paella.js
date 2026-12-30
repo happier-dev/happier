@@ -26,7 +26,7 @@ export const html = `<div class="dpa" data-s="served"><div class="dpa__s"><ul>${
     <i class="dpa__t" aria-hidden="true"></i>${PAN}<svg class="dpa__sp" viewBox="0 0 260 60" overflow="visible" aria-hidden="true"><path d="M4 40L196 26" stroke="#b9803f" stroke-width="12" stroke-linecap="round"/><ellipse cx="222" cy="24" rx="34" ry="17" fill="#c98f4c"/><ellipse cx="222" cy="20" rx="26" ry="11" fill="#f4b731"/></svg></div>
   <div class="dpa__d"><p><b>Why Fridays are down</b><small>${NOTE.served}</small></p><p class="ed-reserve"><span aria-live="polite">${taste(FIRST)}</span>${reserveHTML(EVERY)}</p><div><button type="button">Decline</button><button type="button" class="go">Post</button></div></div></div>`;
 
-const T = { pick: 0.5, cook: 2.6, spoon: 4, serve: 7.4, end: 11.5 };
+const T = { pick: 0.1, cook: 2, spoon: 2.9, serve: 6.1, end: 9.8 };
 export function mount(host) {
   const el = host.querySelector('.dpa'), $ = (s) => el.querySelector(s), says = [...el.querySelectorAll('li > button')], inside = [...el.querySelectorAll('.dpa-in')], cook = $('.dpa__c'), spoon = $('.dpa__sp'), card = $('.dpa__d'), note = card.querySelector('small'), text = card.querySelector('.ed-reserve > span'), [no, yes] = card.querySelectorAll('div button');
   let on = [...FIRST], began = 0, held = false, done = '';

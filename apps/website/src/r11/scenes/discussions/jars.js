@@ -25,7 +25,7 @@ export const html = `<div class="dja"><div class="dja__r"><div class="dja__e" da
     <p class="dja__q ed-reserve"><span aria-live="polite">${JARS[0].ask}</span>${reserveHTML(JARS.flatMap((d) => [d.ask, d.then]))}</p>
     <dl>${rows(JARS[0]).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></div></div></div>`;
 
-const READ = 1.5, SAY = 3.6, NEXT = 6;
+const READ = 0.6, SAY = 2.6, NEXT = 5.4;
 export function mount(host) {
   const el = host.querySelector('.dja'), keys = [...el.querySelectorAll('li button')], agent = el.querySelector('.dja__a'), dolls = [...agent.querySelectorAll('[data-who]')], words = el.querySelector('.dja__q > span'), label = el.querySelector('dl'), cells = [...label.querySelectorAll('dd')]; let n = 0, from = 0, now = 0;
   const show = (u) => { const read = u > READ; keys.forEach((k, i) => k.setAttribute('aria-pressed', String(read && i === n))); label.toggleAttribute('data-in', read); label.toggleAttribute('data-off', !!JARS[n].off); set(words, u > SAY ? JARS[n].then : JARS[n].ask); agent.toggleAttribute('data-talk', (u > 0.3 && u < READ) || (u > SAY && u < SAY + 1.3)); if (read) rows(JARS[n]).forEach(([, v], i) => set(cells[i], v)); };

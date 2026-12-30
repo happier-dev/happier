@@ -9,6 +9,7 @@ import * as herd from '../scenes/data-views/herd.js';
 import * as jar from '../scenes/data-views/jar.js';
 import * as snail from '../scenes/data-views/snail.js';
 import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 
 const FULL = [2880, 1800];
 const pic = (id, crop, alt, mcrop) => ({ r11: `data-views/${id}`, size: FULL, crop, mcrop, alt });
@@ -139,7 +140,7 @@ export default {
         ['A limit, a change, or “looks unusual”', 'Under 4%, more than last week at the same time, or outside its usual range for the last 4 weeks.'],
         ['Right the first time', 'Before you save it, you see when it would have told you in the last 30 days.'],
         ['You hear when it’s over, too', 'One message when it recovers.'],
-      ]) + `<p class="ed-more"><a href="/features/tell-me-when">Any number or list, not only shared ones →</a><a href="/use-cases/one-trusted-number">Three people, one number: follow the story →</a></p>`,
+      ]) + `<p class="ed-more">${bellLink('Any number or list, not only shared ones →')}<a href="/use-cases/one-trusted-number">Three people, one number: follow the story →</a></p>`,
       mount: snail.mount,
       bleed: true,
     },

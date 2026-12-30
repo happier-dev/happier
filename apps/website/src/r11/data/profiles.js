@@ -5,6 +5,7 @@
 // and the snippets (buildPublicProfileEmbed). Money, efficiency and coach widgets are not profile-eligible, so none appear here.
 import { row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn } from '../engines/aui.js';
 import { facts } from '../scenes/markup.js';
+import * as courgettes from '../scenes/profiles/courgettes.js';
 import * as badges from '../scenes/profiles/badges.js';
 import * as designs from '../scenes/profiles/designs.js';
 import * as figure from '../scenes/profiles/figure.js';
@@ -99,7 +100,7 @@ export default {
   docs: 'https://docs.happier.dev/accounts/public-profiles',
 
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'stage'],
 
   hero: {
     layout: 'center',
@@ -148,6 +149,19 @@ export default {
       ]),
       mount: shadow.mount,
       bleed: true,
+    },
+    {
+      type: 'custom',
+      id: 'shared',
+      title: 'Help yourself.<br>There’s&nbsp;more.',
+      lede: 'What you publish to the Store can stand on your page, too: workflows, Bots, crews, themes, prompts, designs. Your busy days show that you build. This shows what others can have from&nbsp;it.',
+      html: courgettes.html + facts([
+        ['It keeps itself up to date', 'Add the block once. What you publish later appears there with its picture, how many use it and how many like it.'],
+        ['From your page to a copy', 'A card opens the listing in the Store. There people read it, take a copy of their own, like it, and follow you.'],
+        ['Only what you published', 'Drafts, private things and what you share with your team never stand here. You choose the block, and you can take it off again.'],
+        ['Yours is one of many', 'See what other people bring, and who they are. <a href="/community">Meet the community</a>'],
+      ]),
+      mount: courgettes.mount,
     },
     {
       type: 'custom',

@@ -3,7 +3,7 @@
 import { facts } from '../markup.js';
 import { STILL, clamp, hash, timeline } from '../scene.js';
 
-const DAYS = 30, DAY = 0.95, START = 0.9, LENGTH = START + DAYS * DAY + 6;
+const DAYS = 30, DAY = 0.95, START = 0.3, LENGTH = START + DAYS * DAY + 6;
 const every = (first, step) => Array.from({ length: Math.ceil((DAYS - first + 1) / step) }, (_, i) => first + i * step);
 /** The month begins on a Monday. When two work on one day, the first in this list opens the door. */
 const RUNS = [
@@ -18,7 +18,7 @@ const on = (d) => RUNS.filter((r) => r.days.includes(d)), told = (d, list) => `<
 export const html = `<article class="ad" id="proactive"><div class="ad__g"><canvas aria-hidden="true"></canvas><ol aria-hidden="true">${every(1, 1).map((d) => `<li style="--v:${Math.floor(hash(d, 3) * 3)}"${d <= SETTLED && on(d).length ? ' data-open' : ''}><span>${d}</span></li>`).join('')}</ol></div>
   <p class="ad__s">${told(SETTLED, on(SETTLED))}</p>
   <div class="ad__k" role="group" aria-label="Pause a Bot">${[...RUNS].reverse().map((r) => `<button type="button" aria-pressed="false" data-who="${r.who}" style="--k:${r.back}">${r.name}</button>`).join('')}<button type="button" aria-pressed="false" class="ad__all"><span>Pause all</span><span>Wake all</span></button></div>
-  ${facts([['Cron schedules', 'Quill on weekdays at 9:15, Fern on Mondays at 9:00.'], ['Intervals', 'Atlas, every three days.'], ['One-time follow-ups', 'Scout, “Once at 14:00” on the 17th.'], ['Pause one Bot or all of them anytime', 'Running work finishes, and skipped or offline runs never pile up.']])}</article>`;
+  ${facts([['Cron schedules', 'Quill on weekdays at 9:15, Fern on Mondays at 9:00.'], ['Intervals', 'Atlas, every three days.'], ['One-time follow-ups', 'Scout, “Once at 14:00” on the 17th.'], ['Pause one Bot or all of them anytime', 'Running work finishes, and runs skipped during a pause never pile up.']])}</article>`;
 
 export function mount(host) {
   const el = host.querySelector('.ad'), grid = el.querySelector('.ad__g'), doors = [...grid.querySelectorAll('li')], says = el.querySelector('.ad__s'), keys = [...el.querySelectorAll('.ad__k [data-who]')], all = el.querySelector('.ad__all');

@@ -1,18 +1,22 @@
 // Usage and limits (/features/usage-limits). Ten live scenes (../scenes/usage) tell it, each one familiar thing: a wall of paper rolls (the
-// opening), a rider who changes horses (#pools), a price gun (#work-autopsy), a peephole (#outside-sources), a vacuum bag (#compaction), dripping
+// opening), a rider who changes horses (#pools), a boat on a lake that runs dry (#whole-crew), a harvest before the rain (#soonest-first), a price gun (#work-autopsy), a peephole (#outside-sources), a vacuum bag (#compaction), dripping
 // pipes (#coach) and a pet feeder (#limits), bananas (#expiring), a motorway at night (#flow) and a catwalk (#month-card). Prices, plans, recaps and the technical details follow in the app's own pictures.
 // Truth: apps/docs/content/docs/accounts/connected-services.mdx (Usage, Continuing after a usage limit, Choosing accounts on a swap, Prices and
 // plan fit); packages/protocol connectedServiceSchemas (a pool switches at 15% left) and usage/coach/coachDetectorIds.ts (fifteen checks);
 // createSessionIdleCompactionScheduler.ts (one compaction per idle period at 0.9 of the prompt cache window). Zero Gemini CLI, zero live CO₂.
-import { facts } from '../scenes/markup.js';
+import { facts, mark } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 import * as bag from '../scenes/usage/bag.js';
 import * as bananas from '../scenes/usage/bananas.js';
+import * as boat from '../scenes/usage/boat.js';
 import * as catwalk from '../scenes/usage/catwalk.js';
 import * as door from '../scenes/usage/door.js';
 import * as drips from '../scenes/usage/drips.js';
 import * as feeders from '../scenes/usage/feeders.js';
 import * as gun from '../scenes/usage/gun.js';
+import * as harvest from '../scenes/usage/harvest.js';
 import * as horses from '../scenes/usage/horses.js';
+import * as minibar from '../scenes/usage/minibar.js';
 import * as motorway from '../scenes/usage/motorway.js';
 import * as rolls from '../scenes/usage/rolls.js';
 
@@ -54,6 +58,15 @@ const TEAM_CARD = `<div class="usg-wy__card">
   <p class="usg-wy__sub">By person · 24h</p>
   <ul class="usg-wy__team">${WY_TEAM.map(([n, tok, cost, w]) => `<li><span class="usg-wy__who">${esc(n)}</span><span class="usg-wy__tbar" aria-hidden="true"><i style="width:${w}%"></i></span><span class="tnum">${tok}</span><span class="tnum usg-wy__c">${cost}</span></li>`).join('')}</ul>
   <p class="usg-wy__foot"><span>Also by model, session and API key</span><span class="usg-wy__btn">Export CSV</span></p>
+</div>`;
+
+/* What a pool shows about its order (#pool-order): "Used first", as UsagePoolOrder.tsx draws it. The account in use stays in use while it lasts, wherever
+   the rule ranks it. */
+const ORDER = [[1, 'Personal', 'next · long allowance resets or ends Wed 9:00 AM', 60], [2, 'Work', 'long allowance resets or ends Jun 9', 80], [3, 'Studio', 'kept while it lasts · long allowance resets or ends Jun 12', 34, true]];
+const ORDER_CARD = `<div class="usg-wy__card usg-po">
+  <p class="usg-po__h"><b>Used first · ChatGPT pool</b><span>Expiring first</span><em><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.2v3.6M8 5v.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Why this account?</em></p>
+  <p class="usg-po__r">Uses the account that resets or ends soonest first.</p>
+  <ul>${ORDER.map(([n, name, why, left, used]) => `<li${used ? ' data-used' : ''}><i>${n}</i><span><b>${mark('codex')}${name}${used ? '<u>in use</u>' : ''}</b><small>${why}</small></span><strong class="tnum">${left}% left</strong></li>`).join('')}</ul>
 </div>`;
 
 const scene = (one, list) => ({ html: `${one.html}${facts(list)}`, mount: one.mount, bleed: true });
@@ -115,7 +128,7 @@ export default {
       title: 'It changes horses<br>and keeps riding.',
       lede: 'Before an account hits its limit, Happier moves a running Claude Code or Codex session to a fresh one in your pool, without stopping the turn. New pools do it on their own, at 15% left.',
       ...scene(horses, [
-        ['Expiring first, the default', 'Next comes the account whose long window resets sooner or whose non-renewing subscription ends sooner, so paid capacity never expires unused.'],
+        ['Expiring first, the default', 'Next comes the account whose long window resets sooner or whose non-renewing subscription ends sooner, so as little as possible of what you paid for is lost. <a href="#soonest-first">See what that saves</a>'],
         ['Least limited', 'Next comes the account with the most headroom across all tracked limits, or only the model-family allowance you filtered the pool to track.'],
         ['In order, then credits', 'Your own order, #1 to #3. Included quota comes first, then credit-backed accounts (“Included limits used · credits available”), without ever buying credits automatically.'],
         ['Failover, never load balancing', 'Happier stays on one account until it runs low, so your usage never spreads thinly across every plan.'],
@@ -129,7 +142,53 @@ export default {
       items: [
         { icon: 'pulse', title: 'The request in flight finishes', text: 'The next one goes out on the next account, in the same turn and the same conversation. No restart, no new sign-in, nothing to press.' },
         { icon: 'agent', title: 'Which agents switch when', text: 'Claude Code subscription pools and Codex ChatGPT pools can switch mid-turn. Pi can switch its Claude subscription and ChatGPT pools between turns, and Antigravity switches between turns.' },
-        { icon: 'clock', title: 'When every account is out', text: 'If an account hits a limit anyway, the pool can switch to another eligible one. When all are out, a session set to wait can continue after a known reset.' },
+        { icon: 'clock', title: 'When every account is out', text: 'If an account hits a limit anyway, the pool can switch to another eligible one. When all are out, a session set to wait can continue after a known reset. For each job you choose before what happens: ask you, wait for the reset, or use another account from the pool. While it waits, you read “goes on at 14:00”, with <b>Check now</b> beside it.' },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'whole-crew',
+      title: 'One limit stops twelve agents.<br>One press, and all go on.',
+      lede: 'When an account is used up, a lead and all its helpers can stand still at once. Put them all on another account in one go, or let them wait for the reset.',
+      ...scene(boat, [
+        ['An account that fits everyone', 'Happier offers the accounts every one of them can use, and says how much each has left where the provider reports it. The one with the most left is suggested, and you can take another.'],
+        ['Or everybody waits', 'They go on by themselves when the account is free again, with everything they made. If the provider names no time, Happier tells you when it is free.'],
+        ['You see who is back', 'Each one shows its own change, and whether it was seen at work again. If one couldn’t change, the others go on and you try again for that one alone.'],
+        ['In a pool, often without you', 'A session that uses a pool can move to the next account <a href="#pools">before the limit</a>. This is for the moment when a limit stops everybody anyway.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'soonest-first',
+      title: 'The account that resets<br>soonest goes first.',
+      lede: 'One account has 60% left and resets tomorrow. Another has 80% left and six days to go. When it is time to change, Happier takes the first one, because what is left there would be gone tomorrow.',
+      ...scene(harvest, [
+        ['The dates pick the next one', 'An account in use stays in use while it has enough left, also for a new session. When a change is due, the reset dates decide. New pools do this from the start.'],
+        ['Which date counts', 'The reset of the long allowance, usually the week, not the five hours. Or the end of a subscription that you don’t renew. An account without a known date gets no preference.'],
+        ['Enough left', 'An account goes first only if it has more than 15% left, and you can change that number. If none has, the one with the most left is used.'],
+        ['Or by another rule', 'Choose Least limited, In order or Manual for each pool. This one is called Expiring first in the app.'],
+      ]),
+    },
+
+    {
+      type: 'spotlights',
+      id: 'pool-order-in-the-app',
+      label: 'The order of a pool, in the app',
+      items: [
+        {
+          id: 'pool-order',
+          flip: true,
+          title: 'You see who is next, and why',
+          text: 'Every pool lists its accounts in the order of its rule, with the date that decides.',
+          points: [
+            'The one in use is marked, and stays until it runs low',
+            '<b>Why this account?</b> gives the reason for each of them, also for one that is skipped',
+            'Compare another rule or another moment there first. Your pool stays as it is',
+          ],
+          pic: { html: ORDER_CARD, ar: 1.7, w: 540, alt: 'Used first, ChatGPT pool, Expiring first: 1 Personal, next, resets Wednesday at 9:00 AM, 60% left. 2 Work, resets June 9, 80% left. 3 Studio, in use, kept while it lasts, 34% left.' },
+        },
       ],
     },
 
@@ -140,9 +199,9 @@ export default {
       lede: 'What is left of an allowance ends at the reset, used or not. The Coach sees it coming, so work that was left lying gets done.',
       ...scene(bananas, [
         ['Seen in time', '<a href="#coach">The Coach</a> compares your pace with the reset, and says how much would go unused and by which day.'],
-        ['You choose the work', 'Open something unfinished on that account, straight from there. Nothing starts without you.'],
+        ['You choose the work', 'Open something unfinished on that account, straight from there. Nothing starts without you. <a href="/use-cases/after-work">A week with one free hour a day</a>'],
         ['Told days before', 'A saved reset that expires, or a subscription that ends: say how many days before you want to hear of it.'],
-        ['Ends first, used first', 'A pool takes the account whose allowance ends sooner, all by itself.'],
+        ['Ends first, used first', 'When a pool changes accounts, it takes the one whose allowance ends sooner, all by itself. <a href="#soonest-first">How it chooses</a>'],
       ]),
     },
 
@@ -219,7 +278,7 @@ export default {
       lede: 'The Coach checks your last weeks for habits that cost money, shows the proof and offers the repair. If you don’t like it, undo it.',
       ...scene(drips, [
         ['Fifteen fixed checks', 'Duplicated instructions, model misfit, idle re-caching, approval friction, MCP overhead, repeated file reads, compaction storms, subagent fanout and more. They are rules: no prompt is sent to an LLM.'],
-        ['The proof is on the card', '<b>Why?</b> shows the evidence behind every suggestion, and what it would save.'],
+        ['The proof is on the card', '<b>Why?</b> shows the evidence behind every suggestion, and what it would save. <a href="/use-cases/cut-the-cloud-bill">Follow a bill until it’s small</a>.'],
         ['Use the allowance you have', 'When a plan is on pace to have room at reset, open unfinished work on that account from Coach.'],
         ['Undo means undo', 'A repair is applied through an ordinary Action. Undo takes back exactly that, and never overwrites what you changed later.'],
       ]),
@@ -269,7 +328,7 @@ export default {
       lede: 'Set a daily, weekly or monthly limit for a shared key, a Group or one person. An empty bowl stops one of them, and nobody else.',
       ...scene(feeders, [
         ['Requests, tokens or cost', 'Limits hold for admitted brokered traffic and for supported external keys. Requests that are already running can finish.'],
-        ['For yourself, only a nudge', 'A personal pace target tells you when the week runs ahead of an even pace. It never blocks your own sessions.'],
+        ['For yourself, only a nudge', 'A personal pace target tells you when the week runs ahead of an even pace. It never blocks your own sessions. ' + bellLink('Other bills: say when it’s too much', '#ideas') + '.'],
         ['Raise it while they work', 'Change the maximum whenever you like. Running sessions go on, and the next request is checked against it.'],
         ['Private stays private', 'Managers see what shared credentials used. Separately supplied accounts and private sessions stay out of it.'],
       ]),
@@ -284,10 +343,23 @@ export default {
           id: 'by-person',
           flip: false,
           title: 'Who used what, on one card',
-          text: 'Team managers see shared-credential usage by person, model and session, with the limit and what is left of it. Private accounts stay private.',
+          text: 'Team managers see shared-credential usage by person, model and session, with the limit and what is left of it. Beside each agent stands its use against the week before, and how much of the Team’s input came from cache. Private accounts stay private.',
           pic: { html: TEAM_CARD, ar: 1.24, w: 520, alt: 'Usage of a shared Anthropic key: daily limit of 5M tokens, 74% used, and three people with their tokens and cost.' },
         },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'job-limit',
+      title: 'Leave them alone.<br>Not with the minibar.',
+      lede: 'Set an amount for one job or one report, and choose what happens there: Happier tells you, asks you, or starts nothing new.',
+      ...scene(minibar, [
+        ['Count it your way', 'In tokens, in money billed or in value at API prices. It begins with the one that fits who pays for the job.'],
+        ['What’s under way may finish', 'Work that has already started can go past the amount. The form says so before you save it.'],
+        ['Nothing is made up', 'If something can’t be counted yet, it says so and calls the amount a minimum. It is never shown as zero.'],
+        ['One report, one limit', 'The Monday report used to cost 40 cents, and last week it was nine euros? Give it a limit of its own. Computer time is counted separately. <a href="/features/bots">Bots and reports</a>'],
+      ]),
     },
 
     {

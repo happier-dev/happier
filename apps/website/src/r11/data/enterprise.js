@@ -1,5 +1,6 @@
-// Happier for companies: a page of its own at /enterprise. Three people read it. The head of engineering wants to know whether the teams will
-// work better together, the security person who can do what, and the buyer where it runs. Live scenes (../scenes/enterprise) open each chapter
+// Happier for companies: a page of its own at /enterprise. First what it is for: a whole company and its agents working in one place, told as one
+// customer's wish that goes through thirteen stops (#journey), then what each trade gets, how they work together and what they bring along. Then
+// control, for the security person, and the first week, for whoever decides. Live scenes (../scenes/enterprise) open each chapter
 // with something every office has been through; below them is the exact part, to be checked line by line.
 //
 // What the page may say: encryption claims are for supported Session content on encrypted Accounts; a Home can read content stored in plaintext
@@ -12,12 +13,19 @@ import * as A from '../engines/aui.js';
 import { computeTopologyHTML, mountComputeTopology } from '../engines/compute-topology.js';
 import { treeMark } from '../engines/tree-mark.js';
 import * as camel from '../scenes/enterprise/camel.js';
+import * as caravan from '../scenes/enterprise/caravan.js';
 import * as commute from '../scenes/enterprise/commute.js';
+import * as journey from '../scenes/enterprise/journey.js';
 import * as notes from '../scenes/enterprise/notes.js';
 import * as party from '../scenes/enterprise/party.js';
 import * as plant from '../scenes/enterprise/plant.js';
 import * as pocket from '../scenes/enterprise/pocket.js';
+import * as printer from '../scenes/enterprise/printer.js';
+import * as snow from '../scenes/enterprise/snow.js';
+import * as tabs from '../scenes/enterprise/tabs.js';
+import * as tower from '../scenes/enterprise/tower.js';
 import * as tray from '../scenes/enterprise/tray.js';
+import * as week from '../scenes/enterprise/week.js';
 import * as whisper from '../scenes/enterprise/whisper.js';
 import { facts } from '../scenes/markup.js';
 import { mountTogether, togetherHTML } from '../scenes/teams/session-demo.js';
@@ -59,6 +67,38 @@ const ROLE_DEPLOY = A.sheet('Release 2.4', 'Northstar Checkout · deployed to sh
     A.row({ g: 'circleCheck', title: 'Uptime checks', meta: '3 of 3 passing' }),
   ] })}
   ${A.group({ rows: [A.row({ g: 'm:claude', title: 'Diagnosis session started', sub: 'Claude Code compares traces from before and after', chev: true })] })}`);
+const ROLE_PRODUCT = A.sheet('Checkout in 14 languages', 'Plan · Northstar Checkout', `
+  ${A.group({ title: 'Needs you', rows: [
+    A.row({ g: 'chat', title: 'Which countries come first?', sub: 'Claude asks · 3 tasks wait for it', right: A.btn('Answer', 'primary') }),
+  ] })}
+  ${A.group({ title: '9 of 14 done', rows: [
+    A.row({ g: 'm:claude', title: 'Prices with the right comma', sub: 'Claude Code', meta: 'Running' }),
+    A.row({ g: 'user', title: 'Read the German texts', sub: 'Jonas', meta: 'Next' }),
+    A.row({ g: 'circleCheck', title: 'Texts out of the code', sub: 'Codex', meta: 'Done' }),
+  ] })}`);
+const ROLE_SUPPORT = A.sheet('Charged twice', 'Email · 3 customers wrote the same', `
+  ${A.notice({ title: 'Draft, only you can see it', text: '“You’re right, that was one time too many. The money is on its way back.”', acts: `${A.btn('Decline')}${A.btn('Post', 'primary')}` })}
+  ${A.group({ title: 'What they have in common', rows: [
+    A.row({ g: 'm:codex', title: 'The button can be pressed twice', sub: 'Looked at all three together' }),
+    A.row({ g: 'branch', title: 'Fix: one payment per order', sub: 'Responsible: Ben Ortiz', meta: 'In review' }),
+  ] })}`);
+const ROLE_SECURITY = A.sheet('Ben Ortiz', 'People · Northstar Home', `
+  ${A.group({ rows: [
+    A.row({ g: 'shield', title: 'Signs in with Okta', sub: 'Active · account since March', meta: 'Member' }),
+    A.row({ g: 'user', title: 'Release Engineering', sub: 'Team · member', chev: true }),
+    A.row({ g: 'laptop', title: '2 machines, 1 API token', sub: 'Counted, never shown' }),
+  ] })}
+  ${A.group({ title: 'Recent changes', rows: [
+    A.row({ g: 'shield', title: 'Tried to change an Action policy', sub: 'Team owner only', meta: 'Refused' }),
+  ] })}
+  <span class="aui-acts">${A.btn('Sign out everywhere')}${A.btn('Disable account')}</span>`);
+const ROLE_PAYS = A.sheet('December', 'Board · Team Northstar', `
+  ${A.group({ title: 'What it was used for', rows: [
+    A.row({ g: 'terminal', title: 'Engineering', sub: '61 pull requests', right: A.meter(0.62, '62%') }),
+    A.row({ g: 'pencil', title: 'Design and marketing', sub: '18 pages, 40 posts', right: A.meter(0.24, '24%') }),
+    A.row({ g: 'chat', title: 'Support', sub: '212 drafts', right: A.meter(0.14, '14%') }),
+  ] })}
+  ${A.group({ rows: [A.row({ g: 'sliders', title: 'Limit for each person', sub: 'Stops one, and nobody else', meta: 'Per week', chev: true })] })}`);
 
 // Home Activity (#home-activity): admitted Team, administration and confirmed Machine events, each with its actor, resource,
 // action and outcome, filterable by source. Shared .aui sheet (segmented filter, ItemGroup rows, tabular meta).
@@ -123,9 +163,22 @@ const layers = `<dl class="en-own" aria-label="Who decides what">${LAYERS.map(([
 
 /** Who can read a shared Session, wherever the Home runs. */
 const READERS = `<ol class="en-read"><li data-can="yes"><b>You and authorized teammates</b><em>Can read it</em><span>Your devices hold the keys and decrypt.</span></li><li><b>The Happier Home</b><em>Holds encrypted Session content</em><span>Syncs ciphertext, and runs membership and policy.</span></li><li><b>The machine that runs it</b><em>Sees what it runs</em><span>Reads what is sent to it, to run the agent.</span></li></ol>
-  <p class="en-foot">That is end-to-end encrypted Session sync. Hosted services you turn on, including Happier Voice and Always-On, can process the data they receive.</p>${more(['/security', 'Security architecture'])}`;
+  <p class="en-foot">That is end-to-end encrypted Session sync, with post-quantum-ready encryption for Session keys. Hosted services you turn on, including Happier Voice and Always-On, can process the data they receive.</p>${more(['/security', 'Security architecture'], ['/security#post-quantum', 'Why post-quantum matters'])}`;
 const WHERE = `<div class="en-where"><div><h3>Happier Cloud</h3><p>Built in Switzerland, and hosted in the EU. Nothing to install or keep running: start a team, invite people and connect your machines.</p>${link('/plans', 'See the plans')}</div><div><h3>Your own servers</h3><p>Free, with the same features. Run the Home inside your network on one Docker container with SQLite, or on Kubernetes with Postgres, S3 and Redis.</p>${link(SELF_HOST, 'Self-host guide')}</div></div>
   <p class="en-foot">Choose the house you want to stay in: an Account and its data belong to one Home. <a href="#faq">What that means if you change later</a></p>`;
+
+// What a month looks like for whoever pays (#first-month). The numbers are the example's.
+const MONTH = A.sheet('The first month', 'Board · 24 people and their agents', `
+  ${A.group({ title: 'What came of it', rows: [
+    A.row({ g: 'branch', title: 'Changes online', sub: 'Each read by a person and an agent', meta: '86' }),
+    A.row({ g: 'chat', title: 'Customers answered with a repair', sub: 'From the first mail to “it’s fixed”', meta: '31' }),
+    A.row({ g: 'clock', title: 'Longest wait for a yes', sub: 'Production · Friday evening', meta: '14 h', attrs: 'data-needs' }),
+  ] })}
+  ${A.group({ title: 'What it used', rows: [
+    A.row({ g: 'user', title: '19 own plans', sub: 'Paid by the people or by you, as before', meta: 'In use' }),
+    A.row({ g: 'key', title: 'Shared account', sub: 'Within the limits for each person', right: A.meter(0.71, '71%') }),
+    A.row({ g: 'server', title: 'Rented computers', sub: 'Spending limit for the month', right: A.meter(0.38, '38%') }),
+  ] })}`);
 
 /** The page's last word for a buyer. R11EnterprisePage puts the published Team terms where the comment is. */
 const START = `<div class="ent-cta-box"><!-- team terms --><p class="en-start"><button type="button" class="btn btn--solid" data-open-waitlist="enterprise-start">Join 0.3 Alpha</button><a class="btn btn--ghost" href="${CONTACT}">Talk to us</a></p>
@@ -144,18 +197,31 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Let the agents in.<br>Know who brought them.',
-    lede: `Happier for companies: engineers, designers, marketers and operators work beside their agents in one workspace, with your sign-in and your rules. Hosted by us or by you. <a href="${CONTACT}">Talk to us</a>`,
-    scene: party.html,
-    mount: party.mount,
+    title: 'Your whole company.<br>And its agents. In one place.',
+    lede: `One workspace from the first idea to the customer who writes back, for product, design, engineering, marketing, support and operations. Hosted by us or by you. <a href="${CONTACT}">Talk to us</a>`,
+    scene: tower.html,
+    mount: tower.mount,
   },
 
   sections: [
+    {
+      type: 'custom',
+      id: 'journey',
+      title: 'One wish.<br>The whole way through.',
+      lede: '“Can I choose when to pick up my bread?” A bakery shop, thirteen stops, and everybody plays the same ball. Hit it on, and see who is there and what they do in Happier.',
+      html: journey.html,
+      mount: journey.mount,
+      bleed: true,
+    },
+
     {
       type: 'extras',
       id: 'why',
       title: 'Why teams pick Happier',
       items: [
+        { icon: 'repeat', title: 'From the idea to the customer', text: 'Talk, plan, design, build, review, put online, watch, repair and answer, in one place and with nothing retold.', href: '#journey' },
+        { icon: 'plug', title: 'With whatever you have', text: 'Own subscriptions, a shared one, API keys or a gateway, in any mix, on laptops, your servers or rented computers.', href: '#any-mix' },
+        { icon: 'clock', title: 'In your company within a week', text: 'Two people begin on Monday. On Friday a first real thing goes out, and everybody had a part in it.', href: '#first-week' },
         { icon: 'apps', title: 'Design, launch and deploys beside the code', text: 'Designers, marketers and operators work in the same project as the engineers and their agents, so context is not lost between tools.', href: '#workspace' },
         { icon: 'sessions', title: 'Nobody fixes the same bug twice', text: 'See who is responsible for each shared fix, and steer a teammate’s agent without taking over their laptop.', href: '#together' },
         { icon: 'agent', title: 'Any agent, any model, any machine', text: 'Claude Code, Codex, Cursor and the rest run on shared sandboxes, your servers or laptops, under the same rules.', href: '#compute' },
@@ -181,16 +247,27 @@ export default {
     {
       type: 'tabs',
       id: 'by-trade',
-      title: 'One project,<br>four trades.',
-      lede: 'Northstar Checkout, a small shop project, as the people on it see it.',
+      title: 'One project.<br>Everybody’s kind of day.',
+      lede: 'Northstar Checkout, a small shop project, as the eight people on it see it.',
       railLabel: 'Northstar Checkout, by role',
       items: [
+        {
+          id: 'product',
+          icon: 'check',
+          label: 'Product',
+          title: 'Know how far it is without asking anybody',
+          text: 'Every task has somebody’s name on it, a colleague’s or an agent’s. Your question comes first, with how many tasks wait for the answer.',
+          points: ['<b>9:00</b> Read what came back overnight, and what needs you', '<b>11:00</b> Change a line in the plan, and see what moves with it', '<b>16:00</b> Look at the picture of the whole job, and cancel the status meeting'],
+          pic: { html: ROLE_PRODUCT, ar: 1.3, w: 540, alt: 'The plan for a checkout in 14 languages: one question needs you, nine of fourteen tasks are done, and each has a person or an agent.' },
+          cap: 'One question holds up three tasks, so it stands at the top.',
+        },
         {
           id: 'code',
           icon: 'terminal',
           label: 'Code',
           title: 'See who is fixing what before you start',
           text: 'Share live coding sessions, see who is responsible for each fix and review incoming pull requests, so two people never fix the same bug. Steer a teammate’s agent without taking over their laptop.',
+          points: ['<b>9:00</b> See which fixes are taken, and take a free one', '<b>11:00</b> Help a colleague’s agent over a hurdle, from your own desk', '<b>17:30</b> Hand the session over in the middle, and go home'],
           pic: { html: ROLE_CODE, ar: 1.3, w: 540, alt: 'Team sessions for Northstar Checkout: three fixes, each with the person responsible, and a pull request review that needs you.' },
           cap: 'Every shared fix shows who is responsible, and the review that needs you is in the same list.',
         },
@@ -200,8 +277,19 @@ export default {
           label: 'Design',
           title: 'Explore with agents, show the client, hand frames to code',
           text: 'Explore layouts with agents on a shared canvas, publish frozen client previews at a stable link, collect comments without sign-up and hand chosen frames straight to a coding session.',
+          points: ['<b>9:30</b> Ask for three versions, and keep the best of each', '<b>13:00</b> Talk to the engineer at the drawing, right where the note is pinned', '<b>15:00</b> It’s built: slide the page over the design, and see what is left'],
           pic: { html: ROLE_DESIGN, ar: 1.3, w: 540, alt: 'Checkout redesign: a frozen client preview with four comments, and two frames ready to send to a coding session.' },
           cap: 'The client comments on a frozen preview; the chosen frames go to a coding session.',
+        },
+        {
+          id: 'support',
+          icon: 'chat',
+          label: 'Support',
+          title: 'Answer with the reason, not with a ticket number',
+          text: 'Mail and chat arrive where the repair happens. Complaints that sound alike are looked at together, and the draft of your answer knows what was wrong.',
+          points: ['<b>8:30</b> Three people wrote the same: one press, one look at all of them', '<b>10:00</b> Read the draft, make it kinder, and send it into the same thread', '<b>15:00</b> See how far the fix is, up to “online”'],
+          pic: { html: ROLE_SUPPORT, ar: 1.3, w: 540, alt: 'Three customers were charged twice: a private draft of the answer, what the three have in common, and the fix in review with its person.' },
+          cap: 'The answer waits for a person, and the fix stands under it.',
         },
         {
           id: 'growth',
@@ -209,6 +297,7 @@ export default {
           label: 'Marketing & data',
           title: 'Launch it, then read what search and analytics say',
           text: 'Draft social posts from reusable frames, run post-deploy SEO crawls, connect Google Search Console and read product analytics in the same workspace.',
+          points: ['<b>9:00</b> See which release moved you up or down in search', '<b>11:00</b> One piece of news becomes a post for every network', '<b>14:00</b> Approve them, and give each its hour'],
           pic: { html: ROLE_GROWTH, ar: 1.3, w: 540, alt: 'A social draft made from a design frame, scheduled and waiting for approval, beside an SEO crawl and Search Console clicks.' },
           cap: 'A post made from a design frame waits for approval before it goes out.',
         },
@@ -218,10 +307,46 @@ export default {
           label: 'Deployments & servers',
           title: 'Ship, compare, and hand a failure to an agent',
           text: 'Deploy to your own servers or connected cloud targets, watch uptime checks, compare metrics before and after a release and hand failures directly to an agent.',
+          points: ['<b>7:00</b> Read why it failed at night, beside the fix that waits for you', '<b>12:00</b> Say who may put a version into production', '<b>15:00</b> Show the big change to a few customers first'],
           pic: { html: ROLE_DEPLOY, ar: 1.3, w: 540, alt: 'Release 2.4: checkout p95 rose from 1.2 to 1.9 seconds after the deploy, and a diagnosis session started.' },
           cap: 'Happier compares before and after the deploy and starts a diagnosis.',
         },
+        {
+          id: 'security',
+          icon: 'lock',
+          label: 'Security',
+          title: 'Look somebody up, and stop everything in one place',
+          text: 'People come from your directory, rights are given by name, and keys stay where they are. When somebody leaves, one account is switched off, and everything that hangs on it stops.',
+          points: ['<b>9:00</b> Read who changed what, refusals included', '<b>10:00</b> Somebody leaves: disable one account', '<b>14:00</b> Change one line in the policy file, for every computer you manage'],
+          pic: { html: ROLE_SECURITY, ar: 1.3, w: 540, alt: 'One person on the People page: how he signs in, his Team and role, two machines and one token, a refused change, and the buttons to sign him out everywhere or disable the account.' },
+          cap: 'One person, with everything that would stop together.',
+        },
+        {
+          id: 'pays',
+          icon: 'gauge',
+          label: 'Who pays',
+          title: 'See what it cost, and what came of it',
+          text: 'Use is counted by person, model and session, and followed to the pull request it became. A limit stops one person or one Group, and nobody else.',
+          points: ['<b>On the 1st</b> See which Team used what, and what it was for', '<b>On the 2nd</b> Give a Group more, or less', '<b>Any day</b> Ask in a sentence, and get the number with its source'],
+          pic: { html: ROLE_PAYS, ar: 1.3, w: 540, alt: 'December for Team Northstar: engineering used 62 percent for 61 pull requests, design and marketing 24, support 14, and a weekly limit for each person.' },
+          cap: 'The month, by what it was used for.',
+        },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'side-by-side',
+      title: 'Not by telephone.<br>Side by side.',
+      lede: 'The designer sees it, the engineer has the wheel. In Happier they talk at the thing itself, while it can still be changed.',
+      html: `${caravan.html}${facts([
+        ['At the drawing', 'Pin a note on the spot you mean. An agent shows its change before and after, and you say yes or no. <a href="/features/design#reviews">Design reviews</a>'],
+        ['At the finished page', 'Lay the built page over the design. What is still off is asked, one remark at a time. <a href="/features/built-as-designed">Built as designed</a>'],
+        ['At the line', 'Code, a letter, a contract: the comment hangs at the line or the sentence it is about. <a href="/features/reviews#text">Reviews of texts</a>'],
+        ['With people from outside', 'A client opens a link and leaves a note, without an account. <a href="/features/artifacts#public-link">Share a result</a>'],
+      ])}`,
+      mount: caravan.mount,
+      bleed: true,
     },
 
     {
@@ -270,12 +395,71 @@ export default {
 
     {
       type: 'custom',
+      id: 'ask-the-bot',
+      title: 'Only Jonas knows how.<br>Jonas is on holiday.',
+      lede: 'What one person knows can become a Bot that everybody asks: in a discussion, in Slack, or on the phone in front of the machine.',
+      html: `${printer.html}${facts([
+        ['Taught by whoever knows it', 'Say how it goes, in your own words. The Bot shows what it knows, and what it still has to ask. <a href="/features/bots#knows">What a Bot knows</a>'],
+        ['For the whole Team', 'Everybody asks the same Bot in the same room, or gets a copy of their own, without your keys and private memories. <a href="/features/bots#handover">Give a Bot away</a>'],
+        ['It asks before it writes', 'If somebody asks a shared Bot to change something outside, that person confirms it first.'],
+        ['Tools for one Team', 'Skills, recipes and Bots of your company stand in a Store of your own. <a href="/store">The Happier Store</a>'],
+      ])}`,
+      mount: printer.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'gets',
+      id: 'hand-to-hand',
+      title: 'Whatever you do together,<br>it’s in the same place.',
+      items: [
+        { icon: 'chat', title: 'Talk', text: 'People, agents and Bots in one conversation. Say a name, and only that one answers.', href: '/features/discussions' },
+        { icon: 'check', title: 'Give it to somebody', text: 'To a colleague or to an agent, and you always see who has it. Take it back whenever you like.', href: '/features/tasks#hand-over' },
+        { icon: 'sessions', title: 'Hand over in the middle', text: 'Somebody goes home, somebody else goes on in the same session, with everything that was said.', href: '/features/teams#team-sessions' },
+        { icon: 'review', title: 'Read it together', text: 'Colleagues and agents from several makers look at one change, round after round, until nothing is open.', href: '/features/reviews' },
+        { icon: 'team', title: 'See who works on what', text: 'Every shared session, with its person, before two people start the same thing.', href: '#together' },
+        { icon: 'inbox', title: 'Decide, once', text: 'Ask the one who can judge it. The answer is kept with its reason, and the next agent finds it.', href: '/features/decisions' },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'tabs',
+      title: 'Ten tools open.<br>One of them plays music.',
+      lede: 'Keep what works for you. Happier connects it, so the issue, the talk, the page and the alarm stand beside the work they are about.',
+      html: `${tabs.html}${facts([
+        ['Work goes both ways', 'Create and move Linear, Jira and GitHub issues from Happier. Every write shows you first what it will do. <a href="/features/issues">Issues</a>'],
+        ['The talk stays where it is', 'Whoever lives in Slack, Discord, Telegram or email writes there, and the answer comes back into the same thread. <a href="/features/channels">Channels</a>'],
+        ['Drawings come along', 'Bring your Figma work into Design, and see what came with it. <a href="/features/design#figma-import">Figma import</a>'],
+        ['And your own tools', 'Whatever speaks MCP can be connected once and used by every agent. <a href="/integrations">Everything it works with</a>'],
+      ])}`,
+      mount: tabs.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'any-mix',
+      title: 'Bring your own.<br>Or take the company’s.',
+      lede: 'Whatever your company has, everybody gets agents: people’s own subscriptions, a shared one, API keys or a gateway, on laptops, on your servers or on computers you rent. Try your mix.',
+      html: `${snow.html}${facts([
+        ['Your own', 'People sign in with the plan they already have. It stays theirs, and nobody else uses it.'],
+        ['Shared, without the key', 'A shared account runs through a computer that holds it. The others work with it and never receive the key, on the models and within the limits you set for the Team, a Group or one person.'],
+        ['Keys and gateways', 'Anthropic, OpenAI, Google, OpenRouter, Vercel AI Gateway or a gateway of your own, paid by use. <a href="/features/providers">Models and providers</a>'],
+        ['Each maker’s rules apply', 'Which plans may be shared is up to whoever sells them. Cursor, Devin and Kiro are used with each person’s own sign-in. <a href="/features/shared-access">How sharing without the key works</a>'],
+      ])}`,
+      mount: snow.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'compute',
       title: 'Any agent, on any machine.<br>Each on its own tray.',
       lede: 'Every member gets an isolated sandbox on a team server or in the cloud, and nobody is handed a cloud token. Developer laptops stay in the mix.',
       html: `${tray.html}${facts([
         ['Presets the Team approved', 'Members start sandboxes from them. Each preset sets how many run at once and how long they live.'],
-        ['Yours, and only yours', 'A sandbox is enrolled to the member who started it, and is created when they press Send. The preset decides when it is removed.'],
+        ['Yours, and only yours', 'A sandbox is enrolled to the member who started it, and is created when they press Send. The preset decides when it is removed. <a href="/features/teams#forgotten">See how forgotten ones are found</a>'],
         ['Somebody leaves', 'Remove them, and their next launch is refused.'],
         ['The same everywhere', 'Claude Code, Codex, OpenCode, Cursor, Antigravity and any ACP agent keep the same session, transcript and permission model in a cloud sandbox, a VPC server or a laptop. <a href="/agents">See every agent</a>'],
       ])}`,
@@ -301,9 +485,19 @@ export default {
         ['Any account you have', 'Share a connected account (Anthropic, OpenAI, Google, OpenRouter or your own gateway) with a Team, a Group or chosen people.'],
         ['Limits that count', 'Per credential, member, Group or person, on requests, tokens or cost. A request policy narrows models, request formats and reasoning effort.'],
         ['Off the list', 'Remove someone and their next brokered request stops. Track shared-credential use by person, model or session.'],
-        ['If a value is really needed', 'Give it as a saved secret, encrypted end to end. Brokered is the default; giving the value directly is a separate choice, and the share sheet says so. <a href="/features/teams#keys">How key sharing works</a>'],
+        ['If a value is really needed', 'Give it as a saved secret, encrypted end to end. Brokered is the default; giving the value directly is a separate choice, and the share sheet says so. <a href="/features/shared-access">Shared access, for everything your teams use</a>. <a href="/features/teams#keys">How key sharing works</a>'],
       ])}`,
       mount: camel.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'who-brought-them',
+      title: 'Let the agents in.<br>Know who brought them.',
+      lede: 'Every agent works for somebody. You see whom, and what it is unsure about goes to that person.',
+      html: party.html,
+      mount: party.mount,
       bleed: true,
     },
 
@@ -362,7 +556,7 @@ export default {
       html: `${pocket.html}${facts([
         ['At once', 'Disabling an account signs it out on every device, disconnects its computers and revokes its access tokens.'],
         ['With your directory', 'Directory sync takes people off a Team when they leave your directory. Sign-in alone does not, so pair the two.'],
-        ['What stays', 'What they wrote and shared with the Team stays, with their name. A secret somebody has already read can’t be recalled: change that one.'],
+        ['What stays', 'What they wrote and shared with the Team stays, with their name. If only they can open a result, Happier names it and asks them to pass the key on before they leave the Team. A secret somebody has already read can’t be recalled: change that one.'],
         ['Not sure yet?', 'Suspend them in the Team instead. Their Groups are kept, and access comes back when you say so.'],
       ])}`,
       mount: pocket.mount,
@@ -449,6 +643,47 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'first-week',
+      title: 'On Monday, two of you.<br>On Friday, everybody.',
+      lede: 'You don’t need a project for it. Nobody has to give up the agent or the tools they like, and you decide each day how far you go.',
+      html: week.html,
+      mount: week.mount,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'first-month',
+      label: 'After a month',
+      items: [
+        {
+          id: 'after-a-month',
+          title: 'After a month, you see what came of it.',
+          text: 'Not how many words went through a model, but what went online, who was answered, and where people had to wait. Beside it stands what it used, by person, by Group and by what it was for.',
+          points: ['Ask for such a board in one sentence, and it stays up to date', 'Followed from a conversation to the pull request it became', 'Limits stop one person or one Group, and nobody else', 'Ask in a sentence, and every number shows where it comes from'],
+          link: { href: '/features/boards', label: 'Boards of your own' },
+          pic: { html: MONTH, ar: 1.05, w: 540, alt: 'An example month at Northstar: 86 changes online, 31 customers answered with a repair, the longest wait for a yes, and the use of own plans, a shared account and rented computers.' },
+          cap: 'An example month for 24 people.',
+        },
+      ],
+    },
+
+    {
+      type: 'gets',
+      id: 'they-will-ask',
+      title: 'What your security team will ask.',
+      lede: 'Send them this list. Behind each question is the exact answer, also where the answer has a limit.',
+      items: [
+        { icon: 'lock', title: 'Who can read our conversations?', text: 'You, the people and the computers you give a session to. What the Home can and can’t read is said per storage mode.', href: '#storage' },
+        { icon: 'person', title: 'What happens when somebody leaves?', text: 'One account is disabled, and its sign-ins, computers and tokens stop with it.', href: '#leaving' },
+        { icon: 'key', title: 'Where are our keys?', text: 'On the computer you choose. Whoever uses a shared account never receives its key.', href: '#credentials' },
+        { icon: 'check', title: 'Who can stop an agent?', text: 'Every action can be off, ask first or be allowed, and the policy file sets the highest mode on the computers you manage.', href: '#who-decides' },
+        { icon: 'file', title: 'Can we see what was changed?', text: 'Home Activity names the person, the thing, the action and how it ended.', href: '#home-activity' },
+        { icon: 'server', title: 'Can we run it ourselves?', text: 'Yes, with the same features, on one container or on Kubernetes. The code is there to be read.', href: '#hosting' },
+      ],
+    },
+
+    {
       type: 'faq',
       id: 'faq',
       title: 'Straight answers for security &amp; platform teams.',
@@ -480,7 +715,7 @@ export default {
         ],
         [
           'Which encryption does Happier use?',
-          'Happier uses X-Wing (X25519 with ML-KEM-768) key wrapping for verified, eligible recipients and ML-DSA-65 proofs for enrolled Accounts. Messages added to an existing Session after an ordinary upgrade use that Session’s existing key. Copies of a key sealed with X25519 alone keep that protection.\nHappier Voice, Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.',
+          'Happier uses X-Wing (X25519 with ML-KEM-768) key wrapping for eligible recipients and ML-DSA-65 proofs for enrolled Accounts. Messages added to an existing Session after an ordinary upgrade use that Session’s existing key. Copies of a key sealed with X25519 alone keep that protection.\nHappier Voice, Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.',
         ],
         [
           'Is there an audit log?',

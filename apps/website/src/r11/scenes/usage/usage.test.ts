@@ -11,7 +11,7 @@ afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ''; });
 
 it('keeps every place other pages and saved links point to', () => {
     open();
-    for (const id of ['ecosystem', 'gets', 'pools', 'where-you-see-it', 'three-truths', 'prices', 'work-autopsy', 'outside-sources', 'compaction', 'more-views', 'expiring', 'flow', 'month-card', 'everything-else', 'under-hood', 'faq']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
+    for (const id of ['ecosystem', 'gets', 'pools', 'where-you-see-it', 'three-truths', 'prices', 'work-autopsy', 'outside-sources', 'compaction', 'more-views', 'expiring', 'flow', 'month-card', 'everything-else', 'under-hood', 'faq', 'whole-crew', 'soonest-first', 'pool-order']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
 });
 
 it('reads completely before a script runs', () => {
@@ -35,6 +35,8 @@ it('adds the leaks up to what the Coach’s screenshot says', () => {
 
 const mount = (id: string) => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    // jsdom has no fonts: a canvas is never drawn here, and what a press says is.
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise(() => {}) } });
     open();
     const section = document.getElementById(id)!;
     page.sections.find((s: { id: string }) => s.id === id).mount(section);
@@ -60,4 +62,36 @@ it('shows the month in the seven styles the App has', () => {
     const section = mount('month-card');
     expect([...section.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Daybreak', 'Sigil', 'Editorial', 'Glass', 'Holo', 'Skyline', 'Terminal']);
     expect(section.querySelectorAll('article')).toHaveLength(7);
+});
+
+it('says what happens at the limit of one job, for each of the three choices', () => {
+    open();
+    const section = document.getElementById('job-limit')!, text = section.textContent!;
+    expect([...section.querySelectorAll('.us-keys button')].map((b) => b.textContent)).toEqual(['Tell me', 'Ask me', 'Start nothing new']);
+    for (const t of ['you get a message', 'waits for your answer', 'The bag that was already open is still eaten.', 'calls the amount a minimum']) expect(text).toContain(t);
+});
+
+it('says what each rule loses at the reset, also when the other account resets first', () => {
+    const section = mount('soonest-first'), said = () => section.querySelector('.mp-say span')!.textContent;
+    const press = (name: string) => [...section.querySelectorAll('button')].find((b) => b.textContent === name)!.click();
+    press('Most left');
+    expect(said()).toContain('60% was lost');
+    press('Soonest first');
+    expect(said()).toContain('only 15% was lost');
+    press('Rain on Work first');
+    expect(said()).toContain('only 25% was lost');
+    expect(said()).toContain('Work starts again');
+});
+
+it('puts all twelve on the other account with one press, or lets them wait for the reset', () => {
+    const section = mount('whole-crew'), said = () => section.querySelector('.mp-say span')!.textContent, [go, wait] = section.querySelectorAll('button');
+    const label = () => go!.firstElementChild!.textContent;
+    expect(said()).toContain('Personal is used up');
+    expect(label()).toBe('Use Work for all twelve');
+    go!.click();
+    expect(said()).toContain('go on with Work');
+    go!.click();
+    expect(said()).toContain('Work is used up');
+    wait!.click();
+    expect(said()).toContain('Work is free again');
 });

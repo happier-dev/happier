@@ -27,7 +27,7 @@ export const html = `<div class="hn"><ul class="hn__r">${extra(0)}${extra(1)}${H
   <div class="hn__e" role="group" aria-label="Which number do you want to know about?">${EGGS.map((e, i) => `<button type="button" aria-pressed="${i === FIRST}"${e.warn ? ' data-warn' : ''}><b>${e.n}</b><span>${e.what}</span></button>`).join('')}</div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.hn'), hens = [...el.querySelectorAll('li:not(.hn__x)')], eggs = [...el.querySelectorAll('button')]; let pick = FIRST, due = 1.4, now = 0;
+  const el = host.querySelector('.hn'), hens = [...el.querySelectorAll('li:not(.hn__x)')], eggs = [...el.querySelectorAll('button')]; let pick = FIRST, due = 0.4, now = 0;
   const go = (i) => { pick = i; eggs.forEach((e, k) => e.setAttribute('aria-pressed', String(k === i))); hens.forEach((h, k) => h.toggleAttribute('data-on', k === EGGS[i].hen)); };
   eggs.forEach((e, i) => { e.onclick = () => { due = now + 12; go(i); }; });
   timeline({ el, frame(t) { now = t; if (STILL || t < due) return; due = t + 3; go((pick + 1) % EGGS.length); } });

@@ -22,7 +22,7 @@ const pupil = ([id, name], i) => `<li${SEATED[i] ? '' : ' data-out'} style="--n:
 export const html = `<div class="dex" data-s="up"><div class="dex__r"><div class="dex__w" aria-hidden="true"></div><div class="dex__t" aria-live="polite"><p class="ed-reserve"><span>${PAPERS[0].said}</span>${reserveHTML(PAPERS.map((p) => p.said))}</p><p class="dex__o"><span>${result(0, SEATED)}</span></p></div>
   <ul>${PUPILS.map(pupil).join('')}<i class="dex__f" aria-hidden="true"></i></ul></div><p class="dex__k"><button type="button" class="go">${ask(4)}</button></p></div>`;
 
-const WRITE = 2.9, READ = 6.2;
+const WRITE = 1.8, READ = 6.2;
 export function mount(host) {
   const el = host.querySelector('.dex'), rows = [...el.querySelectorAll('li')], [said, out] = [...el.querySelectorAll('.dex__t p > span:first-child')], go = el.querySelector('.go'), seated = [...SEATED]; let paper = 0, from = 0, now = 0;
   const up = (yes) => { el.dataset.s = yes ? 'up' : 'write'; set(out, yes ? result(paper, seated) : 'Is this right?'); };
@@ -34,7 +34,7 @@ export function mount(host) {
     now = t; if (STILL) return; if (first) { first = false; load(0); } const u = t - from; if (!seated.some(Boolean)) return;
     if (u > WRITE && el.dataset.s === 'write') up(true); if (u > WRITE + READ) load((paper + 1) % PAPERS.length);
     // Everybody looks at their own sheet. Antigravity tries it on the left, then on the right; there is a folder on both sides.
-    const peek = u > 0.7 && u < 1.4 ? -1 : u > 1.6 && u < 2.3 ? 1 : 0;
+    const peek = u > 0.1 && u < 0.8 ? -1 : u > 0.95 && u < 1.65 ? 1 : 0;
     rows.forEach((li, i) => { const writes = el.dataset.s === 'write'; li.style.setProperty('--gaze-y', writes && !(i === 1 && peek) ? '6px' : '0px'); li.style.setProperty('--gaze', i === 1 && writes ? `${peek * 6}px` : '0px'); if (i === 1) li.style.setProperty('--lean', writes ? `${peek * 13}deg` : '0deg'); });
   } });
 }

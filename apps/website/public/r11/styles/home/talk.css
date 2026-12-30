@@ -1,0 +1,30 @@
+/* Home, talk: the kitchen of a shared flat, tiles from wall to wall. */
+.sc--talk { --wall: #12443f; --line: #1b5751; --top: #c99a63; --front: #0f3834; --floor: #0b2a27; --bin: #e07a4f; --bin-2: #f0936a; color: #eefaf6; background: var(--wall); }
+:root[data-theme="light"] .sc--talk { --wall: #cdece1; --line: #b2dccd; --top: #b98450; --front: #e4f5ee; --floor: #a5d3c2; --bin: #e2683c; --bin-2: #ee8259; color: #0e2f29; }
+.scenes .sc--talk :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--talk .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: -26px; overflow-x: clip; }
+.sc--talk .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--talk :is(.tlk__b, .tlk__a) { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: -50% -100%; margin: 0; padding: 10px 17px; border-radius: 17px; background: #fffaf0; color: #1c1a17; font-size: 18px; font-weight: 500; line-height: 1.3; white-space: nowrap; opacity: 0; transform: translateY(8px) scale(.9); transition: opacity .14s, transform .28s cubic-bezier(.3, 1.6, .5, 1), background .2s, color .2s; }
+.sc--talk .tlk__b--l { border-bottom-left-radius: 5px; }
+.sc--talk .tlk__b--r { border-bottom-right-radius: 5px; }
+.sc--talk :is(.tlk__b, .tlk__a)[data-on] { opacity: 1; transform: none; }
+.sc--talk .tlk__b[data-picked] { background: #ffd75e; }
+.sc--talk .tlk__a { translate: -100% -100%; border-bottom-right-radius: 5px; box-shadow: 0 0 0 3px var(--wall), 0 0 0 5px #ffd75e; }
+.sc--talk [data-step="3"] .tlk__a { box-shadow: none; }
+.sc--talk .tlk__a em { display: block; font-size: 13.5px; font-style: normal; color: #6a5f50; }
+.sc--talk .tlk__q { position: relative; margin-top: -1px; padding: 2px 24px clamp(40px, 5vh, 60px); text-align: center; background: var(--floor); }
+.sc--talk .tlk__q button { min-width: 178px; height: 46px; padding: 0 24px; border-radius: 23px; background: #fffaf0; color: #0e2f29; font-size: 16px; font-weight: 600; transition: transform .12s; }
+:root[data-theme="light"] .sc--talk .tlk__q button { background: #0e2f29; color: #fffaf0; }
+.sc--talk .tlk__q [aria-disabled="true"] { opacity: .8; cursor: default; }
+.sc--talk .tlk__q button:active { transform: scale(.97); }
+.sc--talk .tlk__q p { margin: 18px auto 0; max-width: 66ch; font-size: 15px; line-height: 1.5; text-wrap: balance; }
+@media (max-width: 819px) {
+  .sc--talk .crw { --u: .56px; margin-top: 126px; }
+  .sc--talk .tlk__b { font-size: 15px; padding: 8px 13px; }
+  .sc--talk .tlk__b--l { left: 12px; translate: 0 -100%; }
+  .sc--talk .tlk__b--r { left: auto; right: 12px; translate: 0 -100%; }
+  .sc--talk :is(.tlk__b:nth-child(2), .tlk__b:nth-child(5)) { top: -74px; }
+  .sc--talk .tlk__b:nth-child(3) { top: -34px; }
+  .sc--talk .tlk__b:nth-child(4) { top: 6px; }
+  .sc--talk .tlk__a { left: 50%; translate: -50% -100%; font-size: 15px; }
+}

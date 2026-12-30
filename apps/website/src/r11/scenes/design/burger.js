@@ -37,7 +37,7 @@ export const html = `<div class="dbu" data-merged><div class="dbu__s"><i class="
   <p class="dbu__l ed-reserve"><span aria-live="polite">${CHANGES[0].line}</span>${reserveHTML(CHANGES.map((c) => c.line))}</p></div>`;
 
 /** Seconds: the words, the picture, the burger, both go in, the next one. */
-const T = { say: 0.5, pic: 1.3, code: 2.3, merge: 4, end: 8.5 };
+const T = { say: 0.15, pic: 0.9, code: 1.8, merge: 3.3, end: 7.6 };
 export function mount(host) {
   const el = host.querySelector('.dbu'), $ = (s) => el.querySelector(s), keys = [...el.querySelectorAll('.dbu__k button')], words = $('.dbu__b span'), line = $('.dbu__l span'), state = $('.dbu__pr span'), who = [...el.querySelectorAll('figcaption span')], ai = $('.dbu__ai');
   const stack = (sel, squash) => ({ squash, parts: PARTS.map(([id]) => ({ id, n: $(`${sel} [data-part="${id}"]`), y: 0, up: 0, on: false })) }), pic = stack('.dbu__pic', 1), real = stack('.dbu__real', 0.72); let k = 0, began = 0, held = false;

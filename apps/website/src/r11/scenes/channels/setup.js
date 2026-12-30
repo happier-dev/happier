@@ -1,7 +1,7 @@
 // The guided setup, as the app walks you through it: five steps, one sheet each. In the fourth you choose the most the agent may do for the
 // people in that room; the last one sends a first message. Every sheet is in the page, so the place keeps the height of the tallest.
 import * as aui from '../../engines/aui.js';
-import { press, set } from '../scene.js';
+import { STILL, press, set, timeline } from '../scene.js';
 import { avatar } from './parts.js';
 
 const QR = '1110111101010111101110001000101101001001011110101';
@@ -30,4 +30,7 @@ export function mount(host) {
   limits.forEach((b, i) => { b.onclick = () => { press(limits, i); set(el.querySelector('[data-limit]'), LIMITS[i][1]); set(el.querySelector('[data-most]'), LIMITS[i][0]); }; });
   test.onclick = () => { set(test, 'Delivered'); test.disabled = true; set(told, 'Delivered to #releases and acknowledged.'); };
   go(0);
+  // The five sheets follow each other, until somebody touches one.
+  let used = STILL, at = 0, due = 0.5; ['pointerdown', 'focusin'].forEach((name) => el.addEventListener(name, () => { used = true; }));
+  timeline({ el, frame(t) { if (used || t < due) return; go(at = (at + 1) % steps.length); due = t + 3; } });
 }

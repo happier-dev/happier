@@ -31,13 +31,13 @@ export const html = `<div class="cuc" data-mode="ask"><div class="cuc__m"><p cla
 
 export function mount(host) {
   const el = host.querySelector('.cuc'), glass = el.querySelector('.cuc__glass'), claw = el.querySelector('.cuc__claw'), items = [...el.querySelectorAll('.cuc__toys li')], modes = [...el.querySelectorAll('.cu-keys button')], allow = el.querySelector('.cuc__yes'), line = el.querySelector('.cuc__why span');
-  let at = 2, u = STILL ? 1.5 : 0, granted = 0, from = 2, mode = 'ask', held = false, shown = '';
+  let at = 2, u = STILL ? 1.5 : 2.6, /* it stands over the first thing when you arrive, and grabs it at once */ granted = 0, from = 2, mode = 'ask', held = false, shown = '';
   const verdict = () => TOYS[at][mode], centre = (i) => items[i].offsetLeft + items[i].offsetWidth / 2 + (glass.offsetWidth - items[i].parentNode.offsetWidth) / 2;
   const go = (i) => { from = at; at = i; u = STILL ? 1.5 : 0; granted = 0; };
   const step = (dt) => {
     u += dt; const [, tone] = verdict(), waits = tone === 'ask' && !granted;
     // Nobody pressed: after a moment the example says yes, so the whole idea can be seen without a hand on it.
-    if (waits && u > (held ? 1e9 : 4.4)) granted = u;
+    if (waits && u > (held ? 1e9 : 3.2)) granted = u;
     if (tone === 'ok' && !granted && u > 0.8) granted = 0.8;
     const s = granted ? u - granted : 0, look = at === 0, stop = tone === 'you', down = granted && !look ? ease(s / 0.45) - ease((s - 0.75) / 0.5) + ease((s - 1.7) / 0.4) - ease((s - 2.2) / 0.4) : 0;
     const dip = tone === 'no' && u > 0.8 ? 0.16 * Math.sin(clamp((u - 0.8) / 0.7) * Math.PI) : 0, no = tone === 'no' ? Math.sin(u * 26) * 9 * clamp(1 - Math.abs(u - 1.5) / 0.45) : 0;

@@ -1,6 +1,7 @@
 // Databases: look into your databases, ask them, change them, and get them back, with agents inside the rules you set. A live scene
 // opens each chapter (../scenes/databases, all of them reading one small bakery's orders); the real screenshots, details and facts
 // follow it.
+import * as wheel from '../scenes/databases/wheel.js';
 import * as bags from '../scenes/databases/bags.js';
 import * as board from '../scenes/databases/board.js';
 import * as cork from '../scenes/databases/cork.js';
@@ -13,6 +14,7 @@ import * as start from '../scenes/databases/start.js';
 import * as toaster from '../scenes/databases/toaster.js';
 import * as wipe from '../scenes/databases/wipe.js';
 import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 import { FINDING } from '../scenes/databases/finding.js';
 import { BACKUPS as STORAGE, DATABASES, DATA_SOURCES, wallOf } from '../engines/works-with.js';
 
@@ -214,7 +216,7 @@ const PLUGINS_CODE = {
 export default {
   // The look around live scenes, and its styles.
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'shared-access'],
 
   hero: {
     layout: 'center',
@@ -302,6 +304,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'read-only-login',
+      title: 'A wheel of their own.<br>It just doesn’t&nbsp;steer.',
+      lede: 'Share a database connection with your Team, and the database makes a login for them that can only read. Your own stays in your&nbsp;hands.',
+      html: `${wheel.html}${facts([
+        ['Made by the database', 'It reads the tables you can read, also the ones you add later. Whatever somebody types, the database refuses to change a row.'],
+        ['On their own computer', 'They open it where they work, so their computer has to reach the database. What travels there is the reading login, never yours.'],
+        ['Stop sharing turns it off', 'The login ends in the database itself. If the database can’t be reached at that moment, Happier says that it still works.'],
+        ['Your own login? Only if you say so', 'You can hand over yours instead. The sheet says before what that means: they hold it, and it can do everything you can. <a href="/features/shared-access">Shared access</a>'],
+      ])}`,
+      mount: wheel.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'changes',
       title: 'Nothing changes<br>until you’ve seen it.',
       lede: 'Every edit is staged first, old value beside new. Then all of them apply together, or none does.',
@@ -309,6 +326,7 @@ export default {
         ['Staged edits, old → new', 'Edit cells or rows, choose allowed values for enum columns, and review the exact before-and-after diff.'],
         ['One atomic transaction', 'Apply runs with conflict detection. If a row changed in the meantime, reload it or take your edit back.'],
         ['When the connection drops', 'If Apply can’t confirm the result, Review keeps your edits and offers to reload the table, so you can check before you try again.'],
+        ['Long texts and JSON, too', 'Edit them in the row view, also when the table showed only the beginning.'],
       ]),
       mount: board.mount,
       bleed: true,
@@ -333,6 +351,7 @@ export default {
         ['SQL Console', 'Schema-aware autocomplete, query history with Clear history for this target, and parameters that go in their own fields and are sent separately.'],
         ['EXPLAIN and EXPLAIN ANALYZE', 'Read-only plans that show what each step costs, before you run a query on data that counts.'],
         ['Saved queries', 'They preserve exact revisions and parameter defaults. Query owners and editors can verify a revision when they also have editor access to its database.'],
+        ['Tell me when it gets slow again', 'Press the bell on a slow statement, and you hear about it if it slows down once more. ' + bellLink('How Tell me when works')],
       ]),
       mount: crowd.mount,
       bleed: true,
@@ -491,7 +510,7 @@ export default {
       lede: 'Backup Vault holds your backups away from your server, packed so that only your recovery phrase opens them. When the server is lost, they move into a new&nbsp;one.',
       html: `${present.html}${facts([
         ['What comes back', 'The databases and volumes you chose for an Environment, as they were when the last backup was made.'],
-        ['What doesn’t', 'Whatever was written after that. Your code comes from its repository, and a list tells you what isn’t backed up at all.'],
+        ['What doesn’t', 'Whatever was written after that. Your code comes from its repository, and a list tells you what isn’t backed up at all. <a href="/use-cases/prototype-to-product">From an afternoon’s idea to the first paying customer</a>'],
         ['On the new server', 'Sign in to the same Account there, enter your phrase once in its terminal, choose the backup and restore it.'],
         ['One thing to look after', 'Backups are encrypted on your own computer before they leave. If you lose the phrase and the computer that made them, nobody can restore them. <a href="/plans#addons">Backup Vault in Plans</a>'],
       ])}`,

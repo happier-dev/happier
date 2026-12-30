@@ -13,7 +13,7 @@ const scenes = [...page.querySelectorAll('.scenes > section')];
 describe('Home', () => {
     it('reads in the approved order', () => {
         const names = [...page.querySelectorAll<HTMLElement>('body > section, .scenes > section')].map((s) => s.dataset.scene ?? (s.id || s.className));
-        expect(names).toEqual(['hero', 's proof', 'swarm', 'needs', 'workflow', 'goal', 'steer', 'index', 'laptop', 'notch', 'phone', 'terminal', 'switch', 'voice', 'assistant', 'factory', 'point', 'design', 'documents', 'testing', 'database', 'reviews', 'sandbox', 'ship', 'undo', 'approvals', 'tell-me-when', 'visitors', 'bots', 'repeat', 'memory', 'team', 'people', 'boards', 'slack', 'plans', 'old-computers', 'app', 'privacy', 'own', 'faq', 'dusk']);
+        expect(names).toEqual(['hero', 's proof', 'swarm', 'team', 'needs', 'goal', 'workflow', 'steer', 'climb', 'index', 'laptop', 'notch', 'phone', 'assistant', 'terminal', 'switch', 'voice', 'project', 'folder', 'factory', 'point', 'design', 'built', 'guest', 'documents', 'database', 'testing', 'issues', 'reviews', 'secrets', 'approvals', 'sandbox', 'ship', 'undo', 'tell-me-when', 'rollout', 'questions', 'visitors', 'repeat', 'bell', 'bots', 'tasks', 'ways', 'heavy', 'memory', 'handover', 'access', 'shared', 'overview', 'boards', 'talk', 'slack', 'first-day', 'store', 'community', 'people', 'plans', 'limit', 'five', 'app', 'old-computers', 'quantum', 'privacy', 'own', 'faq', 'dusk']);
     });
 
     it('says everything in its HTML: a named heading per section and all questions with their answers', () => {
@@ -23,7 +23,7 @@ describe('Home', () => {
             expect(section.contains(heading), section.id).toBe(true);
         }
         const questions = [...page.querySelectorAll('#faq details.qa')];
-        expect(questions).toHaveLength(26);
+        expect(questions).toHaveLength(27);
         expect(questions.filter((q) => !q.querySelector('p')?.textContent)).toEqual([]);
     });
 
@@ -49,7 +49,7 @@ describe('Home', () => {
     });
 
     it('leads from every scene to a page that exists', () => {
-        const pages = new Set([...FEATURE_GROUPS.flatMap((g) => g.items.map((i) => i.href)), '/features/software-factory', '/security', '/features', '/use-cases']);
+        const pages = new Set([...FEATURE_GROUPS.flatMap((g) => g.items.map((i) => i.href)), '/features/software-factory', '/security', '/features', '/use-cases', '/store', '/community']);
         const links = scenes.filter((s) => s.id !== 'get-started' && s.id !== 'faq').map((s) => s.querySelector('.sc__more a')?.getAttribute('href'));
         expect(links.filter((href) => !href || !pages.has(href.split('#')[0]))).toEqual([]);
     });

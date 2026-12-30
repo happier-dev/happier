@@ -31,7 +31,7 @@ export const html = `<div class="fe" data-g="?">${WOOD}${FOX}<div class="fe__r">
 
 export function mount(host) {
   const el = host.querySelector('.fe'), boards = [...el.querySelectorAll('li')], [letter, text] = el.querySelector('.fe__g p').children, fox = el.querySelector('.fe__f'), kinds = BOARDS.map((b) => b[0]);
-  let at = 1, moved = 0, left = 0, now = 0;
+  let at = 1, moved = -2.9, /* the fox is off to the next gap soon */ left = 0, now = 0;
   const place = (x) => { fox.style.setProperty('--x', `${Math.round(x)}px`); el.dataset.look = x < el.clientWidth / 2 ? 'l' : 'r'; };
   const middle = (i) => { const a = boards[i].getBoundingClientRect(); return a.left - el.getBoundingClientRect().left + a.width / 2; };
   /** The fox goes from gap to gap. With none left it looks over the top once, and trots off behind the fence. */

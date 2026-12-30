@@ -37,7 +37,7 @@ export function mount(host) {
     el, canvas, still: 0, threshold: 0.3,
     async layout(w, h, phone, dpr) { W = w; H = h; small = phone; k = Math.min((H - 24) / 584, small ? W / 850 : 1); G = H - 22 * k; cx = small ? W / 2 + 40 * k : W / 2; faces = await logos(46 * dpr); build(dpr); if (!STILL && !u) go(on); },
     frame(c, t, dt) {
-      u += dt; if (!STILL && u > WAYS[on].len) go(held ? on : (on + 1) % 3); c.drawImage(back, 0, 0, W, H); const s = 96 * k, R = (id, x, y, opts) => robot(c, id, X(x), Y(y), s, faces, { legs: true, ...opts });
+      u += dt * (on ? 1.15 : 1.6); if (!STILL && u > WAYS[on].len) go(held ? on : (on + 1) % 3); c.drawImage(back, 0, 0, W, H); const s = 96 * k, R = (id, x, y, opts) => robot(c, id, X(x), Y(y), s, faces, { legs: true, ...opts });
       if (on === 0) {
         // Up the stairs, and against the ceiling. A little to the left, a little to the right.
         const q = ease(u / 1.4), n = clamp((u - 1.6) / 1.3, 0, 2.999), i = Math.floor(n), b = u > 1.6 && u < 5.5 ? Math.sin((n % 1) * Math.PI) : 0, x = lerp(214, 74, q) - b * (3 + i * 2), y = lerp(0, -47, ease((q - 0.55) / 0.45)) - b * 2, turn = b * [0.13, -0.1, 0.18][i], tired = u > 5.6;

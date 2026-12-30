@@ -1,0 +1,44 @@
+// You buy a picture frame, and there is a family in it already: strangers with perfect teeth. At home yours goes in, with a thumb over it, a dog that didn't
+// hold still and an uncle without a head. Nobody takes the frame back for that. An agent goes along the shelf: other people in it are no fault, but
+// this one hangs crooked.
+import { STILL, clamp, ease, press, timeline } from '../scene.js';
+import { keys, line, put, robot, say, stage } from './parts.js';
+
+const head = (x, y, k, skin, hair, o = {}) => `<g transform="translate(${x} ${y}) scale(${k})">${o.back || ''}<path d="M-40 100v-28q2-26 30-28h20q28 2 30 28v28z" fill="${o.cloth || '#4f7fae'}"/><rect x="-10" y="28" width="20" height="24" fill="${skin}"/><path d="M-28-6c0-44 56-44 56 0v10c0 40-56 40-56 0z" fill="${skin}"/><path d="M-31 2c-6-54 68-54 62 0-6-18-14-26-31-26s-25 8-31 26z" fill="${hair}"/>${o.eyes || '<circle cx="-11" cy="2" r="3.600" fill="#221d1b"/><circle cx="11" cy="2" r="3.600" fill="#221d1b"/>'}${o.mouth || '<path d="M-14 14h28q-2 14-14 14t-14-14z" fill="#fff" stroke="#b3564a" stroke-width="1.500"/>'}${o.over || ''}</g>`;
+/** The family every frame comes with. Nobody has ever met them. */
+const THEM = (w, h) => `<path d="M0 0h${w}v${h}H0z" fill="#cfe4ea"/><path d="M0 ${h * 0.72}h${w}v${h}H0z" fill="#e4d6a8"/>${head(w * 0.3, h * 0.46, h / 190, '#f3cfb3', '#c98b3f', { cloth: '#fff' })}${head(w * 0.68, h * 0.43, h / 186, '#f3cfb3', '#8a5a2c', { cloth: '#fff' })}${head(w * 0.49, h * 0.72, h / 250, '#f3cfb3', '#d9a45a', { cloth: '#fff' })}${w > 170 ? head(w * 0.86, h * 0.7, h / 250, '#f3cfb3', '#c98b3f', { cloth: '#fff' }) : ''}`;
+const blink = '<path d="M-17 3q6 5 12 0M5 3q6 5 12 0" fill="none" stroke="#221d1b" stroke-width="3" stroke-linecap="round"/>', OH = '<ellipse cx="0" cy="19" rx="6" ry="8" fill="#7a2f28"/>';
+const YOURS = [
+  (w, h) => `<path d="M0 0h${w}v${h}H0z" fill="#e9b98c"/><path d="M0 ${h * 0.7}h${w}v${h}H0z" fill="#a8643f"/><g transform="translate(${w / 2} ${h * 0.98}) scale(${h / 118})"><path d="M-34 0c-8-50 10-66 34-66s42 16 34 66z" fill="#4b4552"/><path d="M-28-60l-6-32 22 13h24l22-13-6 32c4 28-12 38-28 38s-32-10-28-38z" fill="#5b5463"/><path d="M-18-62q6 5 12 0M6-62q6 5 12 0" fill="none" stroke="#ffe08a" stroke-width="4" stroke-linecap="round"/><path d="M-11-49h22q2 20-11 20t-11-20z" fill="#a8344a"/><path d="M-8-48l3 8 3-8zM3-48l3 8 3-8z" fill="#fff"/></g>`,
+  (w, h) => `<path d="M0 0h${w}v${h}H0z" fill="#b9cfa4"/>${head(w * 0.44, h * 0.44, h / 165, '#e8b996', '#d9d6d0', { cloth: '#a3548c', eyes: '<g fill="none" stroke="#1f1c1a" stroke-width="3"><circle cx="-12" cy="2" r="10"/><circle cx="12" cy="2" r="10"/></g><path d="M-17 3q6 4 11 0M6 3q6 4 11 0" fill="none" stroke="#221d1b" stroke-width="2.500"/>', mouth: '<path d="M-10 18q10 8 20 0" fill="none" stroke="#a8544a" stroke-width="3" stroke-linecap="round"/>' })}<path d="M${w} ${h * 0.3}q-${w * 0.34}-6-${w * 0.4} ${h * 0.24} 0 ${h * 0.3} ${w * 0.4} ${h * 0.36}z" fill="#e6a487" opacity=".92"/>`,
+  (w, h) => `<path d="M0 0h${w}v${h}H0z" fill="#8fc3d9"/><path d="M0 ${h * 0.62}h${w}v${h}H0z" fill="#7fb069"/>${[0.18, 0.38, 1].map((o, i) => `<g opacity="${o}" transform="translate(${w * (0.32 + i * 0.13)} ${h * 0.86}) scale(${h / 150})"><path d="M-60-8q-6-40 40-42 30 0 54-24 26-6 30 14l20 8q2 14-22 14-8 22-20 30H-56z" fill="#c98b4f"/><path d="M40-72q-20 4-18 34 16-2 22-22z" fill="#8a5a2c"/><circle cx="52" cy="-60" r="4" fill="#221d1b"/><circle cx="84" cy="-48" r="5" fill="#221d1b"/><path d="M66-38q2 18 12 14 4-6-2-16z" fill="#e2607a"/><path d="M-60-30q-26-14-24-34" fill="none" stroke="#c98b4f" stroke-width="10" stroke-linecap="round"/></g>`).join('')}`,
+  (w, h) => `<path d="M0 0h${w}v${h}H0z" fill="#f0d59a"/>${head(w * 0.24, h * 0.02, h / 120, '#cf946a', '#1d1a1c', { cloth: '#3e8d8d' })}${head(w * 0.6, h * 0.5, h / 180, '#cf946a', '#3b2a20', { cloth: '#e07a5a', eyes: blink, mouth: OH })}${head(w * 0.84, h * 0.62, h / 200, '#b97a50', '#1d1a1c', { cloth: '#8d6bd1', mouth: '<path d="M-8 14h16v10q-8 10-16 0z" fill="#e2607a"/>' })}`,
+  (w, h) => `<path d="M0 0h${w}v${h}H0z" fill="#d9c7e6"/>${head(w * 0.5, h * 0.42, h / 150, '#e0a87e', '#3b2a20', { cloth: '#e8b84a', mouth: '<ellipse cx="0" cy="22" rx="14" ry="11" fill="#7a2230"/><path d="M-9 14h18v5h-18z" fill="#fff"/>', eyes: '<path d="M-18 0l12 5-12 5M18 0L6 5l12 5" fill="none" stroke="#221d1b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>', over: '<path d="M-24 14q-4 12 0 16 5-4 0-16zM24 14q4 12 0 16-5-4 0-16z" fill="#6db7e0"/>' })}`,
+];
+/** Each frame on the shelf: middle, width, height, colour, which picture; the fifth is the crooked one. */
+const F = [[-1120, 170, 210, '#4b5468', 2], [-920, 190, 150, '#b98a3a', 3], [-706, 160, 200, '#8c3b22', 1], [-490, 220, 160, '#3f7a4c', 2], [-262, 170, 210, '#b98a3a', 0], [-20, 230, 176, '#4b5468', 3], [226, 164, 204, '#8c3b22', 1], [452, 210, 156, '#b98a3a', 2], [670, 164, 206, '#3f7a4c', 4], [890, 220, 160, '#8c3b22', 0], [1120, 170, 210, '#b98a3a', 1]];
+const BAD = 5, SHELF = 356;
+const frame = ([x, w, h, c, p], i) => `<div class="fr__f" data-f="${i}" style="left:${x - w / 2}px;top:${SHELF - h}px;width:${w}px;height:${h}px"><div class="fr__c"><svg class="fr-a" viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="M0 0h${w}v${h}H0z" fill="${c}"/><path d="M12 12h${w - 24}v${h - 24}H12z" fill="#fffaf0"/><svg x="22" y="22" width="${w - 44}" height="${h - 44}" viewBox="0 0 ${w - 44} ${h - 44}">${THEM(w - 44, h - 44)}</svg><g transform="translate(${w - 34} ${h - 22}) rotate(-8)"><rect x="-30" y="-13" width="60" height="26" rx="4" fill="#ffe08a"/><text y="6" text-anchor="middle" font-size="16" font-weight="700" fill="#5a3a08" font-family="Inter, sans-serif">€${[12, 9, 14, 11][i % 4]}</text></g></svg><svg class="fr-b" viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="M0 0h${w}v${h}H0z" fill="${c}"/><path d="M12 12h${w - 24}v${h - 24}H12z" fill="#fffaf0"/><svg x="22" y="22" width="${w - 44}" height="${h - 44}" viewBox="0 0 ${w - 44} ${h - 44}">${YOURS[p](w - 44, h - 44)}</svg></svg></div></div>`;
+const BACK = `<path d="M-1300 ${SHELF}h2600v20h-2600z" fill="var(--shelf)"/><path d="M-1300 ${SHELF + 20}h2600v7h-2600z" fill="var(--shelf-2)"/>${[-1160, -700, -240, 220, 680, 1140].map((x) => `<path d="M${x} ${SHELF + 26}v34q26-4 30-34z" fill="var(--shelf-2)"/>`).join('')}`;
+const LEVEL = '<g transform="translate(84 74) rotate(-14)"><rect x="-8" y="-9" width="66" height="18" rx="4" fill="#f0c04a"/><rect x="14" y="-6" width="26" height="12" rx="6" fill="#d8f0b0"/><circle cx="27" cy="0" r="4.500" fill="#fff"/></g>';
+const SAYS = { them: '<b>The picture it comes with.</b> Every design has one, too: sample names, sample prices, sample photos.', you: '<b>Other people in it. That’s fine.</b> Your names, your prices and your photos are no difference.', bad: '<b>But this one is crooked.</b> That is a difference, so it gets repaired.' };
+
+export const html = `<div class="fr" data-s="you">${stage(424, BACK, `${F.map(frame).join('')}${put('fr__r', 120, SHELF + 3, 78, robot('opencode', { arm: LEVEL }))}`)}
+  ${keys('Who is in it', ['The picture it comes with', 'Yours'], 1)}${line(SAYS.bad, Object.values(SAYS))}</div>`;
+
+export function mount(host) {
+  const el = host.querySelector('.fr'), text = el.querySelector('.bd-say > span'), buttons = [...el.querySelectorAll('.bd-k button')], cards = [...el.querySelectorAll('.fr__f')], bot = el.querySelector('.fr__r');
+  let mode = 'them', since = 0, hold = 0;
+  const go = (m, mine) => { mode = m; since = 0; hold = mine ? 4 : 0; el.dataset.s = m; press(buttons, m === 'you' ? 1 : 0); say(text, STILL && m === 'you' ? SAYS.bad : SAYS[m]); if (STILL) draw(2.7, 0); };
+  function draw(v, t) {
+    const you = mode === 'you', fix = v > 3.6;
+    cards.forEach((c, i) => { // they turn round one after the other, from the left to the right
+      const k = ease((v - 0.05 - i * 0.07) / 0.42), turn = you ? k * 180 : 180 + k * 180, tilt = i === BAD ? (you ? (v > 2.9 ? 9 * (1 - ease((v - 3.1) / 0.5)) : k * 9) : 0) : 0;
+      c.firstChild.style.transform = `rotateY(${turn.toFixed(1)}deg)`; c.style.transform = `rotate(${tilt.toFixed(2)}deg) translateY(${(-Math.sin(k * Math.PI) * 14).toFixed(1)}px)`;
+    });
+    const walk = you ? ease((v - 0.7) / 1.1) : 0; bot.style.transform = `translate(${((1 - walk) * -900 + ease((v - 4.5) / 1.6) * 900).toFixed(0)}px, ${(walk < 1 || v > 4.5 ? -Math.abs(Math.sin(t * 14)) * 7 : 0).toFixed(1)}px) rotate(${(v > 2.9 && !fix ? Math.sin(t * 22) * 6 : Math.sin(t * 2) * 2).toFixed(1)}deg)`; bot.style.opacity = you ? 1 : 0;
+    if (you) say(text, v > 1.9 ? SAYS.bad : SAYS.you);
+  }
+  buttons.forEach((b, i) => { b.onclick = () => go(i ? 'you' : 'them', true); });
+  go(STILL ? 'you' : 'you'); timeline({ el, frame(t, dt) { if (STILL) { draw(2.7, 0); return; } since += dt; if (since > (mode === 'you' ? 6.6 : 2.6) + hold) go(mode === 'you' ? 'them' : 'you'); draw(since, t); } });
+}

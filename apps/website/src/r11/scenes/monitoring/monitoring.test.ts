@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import monitoring from '../../data/monitoring.js';
 import { renderEditorialHtml } from '../../editorialRenderer';
+import { mount as mountBuffet } from './buffet.js';
 import { mount as mountClocks } from './clocks.js';
 import { mount as mountShelf } from './shelf.js';
 
@@ -43,4 +44,15 @@ it('wakes exactly the places you leave on, and nobody when all are off', () => {
     place('Your phone').click();
     place('Email').click();
     expect(says()).toContain('nobody was woken');
+});
+
+it('lists both kinds of check together, what needs you first, and each kind alone', () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    document.body.innerHTML = renderEditorialHtml('monitoring', monitoring);
+    const section = document.getElementById('numbers-and-lists')!, rows = () => [...section.querySelectorAll<HTMLElement>('.nl li:not([hidden]) > span > b')].map((b) => b.textContent);
+    mountBuffet(section);
+    expect(section.querySelector('.nl h4')!.textContent).toBe('Needs you');
+    expect(rows()).toHaveLength(14);
+    [...section.querySelectorAll('button')].find((b) => b.textContent === 'Numbers and lists')!.click();
+    expect(rows()).toEqual(['Orders', '15', 'Customers waiting', '2', 'Time to open the shop', '1.4 s', 'Rye loaves in stock', '23']);
 });

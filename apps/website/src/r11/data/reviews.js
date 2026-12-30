@@ -11,6 +11,7 @@ import * as cards from '../scenes/reviews/cards.js';
 import * as hunt from '../scenes/reviews/hunt.js';
 import * as lamps from '../scenes/reviews/lamps.js';
 import { TOUR, TOUR_DELTA, TOUR_FILES } from '../scenes/reviews/pull-request.js';
+import * as letter from '../scenes/reviews/letter.js';
 import * as museum from '../scenes/reviews/museum.js';
 import * as notes from '../scenes/reviews/notes.js';
 import * as opinion from '../scenes/reviews/opinion.js';
@@ -21,7 +22,7 @@ import * as read from '../scenes/reviews/read.js';
 import * as cake from '../scenes/reviews/cake.js';
 import * as table from '../scenes/reviews/table.js';
 
-const ROUND2 = { lab: 'reviews/detail-round2', size: [2880, 3406] };
+const ROUND2 = { lab: 'reviews/round2-marks', size: [2880, 3406] };
 
 // Every crop ends in a gap of the app, with some of its own background around what it shows.
 // The opened blocker, inside its card: the title, the line, how it was verified and the conversation.
@@ -48,18 +49,18 @@ const picture = ({ lab, size: [SW, SH], crop, mcrop, alt }) => {
   return `<div class="ed-fit rv-pic" data-mcrop-fit style="--ar:${(crop[2] / crop[3]).toFixed(4)};--nat-w:${crop[2] / 2};--mar:${(mcrop[2] / mcrop[3]).toFixed(4)};--mnat:${mcrop[2] / 2}"><div class="cap win ed-shot" data-cap="lab" data-armed data-mcrop role="img" aria-label="${alt}" style="${box(crop, 'ar')};${box(mcrop, 'mar', 'm')}">${img('dark')}${img('light')}</div></div>`;
 };
 
-/* ── Incoming pull requests (#incoming-pr): one newly opened PR from an outside author, its captured head, and setup held
+/* ── Incoming pull requests (#incoming-pr): one newly opened PR from a fork, its captured head, and setup held
    until you approve. The Workflow trigger admission holds the captured head, and the Review starter picks the Quick or
    Standard composition with .happier/review-rules.json filters. An app recreation on the shared .aui
    primitives until a capture of an incoming card exists. Static. */
-const INCOMING_PR = `<div class="aui rv-in" role="img" aria-label="An incoming pull request, #2512 Add Redis session store from an outside contributor: captured head 4e1c9a2, a Quick review ready to run, and setup waiting for your approval.">
-  ${auiHead({ mark: 'm:github', title: 'Add Redis session store', sub: '#2512 · outside contributor', more: false })}
+const INCOMING_PR = `<div class="aui rv-in" role="img" aria-label="An incoming pull request, #2512 Add Redis session store from a fork: captured head 4e1c9a2, a Quick review ready to run, and setup waiting for your approval.">
+  ${auiHead({ mark: 'm:github', title: 'Add Redis session store', sub: '#2512 · from a fork', more: false })}
   <div class="aui-body">
     ${auiGroup({ rows: [
       auiRow({ g: 'branch', title: 'Captured head', meta: '<code>4e1c9a2</code>' }),
       auiRow({ g: 'search', title: 'Review', meta: 'Quick' }),
     ] })}
-    ${auiNotice({ title: 'Setup waits for you', text: 'An outside author opened this pull request. No workspace is prepared until you approve.', acts: `${auiBtn('Approve setup', 'primary')}${auiBtn('Not now')}` })}
+    ${auiNotice({ title: 'Setup waits for you', text: 'This pull request comes from a fork. No workspace is prepared until you approve.', acts: `${auiBtn('Approve setup', 'primary')}${auiBtn('Not now')}` })}
     <p class="rv-in__note">Findings stay private in Reviews until you publish.</p>
   </div>
 </div>`;
@@ -183,11 +184,10 @@ export default {
       title: 'Ask why.<br>Then choose what gets fixed.',
       lede: 'The one who found it answers. Your agent only gets the fixes you picked.',
       html: cards.html + facts([
-        ['Every finding has its own conversation', 'Question the agent that found it, or reply to a teammate. They answer in the same thread, with the whole review in mind.'],
-        ['Reviewers ask you, too', 'One that isn’t sure what you want asks you to choose, and goes on with your answer instead of guessing.'],
-        ['Fixed where you want', 'In this session, in another one, in a new session draft, or as a fix prompt you copy into any tool.'],
-        ['Choose where the fixes run', 'A single Session uses the Project checkout. Split a Review of committed changes into one Session per folder, or ask another agent to check the fixing commit. Findings that aren’t fixed yet open again, with the reason.'],
-        ['Later is an answer, too', 'Implement fix, Ignore or Decide later. Or make it a task in PRs &amp; Issues, with a link back to the Review.'],
+        ['Every finding has its own conversation', 'Question the agent that found it, or reply to a teammate. They answer in the same thread. A reviewer that isn’t sure what you want asks you, too, instead of guessing.'],
+                ['Fixed where you want', 'In this session, another one, a new draft, or as a fix prompt you copy into any tool. What isn’t fixed yet opens again, with the reason.'],
+        ['Always leave this kind', 'Left the same sort of remark three times? One press writes it into the project’s review rules, in a sentence you can edit, and nobody raises it again.'],
+        ['Later is an answer, too', 'Fix it, Leave it, Later or Ask. Or make it a task in PRs &amp; Issues, with a link back to the Review.'],
       ]),
       mount: cards.mount,
       bleed: true,
@@ -236,7 +236,7 @@ export default {
       type: 'custom',
       id: 'after-the-fix',
       title: 'Nothing marks itself fixed.',
-      lede: 'After the fixes, everybody reads the code again. A warning only goes out when nobody can find the problem any more.',
+      lede: 'After the fixes, everybody reads the code again. A warning only goes out when somebody has checked that it’s fixed. If a reviewer just doesn’t mention it again, it says so.',
       html: lamps.html,
       mount: lamps.mount,
       bleed: true,
@@ -246,13 +246,28 @@ export default {
       type: 'custom',
       id: 'rounds',
       title: 'Every round, in one place.',
-      lede: 'Each finding is matched with the round before: not found, still there or new.',
-      html: picture({ ...ROUND2, crop: ROUND_TWO, mcrop: [784, 268, 1180, 412], alt: 'Round 2: 2 findings not found in round 2, 1 new finding, and three steps: engines and Bots, the agents’ double-check, and required people.' }) + facts([
+      lede: 'Each finding is matched with the round before: fixed, still there, new, or just not reported again.',
+      html: picture({ ...ROUND2, crop: ROUND_TWO, mcrop: [784, 268, 1180, 412], alt: 'Round 2: 2 findings are fixed and checked, 1 is new, and three steps: engines and Bots, the agents’ double-check, and required people.' }) + facts([
         ['The same readers', 'Agents continue their sessions, engines start fresh, and teammates are asked again.'],
         ['A verdict for every round', 'Yours and your teammates’: Approve, Request changes or Comment. Verdicts come from people, never from an agent.'],
         ['Activity keeps every step', 'Who read, what they found, what you chose and which commit fixed it, from the first round to the last.'],
         ['One didn’t finish?', 'Retry only that one, for example after a rate limit. The others keep their results.'],
       ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'text',
+      title: 'You’ve read it eleven times.<br>Her name is Hanna.',
+      lede: 'A letter, an offer, a report: whoever wrote it can’t see it any more. Let agents or a colleague read it, and every remark hangs at its own sentence.',
+      html: letter.html + facts([
+        ['Any document', 'A report, a contract, the page an agent wrote for you. No pull request and no task needed. <a href="/features/office-files">Word, Excel and PowerPoint</a>. <a href="/use-cases/read-the-contract">Forty pages before five o’clock</a>'],
+        ['The version they read', 'A remark belongs to exactly that version. A newer one says that nobody has reviewed it yet.'],
+        ['Another pair of eyes', 'When it can, a different agent than the one who wrote it does the reading, and you see its name.'],
+        ['The correction goes back', 'Send it to the session that wrote the text, or choose who takes it. If a sentence is gone, its remark stays in a list.'],
+      ]),
+      mount: letter.mount,
+      bleed: true,
     },
 
     {
@@ -287,7 +302,7 @@ export default {
           text: 'Connect a GitHub repository to the built-in Pull Request Review starter. When a matching pull request opens, your Quick or Standard reviewers check the exact commit it arrived with, and the findings wait in your private Reviews list.',
           points: [
             '<b>Your rules decide which ones.</b> Filter by base branch, draft state, kind of author and ignored paths in <code>.happier/review-rules.json</code>. Skipped one you care about? Press <b>Review anyway</b>.',
-            '<b>Strangers wait at the door.</b> Forks and pull requests from outside or unknown authors need your approval before a workspace is set up. A new commit needs its own approval.',
+            '<b>Strangers wait at the door.</b> A pull request from a fork waits for your yes before a workspace is set up, and so does one whose origin the host doesn’t name. A new commit needs its own yes. A branch in your own repository starts right away.',
             '<b>Your account, your verdict.</b> What you publish comes from your own connected GitHub account.',
           ],
           link: { href: '/features/always-on', label: 'Review them while your laptop sleeps →' },
@@ -312,7 +327,7 @@ export default {
       label: 'Scan your whole codebase',
       html: `<article id="codebase-scans" class="rv-hunts"><h3>Too big for one prompt? No problem.</h3><p>Codebase scans with Clawpatch and DeepSec work through repositories that no agent could read in one go. You follow along, and stop or retry whenever you like.</p>${facts([
         ['Bugs and missing tests', 'Clawpatch shows how to reproduce what it finds, and where a test is missing.'],
-        ['Security', 'DeepSec audits the repository or one folder. Count the files flagged by a free scan, set a file limit or batch count, and see how many files the audit covered. Turn on changed files only to reuse unchanged results from the last audit. DeepSec can recognize the same finding in a later round when its anchored code stays the same. Accept the cost on each paid start. If OpenAI blocks a Codex batch, the Review shows the reason. An account enrolled in Daybreak can name its program.'],
+        ['Security', 'DeepSec audits the repository or one folder. Count the files flagged by a free scan, set a file limit or batch count, and see how many files the audit covered. Turn on changed files only to reuse unchanged results from the last audit. DeepSec can recognize the same finding in a later round when its anchored code stays the same. A whole repository can take long and use a lot, and the start sheet says so. If OpenAI blocks a Codex batch, the Review shows the reason. An account enrolled in Daybreak can name its program.'],
         ['Known problems stay known', 'Findings carry forward from earlier sweeps. With a unique finding key from the same reviewer, your decision follows the finding even if the tool rewords it.'],
       ])}</article>`,
     },
@@ -346,6 +361,7 @@ export default {
         { icon: 'agent', href: '#build-a-review', title: 'Several reviewers on one diff', text: 'Agents, sessions, Bots, teammates and engines read the same change.' },
         { icon: 'check', href: '#loop', title: 'A Double-check of every finding', text: 'Let each checker see every finding or share the findings among checkers. See their recommendations, filter for unanimous suggestions to ignore, and follow links to duplicates.' },
         { icon: 'chat', href: '#decide-fix', title: 'Ask the reviewer', text: 'Every finding has its own conversation, with agents and with people.' },
+        { icon: 'file', href: '#text', title: 'Texts, too', text: 'A letter, an offer or a report, read by agents and people, each remark at its sentence.' },
         { icon: 'rocket', href: '#decide-fix', title: 'Send the fixes you picked', text: 'To this session, another one, a new draft, or as a prompt you copy.' },
         { icon: 'phone', href: '#fixes', title: 'Line comments from your phone', text: 'Leave notes on exact lines and send them to your agent together.' },
         { icon: 'file', href: '#walkthrough-tour', title: 'Guided walkthroughs', text: 'Read a pull request as ordered stops, with one line beside every hunk. Load or retry pages of saved findings without closing the comparison.' },
@@ -366,6 +382,7 @@ export default {
       title: 'And everything around it.',
       items: [
         { icon: 'agent', href: '/features/agents', title: 'Any coding agent can review', text: 'Claude Code, Codex, Antigravity, OpenCode and every other agent you have installed.' },
+        { icon: 'image', href: '/features/built-as-designed', title: 'The design and what was built', text: 'Open the pair of pictures from a review, and let a second agent look whether they match.' },
         { icon: 'issue', href: '/features/issues', title: 'PRs and issues in one inbox', text: 'From GitHub, GitLab, Bitbucket and Azure DevOps, ready to give to an agent.' },
         { icon: 'workflow', href: '/features/workflows', title: 'A review in any workflow', text: 'Add a review as a step, or save a review you like as a workflow and run it again.' },
         { icon: 'bot', href: '/features/bots', title: 'Your Bot can review too', text: 'A PR Reviewer Bot joins the others like any agent.' },
@@ -375,7 +392,7 @@ export default {
         { icon: 'team', href: '/features/teams', title: 'Share it with your team', text: 'Give View, Edit or Admin access, or set a Team policy that shares Reviews by default.' },
         { icon: 'check', href: '/features/app-testing', title: 'Let an agent try it out', text: 'Add a tester to the Review. Its app checks and recording open beside the findings for the same commit.' },
         { icon: 'folder', title: 'Your own order', text: 'Sort reviews into smart or manual spaces that only you see.' },
-        { icon: 'clock', title: 'Before your change, or in it', text: 'A problem that was already there says so. If the evidence doesn’t tell, it stays unknown.' },
+        { icon: 'clock', title: 'On your lines, or beside them', text: 'Every finding says whether it is on lines you changed. A change can break a line it never touched, so nothing is blamed that isn’t known.' },
         { icon: 'search', title: 'Start from anywhere', text: 'From the composer, the session menu, the command palette, by typing <code>/review</code>, or by voice.' },
         { icon: 'branch', title: 'Open a pull request safely', text: 'Check out a PR or MR in its own worktree. Your branch stays as it is.' },
         { icon: 'check', href: '/features/issues#merge-readiness', title: 'Get it ready to merge', text: 'See what blocks a merge, reproduce a failed CI check on your Machine, and let an agent investigate and fix it in a Run or a session you watch.' },
@@ -428,8 +445,9 @@ export default {
           claim: 'Agents suggest. You decide each finding, and nothing is sent that you didn’t choose.',
           body: 'Findings are sorted into Blockers, Should fix and Nits, and you can show only the ones that are pending, being fixed or fixed. The session you send them to checks each fix against its finding and marks it Fixed with the commit. Nothing starts another round by itself unless you choose that.',
           specs: [
-            ['One finding', 'Implement fix, Ignore, Decide later, Create task'],
+            ['One finding', 'Fix it, Leave it, Later, Ask, Create task'],
             ['Send to', 'Fix in this session, Fix in another session, Open a new session draft, Copy fix prompt'],
+            ['Where the fixes run', 'A single Session uses the Project checkout. Split a Review of committed changes into one Session per folder, or ask another agent to check the fixing commit'],
             ['A reviewer’s question', 'A few answers to choose from, such as whether a draft should survive closing the app. Your answer continues the review'],
             ['A new draft', 'Nothing runs until you send it'],
             ['Explain the findings', 'All of them in a few sentences, labelled “not a verdict”'],
@@ -437,21 +455,22 @@ export default {
             ['Tabs', 'Findings, Changes, Walkthrough, Runs, Activity'],
             ['Copy link', 'Anyone it is shared with opens the same Review'],
           ],
-          pic: { lab: 'reviews/detail-fixed', size: [2880, 3006], crop: AFTER_FIX, alt: 'The findings after the fixes were sent: one is marked Fixed with its commit, one is being fixed in the session, and the rest wait for a decision.' },
+          pic: { lab: 'reviews/fixes-out', size: [2880, 3006], crop: AFTER_FIX, alt: 'The findings after the fixes were sent: one is marked Fixed with its commit, one is being fixed in the session, and the rest wait for a decision.' },
           cap: 'After the fixes were sent: fixed, being fixed, and waiting for you.',
         },
         {
           title: 'Rounds and what they remember',
           claim: 'Round 2 reads the updated code and knows what round 1 said.',
-          body: 'Agents that still have their session continue it, so they remember the change. Engines start fresh. Each finding is matched with the round before, and a mark never closes it for you: you decide what is fixed.',
+          body: 'Agents that still have their session continue it, so they remember the change. Engines start fresh. Each finding is matched with the round before, and a mark alone never closes it: fixed means that you or another agent has checked it.',
           specs: [
-            ['Marks', 'Not found in round 2, Still there, New in round 2'],
+            ['Marks', 'Fixed once somebody has checked it, Not reported again, Still there, New in round 2'],
+            ['In the list', 'Changed as soon as the code has moved on, Verified only while the complete result still fits it'],
             ['People', 'Required people are asked again. A teammate’s line comment sits in the same round as the agents’ findings, and stays anchored when lines shift'],
             ['Touched or not', 'A finding on lines these changes didn’t touch says so. An earlier Review that found it is one press away'],
             ['Retry', 'One reviewer alone. The others keep their results'],
             ['Activity', 'Every round, finding, line comment, fix and verdict with its time, newest at the bottom'],
           ],
-          pic: { lab: 'reviews/detail-fixed', size: [2880, 3006], crop: SENT, alt: 'The top of a Review after the fixes were sent to the session at 14:18: which findings are fixed, being fixed and still pending.' },
+          pic: { lab: 'reviews/fixes-out', size: [2880, 3006], crop: SENT, alt: 'The top of a Review after the fixes were sent to the session at 14:18: which findings are fixed, being fixed and still pending.' },
           cap: 'Between two rounds: the fixes are on their way.',
         },
         {
@@ -492,6 +511,7 @@ export default {
             ['Records', '<code>reviews list</code> · <code>review get</code> · <code>review verdict submit</code>'],
             ['Agents', 'The same Actions over MCP'],
             ['Triggers', 'Each turn, each commit, PR rules, Hunt schedules'],
+            ['Fix, then review again', 'Three rounds, unless you change it'],
           ],
           code: {
             title: 'Terminal · Happier CLI',
@@ -533,12 +553,12 @@ export default {
       items: [
         ['How is Happier Reviews different from a PR bot like CodeRabbit or Copilot?', 'PR bots usually comment after you push. Happier puts Claude Code, Codex, CodeRabbit, DeepSec and teammates on the same diff before you push, re-checks every finding with a read-only Double-check, and keeps everything private until you choose to publish.'],
         ['Can a reviewer agent edit my code or push to my branch?', 'No. Fresh reviewers run read-only, and the Double-check step can’t edit code. Only the session you send fixes to makes edits, and each fix links to its commit. DeepSec and RoboRev panels are the exception: they run only with a write-capable background role you choose. Verdicts (<code>Approve</code>, <code>Request changes</code>, <code>Comment</code>) come only from people.'],
-        ['Can a review automatically fix accepted findings or run another round?', 'Yes. Choose what happens after a review: Report findings, Fix accepted findings, or Fix confirmed issues and review again. You see every decision, loop progress and outcome, can reopen the Review anytime, and can save your preferred default.'],
+        ['Can a review automatically fix accepted findings or run another round?', 'Yes. Choose what happens after a review: Report findings, Fix accepted findings, or Fix confirmed issues and review again. It stops after three rounds unless you change that, and at once when a fix changed nothing. Then go on, pass it on, take over or accept it as it is: what is still open stays together with everything that was tried. You see every decision and outcome, can reopen the Review anytime, and can save your preferred default.'],
         ['What happens when reviewers find the same bug, or disagree?', 'Duplicates merge into one finding that shows who found it and who agrees, such as “Claude found it · Codex agrees”. In a RoboRev panel each member’s pass or fail stays visible, and a reviewer that fails or hits a rate limit is reported as a coverage gap, never as clean.'],
         ['Can I leave line comments and decide on fixes from my phone?', 'Yes. The iOS and Android apps show the full diff, Viewed marks and line comments that stay anchored when lines shift. Decide on findings, send fixes and read Round 2 right from your phone.'],
         ['Can reviewers see the conversation, not just the code?', 'Yes, if you turn on Include the session’s transcript (it is off by default). Reviewers then read what the agent said as well as what it changed, which catches claims like “all tests pass” that the code doesn’t back up.'],
-        ['What is a Hunt?', 'A Hunt is a saved Repository review workflow that runs on demand or on a schedule, with Test, Stop, Retry and history. Clawpatch reviews new, changed and failed slices by default. Choose Simplify to look for duplicate or unnecessary code. Scope it to a folder or changes since a Git ref, optionally including uncommitted changes, or ask it to review all slices again. You can also leave out repository-relative folders, including wildcard matches, or cap how many eligible slices run. Capped Hunts start with slices that have waited longest, and the Review shows how many are left. Count slices before starting to see the size of the selected Hunt without paying for a review. When a clawpatch finding is reworded, the same slice, category and quoted evidence can keep its earlier discussion. DeepSec audits the repository or a selected folder and asks you to accept its cost on every paid start.'],
-        ['Does Reviews work with GitLab, Bitbucket and Azure DevOps?', 'Yes. You can publish a review to GitHub, GitLab, Bitbucket and Azure DevOps. A committed <code>.happier/review-rules.json</code> decides which pull requests get an automated review; author-kind rules work on GitHub only. PRs from authors outside your team wait for your approval before any workspace is set up.'],
+        ['What is a Hunt?', 'A Hunt is a saved Repository review workflow that runs on demand or on a schedule, with Test, Stop, Retry and history. Clawpatch reviews new, changed and failed slices by default. Choose Simplify to look for duplicate or unnecessary code. Scope it to a folder or changes since a Git ref, optionally including uncommitted changes, or ask it to review all slices again. You can also leave out repository-relative folders, including wildcard matches, or cap how many eligible slices run. Capped Hunts start with slices that have waited longest, and the Review shows how many are left. Count slices before starting to see the size of the selected Hunt without paying for a review. When a clawpatch finding is reworded, the same slice, category and quoted evidence can keep its earlier discussion. DeepSec audits the repository or a selected folder. A whole repository can take long and use a lot, and the start sheet says so.'],
+        ['Does Reviews work with GitLab, Bitbucket and Azure DevOps?', 'Yes. You can publish a review to GitHub, GitLab, Bitbucket and Azure DevOps. A committed <code>.happier/review-rules.json</code> decides which pull requests get an automated review; author-kind rules work on GitHub only. Pull requests from a fork wait for your approval before any workspace is set up.'],
         ['Where do my reviews live, and who gets notified?', 'Every review, manual or automatic, is on the Reviews page, with Needs your decision at the top and a glance on Home. Happier adds an Inbox item only when a Review needs you; clean Reviews never notify. You can sort reviews into your own spaces.'],
         ['Can my team share and approve a Review?', 'Yes. Share a Review with View, Edit or Admin access, or set a Team policy so Reviews are shared by default. Required people are asked again on every new round, verdicts come only from people, and records stay end-to-end encrypted. Sharing a Review never shares your Machine.'],
         ['Does Reviews cost extra, or lock me into a hosted cloud?', 'No. Reviews, Hunts and PR rules are part of Happier 0.3, free, on Happier Cloud or your own Home. Reviewers run on your Machines with your existing subscriptions, and paid engines bill your own account.'],

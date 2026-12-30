@@ -28,14 +28,14 @@ export const html = `<div class="bh"><div class="bh__a"><div class="bh__p"><svg 
   <p class="ab-t" aria-live="off">${SAY0}</p><div class="ab-k"><button type="button" data-do="fix">Repair it</button><button type="button" data-do="fine">It’s fine so</button></div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.bh'), says = el.querySelector('.ab-t'), rings = [...el.querySelectorAll('.bh-ring')], bus = el.querySelector('.bh-bus'), keys = [...el.querySelectorAll('button')]; let i = -1, since = 0, hold = 0, x = -760, v = 0;
+  const el = host.querySelector('.bh'), says = el.querySelector('.ab-t'), rings = [...el.querySelectorAll('.bh-ring')], bus = el.querySelector('.bh-bus'), keys = [...el.querySelectorAll('button')]; let i = -1, since = 1.2, /* the first repair comes soon after you arrive */ hold = 0, x = -760, v = 0;
   const say = () => { says.innerHTML = i < 0 ? SAY0 : i < 4 ? `<b>${i + 1} of 4.</b> ${DIFF[i].say}` : DONE; set(keys[0], i >= 4 ? 'Start over' : 'Repair it'); keys[1].disabled = i >= 4; };
   const show = () => { rings.forEach((r, k) => { r.dataset.state = k < i ? 'gone' : k === i ? 'on' : 'off'; }); say(); };
   function next(fix, byHand) { hold = byHand ? 8 : 0; since = 0; if (i >= 4) { DIFF.forEach((d) => el.classList.remove(`is-${d.cls}`)); i = 0; x = -760; v = 0; show(); return; } if (i < 0) i = 0; if (fix) el.classList.add(`is-${DIFF[i].cls}`); i += 1; show(); }
   keys[0].onclick = () => { next(true, true); scene.redraw(); }; keys[1].onclick = () => { next(false, true); scene.redraw(); };
   if (!STILL) i = 0; show();
   const scene = timeline({ el, frame(t, dt) {
-    if (!STILL) { since += dt; if (since > (i >= 4 ? 7 : 2.3) + hold) next(i >= 4 || !DIFF[i]?.fine, false); }
+    if (!STILL) { since += dt; if (since > (i >= 4 ? 6 : 1.9) + hold) next(i >= 4 || !DIFF[i]?.fine, false); }
     const goal = i >= 4 ? -190 : -760; v += ((goal - x) * 1.6 - v) * Math.min(1, dt * 4); x = STILL ? goal : Math.max(-760, x + v * dt); bus.setAttribute('transform', `translate(${x.toFixed(1)} ${(470 - (Math.abs(v) > 12 ? Math.abs(Math.sin(t * 16)) * 2 : 0)).toFixed(1)})`);
   } });
 }

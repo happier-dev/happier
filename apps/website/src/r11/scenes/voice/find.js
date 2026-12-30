@@ -18,7 +18,7 @@ const STOPS = [
   { at: 'Notifications', ask: 'Don’t let my phone buzz after ten.', way: 'Settings, Notifications', tab: ['bell', 'Notifications'], list: 'Settings', items: SETTINGS, on: 2, rail: 6, page: `<p class="vx-h"><span><b>Notifications</b><small>What reaches you, and when.</small></span></p>${sheet('This phone', [row('Needs you', 'Questions and permissions', '<i class="vfi-t" data-on></i>'), row('Quiet hours', '22:00 to 07:00', '<i class="vfi-t"></i>', 'data-ring'), row('Lock Screen', '', pick('Names only'))])}`,
     say: 'These are your quiet hours. Shall I turn them on?', act: 'Yes, turn them on', done: 'On. Your phone stays quiet from ten to seven.' },
 ];
-const TRIPS = STOPS.slice(1), T = { ask: 1, up: 1.1, down: 3, ring: 3.05, say: 3.2, end: 8.6 };
+const TRIPS = STOPS.slice(1), T = { ask: 0.6, up: 0.6, down: 2.4, ring: 2.45, say: 2.6, end: 7.6 };
 
 export const html = `<div class="vfi"><canvas aria-hidden="true"></canvas>${STOPS.map((s, i) => `<div class="vfi__w"${i ? '' : ' data-here'}>${app(s)}</div>`).join('')}
   ${bar(TRIPS[0].ask, `<div class="vfi__a"><p class="ed-reserve"><span aria-live="polite">${TRIPS[0].say}</span>${reserveHTML(TRIPS.flatMap((s) => [s.say, s.done, `Opening ${s.way}`]))}</p><button type="button" class="is-on ed-reserve"><span>${TRIPS[0].act}</span>${reserveHTML(TRIPS.map((s) => s.act))}</button></div>`)}</div>

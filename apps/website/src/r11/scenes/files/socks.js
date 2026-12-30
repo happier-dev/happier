@@ -11,7 +11,7 @@ export const html = `<div class="sk" data-at="pile"><canvas aria-hidden="true"><
 
 export function mount(host) {
   const el = host.querySelector('.sk'), canvas = el.querySelector('canvas'), go = el.querySelector('.fl-go'), text = el.querySelector('.fl-say > span'), cards = [...el.querySelectorAll('li')], NEXT = { pile: 'sorted', sorted: 'pr', pr: 'pile' };
-  let W, H, k, spots = [], socks = [], grey = [], at = 'pile', since = 0, hold = 0, v = 0;
+  let W, H, k, spots = [], socks = [], grey = [], at = 'pile', since = 1.2, /* the sorting begins when you arrive */ hold = 0, v = 0;
   const to = (s, mine) => { at = s; since = 0; hold = mine ? 6 : 0; el.dataset.at = s; set(go.firstElementChild, GO[s]); text.innerHTML = SAY[s]; if (STILL) v = s === 'pile' ? 0 : 1; scene.redraw(); };
   go.onclick = () => to(NEXT[at], true);
   /** A sock with its toe to the right, about 60 high. */

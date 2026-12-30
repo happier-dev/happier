@@ -4,6 +4,9 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { journeyHTML, journeyShot, mountJourney, SHIP_STOPS } from '../engines/ship-journey.js';
 import { facts } from '../scenes/markup.js';
+import * as bus from '../scenes/deployments/bus.js';
+import * as boot from '../scenes/deployments/boot.js';
+import * as cables from '../scenes/deployments/cables.js';
 import * as cloud from '../scenes/deployments/cloud.js';
 import * as data from '../scenes/deployments/data.js';
 import * as describe from '../scenes/deployments/describe.js';
@@ -86,7 +89,7 @@ export default {
 
   // The look around live scenes, and its styles.
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'shared-access'],
 
   hero: {
     layout: 'center',
@@ -167,6 +170,21 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'what-runs',
+      title: 'Somebody else built it.<br>You see how.',
+      lede: 'What runs in your app opens as a map: every address leads to the service it reaches, every disk to the one that keeps its data there. Press anything to open&nbsp;it.',
+      html: cables.html + facts([
+        ['Only what is really set up', 'The map draws the links your app declares. It doesn’t guess any.'],
+        ['Every thing opens', 'Press an address, a service, a disk or a database, and you are on its own page.'],
+        ['A map or a list', 'Change over with one press. On your phone, the list comes first.'],
+        ['Several at once', 'In the list, choose some services and restart them together. Each one says how it went.'],
+      ]),
+      mount: cables.mount,
+      bleed: true,
+    },
+
+    {
       type: 'spotlights',
       id: 'app-catalog-more',
       label: 'Run it yourself, without the evening of setup',
@@ -189,6 +207,21 @@ export default {
           },
         },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'folder',
+      title: 'No repository.<br>Just the folder.',
+      lede: 'An agent made a page for the summer party? Pick the folder and put it on Vercel or Cloudflare Pages. You see what goes up and what stays behind&nbsp;first.',
+      html: boot.html + facts([
+        ['No Git, no setup', 'Choose a folder on a computer of yours. Vercel or Cloudflare Pages takes the files as they are.'],
+        ['You look before it goes', 'How many files, how large, and everything that is left out, before you press Deploy.'],
+        ['Private things stay home', 'Environment files, Git’s own data, installed packages, ignored files and links to other places are skipped.'],
+        ['It goes live at once', 'Changed something? Deploy again and check the new copy. For branches and previews, connect a repository.'],
+      ]),
+      mount: boot.mount,
+      bleed: true,
     },
 
     {
@@ -239,7 +272,7 @@ export default {
           points: [
             '<strong>Promote what you tested</strong>: move a release from staging to production without building it again.',
             '<strong>Go back in one step</strong>: open the history and return to any release you kept. <a href="/features/feature-flags#back">Or take back only the new part</a>',
-            '<strong>Safe with strangers</strong>: changes from outside your team stay off until you approve each commit, and never get production secrets.',
+            '<strong>Safe with strangers</strong>: changes from a fork stay off until you approve each commit, and never get production secrets.',
           ],
           pic: {
             ...D5D_PR,
@@ -249,6 +282,21 @@ export default {
           },
         },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'who-may-deploy',
+      title: 'You say who may press.<br>One computer&nbsp;drives.',
+      lede: 'Say who may put a version online, for each environment. They press Deploy, and the computer that has the keys does&nbsp;it.',
+      html: `${bus.html}${facts([
+        ['Three choices', 'Project managers, everyone in the project, or chosen people and groups. Each environment has its own.'],
+        ['What it includes', 'Deploy, roll back and answer an agent that asks. Changing what runs there stays with the managers.'],
+        ['The keys stay on board', 'The app’s secrets are sealed for the computer that deploys. People see their names, on every device.'],
+        ['On Vercel or Cloudflare', 'Share that account with your Team first. A personal one only deploys for the person who linked it. <a href="/features/shared-access#deployments">Deploying without the key</a>'],
+      ])}`,
+      mount: bus.mount,
+      bleed: true,
     },
 
     {
@@ -283,7 +331,7 @@ export default {
       lede: 'Run several copies of your app side by side. Happier adds some when there is a rush and takes them away afterwards, between two numbers you&nbsp;set.',
       html: `${field.html}${facts([
         ['A range, or always the same', 'On your own servers, each one decides within your two numbers by how hard its processor works. Or set one fixed number.'],
-        ['You see what happened', 'How many copies are running, and when that changed.'],
+        ['You see what happened', 'How many copies are running, and when that changed. <a href="/use-cases/launch-day">Follow one launch, from nine to eight</a>'],
         ['For apps, not for databases', 'A website or an API can run many times over. Whatever keeps the data stays one.'],
         ['Be back soon', 'One switch puts a maintenance page on your app’s own addresses, and takes it off again.'],
       ])}<p class="ed-more"><a href="/features/feature-flags">Show something to a few visitors first <span aria-hidden="true">→</span></a></p>`,
@@ -356,6 +404,8 @@ export default {
         { icon: 'cloud', href: '#multi-target', title: 'Your servers, Vercel, Cloudflare and Railway', text: 'Docker Compose, single images and hosted platforms, all managed the same way.' },
         { icon: 'apps', href: '#multi-target', title: 'Six tabs for every environment', text: 'Overview, history, variables, domains, permissions and settings, with a receipt for every deploy.' },
         { icon: 'server', href: '#multi-target', title: 'One app on several servers', text: 'Pick the servers. Health and rollback are tracked for each of them.' },
+        { icon: 'folder', href: '#folder', title: 'A folder, without Git', text: 'Put a folder on Vercel or Cloudflare Pages. Check how many files go, how large they are and what stays behind.' },
+        { icon: 'branch', href: '#what-runs', title: 'A map of what runs', text: 'Which address leads to which service, and which disk belongs to it. Press anything to open it.' },
         { icon: 'pulse', href: '#copies', title: 'More copies in a rush', text: 'Several copies of one app, a fixed number or a range you set, by how busy each server is.' },
         { icon: 'check', href: '#copies', title: 'Maintenance page', text: 'Tell visitors you’ll be back soon, on all addresses of an app on your own servers, with one switch.' },
         { icon: 'branch', href: '#previews-rollback', title: 'Pull request previews', text: 'Previews on your own server clean up after themselves. Vercel and Cloudflare Pages previews open from their pull request.' },
@@ -390,6 +440,8 @@ export default {
         { icon: 'bell', href: '/features/channels', title: 'Alerts where you are', text: 'Failures and recoveries arrive in Slack, Discord, Telegram, email or ntfy.' },
         { icon: 'team', href: '/features/teams', title: 'Deployers per environment', text: 'Keep production for managers, members or the teammates you choose.' },
         { icon: 'terminal', href: '/features/workflows', title: 'A ready-made GitHub Actions step', text: 'Paste it into your workflow. Its token opens one environment and nothing else.' },
+        { icon: 'sliders', title: 'Variables without a computer', text: 'Change them on Vercel, Railway or Cloudflare from your phone, while every computer of yours is off.' },
+        { icon: 'key', title: 'Private images', text: 'If a registry refuses the image, sign in right there, and the deploy starts again.' },
         { icon: 'check', title: 'Cancel and clean up', text: 'Stop a deploy that is running, or remove an environment together with its domains.' },
         { icon: 'server', href: '/features/servers', title: 'Create and protect servers', text: 'Need a server first? Create, secure and manage Linux servers in Servers.' },
         { icon: 'pulse', href: '/features/monitoring', title: 'Uptime for everything', text: 'Uptime bars, certificates and heartbeats for every host, in Monitoring.' },
@@ -468,6 +520,10 @@ export default {
         [
           'Can I use my own code, or do I have to describe an app?',
           'Bring your own code. Connect a repository, choose a branch and where it runs, and deploy. Docker images, Compose files and folders on a machine work too. Describing an app in words is one more way to start, for when there is no code.',
+        ],
+        [
+          'Can I put a folder online without Git?',
+          'Yes. When you deploy an app, choose Folder, then Vercel or Cloudflare Pages, and pick a folder on one of your connected computers. You see the number of files, their size and what is left out first. Ignored files, Git data, installed packages, environment files and links to other places are skipped. A folder goes straight to Production, and Deploy again sends a new copy. Branches, pull request previews and deploys on every push need a repository.',
         ],
         [
           'Do I have to leave Vercel, Cloudflare or Railway?',

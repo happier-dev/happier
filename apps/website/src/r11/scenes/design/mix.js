@@ -34,7 +34,7 @@ const says = (pick) => PARTS.map((p, i) => `<span>${p} ${mark(LOOKS[pick[i]].by)
 export const html = `<div class="mx" data-sent="false">
   <div class="mx__r">${H.map((h, row) => `<div class="mx__b" data-row="${row}" style="--h:${h}"><div class="mx__s" style="--i:${START[row]}" aria-hidden="true">${strip(row)}</div><button type="button" class="mx__n" aria-label="Another ${PARTS[row].toLowerCase()}"></button></div>`).join('')}<i class="mx__f" aria-hidden="true"></i></div>
   <p class="mx__say" aria-live="polite">${says(START)}</p>
-  <div class="mx__k"><button type="button" class="mx__go">Implement</button><p>Send the design to your coding agent.</p></div>
+  <div class="mx__k"><button type="button" class="mx__go">Build this</button><p>Send the design to your coding agent.</p></div>
 </div>`;
 
 export function mount(host) {

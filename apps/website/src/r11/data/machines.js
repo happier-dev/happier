@@ -13,6 +13,7 @@ import * as fence from '../scenes/machines/fence.js';
 import * as bubble from '../scenes/machines/bubble.js';
 import * as chutes from '../scenes/machines/chutes.js';
 import * as floor from '../scenes/machines/floor.js';
+import * as noodles from '../scenes/machines/noodles.js';
 import * as passes from '../scenes/machines/passes.js';
 import * as pool from '../scenes/machines/pool.js';
 import * as rooms from '../scenes/machines/rooms.js';
@@ -289,7 +290,7 @@ export default {
       title: 'A pool finds the one<br>with room.',
       lede: 'Put your machines in a Machine Pool and stop choosing. When yours are full, it starts another from a preset, within your limits.',
       bleed: true,
-      html: `${pool.html}<article id="machine-pools">${facts([['Least busy or Fill one first', 'It looks first at the machines you enrolled. Spread sessions out, or fill one machine before using the next.'], ['Your limits', 'At most sets how many machines the pool may start. Sessions per machine sets how many work side by side on each. Name a CPU or free memory limit, and new sessions from the app go to another machine first. <a href="/features/agent-swarms#room">Or as many agents as fit</a>'], ['See where work lands and why', 'A job that can wake a stopped cloud machine can start while your laptop sleeps. A Team Pool can place a Workflow, Run or Review on a machine you have permission to use.'], ['Ready when you are', 'Set Keep ready on a preset your Home runs, and that many machines stay on, so you don’t wait for one to start.']])}</article>`,
+      html: `${pool.html}<article id="machine-pools">${facts([['Least busy or Fill one first', 'It looks first at the machines you enrolled. Spread sessions out, or fill one machine before using the next. A pool takes <a href="/features/parallel-agents#which-computer">single commands</a>, too.'], ['Your limits', 'At most sets how many machines the pool may start. Sessions per machine sets how many work side by side on each. Name a CPU or free memory limit, and new sessions from the app go to another machine first. <a href="/features/agent-swarms#room">Or as many agents as fit</a>'], ['See where work lands and why', 'A job that can wake a stopped cloud machine can start while your laptop sleeps. A Team Pool can place a Workflow, Run or Review on a machine you have permission to use.'], ['Ready when you are', 'Set Keep ready on a preset your Home runs, and that many machines stay on, so you don’t wait for one to start.']])}</article>`,
       mount: pool.mount,
     },
 
@@ -401,6 +402,21 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'presets',
+      title: 'Set up one computer well.<br>The others say “Same”.',
+      lede: 'Save what a good computer needs as a preset: its agents, runtimes, tools and apps. Then choose the new ones, and all of them are set up in one go.',
+      bleed: true,
+      html: `${noodles.html}${facts([
+        ['One list to look over', 'Before anything is installed, you see for each computer what it gets. You say yes once, for all of them.'],
+        ['What is there stays', 'A computer that has Node.js already doesn’t get it again. Only what is missing is added.'],
+        ['Write it as you go', 'Found something good in the Store? Add to preset puts it on the list for the next computer. <a href="/store">Open the Store</a>'],
+        ['Servers, too', 'Hardening, a firewall and a web server can be in a preset as well. <a href="/features/servers#ops">See presets for servers</a>'],
+      ])}`,
+      mount: noodles.mount,
+    },
+
+    {
       type: 'tabs',
       id: 'fleet-tabs',
       title: 'Keep every machine ready.',
@@ -500,6 +516,12 @@ export default {
           text: 'Keep a repo in sync across your machines and send heavy tests, typechecks, builds and searches to whichever worker is free.',
         },
         {
+          icon: 'cloud',
+          href: '/features/teams#forgotten',
+          title: 'Forgotten cloud computers',
+          text: 'Once an hour Happier looks at E2B and Boat for computers it started that belong to nobody any more, and you delete exactly the one you mean.',
+        },
+        {
           icon: 'devices',
           title: 'Native macOS VMs with Lume',
           text: 'Run Apple Silicon macOS and Linux VMs, with Lume installed for you and fresh SSH host keys for every clone.',
@@ -593,6 +615,8 @@ export default {
             ['Simulator picker', 'Local and pooled devices from installed providers'],
             ['Machine pools', 'Enrolled machines & presets · Least busy or Fill one first · ready, full, draining & incompatible states'],
             ['A full pool', 'Uses the least busy running machine that can take the work. A sandbox on your own computer takes one session'],
+            ['Updates waiting', 'One table: apps, plugins, agents, tools and presets with something newer, computer by computer. Opening it wakes none of them'],
+            ['Old agent sessions', 'See what other agents left on the disk, by name. Move it to the Trash, and take it back for seven days'],
             ['Access profiles', 'Run-only, Session workspace or full Machine access for people, Teams or Groups'],
           ],
           pic: { ...MACHINES_HEALTH, alt: 'The Machines table and the Machine health card with CPU, memory, disk and Guard.' },
@@ -685,7 +709,7 @@ export default {
         ],
         [
           'How does Session Handoff handle my files when moving between machines?',
-          "Moving the session and moving files are separate choices in the same handoff sheet. The session keeps its ID and every message (Claude, OpenCode, and supported Codex sessions), and for files you choose Keep updated, Copy once, Mirror exactly, Keep both in sync, or Don't move files. Keep updated keeps both sides matching afterwards. Check in from your phone meanwhile, and hand it back later the same way.",
+          "Moving the session and moving files are separate choices in the same handoff sheet. The other computer can be a colleague’s, too, and you can take the session back later; what can’t come along is said before you press. The session keeps its ID and every message (Claude, OpenCode, and supported Codex sessions), and for files you choose Keep updated, Copy once, Mirror exactly, Keep both in sync, or Don't move files. Keep updated keeps both sides matching afterwards. Check in from your phone meanwhile, and hand it back later the same way.",
         ],
       ],
     },

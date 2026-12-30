@@ -1441,7 +1441,8 @@ export default {
       html: dogs.html + facts([
         ['Allowed, Ask first or Off', 'Set it for each Action, separately for your session agents, MCP clients and the CLI.'],
         ['Save it as a profile', 'A set of choices is an approval profile. Share it with your Team, and pick it per session or per machine.'],
-        ['Careful from the start', `${fmt(TIER_COUNTS.ask)} of the ${fmt(TOTAL)} ask you first when an agent calls them. Your own click is always your approval.`],
+        ['Careful from the start', `${fmt(TIER_COUNTS.ask)} of the ${fmt(TOTAL)} ask you first when an agent calls them.`],
+        ['Your press is your yes', 'Press a button yourself and it happens, without a second “Are you sure?”. Happier still asks when something can’t be undone, costs money or lets somebody in.'],
       ]) + tryIt('Try it in the app’s own settings', approvalsHTML()),
       mount: (section) => { dogs.mount(section); mountApprovals(section); },
       bleed: true,
@@ -1470,7 +1471,7 @@ export default {
       html: festival.html + facts([
         ['In your Inbox', 'On your phone, your laptop and the web.'],
         ['As a notification', 'With the Action and its details, so you can approve from your phone.'],
-        ['In the session', 'Right under the agent’s message.'],
+        ['In the session', 'Right under the agent’s message. Choose Always in this Session, and it won’t ask there again.'],
         ['In a Voice call', 'Answer out loud, when you allow it.'],
       ]),
       mount: festival.mount,

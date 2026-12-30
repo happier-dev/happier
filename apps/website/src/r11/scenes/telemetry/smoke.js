@@ -7,7 +7,7 @@ import { keys, line, teller } from './parts.js';
 const WHO = [['claude', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']], ROOMS = ['The server', 'The browser'];
 const says = (name) => [`<b>${name} has wired it up.</b> Is it true? One test error on the server.`, `<b>The server’s error has arrived.</b> The browser is next.`, `<b>Both have arrived, so ${name} is done.</b> You can see them in the Telemetry tab.`];
 /** For each room: the ladder is up, the match is lit, it beeps, down again. Then across to the other one. */
-const T = { beep: [1.5, 5.3], off: [2.7, 6.9], move: [2.9, 4.1], end: 10.5 };
+const T = { beep: [0.7, 4], off: [1.7, 5.5], move: [1.9, 3], end: 9 };
 const detector = '<svg viewBox="0 0 84 46" aria-hidden="true"><rect x="10" y="0" width="64" height="9" rx="3" fill="#d9d2c6"/><path d="M4 9h76c0 18-10 26-38 26S4 27 4 9z" fill="#fbf7ee"/><path d="M20 20h16M20 26h16" stroke="#cfc6b6" stroke-width="3" stroke-linecap="round"/><circle class="tl-sm__l" cx="56" cy="22" r="6"/></svg>';
 const RACK = `<svg class="tl-sm__o" viewBox="0 0 330 250" aria-hidden="true"><rect x="20" y="24" width="118" height="226" rx="8" fill="#2f3b52"/>${[0, 1, 2, 3, 4].map((i) => `<rect x="31" y="${37 + i * 41}" width="96" height="31" rx="4" fill="#46557a"/><path d="M40 ${47 + i * 41}h38M40 ${56 + i * 41}h38" stroke="#2f3b52" stroke-width="4" stroke-linecap="round"/><circle cx="104" cy="${52.5 + i * 41}" r="4" fill="${i === 3 ? '#ffc94d' : '#6fe0a4'}"/><circle cx="116" cy="${52.5 + i * 41}" r="4" fill="#6fe0a4"/>`).join('')}
   <path d="M176 250v-78h134v78" fill="none" stroke="#7a4e30" stroke-width="10"/><rect x="166" y="164" width="154" height="11" rx="3" fill="#94613c"/><path d="M196 164c-3-30 6-44 6-44s8 14 6 44zM206 164c4-26 18-34 18-34s0 18-12 34z" fill="#4d8a55"/><rect x="188" y="146" width="32" height="20" rx="3" fill="#d9694a"/><rect x="250" y="134" width="50" height="30" rx="3" fill="#2f3b52"/><path d="M262 149h18M262 155h10" stroke="#6fe0a4" stroke-width="3" stroke-linecap="round"/></svg>`;
@@ -28,7 +28,7 @@ export function mount(host) {
     const spot = rooms.map((r) => r.querySelector('.tl-sm__q')).map((q) => q.offsetLeft + q.offsetParent.offsetLeft + q.offsetWidth / 2), k = ease((t - T.move[0]) / (T.move[1] - T.move[0])), going = k > 0 && k < 1;
     man.style.transform = `translate(${lerp(spot[0], spot[1], k).toFixed(1)}px, ${(going ? -Math.abs(Math.sin(t * 13)) * 7 : 0).toFixed(1)}px) rotate(${(going ? Math.sin(t * 13) * 2.4 : 0).toFixed(1)}deg)`;
     // Under the detector with the match lit, a moment before it beeps.
-    const lit = (t > 0.5 && t < T.off[0]) || (t > T.move[1] && t < T.off[1]); man.toggleAttribute('data-lit', lit); el.dataset.a = t < T.beep[0] ? '' : t < T.off[0] ? 'beep' : 'on'; el.dataset.b = t < T.beep[1] ? '' : t < T.off[1] ? 'beep' : 'on';
+    const lit = (t > 0.1 && t < T.off[0]) || (t > T.move[1] && t < T.off[1]); man.toggleAttribute('data-lit', lit); el.dataset.a = t < T.beep[0] ? '' : t < T.off[0] ? 'beep' : 'on'; el.dataset.b = t < T.beep[1] ? '' : t < T.off[1] ? 'beep' : 'on';
     tell(says(WHO[who][1])[t < T.beep[0] + 0.3 ? 0 : t < T.beep[1] + 0.3 ? 1 : 2]);
   };
   const scene = timeline({ el, len: T.end, still: T.end - 1, frame });

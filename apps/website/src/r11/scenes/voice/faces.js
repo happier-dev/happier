@@ -84,6 +84,6 @@ export function mount(host) {
   const byPanel = new Map([...el.querySelectorAll('.vfa__k')].map((n, i) => [n.closest('[role=tabpanel]'), books[i]]));
   const select = (i, focus) => { cur = (i + tabs.length) % tabs.length; held = 1.5; tabs.forEach((t, k) => { t.setAttribute('aria-selected', String(k === cur)); t.tabIndex = k === cur ? 0 : -1; }); panels.forEach((p, k) => { p.toggleAttribute('data-off', k !== cur); p.inert = k !== cur; }); if (focus) tabs[cur].focus({ preventScroll: true }); };
   tabs.forEach((t, i) => { t.onclick = () => select(i); t.onkeydown = (e) => { const d = { ArrowRight: 1, ArrowLeft: -1, Home: -cur, End: tabs.length - 1 - cur }[e.key]; if (d === undefined) return; e.preventDefault(); select(cur + d, true); }; });
-  let wait = 1.6;
+  let wait = 0.4;
   timeline({ el: el.querySelector('.vfa__p'), frame(t, dt) { if (held > 0) { held -= dt; return; } wait -= dt; if (wait < 0 && dt) { wait = 1.9; byPanel.get(panels[cur])?.step(); } } });
 }

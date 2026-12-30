@@ -21,7 +21,7 @@ export const html = `<div class="bs" data-same><div class="bs__sky" aria-hidden=
 
 export function mount(host) {
   const el = host.querySelector('.bs'), people = [...el.querySelectorAll('.bs__q li')], text = el.querySelector('.bs__t > span'), modes = [...el.querySelectorAll('.bs__k [aria-pressed]')], bus = el.querySelector('.bs__bus');
-  let from = 0, same = true, held = false, ringing = 0, next = 0.8, beat = 0, driving = false, painted = false, queue = [];
+  let from = 0, same = true, held = false, ringing = 0, next = 0.2, beat = 0, driving = false, painted = false, queue = [];
   const paint = () => { painted = true; queue = people.map((li, i) => [li, from + i]); };
   const paintOne = () => { const job = queue.shift(); if (job) paintBody(job[0].querySelector('canvas'), job[1], { size: 96, theme: 'dark' }); };
   const say = (w) => { if (text.textContent !== w) text.textContent = w; };

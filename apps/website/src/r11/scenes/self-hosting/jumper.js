@@ -23,7 +23,7 @@ export const html = `<div class="sh sh-jum" data-size="0"><div class="sh-jum__s"
   ${keys('How many it has to fit', SIZES.map((s) => s.name))}<div class="sh-jum__p">${SIZES.map(panel).join('')}</div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.sh-jum'), buttons = [...el.querySelectorAll('.sh-keys button')], panels = [...el.querySelectorAll('.sh-jum__i')], heads = [...el.querySelectorAll('.sh-jum__r--f li, .sh-jum__o li')]; let size = 0, held = false, next = 1.4;
+  const el = host.querySelector('.sh-jum'), buttons = [...el.querySelectorAll('.sh-keys button')], panels = [...el.querySelectorAll('.sh-jum__i')], heads = [...el.querySelectorAll('.sh-jum__r--f li, .sh-jum__o li')]; let size = 0, held = false, next = 0.4;
   const wear = (i) => { size = i; el.dataset.size = i; press(buttons, i); const many = i === 1 && innerWidth < 820 ? 5 : SIZES[i].heads, half = (many - 1) / 2; heads.forEach((h) => h.toggleAttribute('data-in', +h.dataset.n <= half)); el.style.setProperty('--n', many); panels.forEach((p, k) => p.toggleAttribute('data-on', k === i)); };
   wear(0);
   buttons.forEach((b, i) => { b.onclick = () => { held = true; wear(i); }; });

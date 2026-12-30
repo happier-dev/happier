@@ -39,7 +39,7 @@ export const html = `<div class="sk">
 
 export function mount(host) {
   const el = host.querySelector('.sk'), card = el.querySelector('.sk__card'), cells = [...el.querySelectorAll('.sk__c')], say = el.querySelector('.sk__say span');
-  const on = new Map(); let used = false, next = 0.8, auto = 0, told = '';
+  const on = new Map(); let used = false, next = 0.2, auto = 0, told = '';
   const tell = (n) => { if (told !== n) { told = n; say.innerHTML = credit(n); } };
   const free = () => { const taken = [...on.values()].map((v) => v.spot); return SPOTS.findIndex((_, i) => !taken.includes(i)); };
   /** A sticker is moved from its cell to a place on the card; both are measured, so it works at any size. */

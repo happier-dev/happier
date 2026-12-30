@@ -46,7 +46,7 @@ export function mount(host) {
   const ask = (i) => { asked = i; since = now; guests.forEach((g, k) => g.toggleAttribute('data-ask', k === i)); tell(told, i === X ? NOBODY : PAIRS[i][3]); if (i === X) left = now + 1.7; };
   const scene = timeline({ el, frame(t) {
     now = t; wide ||= el.offsetWidth;
-    if (!STILL && t > hold && t - since > (turn < 0 ? 1.2 : asked === X ? 4.4 : 2.6)) { turn += 1; ask(TURNS[turn % TURNS.length]); }
+    if (!STILL && t > hold && t - since > (turn < 0 ? 0.35 : asked === X ? 4.4 : 2.6)) { turn += 1; ask(TURNS[turn % TURNS.length]); }
     // Shown out: off to the right with the plate, a look over the hedge, and back at the buffet when nobody is watching.
     const u = STILL ? -1 : t - left, away = wide < 820 ? 0.4 : 0.7, out = u < 0 ? 0 : u < 1.3 ? ease(u / 1.3) : u < 6 ? 1 : 1 - ease((u - 6) / 1.3), going = u > 0 && u < 1.3 || u > 6 && u < 7.3;
     uninvited.style.transform = `translate(${(out * 1050).toFixed(1)}px, ${going ? (-Math.abs(Math.sin(t * 11)) * 8).toFixed(1) : 0}px)`; uninvited.toggleAttribute('data-gone', out > 0.02);

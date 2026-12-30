@@ -32,7 +32,7 @@ export const html = `<div class="mt" data-pic="Lemon" style="--bg:${PICTURES.Lem
 
 export function mount(host) {
   const el = host.querySelector('.mt'), heads = [...el.querySelectorAll('[data-head]')], input = el.querySelector('input'), buttons = [...el.querySelectorAll('.mt__k button')], train = el.querySelector('.mt__train');
-  let used = false, step = 0, next = 1.2;
+  let used = false, step = 0, next = 0.3;
   const write = (text) => { const s = text.trim() || 'Your headline'; heads.forEach((h) => set(h, s)); el.style.setProperty('--len', String(s.length)); el.style.setProperty('--long', String(Math.max(...s.split(/\s+/).map((w) => w.length), 5))); };
   const pick = (i) => { const [name, p] = Object.entries(PICTURES)[i]; el.dataset.pic = name; el.style.setProperty('--bg', p[0]); el.style.setProperty('--fg-ad', p[1]); press(buttons, i); };
   input.addEventListener('input', () => { used = true; write(input.value); });
@@ -42,6 +42,6 @@ export function mount(host) {
   timeline({ el, frame(t) {
     if (STILL) return;
     if (!used && t > next) { const [text, i] = PLAY[step++ % 3]; input.value = text; write(text); pick(i); next = t + 3.2; }
-    const k = (t % 15) - 5; train.style.transform = `translateX(${(k < 0 ? 130 : k < 1.6 ? 130 * (1 - k / 1.6) ** 3 : k < 5 ? 0 : k < 6.8 ? -130 * ((k - 5) / 1.8) ** 3 : -130).toFixed(2)}vw)`; train.style.visibility = k < 0 || k > 6.8 ? 'hidden' : 'visible';
+    const k = ((t + 4) % 15) - 5; train.style.transform = `translateX(${(k < 0 ? 130 : k < 1.6 ? 130 * (1 - k / 1.6) ** 3 : k < 5 ? 0 : k < 6.8 ? -130 * ((k - 5) / 1.8) ** 3 : -130).toFixed(2)}vw)`; train.style.visibility = k < 0 || k > 6.8 ? 'hidden' : 'visible';
   } });
 }

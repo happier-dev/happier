@@ -14,6 +14,7 @@ import * as bags from '../scenes/teams/bags.js';
 import * as camp from '../scenes/teams/camp.js';
 import * as cats from '../scenes/teams/cats.js';
 import * as clouds from '../scenes/teams/clouds.js';
+import * as dj from '../scenes/teams/dj.js';
 import * as fridge from '../scenes/teams/fridge.js';
 import * as hats from '../scenes/teams/hats.js';
 import * as lens from '../scenes/teams/lens.js';
@@ -126,8 +127,9 @@ export default {
       lede: 'You can share sessions, discussions, boards, machines, sandbox presets, model accounts, secrets, workflows and project setups. Press one and read its note.',
       html: `${fridge.html}${facts([
         ['With whom you like', 'A person, a Group, the whole Team or a friend, at the level you pick. Search people, groups, or teams, and add them.'],
-        ['Steering isn’t approving', '“Jules can approve permission requests” is its own switch. It is separate from Can steer, and off until you turn it on.'],
+        ['Steering isn’t approving', '“Jules can approve permission requests” is its own switch. It is separate from Can steer, and off until you turn it on. <a href="/use-cases/two-weeks-off">Somebody who says yes while you’re away</a>.'],
         ['Take it back', 'Change a level or remove somebody in the same place. It counts from their next request.'],
+        ['More readers than you thought?', 'If a room has grown since you wrote your message, it isn’t posted. You see who can read it now, and then you decide.'],
       ])}`,
       mount: fridge.mount,
       bleed: true,
@@ -328,6 +330,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'forgotten',
+      title: 'Forgotten, and still running?<br>Happier finds it.',
+      lede: 'What you rent by the hour is easily left on. Once an hour, Happier looks for cloud computers it started that belong to nobody any more.',
+      html: `${dj.html}${facts([
+        ['It asks the provider', 'Happier compares the provider’s own list with what it knows. What nobody here knows any more stands under No Happier record, with its age and what it costs.'],
+        ['You hear about it once', 'One notice in the Inbox, for the people who look after the Team’s cloud account.'],
+        ['Exactly this one', 'Delete asks first, then removes that one computer and the files still on it. Nobody else’s is touched. <a href="/use-cases/cut-the-cloud-bill">How one was found</a>.'],
+        ['Where it works', 'With E2B and Boat. At every other provider, you stop and delete computers in the list above.'],
+      ])}`,
+      mount: dj.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'keys',
       title: 'Share the account.<br>Keep the key.',
       lede: 'Teammates run models on your account while the key stays on your machine. Share a key only if you want to, and pick how.',
@@ -335,7 +352,7 @@ export default {
         ['Brokered, the default', 'For model accounts and API keys. The key never leaves the machine that holds it, here Maya’s Mac: requests in, answers out. Jules runs Claude Sonnet on the Team account, and sk-ant-•••• is never shown.'],
         ['Checked on every request', 'Allowed models, reasoning effort and per-person limits. Remove someone and their next request stops.'],
         ['Direct encrypted share', 'When someone truly needs the value. You choose it per share; nothing turns direct on its own. A Saved Secret is sealed for each person and opened on their devices; your Home keeps the sealed copy and never reads it. A copy someone already made can’t be recalled, so the sheet says so.'],
-        ['No key at all', 'Teammates can sign in with their own accounts; every sharing choice is optional. <a href="/features/secrets#boundaries">Compare every way to share a key</a>'],
+        ['No key at all', 'Teammates can sign in with their own accounts; every sharing choice is optional. <a href="/features/shared-access">Models, deployments, databases and computers without the key</a>, or <a href="/features/secrets#boundaries">compare every way to share a key</a>'],
       ])}`,
       mount: van.mount,
       bleed: true,
@@ -449,6 +466,7 @@ export default {
         { icon: 'chat', title: 'Encrypted Discussions', text: 'Bring teammates and agents into shared rooms with their own audience.', href: '/features/discussions' },
         { icon: 'bot', title: 'Shared Bot attribution', text: 'See asked by, answered by, and using, with requester confirmation on outward writes.', href: '/features/bots' },
         { icon: 'review', title: 'Share Reviews, Tasks & Artifacts', text: 'Share Reviews, Artifacts (Can read / Can use / Can edit / Admin), Project Context documents (with separate document access), Tasks, and collections.', href: '/features/reviews' },
+        { icon: 'machines', title: 'A running session on a colleague’s computer', text: 'Move it there with its files, and take it back later. What can’t come along is said before you press.', href: '/features/machines#handoff' },
         { icon: 'homes', title: 'Teams across multiple Homes', text: 'Work across company and personal Homes; unreachable Homes show last known data. Find linked Homes on a new device.', href: '/features/self-hosting#linked-homes' },
         { icon: 'server', title: 'Per-worktree ports & services', text: 'Run parallel checkouts per project without port collisions across teammates.', href: '/features/servers' },
         { mark: 'muse', title: 'Muse is brokered-only', text: 'Share Muse accounts with your Team through the broker with zero key exposure.' },
@@ -546,6 +564,10 @@ export default {
         [
           'Is a shared Machine a security sandbox?',
           'No. Shared Machines are for people you trust. Happier offers separate Linux users per guest and gives the custodian a full work summary with stop controls, while Can manage never lets an admin attach to another person’s terminal.',
+        ],
+        [
+          'What if somebody leaves with the only key to a shared result?',
+          'Before the last person who can open it leaves the Team, Happier names the result and asks them to pass the key on. A leaked key can be replaced first. If the Team’s last key is lost for good, the person who had it can start a new one, after a warning that says how many Team items stay locked.',
         ],
         [
           'Can I turn Teams off on my self-hosted Home?',

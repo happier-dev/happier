@@ -1,17 +1,22 @@
 // Tell me when (/features/tell-me-when): say what you want to hear about, see what it would have told you, choose what happens then. A live scene
-// opens each chapter (../scenes/tell-me-when): a dog that gets up for one noise, the app's own window, a car alarm nobody hears any more, a bad hair
-// day, a high five left hanging, a photo in front of the security camera, a café table that wobbles, and the check's own line.
+// opens each chapter (../scenes/tell-me-when): a dog that gets up for one noise, the app's own window, tortoises with bells, ten doors with "Keep out",
+// a car alarm nobody hears any more, a bad hair day, a high five left hanging, a photo in front of the security camera, a café table that wobbles, the
+// app's window for what happens then, a breakfast at which you read the reason, and the check's own line.
 // Truth: .project/plans/2026-12-27-agents-at-work/11-watch.md with design/checks.md, and its design-lab story 9 (the window, the page of a check).
 // What the page may say: a look reads a number and uses no AI; a missing number is neither good nor bad; you are told once until it is normal again; an
 // agent or money only where you chose it, and the monthly limit starts no new look but doesn't promise an exact ceiling. Addresses, certificates and
 // scheduled jobs belong to Monitoring, "looks unusual" and shared numbers to Shared data, watching a screen during a call to Voice control.
 import { facts } from '../scenes/markup.js';
 import * as alarm from '../scenes/tell-me-when/alarm.js';
+import * as anywhere from '../scenes/tell-me-when/anywhere.js';
+import * as breakfast from '../scenes/tell-me-when/breakfast.js';
 import * as dog from '../scenes/tell-me-when/dog.js';
 import * as hair from '../scenes/tell-me-when/hair.js';
 import * as hanging from '../scenes/tell-me-when/hanging.js';
+import * as ideas from '../scenes/tell-me-when/ideas.js';
 import * as photo from '../scenes/tell-me-when/photo.js';
 import * as sentence from '../scenes/tell-me-when/sentence.js';
+import * as set from '../scenes/tell-me-when/set.js';
 import * as story from '../scenes/tell-me-when/story.js';
 import * as table from '../scenes/tell-me-when/table.js';
 
@@ -46,6 +51,27 @@ export default {
       ], ['/features/insights', 'Count sign-ups and visits with Insights'], ['/features/data-views#hear-about-it', 'When a shared number looks unusual']),
     },
     {
+      id: 'anywhere',
+      title: 'There’s a bell<br>on everything.',
+      lede: 'Things go wrong slowly, so you don’t see it. Hang a bell on a chart, a list, a sentence or a page of a shop, and you hear&nbsp;it. Press any of&nbsp;them.',
+      ...scene(anywhere, [
+        ['Where you’re looking', 'The bell sits in the corner of every widget. On your phone it is in its menu, or hold your finger on it.'],
+        ['What has no bell', 'A clock, a note, a picture. There is nothing behind them that could be looked at again.'],
+        ['It stays on', 'A thing with a check keeps its bell, small and quiet. Press it to see the check, or to ask a second question about the same thing.'],
+        ['Browsing starts nothing', 'Pick from a list of everything you have, each with its last number. No script runs and nothing is paid until you choose one.'],
+      ], ['/features/boards', 'Put your numbers on a board'], ['#sources', 'Everything that can have a bell']),
+    },
+    {
+      id: 'ideas',
+      title: 'Keep out.<br>Unless it’s this.',
+      lede: 'Ten things people want to be disturbed for. Press a door, change what stands on it, and say what should happen&nbsp;then.',
+      ...scene(ideas, [
+        ['Three bad days, one knock', 'Say how many in a row it takes. One bad day comes and goes, and nobody is at your door.'],
+        ['A number behind each one', 'Your database, your visitors, an inbox, a script, a page. Under every wish stands where its number comes from.'],
+        ['Say it as it is', 'You don’t need to fill anything in. Tell your agent the sentence on the door, and the same window opens with it.'],
+      ], ['/use-cases', 'What other people do with Happier']),
+    },
+    {
       id: 'look-back',
       title: 'Would it have told you<br>three times, or forty?',
       lede: 'See it before you switch it on. Happier goes back over the last weeks and marks every time you would have heard. Too often? Move the&nbsp;limit.',
@@ -74,6 +100,7 @@ export default {
         ['Something new', 'A new order over 500, a new review with one star, a new name on the waiting list.'],
         ['Something gone', 'You hear it only when the source says it’s gone. A list in another order, or half a list, is no reason to wake you.'],
         ['Nothing happened', 'No answer for a day, no order since noon. It is noticed when the time is up, even if nothing else comes in.'],
+        ['Slow again', 'A slow database query has the same bell as a number. Fixed in spring, slow again in autumn: you hear it. <a href="/features/databases#index">Find the slow ones</a>'],
       ], ['/features/channels', 'Bring your chats and mail to Happier'], ['/features/issues', 'Sort issues and pull requests']),
     },
     {
@@ -94,8 +121,29 @@ export default {
         ['Looking costs no AI', 'Reading a number and sending you a message needs no agent. One starts only where you chose it.'],
         ['A limit for the month', 'When it’s used up, no new agent starts. One that is already running finishes, and you’re still told.'],
         ['One drop, one agent', 'It starts once for a drop, not again every bad day after it.'],
-        ['The agent you choose', 'Claude Code, Codex or another one, on the computer, in the folder and with the permissions you pick. Or a Bot.'],
+        ['The agent you choose', 'Claude Code, Codex or another one, on the computer, in the folder and with the permissions you pick. Or a Bot. <a href="/use-cases/night-watch">Follow one night</a>.'],
       ], ['/features/goals', 'Let an agent try until it’s better'], ['/features/workflows', 'What a Workflow can do']),
+    },
+    {
+      id: 'who-goes',
+      title: 'You decide<br>who gets up.',
+      lede: 'The four stand in one window, each with what it needs. Beside it you see what will arrive, before you switch it&nbsp;on.',
+      ...scene(set, [
+        ['The message is written', 'It says what fell, when, and what your limit was. Read it, change it, or leave it.'],
+        ['On the right computer', 'Your Home does the looking. The work goes to the computer and folder you pick, in a session of its own or in one you already have.'],
+        ['May it touch anything?', 'Read only, unless you say more. Showing a version to visitors is a step you allow yourself.'],
+        ['If that computer is off', 'You are told anyway, with the reason and a button to start it later.'],
+      ], ['/features/ab-testing', 'Try versions with real visitors'], ['/features/bots', 'Give it to a Bot']),
+    },
+    {
+      id: 'breakfast',
+      title: 'The reason was there<br>before the coffee.',
+      lede: 'Orders fell three days in a row. At seven your phone knew, twelve minutes later an agent knew why, and at breakfast you read&nbsp;it.',
+      ...scene(breakfast, [
+        ['Where, why, and what didn’t change', 'The answer says where people were lost, what speaks for the reason, and what stayed the same. You can judge it yourself.'],
+        ['More than one way out', 'Several ways to put it right can stand in one answer. You pick one, and only then is it prepared.'],
+        ['One message, not two', 'The number came first. The reason joined it in the same place, so you find both together.'],
+      ], ['/features/sessions', 'Go on from there in the session'], ['/features/deployments', 'Put the change online']),
     },
     {
       id: 'the-line',
@@ -104,7 +152,7 @@ export default {
       ...scene(story, [
         ['In your Inbox, too', 'The message is the chart itself: the line, your limit and the number now. The agent’s answer joins the same message.'],
         ['All in one place', 'Monitoring lists every check, for numbers, lists and addresses. What needs you stands first.'],
-        ['Your own notes', 'Write “holiday” or “newsletter went out” at a day. It explains the line and changes no number.'],
+        ['Your own notes', 'Write “holiday” or “newsletter went out” at a day. It explains the line and changes no number. <a href="/use-cases/the-number-fell">A number that fell, from Monday to Sunday</a>.'],
         ['When all is well', 'It says “All quiet”, and since when. There is nothing else to look at.'],
       ], ['/features/monitoring', 'More on Monitoring'], ['/features/deployments', 'Every release, marked by itself']),
     },
@@ -132,6 +180,7 @@ export default {
       items: [
         { icon: 'clock', title: 'Pause until Monday', text: 'Pause it until a date you choose, and it goes on by itself. If two drops happened meanwhile, one message names both.' },
         { icon: 'check', title: 'Check now', text: 'Look at once, whenever you like. Looking twice at the same day counts it once.' },
+        { icon: 'rocket', title: 'What else happened that day', text: 'On the day a number fell, you also see the release or the change of that day. It says that both happened, not that one caused the other.' },
         { icon: 'pulse', title: 'Good again', text: 'If you want, you also hear when it’s back to normal.' },
         { icon: 'workflow', href: '/features/workflows#why-it-ran', title: 'Open it as a Workflow', text: 'A check is the start of a Workflow. Add steps, and it stays the same check. Its history says why it ran, or didn’t.' },
         { icon: 'team', title: 'Tell somebody else, too', text: 'They get the number and the chart they may see, not what your agent wrote to you.' },

@@ -4,6 +4,7 @@
 // Not claimed on purpose: hosted storage of raw telemetry, source-map uploads, on-call rotations, a public status page.
 import * as beam from '../scenes/monitoring/beam.js';
 import * as bar from '../scenes/monitoring/bar.js';
+import * as buffet from '../scenes/monitoring/buffet.js';
 import * as clocks from '../scenes/monitoring/clocks.js';
 import * as drawers from '../scenes/monitoring/drawers.js';
 import { facts } from '../scenes/markup.js';
@@ -85,7 +86,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'When something breaks,<br>you get the reason.',
-    lede: 'Happier watches your websites, servers, apps, certificates and backups. You hear about a problem once. Let an agent investigate by itself, and the reason is waiting when you open the message.',
+    lede: 'Happier watches your websites, servers, apps, certificates and backups, and every number or list you care about. You hear about a problem once. Let an agent investigate by itself, and the reason is waiting when you open the message.',
     scene: beam.html,
     mount: beam.mount,
   },
@@ -98,6 +99,21 @@ export default {
       lede: 'Five kinds of health check for your websites, certificates, ports, DNS records and scheduled jobs, and one that watches real visitors. Press one to see it fail.',
       html: shelf.html,
       mount: shelf.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'numbers-and-lists',
+      title: 'It works.<br>Is it what you wanted?',
+      lede: 'A website can answer every time and still sell nothing. So a check can ask two things: does it work, and is this number or list the way you want&nbsp;it?',
+      html: `${buffet.html}${facts([
+        ['Anything with a number', 'Orders, sign-ups, stock, the time a page takes, a cloud bill. Or a list: customers who wait, reviews with one star.'],
+        ['Its last value, beside your limit', '15, and you wanted to know below 20. You see both without opening anything, with the last 30 looks next to them.'],
+        ['The same words for both', 'Twice in a row, told once, quiet until it’s good again, pause until Monday. What you learned for a website holds for a number.'],
+        ['Made where you see it', 'Press the bell on a chart, a list or a sentence, and say when you want to know. It then stands here with the others.'],
+      ])}${more(['/features/tell-me-when', 'Tell me when a number drops'], ['/features/tell-me-when#ideas', 'Ten things people want to hear about'])}`,
+      mount: buffet.mount,
       bleed: true,
     },
 
@@ -156,7 +172,7 @@ export default {
       html: `${drawers.html}${facts([
         ['One request, step by step', 'POST /checkout took 2,410 ms, and SELECT … FROM orders took 1,790 ms of them. auth.verify (96 ms) and payments.charge (362 ms) had nothing to do with it.'],
         ['The same request, with the fix', '632 ms, and 12 ms of that in the database. The agent writes the fix as a PR, and you decide what happens to it.'],
-        ['What the agent starts with', 'The checks before and after, the release that went live, the slow trace and the log lines around it, already attached.'],
+        ['What the agent starts with', 'The checks before and after, the release that went live, the slow trace and the log lines around it, already attached. <a href="/use-cases/night-watch">Let it do that while you sleep</a>.'],
       ])}${more(['/features/telemetry', 'See Telemetry traces'], ['/features/issues', 'More on PRs and Issues'])}`,
       mount: drawers.mount,
       bleed: true,
@@ -416,6 +432,7 @@ export default {
         { icon: 'rocket', title: 'Project Readiness widget', text: 'See deploy and health readiness right on your Project overview.', href: '/features/deployments' },
         { icon: 'clock', title: 'Backup failure & missed alerts', text: 'Catch failed or skipped nightly database backups in the same Inbox.', href: '/features/databases' },
         { icon: 'workflow', title: 'Workflows on health & exceptions', text: 'Trigger custom diagnosis or notification Workflows from any outage.', href: '/features/workflows' },
+        { icon: 'plug', title: 'Any program on a port', text: 'No systemd, no container? If it listens on a port, you can watch it like a service: there, gone, or nobody can tell.', href: '/features/servers#services-logs' },
         { icon: 'terminal', title: 'Processes & left-behind cleanup', text: 'Spot "Started by Happier" processes and clean up stragglers safely.', href: '/features/servers' },
         { icon: 'team', title: 'Team collector & issue sharing', text: 'Share collectors and native exception queues across your Team.', href: '/features/teams' },
         { icon: 'key', title: 'Heartbeat URL rotation', text: 'Rotate or revoke a leaked ping address of a Machine\'s check in one confirmed step. For a check your Home runs, delete it and add it again.' },

@@ -20,9 +20,12 @@ import * as garden from '../scenes/workflows/garden.js';
 import * as gate from '../scenes/workflows/gate.js';
 import * as lanes from '../scenes/workflows/lanes.js';
 import * as grow from '../scenes/workflows/grow.js';
+import * as marathon from '../scenes/workflows/marathon.js';
 import * as program from '../scenes/workflows/program.js';
 import * as sentence from '../scenes/workflows/sentence.js';
 import * as session from '../scenes/workflows/session.js';
+import { STILL, timeline } from '../scenes/scene.js';
+import * as sheet from '../scenes/workflows/sheet.js';
 import * as snow from '../scenes/workflows/snow.js';
 import * as spoken from '../scenes/workflows/spoken.js';
 import * as ten from '../scenes/workflows/ten.js';
@@ -246,7 +249,11 @@ const publicMapHTML = () => `<div class="aui wfm" role="group" aria-label="A rea
 
 function mountPublicMap(sec) {
   const nodes = [...sec.querySelectorAll('.wfm__node button')], on = sec.querySelector('[data-wfm-on]'), say = sec.querySelector('[data-wfm-say]');
-  nodes.forEach((b, i) => { b.onclick = () => { nodes.forEach((n) => n.setAttribute('aria-pressed', String(n === b))); on.textContent = WFM_NODES[i].t; say.textContent = WFM_NODES[i].say; }; });
+  const show = (i) => { nodes.forEach((n, k) => n.setAttribute('aria-pressed', String(k === i))); on.textContent = WFM_NODES[i].t; say.textContent = WFM_NODES[i].say; };
+  // It walks through the steps by itself, until somebody presses one.
+  let used = STILL || innerWidth < 820, /* on a phone the words differ in height, so there it waits for a press */ at = nodes.findIndex((n) => n.getAttribute('aria-pressed') === 'true'), due = 0.4; if (!STILL) say.setAttribute('aria-live', 'off');
+  nodes.forEach((b, i) => { b.onclick = () => { used = true; say.setAttribute('aria-live', 'polite'); show(i); }; });
+  if (nodes.length) timeline({ el: nodes[0].closest('.wfm'), frame(t) { if (used || t < due) return; show(at = (at + 1) % nodes.length); due = t + 3.4; } });
 }
 
 /* ── Runs (#runs): the real Runs surfaces as focused crops: Runs › Now (Needs you first, then the Automation slots on
@@ -427,6 +434,50 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'change-steps',
+      title: 'Change your mind<br>in the middle.',
+      lede: '240 pages are being translated, and you’d like a second look after all. Add the step while it runs. It counts for every page that hasn’t got there yet.',
+      html: `${marathon.html}${facts([
+        ['You know before you press', '<b>Change steps in this Run</b> says beside each step for how many pieces the change still comes in time.'],
+        ['What’s done stays done', 'A step that is under way or finished stays as it was, also when you try that piece again.'],
+        ['Every piece has its row of steps', 'Read, Repair, Test, Second look, You decide. Leave one out, move one, or let it count only for payments.'],
+        ['It turned out well?', 'Repeat it with its last steps. Or with its first ones, if you’d rather.'],
+      ])}`,
+      mount: marathon.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'many-pieces',
+      label: 'A Run over many things',
+      items: [
+        {
+          id: 'every-piece',
+          wide: true,
+          title: '“Are the photos done?”<br>181 of 240.',
+          text: 'When a step goes over many things, the Run shows all of them in one picture and on a board: which step each one is at, who is on it, and what holds it up.',
+          points: [
+            '<strong>One cause, one card</strong>: twelve pieces wait for the same sign-in. You sign in once, and all twelve go on.',
+            '<strong>Press a piece to open it</strong>: what came in, what each agent made of it, and which step failed.',
+            '<strong>Close what you don’t need</strong>: a group of steps folds into one box that says “Checks · 181 of 240”.',
+          ],
+          pic: { r11: 'workflows/many-items', size: [2880, 1916], crop: [654, 500, 2184, 1402], mcrop: [664, 604, 560, 1000], alt: 'The Run “Translate the shop”, open on Items: 240 cups, bowls, plates, vases and jugs in six rows, most of them in colour because they are done. Below, a board with one card that needs you: a picture folder wants a new sign-in, and twelve pieces wait for it.' },
+        },
+        {
+          id: 'steps-of-a-run',
+          flip: true,
+          title: 'One more step,<br>for 122 of 240',
+          text: 'The steps every piece goes through stand beside the work. Add one between two others, leave one out, or say when it counts. A step your Project asks for can’t be left out, and says why.',
+          points: ['Choose the agent and the model for each step', 'Pieces that already passed the place stay as they are', 'The same steps open as a Workflow, and you can keep them for next time'],
+          link: { href: '#keep-how', label: 'It worked? Keep how →' },
+          pic: { r11: 'workflows/many-steps', size: [2880, 2136], crop: [1960, 912, 840, 824], alt: 'The steps of a running job: Words, then the new step Compare the price with the English page, for 122 of 240, then Pictures, Check and You decide. “A change counts for pieces that haven’t got there yet. What is done stays.”' },
+        },
+      ],
+    },
+
+    {
       type: 'loop',
       id: 'one-run',
       eyebrow: 'What it does',
@@ -536,7 +587,7 @@ export default {
         { id: 'history', label: 'Every Run of a Workflow', icon: 'clock', title: 'Every Run of a Workflow, filtered by state.', text: 'Each Workflow keeps its own Runs: who or what started each one, when, how long it took, and where it is now. Filter to Working, Waiting, Finished or Flawed. <a class="ed-inline-link" href="#run-used">See what a Run used ↑</a>',
           points: ['Started by a label, a schedule, a person or CI', 'Step 2 of 3 tells you where a Run is without opening it', 'Keep history forever, or clear it'],
           pic: { ...RUNS_LIST, crop: [752, 826, 1408, 574], mcrop: [752, 826, 940, 574], alt: 'Work the agent-ok queue, All runs filtered to the last 7 days: two Working runs, Sidebar flickers on resize started by Issue labelled and Add retry to the webhook sender started by Task ready, with when they started and how long they took.' } },
-        { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. When you replay from a failed step, the Map marks visible completed prerequisites as Reused. A Run keeps the version it started with.',
+        { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. When you replay from a failed step, the Map marks visible completed prerequisites as Reused. A Run keeps the version it started with, unless you change it in the Run itself.',
           points: ['Open any step’s conversation to steer it', 'Retry one step, or run it again with another agent', 'The same Run on desktop, web and phone'],
           pic: { real: 'workflow-run.hero', crop: [700, 290, 1520, 1290], mcrop: [700, 290, 1000, 1290], alt: 'Ship the checkout update, Running on MacBook Pro: Prepare changes with Claude completed, Review changes with Codex completed, and Deploy preview with Claude running, each with Open conversation.' } },
       ],
@@ -564,6 +615,21 @@ export default {
       label: 'What a Run used',
       html: compare.html,
       mount: compare.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'keep-how',
+      title: 'It worked.<br>Keep how.',
+      lede: 'Something went smoothly for once. Press <b>Use again</b> before anybody forgets: the setup, the team or the steps, for the next time and the next person.',
+      html: `${sheet.html}${facts([
+        ['You choose what comes along', 'The setup, the same team, or the steps as a Workflow. It opens first, and nothing is saved before you say so.'],
+        ['What stays out', 'Chats, private folders, keys and permissions from last time. What the next person has to bring is named.'],
+        ['With their own folder and keys', 'A colleague starts it like anything else, on their own computer and with their own accounts.'],
+        ['Or simply for another month', 'New dates, new files, the same steps. <a href="/use-cases/repeat-a-report">A report that comes back every month</a>'],
+      ])}`,
+      mount: sheet.mount,
+      bleed: true,
     },
 
     {
@@ -635,12 +701,16 @@ export default {
         { icon: 'server', href: '#automations-everywhere', title: 'Workflows on what you run', text: 'Machines, environments, databases, health checks and backups each list the ones that start there.' },
         { icon: 'lock', href: '#approvals', title: 'Approvals where you want them', text: 'Wait for you, Pause for review and Ask first, answered from your desk or your phone.' },
         { icon: 'check', href: '#action-checks', title: 'Checks around an Action', text: 'Hold a deploy until a workflow says yes, or start one after every commit.' },
+        { icon: 'branch', href: '#change-steps', title: 'Change it while it runs', text: 'Add a step, leave one out or move it. It counts for every piece that hasn’t got there yet.' },
+        { icon: 'board', href: '#many-pieces', title: 'Every piece in one picture', text: 'All 240 of them: which step each one is at, who is on it, and what holds it up.' },
+        { icon: 'bookmark', href: '#keep-how', title: 'Use what worked again', text: 'Keep the setup, the team or the steps of something that went well.' },
         { icon: 'subagents', href: '#patterns', title: 'Ten team patterns', text: 'Debates, panels, parallel attempts and reviews that repeat until nothing is left to find.' },
         { icon: 'flask', href: '/features/goals', title: 'Until it’s really true', text: 'No steps to plan? Give an agent a goal, and it goes on until every condition is checked.' },
         { icon: 'file', href: '#recipes', title: 'Ready-made recipes', text: 'Editable starters for code, servers and sessions, each with a trigger you can change.' },
         { icon: 'inbox', href: '#runs', title: 'Every run in one place', text: 'What needs you, what is running on each machine, and everything that finished.' },
         { icon: 'terminal', href: '#run-used', title: 'A record of every run', text: 'The agent, machine, inputs and version it used, and the result it owed you.' },
         { icon: 'target', href: '#more', title: 'Git, CI and recovery', text: 'Keep workflows beside your code, start them from CI, and retry just the step that failed.' },
+        { icon: 'store', href: '/features/store', title: 'Take one, give one', text: 'Start from a workflow somebody else published, and put yours in the Store when it works.' },
         { icon: 'globe', href: '#public-map', title: 'A map you can share', text: 'Clients read how a workflow runs, and comment if you let them. Nobody can start it from the link.' },
       ],
     },
@@ -662,6 +732,7 @@ export default {
         { icon: 'review', href: '/features/reviews', title: 'PR review rules', text: 'Repository review and Review a pull request follow .happier/review-rules.json.' },
         { icon: 'check', href: '/features/app-testing', title: 'App tests as a step', text: 'Run a suite that uses your app before a deploy, on a pull request or every night.' },
         { icon: 'search', href: '#sentence', title: 'Test this trigger', text: 'Check whether a recent event would have matched, without replaying it.' },
+        { icon: 'store', href: '/features/store#give', title: 'Share it with everybody, too', text: 'With one person, your team or everybody. The copy in the Store comes without your keys, and people make it their own.' },
         { icon: 'subagents', href: '#patterns', title: 'Save or share a method', text: 'When a job goes well, keep how it was done: the setup as a Preset, the people as a Crew, the steps as a Workflow, the know-how as a Skill.' },
         { icon: 'clock', href: '/use-cases/repeat-a-report', title: 'Run again & compare', text: 'Last month’s report, this month’s data. Check what carries over, run it again, and read both results side by side.' },
         { icon: 'sessions', href: '#recipes', title: 'Runs that continue a session', text: 'A saved Workflow can write into an existing conversation instead of starting another agent.' },
@@ -743,7 +814,7 @@ export default {
           specs: [
             ['Executor', 'Your Machine, its agents and credentials'],
             ['Start slots', 'Per Machine in <b>Run settings</b>, default 4'],
-            ['Snapshot', 'Each Run keeps the version it started with'],
+            ['Snapshot', 'Each Run keeps the version it started with, unless you change it in the Run itself'],
             ['Recovery', '<i>interrupted</i> vs <i>outcome uncertain</i>'],
           ],
           code: PLACEMENT_CODE,
@@ -775,12 +846,12 @@ export default {
         ['Can I version Workflows in Git and trigger them from CI?', 'Yes. Commit a Workflow under <code>.happier/workflows/</code> with a <code>.yaml</code> or <code>.yml</code> extension. CI uses a scoped API Token and <code>happier workflow run start</code> with a <code>repo</code> source and a reference such as <code>repo:.happier/workflows/ci.yaml</code>. Happier reads the selected Machine’s Project checkout, asks a person to approve new or changed file content, and freezes the accepted definition for that Run.'],
         ['Can a Workflow continue an existing Session?', 'Yes. Each step can start a fresh session, continue the session that started the Run, write into another existing session with the context it already has, or run as a Background run outside your transcript. Your own messages in that session always take priority.'],
         ['Can I start a Workflow from Slack, Discord or email?', 'Yes, through a conversation binding. A message in Discord, Telegram, Slack, GitHub or Email starts the Run, and the final result comes back to that thread. Chat input is text only, and Slack needs an installed, working integration.'],
-        ['Can I run last month’s report again for this month?', 'Yes. Choose a new period, and the method stays while everything that belongs to the old month is left out: its figures, its approvals and the people who got it. You decide who gets the new one. <b>Repeat exactly</b> is the other choice: the same month again, and before it starts you see who would receive it again. If a month’s file is missing, the run names it and waits for you, and you repair just that month. <a href="/use-cases/repeat-a-report">See a report that comes back every month</a>'],
+        ['Can I run last month’s report again for this month?', 'Yes. Choose a new period, and the method stays while everything that belongs to the old month is left out: its figures, its approvals and the people who got it. You decide who gets the new one. <b>Repeat exactly</b> is the other choice: the same month again, and before it starts you see who would receive it again. If the steps changed while it ran, you choose instead: repeat it with its first steps, or with its last ones. If a month’s file is missing, the run names it and waits for you, and you repair just that month. <a href="/use-cases/repeat-a-report">See a report that comes back every month</a>'],
         ['Can a Workflow start when an agent gets stuck or a turn goes wrong?', 'Yes. Start one when a turn’s tests fail, when a session has cost more than an amount you choose, when its context is filling up, or when the agent asks something or proposes a plan. A second agent can then look at the failing test while you are away.'],
-        ['What if my Machine is asleep or offline?', 'The Run waits in the queue until the Machine is back, then its daemon claims it. A schedule that couldn’t run shows as Missed in History and isn’t caught up later, so nothing runs twice by surprise. To keep triggers and schedules answered while every laptop sleeps, use <a href="/features/always-on">Always-On</a>: it wakes a cloud machine or starts a sandbox for the Run.'],
+        ['What if my Machine is asleep or offline?', 'The Run waits in the queue until the Machine is back, then its daemon claims it. A repeated schedule waits, too: a daily run starts once when the computer is back, and a monthly report is made for each month that was missed. You can also run it somewhere else or skip it. Only a one-time start can be missed, and History says so. To keep triggers and schedules answered while every laptop sleeps, use <a href="/features/always-on">Always-On</a>: it wakes a cloud machine or starts a sandbox for the Run.'],
         ['Can every Run start on a fresh computer?', 'Yes. Choose a new cloud computer as the Workflow’s Machine, and each Run makes its own. Before you start, you see its size, who pays and, where the provider reports one, the price per hour. When the Run ends, also when it fails, the computer is deleted. You can have it stopped or kept on instead. Files that weren’t pushed are deleted with it. If a computer doesn’t start, the failed Run names it and lets you end it right there.'],
         ['What happens to cleanup after I stop a Run?', 'Put related steps in a Group and add cleanup under Always. If the Run is stopped and its Machine is offline, the Run shows that Happier could not run cleanup.'],
-        ['What happens if I edit a Workflow while a Run is in progress?', 'Nothing breaks. Every Run keeps the exact definition and role choices it started with. Your edits apply to future Runs only.'],
+        ['What happens if I edit a Workflow while a Run is in progress?', 'Nothing breaks. Saving the Workflow changes only later Runs. To change the one that is running, choose <b>Change steps in this Run</b>: it says for how many pieces the change still comes in time. What is under way or done stays as it was. <a href="#change-steps">See it happen</a>'],
         ['How does Happier keep shell commands and shared Team checks safe?', 'Event values and step outputs are never pasted into shell commands; commands receive JSON on stdin and declared environment variables. A shared check runs on your Machine only after you review its steps and choose <b>Allow</b>, and again whenever its steps change. API Tokens never skip <b>Ask first</b> approvals, and an agent can’t arm a trigger without asking.'],
         ['Are Workflows free, self-hostable and end-to-end encrypted?', 'Yes. Workflows, triggers, built-in patterns and CI runs are free on Happier Cloud or your own Home. Steps run on your Machines with your existing agent subscriptions or keys, and definitions, trigger filters and Runs stay end-to-end encrypted on E2EE Accounts.'],
       ],

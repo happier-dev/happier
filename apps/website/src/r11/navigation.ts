@@ -108,7 +108,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         items: [
             { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
             { slug: 'agent-swarms', href: '/features/agent-swarms', icon: 'subagents', label: 'Agent swarms', hint: 'A lead, crews below it, one report back' },
-            { slug: 'goals', href: '/features/goals', icon: 'target', label: 'Goals and experiments', hint: 'Keep going until it’s true' },
+            { slug: 'goals', href: '/features/goals', icon: 'target', label: 'Goals and experiments', hint: 'Twice as fast? Let agents hill climb' },
             { slug: 'tasks', href: '/features/tasks', icon: 'plan', label: 'Plans and tasks', hint: 'A hundred tasks on one page' },
             { slug: 'sessions', href: '/features/sessions', icon: 'chat', label: 'Sessions', hint: 'Queue, steer, fork & organize' },
             { slug: 'decisions', href: '/features/decisions', icon: 'inbox', label: 'Decisions inbox', hint: 'See who waits, answer them together' },
@@ -127,9 +127,11 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         items: [
             { slug: 'discussions', href: '/features/discussions', icon: 'chat', label: 'Discussions', hint: 'People, Bots & agents in one room' },
             { slug: 'boards', href: '/features/boards', icon: 'apps', label: 'Boards & widgets', hint: 'Kanban, dashboards & custom HTML' },
+            { slug: 'store', href: '/features/store', icon: 'store', label: 'The Store', hint: 'Take what works, publish your own' },
             { slug: 'artifacts', href: '/features/artifacts', icon: 'bookmark', label: 'Artifacts', hint: 'Versioned docs, comments & sharing' },
             { slug: 'channels', href: '/features/channels', icon: 'channels', label: 'Channels', hint: 'Slack, Discord, Telegram & more' },
             { slug: 'teams', href: '/features/teams', icon: 'team', label: 'Teams and sharing', hint: 'Share sessions, machines & keys' },
+            { slug: 'shared-access', href: '/features/shared-access', icon: 'lock', label: 'Shared access', hint: 'Let them in, keep the key' },
             { slug: 'managed-sign-in', href: '/features/managed-sign-in', icon: 'shield', label: 'Company sign-in', hint: 'SSO, certificates & work devices' },
             { slug: 'profiles', href: '/features/profiles', icon: 'team', label: 'Public profiles', hint: 'Activity cards & README badges' },
         ],
@@ -149,6 +151,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'files', href: '/features/files', icon: 'file', label: 'Files and editor', hint: 'Read, edit, diff and commit' },
             { slug: 'office-files', href: '/features/office-files', icon: 'file', label: 'Office files', hint: 'Word, Excel & PowerPoint, by pointing' },
             { slug: 'search', href: '/features/search', icon: 'search', label: 'Search & command palette', hint: 'Find any session, file or command' },
+            { slug: 'your-home', href: '/features/your-home', icon: 'homes', label: 'Your Home page', hint: 'Your first screen, card by card' },
             { slug: 'little-things', href: '/features/little-things', icon: 'heart', label: 'Little things', hint: 'Skies, pets, sounds & working words' },
         ],
     },
@@ -158,7 +161,8 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         say: 'Your machines, your models and your keys, set up once.',
         items: [
             { slug: 'machines', href: '/features/machines', icon: 'machines', label: 'Machines and sandboxes', hint: 'VMs, containers & cloud sandboxes' },
-            { slug: 'projects', href: '/features/projects', icon: 'folder', label: 'Projects and worktrees', hint: 'One place for each repository' },
+            { slug: 'projects', href: '/features/projects', icon: 'folder', label: 'Projects', hint: 'Code, sessions and what’s live, together' },
+            { slug: 'parallel-agents', href: '/features/parallel-agents', icon: 'layers', label: 'Parallel agents', hint: 'One folder or many, heavy work elsewhere' },
             { slug: 'remote-workspaces', href: '/features/remote-workspaces', icon: 'folder', label: 'Remote workspaces', hint: 'Open remote folders over SSH' },
             { slug: 'always-on', href: '/features/always-on', icon: 'clock', label: 'Always-On', hint: 'Answers while your laptop sleeps' },
             { slug: 'providers', href: '/features/providers', icon: 'cube', label: 'Model providers', hint: 'Gateways, APIs & local models' },
@@ -177,6 +181,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         items: [
             { slug: 'deployments', href: '/features/deployments', icon: 'rocket', label: 'Deployments', hint: 'Repo to production, with previews' },
             { slug: 'feature-flags', href: '/features/feature-flags', icon: 'sliders', label: 'Live changes & flags', hint: 'Change the page without a release' },
+            { slug: 'built-as-designed', href: '/features/built-as-designed', icon: 'image', label: 'Built as designed', hint: 'It looks like what you drew' },
             { slug: 'app-testing', href: '/features/app-testing', icon: 'check', label: 'App testing', hint: 'An agent tries it, then it’s a test' },
             { slug: 'ci-releases', href: '/features/ci-releases', icon: 'repeat', label: 'CI and releases', hint: 'GitHub Actions runs, logs & release notes' },
             { slug: 'ab-testing', href: '/features/ab-testing', icon: 'flask', label: 'A/B testing', hint: 'Let your visitors decide' },
@@ -230,7 +235,7 @@ export const r11MegaDoors = (plusPrice: string | null): MegaDoor[] => [
         icon: 'heart',
         iconSize: 26,
         label: 'Why Happier',
-        body: '20 reasons people switch and stay',
+        body: 'Reasons people switch and stay',
         tint: '#d9a46c',
     },
     {
@@ -291,6 +296,7 @@ export const R11_FOOTER_COLUMNS = [
             { label: 'Guides', href: 'https://guides.happier.dev', external: true },
             { label: 'Free SEO & GEO tools', href: '/tools' },
             { label: 'GitHub', href: 'https://github.com/happier-dev/happier', external: true },
+            { label: 'Community', href: '/community' },
             { label: 'Discord', href: DISCORD_INVITE_URL, external: true },
             { label: 'Licensing', href: LICENSE_URL, external: true },
         ],

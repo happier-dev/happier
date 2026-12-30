@@ -31,7 +31,7 @@ export function mount(host) {
   const write = (sign, text) => { const b = sign.querySelector('b'); if (b.textContent === text) return; b.textContent = text; if (!STILL) sign.animate([{ transform: 'rotate(var(--r)) scaleY(.05)' }, { transform: 'rotate(var(--r)) scaleY(1.08)', offset: 0.7 }, { transform: 'rotate(var(--r)) scaleY(1)' }], { duration: 340, easing: 'ease-out' }); };
   const go = (next) => { const from = state; state = el.dataset.s = next; at = now; set(act, ACT[next]); says.innerHTML = SAYS[next]; turned.clear(); if (next === 'guess') { signs.forEach((s) => write(s, s.dataset.guess)); set(found, '?'); } if (next === 'draft') write(you, MINE); if (next === 'ok') { set(found, NUMBER); if (STILL || from === 'draft') signs.forEach((s) => write(s, NUMBER)); } if (STILL && next === 'count') go('ok'); };
   el.querySelector('.go').onclick = () => { held = true; go({ guess: 'count', count: 'ok', ok: 'draft', draft: 'ok' }[state]); };
-  if (STILL) { go('ok'); return; } go('guess');
+  if (STILL) { go('ok'); return; } go('guess'); at = -0.9; // she begins to count soon after you arrive
   timeline({ el, frame(t) {
     now = t; const u = t - at; if (state === 'count') { set(found, `$${Math.round(TOTAL * clamp(u / 1.3) ** 0.8).toLocaleString('en-US')}`); if (u > 1.35) go('ok'); } else if (state === 'ok') order.forEach(({ s, wait }) => { if (u > wait + 0.1 && !turned.has(s)) { turned.add(s); write(s, NUMBER); } });
     if (held) return; if (state === 'guess' && u > 1.4) go('count'); else if (state === 'ok' && u > 5.5) go('draft'); else if (state === 'draft' && u > 5) go('guess');

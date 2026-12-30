@@ -42,10 +42,10 @@ export function mount(host) {
   const go = (next) => { mode = next; start = now; landed = turn = -1; muted = over = false; el.dataset.mode = next; press([mic, call], next === 'dictate' ? 0 : 1); island.inert = next !== 'talk'; mute.setAttribute('aria-pressed', 'false'); mine.textContent = theirs.textContent = ''; el.removeAttribute('data-over'); set(draft, EMPTY); draft.removeAttribute('data-full'); };
   /** Your words across the valley: over to the far side, and back again into the draft. */
   function echo(c, t) {
-    const n = STILL ? WORDS.length : clamp(Math.floor((t - 0.5 - OVER - HOME) / GAP) + 1, 0, WORDS.length); if (n !== landed) { landed = n; set(draft, n ? WORDS.slice(0, n).join(' ') : EMPTY); draft.toggleAttribute('data-full', n > 0); } say(t > SPOKEN + 0.6 || STILL ? 'dictated' : 'dictate');
+    const n = STILL ? WORDS.length : clamp(Math.floor((t + 0.1 - OVER - HOME) / GAP) + 1, 0, WORDS.length); if (n !== landed) { landed = n; set(draft, n ? WORDS.slice(0, n).join(' ') : EMPTY); draft.toggleAttribute('data-full', n > 0); } say(t > SPOKEN + 0.6 || STILL ? 'dictated' : 'dictate');
     c.font = font; c.textAlign = 'center'; c.textBaseline = 'middle'; if (STILL) return;
     WORDS.forEach((word, i) => {
-      const u = t - 0.5 - i * GAP; if (u < 0 || u > OVER + HOME) return; const back = u > OVER, k = back ? (u - OVER) / HOME : u / OVER, [a, b] = back ? [at.it, at.draft] : [at.me, at.it];
+      const u = t + 0.1 - i * GAP; if (u < 0 || u > OVER + HOME) return; const back = u > OVER, k = back ? (u - OVER) / HOME : u / OVER, [a, b] = back ? [at.it, at.draft] : [at.me, at.it];
       const x = lerp(a[0], b[0], k), y = lerp(a[1], b[1], back ? k * k : k) - Math.sin(k * Math.PI) * (back ? 24 : at.up) + Math.sin(i * 2.4) * 16 * Math.sin(k * Math.PI);
       c.globalAlpha = back ? 0.62 * (1 - ease((k - 0.86) / 0.14)) : ease(k * 5) * (1 - 0.35 * k); c.fillStyle = back ? '#ffd9c2' : '#fff'; c.fillText(word, x, y);
     }); c.globalAlpha = 1;

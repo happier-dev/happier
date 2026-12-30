@@ -61,6 +61,6 @@ export function mount(host) {
   keys.forEach((b) => { b.onclick = () => { held = true; flip(b.dataset.id); show(); }; });
   pub.onclick = () => { held = true; if ([...worn].some((id) => !out.has(id))) publish(); else { worn.clear(); out.clear(); } show(); };
   // By itself: dressed piece by piece, one of them taken off again, published.
-  const PLAY = [[], ['head'], ['head', 'snow'], ['head', 'snow', 'coat'], ['head', 'snow', 'coat', 'button'], ['head', 'coat', 'button'], ['head', 'coat', 'button']], AT = [0, 0.9, 2.3, 3.8, 5.2, 7, 8.6];
-  timeline({ el, len: 13, frame(t) { if (STILL || held) return; const i = AT.findLastIndex((a) => t >= a); if (i === step) return; step = i; worn.clear(); out.clear(); live = false; PLAY[i].forEach((id) => worn.add(id)); if (i === 6) publish(); show(); } });
+  const PLAY = [[], ['head'], ['head', 'snow'], ['head', 'snow', 'coat'], ['head', 'snow', 'coat', 'button'], ['head', 'coat', 'button'], ['head', 'coat', 'button']], AT = [0, 0.3, 1.4, 2.6, 3.8, 5.4, 6.8];
+  timeline({ el, len: 11, frame(t) { if (STILL || held) return; const i = AT.findLastIndex((a) => t >= a); if (i === step) return; step = i; worn.clear(); out.clear(); live = false; PLAY[i].forEach((id) => worn.add(id)); if (i === 6) publish(); show(); } });
 }

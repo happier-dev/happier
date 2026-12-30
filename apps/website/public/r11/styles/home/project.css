@@ -1,0 +1,20 @@
+/* Home, open a project: a garage as wide as the screen. */
+.sc--project { --wall: #4d4650; --brick: #433c46; --floor: #38343d; --edge: #29262d; --door: #2c5560; --slat: #21424b; --dash: #857d8a; padding-bottom: 0; }
+:root[data-theme="light"] .sc--project { --wall: #d8cdbd; --brick: #c9bca9; --floor: #a9a196; --edge: #8d857a; --door: #4b7f8c; --slat: #3c6975; --dash: #8d857a; }
+.sc--project .hpj { --u: max(1px, 100vw / 2000); position: relative; height: calc(500 * var(--u)); margin-top: 26px; overflow: hidden; }
+.sc--project .hpj > svg { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(520 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--project .hpj__t { transition: transform .4s cubic-bezier(.2, .8, .2, 1); } .sc--project .hpj__t[data-on] { transform: scale(1.08); }
+.sc--project .ga-cone { fill: url(#ga-light); mix-blend-mode: overlay; } :root[data-theme="light"] .sc--project .ga-cone { mix-blend-mode: soft-light; }
+.sc--project .hpj__say { display: grid; justify-items: center; gap: 14px; padding: 22px 20px 34px; text-align: center; color: #fff; background: var(--floor); } :root[data-theme="light"] .sc--project .hpj__say { color: #1f1b17; }
+.sc--project .hpj__say p { margin: 0; min-height: 26px; font-size: 18px; font-weight: 500; line-height: 1.4; }
+.sc--project .hpj__say div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.sc--project .hpj__say button { height: 44px; padding: 0 20px; border-radius: 12px; background: #fffaf0; color: #2c1c0f; font-size: 16px; font-weight: 600; box-shadow: 0 3px 0 rgba(0, 0, 0, .22); transition: transform .1s, box-shadow .1s; }
+.sc--project .hpj__say button:is([aria-pressed="true"], :active) { background: #ffd257; transform: translateY(3px); box-shadow: none; }
+.sc--project .ga-spin { animation: hpj-spin .7s linear infinite; } @keyframes hpj-spin { to { transform: rotate(360deg); } }
+.sc--project .ga-drip { animation: hpj-drip 1.4s ease-in infinite; } @keyframes hpj-drip { 80% { opacity: 1; } to { transform: translateY(40px); opacity: 0; } }
+.sc--project .ga-race { animation: hpj-race 2.3s linear infinite; } @keyframes hpj-race { from { transform: translate(-40px, 74px); } 50% { transform: translate(96px, 92px); } to { transform: translate(250px, 152px); } }
+.sc--project .ga-fan { animation: hpj-fan .42s ease-in-out infinite alternate; } @keyframes hpj-fan { to { transform: translateY(-6px); } }
+.sc--project .ga-arm { animation: hpj-arm .42s ease-in-out infinite alternate; } @keyframes hpj-arm { from { transform: rotate(-16deg); } to { transform: rotate(10deg); } }
+.sc--project .ga-steer { transform-origin: -72px 296px; animation: hpj-steer 1.3s ease-in-out infinite alternate; } @keyframes hpj-steer { from { transform: rotate(-24deg); } to { transform: rotate(24deg); } }
+@media (max-width: 819px) { .sc--project .hpj { --u: .74px; } .sc--project .hpj__say button { padding: 0 14px; font-size: 15px; } }
+@media (prefers-reduced-motion: reduce) { .sc--project .hpj * { animation: none !important; transition: none !important; } .sc--project .ga-race { transform: translate(96px, 92px); } }

@@ -21,7 +21,7 @@ export const html = `<div class="kng">${row(GUESTS.slice(0, HALF), 0)}
   ${row(GUESTS.slice(HALF), HALF)}</div>`;
 
 /** One visit, in seconds: it hops over and lands in the pouch, only its ears look out while it works, then it is up with the answer and goes home. */
-const T = { hop: 0.8, land: 1.65, down: 1.8, up: 5, home: 8.6 }, LEN = 10;
+const T = { hop: 0.15, land: 1, down: 1.15, up: 3.2, home: 6.8 }, LEN = 8;
 
 export function mount(host) {
   const el = host.querySelector('.kng'), keys = [...el.querySelectorAll('button')], body = el.querySelector('.kng__h'), guest = el.querySelector('.kng__g'), front = el.querySelector('.kng__f'), says = el.querySelector('.kng__s');
@@ -30,7 +30,7 @@ export function mount(host) {
     who = i; put = true; over = false; keys.forEach((k, n) => { k.setAttribute('aria-pressed', String(n === i)); k.removeAttribute('data-out'); }); guest.innerHTML = young(GUESTS[i]);
     const a = keys[i].firstElementChild.getBoundingClientRect(), b = body.getBoundingClientRect(); from = [a.left + a.width / 2 - b.left - b.width / 2, a.top - b.top]; guest.style.width = `${a.width}px`;
   };
-  const scene = timeline({ el, len: LEN, still: 7, frame(t, dt) {
+  const scene = timeline({ el, len: LEN, still: 5.4, frame(t, dt) {
     if (!put || (!dt && !STILL)) enter(who); else if (t < 0.1 && dt && over) enter(held ? who : (who + 1) % GUESTS.length);
     if (t > 1) over = true;
     const tall = body.clientHeight, size = guest.clientWidth, rim = tall * 0.672, home = t > T.home, fly = home ? 1 - clamp((t - T.home) / 0.85) : clamp((t - T.hop) / (T.land - T.hop)), arc = Math.sin(fly * Math.PI);
@@ -43,6 +43,6 @@ export function mount(host) {
     const felt = t - T.land, dip = !STILL && felt > 0 && felt < 0.5 && !home ? Math.sin((felt / 0.5) * Math.PI) * 0.035 : 0; body.style.transform = dip ? `scale(${(1 + dip * 0.6).toFixed(3)}, ${(1 - dip).toFixed(3)})` : ''; front.style.transform = works && !STILL ? `rotate(${(Math.sin(t * 12) * 0.8).toFixed(2)}deg)` : ''; body.toggleAttribute('data-works', works);
     const line = home || t < T.down ? 0 : t < T.up ? 1 : up > 0.6 ? 2 : 0; if (line) set(says, GUESTS[who].job[line - 1]); says.dataset.s = line;
   } });
-  keys.forEach((k, i) => { k.onclick = () => { held = true; enter(i); scene.t = STILL ? 7 : T.hop - 0.1; scene.redraw(); }; });
+  keys.forEach((k, i) => { k.onclick = () => { held = true; enter(i); scene.t = STILL ? 5.4 : T.hop - 0.1; scene.redraw(); }; });
   return scene;
 }

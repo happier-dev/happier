@@ -235,7 +235,7 @@ export default {
       title: 'The same questions,<br>on every&nbsp;screen.',
       items: [
         { icon: 'phone', href: '/features/mobile', title: 'From your phone', text: 'Open a question from the notification, answer it and move to the next.' },
-        { icon: 'voice', href: '/features/voice', title: 'By voice', text: 'Ask what needs you, say your direction, and hear who gets which answer before it is sent.' },
+        { icon: 'voice', href: '/features/voice', title: 'By voice', text: 'Say “Go through my questions”. It reads them one by one, you answer, skip or say later, and each answer goes out when you confirm it.' },
         { icon: 'apps', href: '/features/desktop', title: 'From the notch or tray', text: 'Answer without leaving the app you are in.' },
         { icon: 'chat', href: '/features/channels', title: 'In a private brief', text: 'Choose the sessions you follow and get one summary that links back to each question.' },
         { icon: 'clock', href: '/features/sessions', title: 'Later', text: 'Put a question aside for an hour, until tomorrow morning or a time you pick. Set quiet hours, and choose what may interrupt you.' },
@@ -255,6 +255,7 @@ export default {
         ['What does a second opinion get to read?', 'The question with its choices, and the line you write. The window lists it before you ask. A person doesn’t see your chat unless you let them open it, and then they can read it but not write in it. One of your sessions knows its own chat, and a Bot what it can already open. What comes back is a draft that you use, change or throw away.'],
         ['Can somebody else send the answer for me?', 'Yes, if you say so. Choose They may answer it when you ask one of your sessions, a Bot or a person who may edit the session. You see each answer, and you can still answer yourself or take the question back. Questions about money and messages to customers stay with you. For small questions in general, let your lead answer: you choose the kinds and the projects.'],
         ['Can agents approve things for me here?', 'Answering a question and approving a tool are separate. Your lead may answer questions about wording or pictures if you let it; money, messages to customers and permissions always come to you. Approvals follow <a href="/features/actions">your approval settings</a>.'],
+        ['What if my answer changes the plan?', 'Then tell the lead in the same moment. A short note is ready, you can change it, and it goes out only if you send it.'],
         ['What happens to an answer when the computer is off?', 'It is kept and says Waiting for the computer. When the computer is back, the answer arrives by itself and the agent goes on. You don’t have to send it again.'],
         ['What happens if I answer on my phone and my laptop?', 'The first answer counts. The other device shows that the question was already answered, and by whom.'],
       ],

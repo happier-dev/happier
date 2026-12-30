@@ -32,7 +32,7 @@ export function mount(host) {
     if (STILL) return;
     if (away) { away += dt; if (away > 2.6) { away = 0; delete el.dataset.away; speak(says, SAYS[at[0]][at[1]], held); } return; }
     if (held) return;
-    const n = Math.floor(t / 3); if (n === step) return; step = n;
+    const n = Math.floor((t + 2.5) / 3); if (n === step) return; step = n;
     [() => set(0, 1), () => set(0, 0), () => set(1, 0), () => set(1, 1), save, () => {}][(n - 1) % 6]();
   } });
 }

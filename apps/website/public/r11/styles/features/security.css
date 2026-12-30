@@ -1,5 +1,5 @@
 /* /security. Live scenes (src/r11/scenes/security): sto (storks), wir (your words, their row), see (the crystal ball), lol (the ice lolly), bon (the
-   bone), pap (the newspaper), coc (the coconut), cou (the pharmacy counter), nos (noses on the window). Then the exact part. */
+   bone), pap (the newspaper), coc (the coconut), bro (the little brother), byt (the wrapped key in bytes), cov (what is covered), cou (the pharmacy counter), nos (noses on the window). Then the exact part. */
 .ed--security .se { --k: 1; position: relative; }
 @media (min-width: 1500px) { .ed--security .se { --k: 1.14; } }
 @media (max-width: 1300px) { .ed--security .se { --k: .88; } }
@@ -29,13 +29,13 @@
 .ed--security .se-say a { color: inherit; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .ed--security .se-say code { font: 400 .92em/1.5 var(--mono); overflow-wrap: anywhere; }
 /* A section with a ground of its own */
-.ed--security :is(#what-we-see, #your-key, #post-quantum, #read-the-code) { --ink: #fff; --ink-2: rgba(255, 255, 255, .84); --rule: rgba(255, 255, 255, .24); overflow: clip; margin-top: clamp(72px, 7vw, 112px); padding-block: clamp(76px, 7.4vw, 116px) clamp(64px, 6vw, 96px); background: var(--ground); color: var(--ink); }
-.ed--security :is(#what-we-see, #your-key, #post-quantum, #read-the-code) :is(h2, .sc-facts b, .sc-facts a) { color: var(--ink); }
-.ed--security :is(#what-we-see, #your-key, #post-quantum, #read-the-code) :is(.ed-lede, .sc-facts) { color: var(--ink-2); }
-.ed--security :is(#what-we-see, #your-key, #post-quantum, #read-the-code) .sc-facts { border-color: var(--rule); }
-.ed--security :is(#what-we-see, #your-key, #post-quantum, #read-the-code) .sc-facts a { text-decoration-color: var(--rule); }
-.ed--security :is(#what-we-see, #your-key, #post-quantum) .se-keys button { background: rgba(0, 0, 0, .2); }
-.ed--security :is(#what-we-see, #your-key, #post-quantum) .se-keys button:is(:hover, [aria-pressed="true"]) { background: rgba(0, 0, 0, .42); }
+.ed--security :is(#what-we-see, #your-key, #post-quantum, #two-locks, #read-the-code) { --ink: #fff; --ink-2: rgba(255, 255, 255, .84); --rule: rgba(255, 255, 255, .24); overflow: clip; margin-top: clamp(72px, 7vw, 112px); padding-block: clamp(76px, 7.4vw, 116px) clamp(64px, 6vw, 96px); background: var(--ground); color: var(--ink); }
+.ed--security :is(#what-we-see, #your-key, #post-quantum, #two-locks, #read-the-code) :is(h2, .sc-facts b, .sc-facts a) { color: var(--ink); }
+.ed--security :is(#what-we-see, #your-key, #post-quantum, #two-locks, #read-the-code) :is(.ed-lede, .sc-facts) { color: var(--ink-2); }
+.ed--security :is(#what-we-see, #your-key, #post-quantum, #two-locks, #read-the-code) .sc-facts { border-color: var(--rule); }
+.ed--security :is(#what-we-see, #your-key, #post-quantum, #two-locks, #read-the-code) .sc-facts a { text-decoration-color: var(--rule); }
+.ed--security :is(#what-we-see, #your-key, #post-quantum, #two-locks) .se-keys button { background: rgba(0, 0, 0, .2); }
+.ed--security :is(#what-we-see, #your-key, #post-quantum, #two-locks) .se-keys button:is(:hover, [aria-pressed="true"]) { background: rgba(0, 0, 0, .42); }
 
 /* ── The storks ── */
 .ed--security .se-sto { --sky: #a8d2ea; --roof: #c9603f; --roof-2: #b3523a; --roof-3: #d87a4c; --wall: #f3dfc0; --wall-2: #e9cfa8; --wall-3: #f6e8d2; --brick: #a4553f; --brick-2: #7f3f30; --lit: #6f8fa8; width: 100vw; margin-left: calc(50% - 50vw); }
@@ -85,14 +85,46 @@
 .ed--security .se-pap__h0 { fill: var(--h0); } .ed--security .se-pap__h1 { fill: var(--h1); } .ed--security .se-pap__h2 { fill: var(--h2); } .ed--security .se-pap__li { fill: #fff3cf; opacity: .85; }
 
 /* ── The coconut ── */
-.ed--security #post-quantum { --ground: #0f4d52; } :root[data-theme="dark"] .ed--security #post-quantum { --ground: #0b3438; }
+.ed--security #two-locks { --ground: #0f4d52; } :root[data-theme="dark"] .ed--security #two-locks { --ground: #0b3438; }
 .ed--security .se-coc__lf0 { fill: #1f7a5a; } .ed--security .se-coc__lf1 { fill: #2b8f63; } .ed--security .se-coc__gr { fill: #0a3436; } .ed--security .se-coc__tu { fill: #1f7a5a; }
 :root[data-theme="dark"] .ed--security .se-coc__lf0 { fill: #165a44; } :root[data-theme="dark"] .ed--security .se-coc__lf1 { fill: #1d6b4b; } :root[data-theme="dark"] .ed--security .se-coc__gr { fill: #072427; } :root[data-theme="dark"] .ed--security .se-coc__tu { fill: #165a44; }
 .ed--security .se-coc__n text { fill: #fff; font-size: 16px; transition: opacity .3s; } .ed--security .se-coc__n[data-off] text { text-decoration: line-through; opacity: .7; }
 .ed--security .se .se-coc__c { max-width: calc(640px + 2 * var(--gutter)); margin: 14px auto 0; padding: 0 var(--gutter); text-align: center; font-size: 14.5px; line-height: 1.5; color: var(--ink-2); text-wrap: balance; }
-.ed--security #post-quantum .ed-lede { max-width: 72ch; }
-@media (min-width: 820px) { .ed--security #post-quantum .sc-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .ed--security .se-nb { white-space: nowrap; }
+
+/* ── The little brother: a child's room in the evening ── */
+.ed--security #post-quantum { --ground: #38418c; } :root[data-theme="dark"] .ed--security #post-quantum { --ground: #252b60; }
+.ed--security .se-bro__fl { fill: #7a5238; } .ed--security .se-bro__ru { fill: #d9694f; } .ed--security .se-bro__st { stroke: #fff; stroke-opacity: .06; stroke-width: 60; }
+.ed--security .se-bro__fr { fill: #f4e6cc; } .ed--security .se-bro__sk { fill: #141a40; } .ed--security .se-bro__cr { fill: none; stroke: #f4e6cc; stroke-width: 9; } .ed--security .se-bro__be { fill: #8a5b3c; } .ed--security .se-bro__po { stroke: #6d452c; stroke-width: 20; stroke-linecap: round; }
+:root[data-theme="dark"] .ed--security .se-bro__fl { fill: #553826; } :root[data-theme="dark"] .ed--security .se-bro__ru { fill: #a84b38; }
+.ed--security .se-bro__sg { stroke: #fff; stroke-opacity: .6; stroke-width: 2.5; } .ed--security .se .se-bro__bx { fill: #fff; font-size: 20px; font-weight: 600; }
+
+/* ── The wrapped key, one dot a byte ── */
+.ed--security .se-byt { max-width: 1040px; margin-inline: auto; }
+.ed--security .se-byt .se-keys { margin: 0 0 36px; padding: 0; }
+.ed--security .se-byt canvas { display: block; width: 100%; height: 232px; }
+.ed--security .se-byt .se-cap { margin: 26px auto 0; }
+.ed--security .se-byt__l { min-height: 178px; margin-top: 30px; text-align: center; } .ed--security .se-byt__l[hidden] { display: none; }
+.ed--security .se-byt__l > p { max-width: 62ch; margin-inline: auto; font-size: 18px; line-height: 1.5; color: var(--fg-2); text-wrap: balance; } .ed--security .se-byt__l > p b { color: var(--fg); }
+.ed--security .se-byt ul { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px 44px; margin-top: 26px; list-style: none; text-align: left; }
+.ed--security .se-byt li { position: relative; padding-left: 20px; font-size: 15px; line-height: 1.5; color: var(--fg-2); } .ed--security .se-byt li :is(b, em, span) { display: block; }
+.ed--security .se-byt li b { font-size: 16.5px; color: var(--fg); } .ed--security .se-byt li em { font-variant-numeric: tabular-nums; }
+.ed--security .se-byt li::before { content: ""; position: absolute; left: 0; top: 7px; width: 11px; height: 11px; border-radius: 50%; background: var(--c); }
+.ed--security .se-byt { --tag: #f3efe6; --pq: #f2b53a; --ec: #5fa8ff; --no: #7d8794; --ke: #ff8f7a; } :root[data-theme="light"] .ed--security .se-byt { --tag: #1c1a17; --pq: #c98200; --ec: #2f6fd0; --no: #98a1ad; --ke: #d8513b; }
+.ed--security .se-byt [data-c="tag"] { --c: var(--tag); } .ed--security .se-byt [data-c="pq"] { --c: var(--pq); } .ed--security .se-byt [data-c="ec"] { --c: var(--ec); } .ed--security .se-byt [data-c="nonce"] { --c: var(--no); } .ed--security .se-byt [data-c="key"] { --c: var(--ke); }
+
+/* ── What is covered ── */
+.ed--security .se-cov { width: 100%; max-width: 1040px; margin-inline: auto; border-collapse: collapse; text-align: left; font-size: 16px; line-height: 1.5; color: var(--fg-2); }
+.ed--security .se-cov :is(th, td) { padding: 17px 28px 17px 0; border-bottom: 1px solid var(--line); vertical-align: top; font-weight: 400; }
+.ed--security .se-cov thead th { padding-top: 0; font-size: 14.5px; color: var(--fg-3); } .ed--security .se-cov tbody th { width: 31%; font-weight: 500; color: var(--fg); }
+.ed--security .se-cov :is(th, td):last-child { width: 150px; padding-right: 0; } .ed--security .se-cov b { position: relative; display: inline-block; padding-left: 21px; font-weight: 500; color: var(--fg); white-space: nowrap; }
+.ed--security .se-cov b::before { content: ""; position: absolute; left: 0; top: .42em; box-sizing: border-box; width: 12px; height: 12px; border: 2px solid var(--fg-3); border-radius: 50%; }
+.ed--security .se-cov [data-is="yes"] b::before { border-color: var(--live); background: var(--live); } .ed--security .se-cov [data-is="part"] b::before { background: linear-gradient(90deg, var(--fg-3) 50%, transparent 50%); }
+@media (max-width: 819px) {
+  .ed--security .se-byt canvas { height: 300px; } .ed--security .se-byt__l { min-height: 330px; } .ed--security .se-byt ul { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 18px; }
+  .ed--security .se-cov thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ed--security .se-cov tr { display: block; padding: 18px 0; border-bottom: 1px solid var(--line); } .ed--security .se-cov :is(th, td):is(*, :last-child) { display: block; width: auto; padding: 0; border: 0; } .ed--security .se-cov tbody td { margin-top: 6px; }
+}
 
 /* ── The pharmacy ── */
 .ed--security .se-cou { --wall: #dcebdf; --shelf: #b98d5e; --floor: #c9b795; --desk: #3a9b68; --desk-2: #f7f1e2; } :root[data-theme="dark"] .ed--security .se-cou { --wall: #2f4a40; --shelf: #6b4c33; --floor: #3b332a; --desk: #2a7a51; --desk-2: #d8cfbb; }

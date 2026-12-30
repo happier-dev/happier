@@ -554,9 +554,9 @@ const REGIONS = [
     name: 'Board & Home widgets',
     short: 'Widgets',
     summary:
-      'Ship a live widget people can drop on Home, a Work Board or a Session Board, and resize to fit.',
+      'Ship a live widget people can drop on Home, a Work Board or beside a session, and resize to fit.',
     adds: [
-      'Widgets on Home, personal Work Boards, Session Boards and a session’s Overview',
+      'Widgets on Home, personal Work Boards, a session’s Widgets and its Overview',
       'Typed inputs, so two copies of one widget can show different things',
       'Small, medium and wide sizes that people step through',
       'Live updates pushed from your Resource, with no polling clock',
@@ -826,7 +826,7 @@ ${facts([
   ['Pack it', '<code>happier plugins pack</code> writes one <code>.tgz</code> with its SHA-256 beside it. The manifest in it can be read before any code runs.'],
   ['Share it', `Send the file, put it on npm, or list it in a registry your team adds. <a href="${DOCS}/extending/registries" rel="noopener">Registries in the docs</a>`],
   ['Plugins are trusted code', 'Whoever installs yours sees who published it and what it can access, and says yes once. <a href="/features/plugins">Install, trust and update</a>'],
-  ['Everybody’s Store', 'Yours stands beside the built-in kinds, in the same list. <a href="/store">Browse the Store</a>'],
+  ['Everybody’s Store', 'Yours stands beside the built-in kinds, in the same list. <a href="/store">Browse the Store</a>, or see <a href="/features/store#give">how to publish without code</a>.'],
 ])}`;
 
 const mountPublish = (sec) => {

@@ -328,3 +328,11 @@
   .ed--agent-swarms .sw-wp__t { font-size: 14.5px; }
   .ed--agent-swarms .sw-wp .sw-say { min-height: 2.7em; }
 }
+/* #whole: an alphorn in six parts */
+.ed--agent-swarms .sw-hn__v { position: relative; overflow: hidden; height: clamp(380px, 50svh, 460px); } .ed--agent-swarms .sw-hn canvas { display: block; width: 100%; height: 100%; }
+.ed--agent-swarms .sw-hn__v > :is(i, p) { position: absolute; left: 0; top: 0; margin: 0; white-space: nowrap; pointer-events: none; opacity: 0; }
+.ed--agent-swarms .sw-hn__t { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font-style: normal; font-size: 14px; font-weight: 700; color: #fff; background: #1f6b52; }
+.ed--agent-swarms .sw-hn__g { padding: 6px 13px; border-radius: 10px; font-size: 16px; font-weight: 600; color: #fff; background: #b3261e; }
+.ed--agent-swarms .sw-hn__w { font-size: 26px; font-weight: 700; font-style: italic; letter-spacing: .01em; color: #fff; text-shadow: 0 2px 10px rgba(20, 30, 50, .5); } .ed--agent-swarms .sw-hn__w[data-n="toot"] { font-size: 38px; }
+.ed--agent-swarms .sw-hn__f { display: grid; justify-items: center; gap: 18px; padding: 28px var(--gutter) 0; }
+@media (max-width: 819px) { .ed--agent-swarms .sw-hn__v { height: 300px; } .ed--agent-swarms .sw-hn__t { width: 20px; height: 20px; font-size: 11px; } .ed--agent-swarms .sw-hn__w { font-size: 18px; } .ed--agent-swarms .sw-hn__w[data-n="toot"] { font-size: 24px; } .ed--agent-swarms .sw-hn__g { font-size: 14px; } }

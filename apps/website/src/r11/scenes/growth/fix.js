@@ -22,7 +22,7 @@ export const html = `<div class="gfx"><div class="gfx__l aui"><p class="gfx__h">
   <div class="gfx__s">${FIX.map(thread).join('')}</div></div>`;
 
 /** Seconds: the press, then when each part of the Session is there, and when the next finding has its turn. */
-const PRESS = 1.1, PARTS = [1.35, 1.9, 2.9, 3.5], NEXT = 9;
+const PRESS = 0.55, PARTS = [0.7, 1.2, 2, 2.6], NEXT = 7.5;
 export function mount(host) {
   const el = host.querySelector('.gfx'), rows = [...el.querySelectorAll('.gfx__l li')], picks = rows.map((r) => r.querySelector('button')), lists = [...el.querySelectorAll('dl')], threads = [...el.querySelectorAll('.gfx__t')], go = el.querySelector('.gfx__go'), hand = el.querySelector('.gfx__c');
   let at = 0, began = 0, held = false, sent = STILL ? 0 : null;

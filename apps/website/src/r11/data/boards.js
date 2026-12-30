@@ -11,6 +11,7 @@ import * as pegs from '../scenes/boards/pegs.js';
 import * as popup from '../scenes/boards/popup.js';
 import * as sunflowers from '../scenes/boards/sunflowers.js';
 import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 
 /** The app's own board of widgets, on a desktop and on a phone. */
 const BOARD = { r11: 'data-views/board', size: [2880, 1800], density: 2.4, crop: [648, 104, 2196, 1176] };
@@ -57,7 +58,7 @@ export default {
         { icon: 'homes', label: 'Home' },
         { icon: 'folder', label: 'Project dashboards' },
         { icon: 'workflow', label: 'Work Boards' },
-        { icon: 'sessions', label: 'Session board' },
+        { icon: 'sessions', label: 'Session Widgets' },
         { icon: 'chat', label: 'Overview' },
         { icon: 'team', label: 'Shared boards' },
         { icon: 'bookmark', label: '@handle profile' },
@@ -73,8 +74,8 @@ export default {
       html: pegs.html + `<div class="pg__f">${facts([
         ['Dozens are built in', 'They cover your sessions, Projects, usage and machines, next to widgets from plugins and the ones you and your agents made.'],
         ['See it before you add it', 'Search the widgets, pick one, and it previews live with your own data. The same widget works on Home, a Project, a board or your session’s Overview.'],
-        ['Make one, or ask for one', 'Write it in Markdown or HTML, or ask an agent: it drafts the request in the composer, and nothing is sent until you do.'],
-        ['Your own numbers', 'Sign-ups, revenue, anything in your database: start with <a href="/features/data-views">shared data</a>. Rather not watch it? <a href="/features/tell-me-when">Be told when it moves</a>.'],
+        ['Make one, or ask for one', 'Write it in Markdown or HTML, or ask an agent: it drafts the request in the composer, and nothing is sent until you do. Or take one somebody shared in <a href="/features/store">the Store</a>.'],
+        ['Your own numbers', 'Sign-ups, revenue, anything in your database: start with <a href="/features/data-views">shared data</a>. Rather not watch it? ' + bellLink('The bell on it tells you when it moves', '#anywhere') + '.'],
       ])}</div>`,
       mount: pegs.mount,
       bleed: true,
@@ -106,7 +107,7 @@ export default {
           text: 'Press Customize and add built-in, plugin or saved widgets. Give a Project several named dashboards and switch between them, or put the same widgets on your @handle profile.',
           points: [
             '<strong>Groups.</strong> Half-width and full-width groups with shared filters.',
-            '<strong>Nothing to break.</strong> Reset any layout, then Undo if you change your mind.',
+            '<strong>Nothing to break.</strong> One press puts a page back to how it started. <a href="/features/your-home">More about your Home page</a>.',
             '<strong>Use it again.</strong> Save a group as a fragment and reuse it on another page.',
           ],
           pic: { ...BOARD, narrow: { ...BOARD_PHONE, crop: [40, 1606, 700, 1118], alt: 'Revenue by month and the largest teams, two widgets of the same board on a phone.' }, alt: 'A board called Business in the app: monthly revenue, sign-ups, a checkout number marked because it fell below its limit, revenue by month and the largest teams, with Ask agent and Add widget above.' },
@@ -173,10 +174,10 @@ export default {
     {
       type: 'custom',
       id: 'beside-session',
-      title: 'One board for everyone.<br>One corner just for you.',
-      lede: 'Pin what a session needs to its Board, and everyone in it sees it. Keep the plan and the numbers you watch beside your own chat.',
+      title: 'Widgets for everyone.<br>A corner just for you.',
+      lede: 'Pin what a session needs to its Widgets, and everyone in it sees them. Keep the plan and the numbers you watch beside your own chat.',
       html: pair.html + facts([
-        ['Session board', 'Pin notes, charts, tables and live views to the session. A snapshot shows who posted it and when.'],
+        ['Session Widgets', 'Pin notes, charts, tables and live views to the session. A snapshot shows who posted it and when.'],
         ['Overview', 'See first what needs you, what didn’t work and what came back. Keep the session summary, the agent’s plan or any board widget beside your chat, on the side you choose, left or right.'],
         ['Never in the way', 'It never covers the transcript, and on a phone it has its own place in the bar, right after the chat.'],
       ]),
@@ -189,7 +190,7 @@ export default {
       id: 'share',
       title: 'Share the board.<br>Everyone sees their own.',
       lede: 'A live widget is like a mirror: it shows whoever looks their own data. A snapshot is a photo: the same for all.',
-      html: mirror.html,
+      html: `${mirror.html}<nav class="ed-more" aria-label="Share it"><a href="/community#with-whom">Share it with one person, your team or everybody →</a></nav>`,
       mount: mirror.mount,
       bleed: true,
     },
@@ -202,7 +203,7 @@ export default {
       html: paperboy.html + `<div class="ps__f">${facts([
         ['Names stay out', 'Widgets that would send names are left out until you choose them.'],
         ['Know the price first', 'Estimate the cost of the selected data Views before saving the schedule.'],
-        ['As a PDF', 'Attach the report to the digest, or download a board or a single widget as a PDF yourself.'],
+        ['As a PDF', 'Attach the report to the digest, or download a board or a single widget as a PDF yourself. Hebrew, Arabic, Thai and Hindi come out right, too.'],
         ['An ordinary Workflow', 'The digest is one you can open and edit. Your own machine reads the board for it.'],
       ])}</div>`,
       mount: paperboy.mount,
@@ -244,7 +245,7 @@ export default {
         {
           icon: 'lock',
           title: 'End-to-end encrypted',
-          text: 'On an end-to-end encrypted Account, your own widget definitions, session boards and Artifacts are encrypted on your device before they are saved.',
+          text: 'On an end-to-end encrypted Account, your own widget definitions, session Widgets and Artifacts are encrypted on your device before they are saved.',
         },
         {
           icon: 'check',
@@ -283,7 +284,7 @@ export default {
         ],
         [
           'What can an agent build inside a session?',
-          'Charts, tables, diagrams and small HTML apps made with Happier’s own controls. They appear in the transcript, and Pin puts the same one on the session’s Board; they follow your light or dark theme and send your choices back to the agent.',
+          'Charts, tables, diagrams and small HTML apps made with Happier’s own controls. They appear in the transcript, and Pin puts the same one among the session’s Widgets; they follow your light or dark theme and send your choices back to the agent.',
         ],
         [
           'What is a session’s Overview?',

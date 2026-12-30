@@ -12,7 +12,7 @@ export const html = `<div class="us-r"><canvas aria-hidden="true"></canvas><div 
 
 export function mount(host) {
   const el = host.querySelector('.us-r'), canvas = el.querySelector('canvas'), keys = [...el.querySelectorAll('button')], nums = keys.map((b) => b.querySelector('i')), text = el.querySelector('p span'), quiet = patience(6);
-  let W, H, k, small, back, faces, badges, seen = [], floor, next = 0.9, turn = 0;
+  let W, H, k, small, back, faces, badges, seen = [], floor, next = 0.2, turn = 0;
   const rolls = PLANS.map((p, i) => ({ ...p, i, v: p.left, goal: p.left, out: 0, pull: 0, fresh: 9, pile: 0 }));
   /** Somebody pulls: that much of the plan is used. An empty one waits for its reset. */
   const tug = (r, by) => { if (r.goal <= 0 || r.fresh < 1) return; r.goal = Math.max(0, r.goal - by); r.pull = 1; if (STILL) { r.v = r.goal || 100; r.goal = r.v; } speak(text, tell(r, r.goal)); };

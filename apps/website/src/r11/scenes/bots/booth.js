@@ -45,7 +45,7 @@ export function mount(host) {
       if (old >= 0 && down > 0.01) { c.save(); c.beginPath(); c.rect(X - 3, y - 90, 34, 95); c.clip(); const top = Math.round(y - 90 - 88 * (1 - down)); me.box(X - 2, top, 32, 86, '#fbf6ea'); POSES.forEach(([mood, yaw, ms], i) => { const d = drawing(QUEUE[old].id, mood, yaw, ms), py = top + 1 + i * 21; me.box(X, py, 28, 19, BACK[i]); const n = Math.min(19, d.feet - d.top); c.drawImage(d.canvas, 6, d.top + Math.round(Math.max(0, d.feet - d.top - 19) * 0.45), 28, n, X, py + 19 - n, 28, n); }); c.restore(); }
     }
     place(); scene = timeline({ el: area, still: 20, frame(t) {
-      if (!me.W || !at) return; const s = STILL ? 99 : t - since; if (!STILL && !held && s > REST && t > 3) return void call((now + 1) % QUEUE.length); me.clear();
+      if (!me.W || !at) return; const s = STILL ? 99 : t - since; if (!STILL && !held && s > REST && t > 0.3) return void call((now + 1) % QUEUE.length); me.clear();
       new Set([at.b.y, ...at.q.map((q) => q.y)]).forEach(floor); cabin(at.b.l, at.b.y, s, t);
       const door = at.b.l + 36, walk = (i, k) => { const q = at.q[i]; return [lerp(q.x, door, k), lerp(q.y, at.b.y, k)]; };
       QUEUE.forEach((b, i) => { if (i === now && (s >= IN || STILL)) return; const going = i === now, home = i === was && s < IN, k = going ? ease(s / IN) : home ? 1 - ease(s / IN) : 0, [x, y] = walk(i, k); if (going && k > 0.97) return;

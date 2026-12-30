@@ -53,7 +53,7 @@ export function mount(host) {
   blocks.forEach((b, i) => { b.onclick = () => { held = true; pull(b); }; b.onkeydown = (e) => { const d = { ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, ArrowUp: 1 }[e.key]; if (!d) return; e.preventDefault(); const next = blocks[(i + d + blocks.length) % blocks.length]; b.tabIndex = -1; next.tabIndex = 0; next.focus({ preventScroll: true }); }; });
   timeline({ el, frame(t) {
     if (STILL || held) return;
-    const n = Math.floor(t / 2.6); if (n === step) return; step = n;
+    const n = Math.floor((t + 2.2) / 2.6); if (n === step) return; step = n;
     const out = blocks.find((b) => b.getAttribute('aria-pressed') === 'false');
     if (out) pull(out); else if (++turn % 4 === 0 && row.scrollWidth <= row.clientWidth) put(); else { const seen = blocks.filter((b) => { const r = b.getBoundingClientRect(); return r.left > 0 && r.right < innerWidth; }); pull(seen[Math.floor(hash(turn, 12) * seen.length)]); }
   } });

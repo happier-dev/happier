@@ -43,8 +43,8 @@ export function mount(host) {
   const toggle = (i) => { if (open.has(i)) open.delete(i); else open.add(i); move(i); };
   nodes.forEach((n, i) => { if (n.matches('button')) n.onclick = () => { held = true; says.setAttribute('aria-live', 'polite'); toggle(i); }; });
   all.onclick = () => { held = true; says.setAttribute('aria-live', 'polite'); if (open.size) open.clear(); else LEADS.forEach((i) => open.add(i)); move(0); };
-  const STEPS = [[1.4, 0], [2.7, 1], [3.8, 5], [13, 5], [13.8, 1], [14.6, 0]]; let step = 0, width = -1;
-  film = timeline({ el, len: 18, still: 8, frame(t, dt) {
+  const STEPS = [[0.3, 0], [1.4, 1], [2.4, 5], [10, 5], [10.8, 1], [11.6, 0]]; let step = 0, width = -1;
+  film = timeline({ el, len: 13.4, still: 8, frame(t, dt) {
     if (row.clientWidth !== width) { width = row.clientWidth; nodes.forEach((n) => { n.style.transform = ''; }); measure(); goal = places(); DOLLS.forEach((_, i) => { at[i] = { ...goal[i] }; from[i] = { ...goal[i] }; nodes[i].inert = !shown(i); }); begun = -9; if (!last) move(); begun = -9; }
     now += dt; if (t < 0.2) step = 0; if (!held && !STILL && step < STEPS.length && t > STEPS[step][0]) { toggle(STEPS[step][1]); step += 1; }
     DOLLS.forEach((d, i) => {

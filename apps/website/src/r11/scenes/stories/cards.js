@@ -8,6 +8,10 @@ export const CARD = 8 / 5;
 /** Where a card doesn't show the opening: `at` the step, `box` the part of the world [x, y, w, h], `set` what somebody chose there, `say` one
  *  line of the story's own bubbles, word for word. A story without a line here shows its opening. */
 export const MOMENTS = {
+  'one-person-company': { at: 7, box: [330, 180, 1500, 960], say: 'It’s looking at me.' },
+  'night-watch': { at: 2, box: [730, 510, 576, 360], say: 'Um.' },
+  'from-sketch-to-live': { at: 4, box: [860, 360, 700, 437], say: 'Up a bit. Stop.' },
+  'the-number-fell': { say: 'Coo.' },
   'answer-customers': { say: 'Backwards?!' },
   'change-it-everywhere': { say: 'Not again.' },
   'inherited-project': { say: 'And the cook?' },
@@ -44,6 +48,18 @@ export const MOMENTS = {
   'voice-guides-you': { say: 'What does it want?' },
   'without-typing': { say: 'And… up.' },
   'your-stack-your-choice': { say: 'We have a chair.' },
+  'prototype-to-product': { say: 'How much for Saturday?' },
+  'first-hundred-customers': { say: 'And… he leaps!' },
+  'launch-day': { say: 'Maybe ten come.' },
+  'after-work': { say: 'I’ve got an hour.' },
+  'phone-app': { say: 'It fits!' },
+  'the-club': { say: 'Which arch, Walter?' },
+  'meeting-to-done': { say: 'Up the stairs!' },
+  'read-the-contract': { say: 'One kiss. Just sign here.' },
+  'make-it-faster': { box: [700, 160, 780, 488], say: 'Where’s the wolf?' },
+  'cut-the-cloud-bill': { say: 'Nineteen?!' },
+  'two-weeks-off': { say: 'FWEEEEET!' },
+  'agents-for-everyone': { box: [860, 210, 800, 500], say: 'Can I have the key?' },
 };
 
 /** The part of the world a card shows, widened to the card's shape round its middle. */

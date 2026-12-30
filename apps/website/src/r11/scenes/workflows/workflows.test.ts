@@ -48,3 +48,25 @@ it('says for everything that came by whether it ran, and why', () => {
     rows[0].click();
     expect(garden.hasAttribute('data-lit')).toBe(true);
 });
+
+/** One section of the page, mounted and settled as reduced motion shows it; the canvas has no context here, words and controls do. */
+function section(id: string) {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    document.body.innerHTML = renderEditorialHtml('workflows', workflows);
+    const el = document.getElementById(id)!;
+    try { workflows.sections.find((s: { id: string }) => s.id === id).mount(el); } catch { /* no canvas in this environment */ }
+    return el;
+}
+
+it('says for how many the added step still comes in time', () => {
+    const el = section('change-steps'), text = el.textContent!.replace(/\s+/g, ' ');
+    for (const t of ['Change your mind', '240 runners, and you see where each one is.', 'Cake for the', 'who are still to come', 'What’s done stays done', 'Change steps in this Run']) expect(text).toContain(t);
+    expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Put up a cake stand', 'Leave out the bananas']);
+    expect(document.getElementById('many-pieces')!.textContent).toContain('181 of 240');
+});
+
+it('keeps how it worked, in four steps', () => {
+    const el = section('keep-how');
+    expect([...el.querySelectorAll('ol li span')].map((s) => s.textContent)).toEqual(['Corners into corners', 'Fold in the wavy side', 'In three', 'And once more']);
+    expect(el.textContent).toContain('Next month, everybody can.');
+});

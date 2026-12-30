@@ -47,11 +47,11 @@ export const html = `<div class="bg"><div class="bg__w" role="group" aria-label=
 export function mount(host) {
   const el = host.querySelector('.bg'), bags = [...el.querySelectorAll('.bg__w button')], list = el.querySelector('.bg__s > ul'), tell = el.querySelector('.bg__f p span'), key = el.querySelector('.bg__f button');
   // rest → pack → (wait) → done; `next` is when the coming step is due.
-  let role = 0, items = things(ROLES[0]), i = 0, state = 'rest', next = 3.4, now = 0, held = false, shown = '';
+  let role = 0, items = things(ROLES[0]), i = 0, state = 'rest', next = 0.5, now = 0, held = false, shown = '';
   const say = (inner) => { if (shown !== inner) { shown = inner; tell.innerHTML = inner; } };
   const nodes = () => [...list.children];
   const open = (n) => {
-    role = n; items = things(ROLES[n]); i = 0; state = 'rest'; next = now + 3.4; press(bags, n); bags.forEach((b) => b.removeAttribute('data-done')); set(key, 'Pack it');
+    role = n; items = things(ROLES[n]); i = 0; state = 'rest'; next = now + 1.8; press(bags, n); bags.forEach((b) => b.removeAttribute('data-done')); set(key, 'Pack it');
     list.innerHTML = items.map(cube).join(''); say(intro(ROLES[n]));
     nodes().forEach((li, k) => { li.firstElementChild.onclick = () => { if (state !== 'rest') return; held = true; next = Infinity; press(nodes().map((x) => x.firstElementChild), k); say(about(items[k])); }; if (!STILL) li.animate([{ transform: 'translateY(-26px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 360, delay: k * 26, fill: 'backwards', easing: 'cubic-bezier(.2,.9,.3,1.2)' }); });
   };
@@ -65,13 +65,13 @@ export function mount(host) {
   const pack = () => { state = 'pack'; i = 0; next = now; bags[role].setAttribute('data-open', ''); set(key, 'Packing…'); if (STILL) { nodes().forEach(hop); bags[role].removeAttribute('data-open'); done(); } };
   bags.forEach((b, n) => { b.onclick = () => { held = true; bags.forEach((x) => x.removeAttribute('data-open')); open(n); next = Infinity; }; });
   key.onclick = () => { held = true; if (state === 'rest') pack(); else if (state === 'done') { open(role); next = Infinity; } else if (state === 'wait') { state = 'pack'; next = now; items[i].wait = ''; set(key, 'Packing…'); } };
-  open(0);
+  open(0); next = 0.5; // the first bag packs itself soon after you arrive
   timeline({ el, frame(t) {
     now = t; if (STILL || t < next) return;
     if (state === 'rest') pack();
     else if (state === 'done') { if (held) next = Infinity; else open((role + 1) % ROLES.length); }
     else if (state === 'wait') { state = 'pack'; items[i].wait = ''; set(key, 'Packing…'); }
     else if (i >= items.length) { bags[role].removeAttribute('data-open'); done(); }
-    else { const li = nodes()[i]; if (items[i].wait) { state = 'wait'; next = t + 5; li.setAttribute('data-wait', ''); say(waits(items[i])); set(key, 'I entered it'); return; } li.removeAttribute('data-wait'); hop(li); say(about(items[i])); i += 1; next = t + 0.42; }
+    else { const li = nodes()[i]; if (items[i].wait) { state = 'wait'; next = t + 3.6; li.setAttribute('data-wait', ''); say(waits(items[i])); set(key, 'I entered it'); return; } li.removeAttribute('data-wait'); hop(li); say(about(items[i])); i += 1; next = t + 0.42; }
   } });
 }

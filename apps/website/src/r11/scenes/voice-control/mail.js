@@ -160,7 +160,7 @@ export function mount(stage) {
     if (!e.isIntersecting) return;
     io.disconnect();
     const my = (run += 1);
-    sleep(500, my).then((ok) => ok && finish(my));
+    sleep(100, my).then((ok) => ok && finish(my));
   }, { threshold: 0.35 });
   io.observe(root);
 }

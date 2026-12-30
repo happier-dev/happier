@@ -43,8 +43,8 @@ export const html = `<div class="aw"><div class="aw__k" role="group" aria-label=
 const EVERY = { half: 13, nine: 21, event: 16, once: 1e9 }, HIT = 1.1, WORK = 3.4, FLY = 0.55; // seconds between two rings, what happens first, how long the work shows, the clock's way
 export function mount(host) {
   const el = host.querySelector('.aw'), picks = [...el.querySelectorAll('.aw__k button')], nodes = [...el.querySelectorAll('.aw__p')], own = [...el.querySelectorAll('.aw__a button')], feed = el.querySelector('.aw__s ul'), note = el.querySelector('.aw__n');
-  let pick = 0, now = 0, held = 0, gift = 3.2;
-  const make = (when, at) => ({ when, at, last: -99 }), put = THINGS.map((p, i) => (p[6] ? make(p[6], 0.8 + ((i * 5) % 14) * 1.05) : null)), inside = INSIDE.map(([when], i) => make(when, [9.2, 13.8, 2.4, 18.4][i]));
+  let pick = 0, now = 0, held = 0, gift = 0.4;
+  const make = (when, at) => ({ when, at, last: -99 }), put = THINGS.map((p, i) => (p[6] ? make(p[6], 0.1 + ((i * 5) % 14) * 0.8) : null)), inside = INSIDE.map(([when], i) => make(when, [9.2, 13.8, 2.4, 18.4][i]));
   const caption = (i, text) => set(nodes[i].lastElementChild, text);
   /** Clip a clock onto a thing, or take it off. It flies over from the row above. */
   function clip(i, w, byHand) {

@@ -41,7 +41,7 @@ export function mount(host) {
   sources.forEach((s, i) => { s.onclick = () => { mine(); source = i; press(sources, i); out = null; bins.forEach((list, b) => { const k = list.findIndex((_, n) => fits(b, n)); if (k >= 0) front[b] = k; }); if (input.value.trim()) find(input.value); else lay(); }; });
   pull(1, 0); if (STILL) input.value = 'pizza';
   timeline({ el, frame(t) {
-    if (STILL || held) return; const at = (t + 2.2) / 3.2, i = Math.floor(at), u = (at - i) * 3.2, w = WORDS[i % WORDS.length], n = Math.min(w.length, Math.floor(Math.max(0, u - 0.3) / 0.11));
-    const shown = t < 1 ? 'pizza' : w.slice(0, n); if (input.value !== shown) input.value = shown; if (n >= 3 && word !== i) { word = i; find(w); }
+    if (STILL || held) return; const at = (t + 3.1) / 3.2, i = Math.floor(at), u = (at - i) * 3.2, w = WORDS[i % WORDS.length], n = Math.min(w.length, Math.floor(Math.max(0, u - 0.3) / 0.11));
+    const shown = t < 0.3 ? 'pizza' : w.slice(0, n); if (input.value !== shown) input.value = shown; if (n >= 3 && word !== i) { word = i; find(w); }
   } });
 }

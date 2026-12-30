@@ -1,26 +1,14 @@
-// /use-cases comes to life. A picture stands still until somebody is at it: with a mouse or the keyboard that is the card under it, on a phone
-// the one in the middle of the screen. Then `#go` plays the same file (scenes/stories/cards.js) over the still one. On the shelf one globe after
-// the other shakes itself, until somebody takes one.
+// /use-cases comes to life: the cards play when somebody is at them (scenes/stories/live-card.js), and on the shelf one globe after the other shakes
+// itself, until somebody takes one.
+import { liveCard, missing, play } from '../scenes/stories/live-card.js';
+
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** A picture that isn't there: on a card it is still snowing, and on the shelf the globe is taken away. */
 const snowing = document.querySelector('[data-snowing]');
 function gone(img) { const pic = img.closest('.uc-card__pic'); if (!pic) { img.closest('li').remove(); return; } delete pic.dataset.story; pic.replaceChildren(snowing.content.cloneNode(true)); }
-document.querySelectorAll('.uc-card__pic img, .gl__glass img').forEach((img) => { if (img.complete && img.src && !img.naturalWidth) gone(img); else img.addEventListener('error', () => gone(img), { once: true }); });
-
-/** Plays the moment over the still picture, and takes it away again. */
-function play(pic, on) {
-  if (still) return; const now = pic.querySelector('.is-live'); if (on === !!now) return;
-  if (!on) { now.classList.remove('is-live', 'is-in'); setTimeout(() => now.remove(), 300); return; }
-  const img = pic.querySelector('img'); if (!img) return; const live = img.cloneNode(); live.removeAttribute('loading'); live.className = 'is-live'; live.onload = () => requestAnimationFrame(() => live.classList.add('is-in')); live.src = `${img.getAttribute('src')}#go`; img.after(live);
-}
-
-for (const card of document.querySelectorAll('.uc-card a')) {
-  const pic = card.querySelector('.uc-card__pic[data-story]'); if (!pic) continue;
-  if (matchMedia('(hover: hover)').matches) { card.addEventListener('pointerenter', () => play(pic, true)); card.addEventListener('pointerleave', () => play(pic, false)); }
-  else new IntersectionObserver(([e]) => play(pic, e.isIntersecting), { rootMargin: '-42% 0px -42% 0px' }).observe(pic);
-  card.addEventListener('focus', () => { if (card.matches(':focus-visible')) play(pic, true); }); card.addEventListener('blur', () => play(pic, false));
-}
+missing(document.querySelectorAll('.uc-card__pic img, .gl__glass img'), gone);
+for (const card of document.querySelectorAll('.uc-card a')) { const pic = card.querySelector('.uc-card__pic[data-story]'); if (pic) liveCard(card, pic); }
 
 const shelf = document.querySelector('[data-globes]'), globes = [...shelf.querySelectorAll('.gl__g')], link = shelf.querySelector('.gl__say a'); let on = -1, timer = 0, seen = false, hands = false;
 function shake(i) {

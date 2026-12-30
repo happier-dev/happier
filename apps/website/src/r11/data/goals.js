@@ -1,21 +1,31 @@
-// Goals and experiments (/features/goals): say where the finish line is, and nobody stops before it. A scene opens each chapter
-// (../scenes/goals): a ball in a tree (the opening), playground swings (#one-sentence), a pan left "to soak" (#done), a wardrobe that has to
-// get upstairs (#how-bold), skipping stones by night (#experiments), a dog under a short blanket (#two-wishes) and pencil marks on a door
-// frame (#measured-again). Three moments are the app itself: the goal on a phone, the limits and the path (../scenes/goals/app.js).
-// Facts: .project/plans/2026-12-27-agents-at-work/08 (goals, experiments), 06 (checks belong to the exact version), 14 (visitors) and
+// Goals, experiments and hill climbs (/features/goals): say what has to be true, also as a number, and agents climb until it is. One story:
+// what each word means (a sloth, a beach, a long jump), the goal (a ball in a tree, swings, the app, the dishes, the milk, the app's proposal), the
+// climb (a hill in fog, ten cases, a wardrobe, a suitcase, the limits), the night and the morning (a lake, the path, a dog, a door frame, candy
+// floss) and where all of it is found again. Scenes are in ../scenes/goals; phone, ask, cases, limits, path and shelf are the app's own parts.
+// Facts: .project/plans/2026-12-27-agents-at-work/08 (goals, experiments), 06 (checks belong to the exact version), 14 (visitors), 11 (Watch) and
 // design/08.md. Software factory shows a goal for a whole crew and three attempts side by side; visitors are told on /features/ab-testing.
 import { limits, path, phone } from '../scenes/goals/app.js';
+import * as ask from '../scenes/goals/ask.js';
+import * as cases from '../scenes/goals/cases.js';
+import * as climb from '../scenes/goals/climb.js';
 import * as dishes from '../scenes/goals/dishes.js';
 import * as dog from '../scenes/goals/dog.js';
 import * as door from '../scenes/goals/door.js';
+import * as floss from '../scenes/goals/floss.js';
 import * as house from '../scenes/goals/house.js';
+import * as jump from '../scenes/goals/jump.js';
 import * as lake from '../scenes/goals/lake.js';
+import * as milk from '../scenes/goals/milk.js';
+import * as shade from '../scenes/goals/shade.js';
+import * as shelf from '../scenes/goals/shelf.js';
+import * as sloth from '../scenes/goals/sloth.js';
+import * as suitcase from '../scenes/goals/suitcase.js';
 import * as swings from '../scenes/goals/swings.js';
 import * as tree from '../scenes/goals/tree.js';
 import { facts } from '../scenes/markup.js';
 
 /** A scene and what else is true about it; `after` is one quiet line under the facts. */
-const scene = (s, list, after = '') => ({ type: 'custom', html: `${s.html}${facts(list)}${after && `<p class="gx-after">${after}</p>`}`, mount: s.mount, bleed: true });
+const scene = (s, list, after = '') => ({ type: 'custom', html: `${s.html}${list.length ? facts(list) : ''}${after && `<p class="gx-after">${after}</p>`}`, mount: s.mount, bleed: true });
 
 export default {
   docs: 'https://docs.happier.dev',
@@ -25,13 +35,34 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Keep going<br>until it’s true.',
-    lede: 'Say what done looks like, in one sentence. Agents try, check and try again until it is, or until the limit you set.',
-    scene: tree.html,
-    mount: tree.mount,
+    title: 'Don’t ask for better.<br>Ask for twice as fast.',
+    lede: 'Set a goal, in words or as a number, and your agents hill climb to it. They try, measure, keep what helps and take back what doesn’t, until you’re satisfied and nothing you care about is broken.',
+    scene: sloth.html,
+    mount: sloth.mount,
   },
 
   sections: [
+    {
+      ...scene(shade, [], 'The answer can come from a measurement, from somebody who looks, or from your visitors. That last kind is an <a href="/features/ab-testing">A/B test</a>.'),
+      id: 'which',
+      title: 'A goal, an experiment,<br>a hill climb.',
+      lede: 'Three things you can ask for. You don’t need the words, only the sentence.',
+    },
+
+    {
+      ...scene(jump, []),
+      id: 'already',
+      title: '“My agent already<br>has goals.”',
+      lede: 'Good. Keep them. Happier uses your agent’s own goal and adds what a goal alone doesn’t have: the tape measure, the other tries and the white line.',
+    },
+
+    {
+      ...scene(tree, []),
+      id: 'until-true',
+      title: 'Keep going<br>until it’s true.',
+      lede: 'Say what done looks like, in one sentence. Agents try, check and try again until it is, or until the limit you set.',
+    },
+
     {
       ...scene(swings, [
         ['One sentence is enough', '“Keep going until all checkout tests pass.” Write it like any other message, type /goal, or open the goal in the composer. You need no plan and no task list.'],
@@ -42,6 +73,7 @@ export default {
       title: 'Say it once.<br>Not forty times.',
       lede: 'Without a goal, an agent stops after every step and waits for your next “go on”. With one, it knows what to do next.',
     },
+
     {
       ...scene(phone, [
         ['Now, or tomorrow', 'Add “don’t start yet” and the goal is only saved. Close the app, come back, and press Start when you like.'],
@@ -53,6 +85,7 @@ export default {
       title: 'One message.<br>That’s the whole setup.',
       lede: 'Send it from your phone and put the phone away. The goal stays in the conversation, and every condition says how it stands.',
     },
+
     {
       ...scene(dishes, [
         ['Fast and broken isn’t done', 'Say “under 2 seconds” and “payments still work”. A quick page with a broken checkout leaves the goal open.'],
@@ -66,6 +99,48 @@ export default {
     },
 
     {
+      ...scene(milk, [
+        ['Several numbers at once', 'Loads in under 2 seconds, costs less than €20 a day, no test left out. All of them have to be true together.'],
+        ['You always see now and then', 'Each line has its unit, its target and where it stands: under 2 seconds, now 3.4.'],
+        ['Read, never guessed', 'From a script, a test report, a plugin or your own analytics. What an agent only says is not a number.'],
+        ['Good enough, and the aim', '“Under 2 seconds” says when it may stop. “Ten times as fast” is what it thinks about.'],
+      ]),
+      id: 'number',
+      title: '“Faster” is a wish.<br>A number is a goal.',
+      lede: 'A wish leaves room for surprises. Say how much, and everybody knows when it’s done, you too.',
+    },
+
+    {
+      ...scene(ask, [
+        ['No number? It finds one', 'It says what could be counted, which data it needs, and reads it once before anything is tried.'],
+        ['Nothing is measured so far?', 'Then a small measurement is the first step: a script or an event, one reading, and the question whether to go on.'],
+        ['Or somebody looks', 'Whether a text is kind can’t be counted. Then you or another agent can be the check.'],
+      ], 'You can also start from a goal, from a number that got worse, from a page or a design, or with New on the page Experiments.'),
+      id: 'ask',
+      title: 'You don’t have to know<br>how to measure it.',
+      lede: 'Say what bothers you. The agent proposes what to count, shows today’s number, and you change it or say yes.',
+    },
+
+    {
+      ...scene(climb, [
+        ['Hill climbing, in one sentence', 'Take a step, measure, stay if it’s higher, go back if it isn’t, and do that again.'],
+        ['The best one is safe', 'However odd the next idea is, the flag stays where it was highest until something is higher.'],
+        ['Every try leaves a lesson', 'The next one knows what was tried and why it didn’t work.'],
+        ['A small top isn’t the end', 'After three tries without gain it begins somewhere else. How far away? <a href="#how-bold">Careful, or bold</a>, you say.'],
+      ]),
+      id: 'climb',
+      title: 'Let it climb.<br>One step after another.',
+      lede: 'This is a hill climb. Nobody knows where the top is, but everybody can tell whether the last step went up.',
+    },
+
+    {
+      ...scene(cases, [], 'Anything a script, a report, a plugin, your analytics or a person can judge will do. <a href="/use-cases/overnight-research">Follow one night, twelve tries</a>.'),
+      id: 'cases',
+      title: 'What people<br>let it climb.',
+      lede: 'If it can be counted, it can get better while you do something else. Pick one, and this is what you send.',
+    },
+
+    {
       ...scene(house, [
         ['Careful', 'One small change after another, always from the best version. For something that is nearly good.'],
         ['Big steps', 'A list of really different ideas first, the most promising side by side. Stuck three times in a row, it begins somewhere else. This is where you start, unless you choose another.'],
@@ -75,9 +150,22 @@ export default {
       title: 'Careful, or bold?<br>You say.',
       lede: 'Some things need a small push. Some need another way in. Tell it how far it may move from what you have.',
     },
+
+    {
+      ...scene(suitcase, [
+        ['Say what must stay', 'Payments work, no test is left out, the pictures stay sharp. One line for each.'],
+        ['Looked at on every try', 'Faster and broken is never kept by itself, however fast it is. You see what it broke.'],
+        ['It holds for the whole climb', 'Step nine has to keep what step two kept. The best version passed all of it.'],
+        ['Your live site waits', 'Tries are made in their own copy. Nothing goes online until you say so.'],
+      ]),
+      id: 'guards',
+      title: 'Much better.<br>And nothing broken.',
+      lede: 'Getting lighter is easy if you leave the teddy at home. So you also say what has to stay, and every single try is checked for it.',
+    },
+
     {
       ...scene(limits, [
-        ['Good enough, and the aim', 'Good enough says when it may stop. The aim is what it should think about, ten times faster if you like. Missing the aim is not a failure.'],
+        ['Good enough, and the aim', 'Good enough says when it may stop. The aim is what it should think about, ten times faster if you like. Missing the aim is not a failure. <a href="/use-cases/make-it-faster">Follow a climb from 4.2 to 1.6 seconds</a>.'],
         ['Your permissions stay', 'A long night changes nothing about what an agent may do. Publishing and spending ask you, as always.'],
         ['Stop means stop', 'Nothing new starts. A try that is already running ends properly, and everything measured so far stays.'],
       ]),
@@ -97,12 +185,13 @@ export default {
       title: 'Go to sleep.<br>It keeps trying.',
       lede: 'Ask for “as fast as you get it until morning”. The agent tries, measures, keeps what helps and leaves what doesn’t.',
     },
+
     {
       ...scene(path, [
         ['Before and after', 'Open both versions and see for yourself. Then keep the new one, or go back to any other.'],
         ['Try this differently', 'A good idea, badly done? Send that one try back. Or say “not this again”, and it stays away from it.'],
         ['Nothing helped?', 'Then it says where the time really goes, and asks whether it may touch that part, too.'],
-      ], 'The same path is there while it still runs. Every experiment of a project is in one list: what is running, what waits for you, and what has ended.'),
+      ], 'The same path is there while it still runs. <a href="#all-in-one-place">Every experiment of a project is on one page</a>.'),
       id: 'path',
       title: 'In the morning,<br>see what helped.',
       lede: 'Each step says what was changed and what it brought. What didn’t work is there as well, with the reason.',
@@ -118,6 +207,7 @@ export default {
       title: 'You can’t have both?<br>Then you choose.',
       lede: 'Faster, but the photos get worse. Cheaper, but slower. When two wishes pull at the same blanket, an agent shouldn’t decide for you.',
     },
+
     {
       ...scene(door, [
         ['Whoever builds it doesn’t measure it', 'The check is kept where the builder can’t change it. If the way of measuring changes, you see it, and counting starts again.'],
@@ -128,6 +218,30 @@ export default {
       id: 'measured-again',
       title: '“It’s better”<br>gets measured twice.',
       lede: 'Before you hear that something has improved, somebody else measures the chosen version again, from the beginning.',
+    },
+
+    {
+      ...scene(floss, [
+        ['Raise the bar', 'Under 2 seconds is reached? Say “now under 1”, and it goes on from the best version, not from the beginning.'],
+        ['“Not this again”', 'One press, and it stays away from that idea. Or say how to try it differently.'],
+        ['Keep any of them', 'The one you like best doesn’t have to be the fastest. Go back to an earlier one whenever you want.'],
+        ['And it stays that good', 'Let the same number be watched afterwards. When it gets worse, you hear about it, and the next climb can begin. <a href="/use-cases/the-number-fell">See one number fall and come back</a>.'],
+      ], 'It also works the other way round: a number falls, you hear about it, agents make it better than it was, and the same check goes on watching. <a href="/features/tell-me-when">Tell me when</a>.'),
+      id: 'satisfied',
+      title: 'It’s finished<br>when you’re satisfied.',
+      lede: 'Good enough is where it stops and asks. Look at it, want more, rule something out, and send it on.',
+    },
+
+    {
+      ...scene(shelf, [
+        ['What runs, waits and ended', 'One page for a project. A question for you stands apart, so you don’t have to look for it.'],
+        ['Also what brought nothing', 'With the reason. The next person doesn’t have to find out again.'],
+        ['Compare what you have', 'Three versions exist already? Have them measured side by side. No goal needed.'],
+        ['With and without visitors', 'A/B tests are in the same list, marked as such.'],
+      ]),
+      id: 'all-in-one-place',
+      title: '“Didn’t we try that<br>in March?”',
+      lede: 'All your experiments are on one page, with what each one brought. You did, by the way. It didn’t help.',
     },
 
     {
@@ -198,7 +312,7 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      title: 'Questions about goals and experiments',
+      title: 'Questions about goals, experiments and hill climbs',
       items: [
         ['Do I need a plan first?', 'No. A goal is one sentence in an ordinary session. Plans, tasks and crews are there when a job is big enough to need them. <a href="/features/tasks">More on plans and tasks</a>.'],
         ['What if I don’t know how to measure it?', 'Say it in plain words. The agent proposes a check, shows which data and permission it needs, and you change it or say yes. If there is no number, a second opinion or your own eyes are a valid check.'],
@@ -206,21 +320,24 @@ export default {
         ['How do I keep it from spending all night?', 'Set how many tries, how much money and until when. Happier shows which one ends it first. Where a price per try isn’t known, there is no money limit to set, so use tries and time.'],
         ['What happens when it can’t reach the goal?', 'It says so. You see what is still open, the best version so far and what was tried. Let it go on, change a condition, or keep a version anyway. Nothing is chosen or published by itself when no version meets every condition.'],
         ['The agent says it’s finished. Why is the goal open?', 'Because a condition isn’t known or isn’t true. The screen tells you which one and what comes next. Sometimes it only waits for a test that is still running, or for you.'],
-        ['What’s the difference between a goal and an experiment?', 'A goal says when something is finished. An experiment tries several ways, measures each one and keeps the best. You can have a goal without an experiment, and compare three versions without a goal.'],
+        ['My agent already has goals. Why use them in Happier?', 'Keep using them. Where an agent has its own goal, Happier uses that one. Around it you get conditions with real numbers, many ways tried and measured, things that must stay on every try, a second measurement by somebody else, and all of it on your phone. <a href="#already">See the difference</a>.'],
+        ['What is hill climbing?', 'Improving something in small steps when nobody knows the best answer. Change one thing, measure, keep it if the number got better, take it back if it didn’t, and go on from the best version. The weak point is a small top with nothing higher around it. That’s why Happier can begin somewhere else and still keep the best one. <a href="#climb">Watch a climb</a>.'],
+        ['What’s the difference between a goal and an experiment?', 'A goal says when something is finished. An experiment tries several ways, measures each one and keeps the best. A hill climb is experiments in a row, each from the best so far. You can have a goal without an experiment, and compare three versions without a goal.'],
         ['Does it change my live site?', 'No. Tries are made in their own copy. Applying, merging or publishing the version you keep is a separate step, with the permission it always needs.'],
         ['Is this the same as A/B testing?', 'An A/B test is an experiment where your visitors give the answer. It needs enough people and a few days. Here, tests and measurements answer, so it can go through many tries in one night. <a href="/features/ab-testing">See A/B testing</a>.'],
         ['Does my computer have to stay on?', 'The one that does the work does. That can be a server or a cloud computer instead of your laptop, and you follow it on your phone. <a href="/features/always-on">More on work that goes on without you</a>.'],
         ['Which agents can follow a goal?', 'Claude Code, Codex and the other agents you run in Happier. Some have goals of their own, and Happier uses them. For the rest, Happier checks after each turn and sends them on. <a href="/agents">See all agents</a>.'],
         ['Can I use it for something other than code?', 'Yes. “Twelve product texts, none longer than 80 words, and Priya says yes to each” is a goal. So is a report in which every number has its source.'],
+        ['Can I use a goal in a session I share with my team?', 'Yes. In a session others write in, going on by itself only has the rights that hold for everybody there. So it asks more often, and the goal says so where you set it.'],
         ['Who can see my goals and results?', 'The people who can open the session or the project. They are part of it and just as protected: with end-to-end encryption on, our server can’t read them. <a href="/security">How your data is protected</a>.'],
       ],
     },
   ],
 
   close: {
-    title: 'Say where the finish line is.',
-    text: 'Join the 0.3 Alpha, and stop saying “go on”.',
-    gaTitle: 'Say where the finish line is.',
-    gaText: 'Goals and experiments for the coding agents you already use, on your own computers.',
+    title: 'What should be twice as good tomorrow?',
+    text: 'Join the 0.3 Alpha, say the number, and let them climb.',
+    gaTitle: 'What should be twice as good tomorrow?',
+    gaText: 'Goals, experiments and hill climbs for the coding agents you already use, on your own computers.',
   },
 };

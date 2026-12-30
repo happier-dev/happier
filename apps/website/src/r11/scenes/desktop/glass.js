@@ -254,7 +254,10 @@ export function mount(sec) {
   });
 
   paint();
+  // The window tries the themes on by itself, until somebody touches it.
+  let used = STILL, due = 0.4, turn = 0; const own = TH_THEMES.map((x) => x.id).filter((id) => id !== S.current); own.push(S.current);
+  ['pointerdown', 'focusin'].forEach((name) => root.addEventListener(name, () => { used = true; note.setAttribute('aria-live', 'polite'); })); if (!STILL) note.setAttribute('aria-live', 'off');
   // The sun crosses the window in a minute and comes back. Twelve steps a second are enough for that, and the glass is redrawn less.
   const sun = root.querySelector('.dk-th__sun'); let step = -1;
-  timeline({ el: root, len: 80, frame(t) { const now = Math.floor(t * 12); if (STILL || now === step) return; step = now; const way = Math.sin((now / 960) * Math.PI * 2); sun.setAttribute('transform', `translate(${(way * 430).toFixed(1)} ${(Math.abs(way) * 60).toFixed(1)})`); } });
+  timeline({ el: root, len: 80, frame(t) { if (!used && t >= due && t < due + 1) { S.current = S.kept = own[turn++ % own.length]; paint(); due = (t + 3.2) % 80; } const now = Math.floor(t * 12); if (STILL || now === step) return; step = now; const way = Math.sin((now / 960) * Math.PI * 2); sun.setAttribute('transform', `translate(${(way * 430).toFixed(1)} ${(Math.abs(way) * 60).toFixed(1)})`); } });
 }

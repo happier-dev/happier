@@ -250,3 +250,78 @@
   .ed--monitoring #incident-loop [data-lp="3"] .ed-fit { width: min(100%, 220px); }
 }
 @media (prefers-reduced-motion: reduce) { .ed--monitoring :is(.bm, .sf, .ac, .dw, .qu, .hb) :is(*, *::before, *::after) { transition: none !important; animation: none !important; } }
+
+/* The buffet: it works, and is it as you want it? (buffet.js) */
+.ed--monitoring .bu { --wall: #43262c; --wall2: #4d2d33; --cloth: #efe9df; --fold: #d6cdbf; }
+:root[data-theme="light"] .ed--monitoring .bu { --wall: #f2c9b4; --wall2: #edbda5; --cloth: #fffdf8; --fold: #e8dfd0; }
+.ed--monitoring :is(.bu, .nl) :is(p, ul, h3, h4) { margin: 0; padding: 0; list-style: none; }
+.ed--monitoring :is(.bu, .nl) :is(em, i) { font-style: normal; }
+.ed--monitoring .bu__room { position: relative; height: 446px; overflow: hidden; }
+.ed--monitoring .bu__wall { position: absolute; inset: 0; background: repeating-linear-gradient(90deg, var(--wall) 0 34px, var(--wall2) 34px 68px); }
+.ed--monitoring .bu__cloth { position: absolute; inset: auto 0 0; height: 150px; background: linear-gradient(rgba(0, 0, 0, .1), transparent 14px), radial-gradient(circle at 50% 0, var(--fold) 0 26px, transparent 27px) 0 0 / 74px 40px repeat-x, var(--cloth); }
+.ed--monitoring .bu__room ul { position: absolute; left: 50%; bottom: 0; display: grid; grid-template-columns: repeat(6, 150px); gap: 12px; transform: translateX(-50%); }
+.ed--monitoring .bu__room li { position: relative; height: 446px; }
+.ed--monitoring .bu__room li button { position: absolute; left: 0; top: 0; width: 150px; height: 316px; padding: 0; cursor: pointer; }
+.ed--monitoring .bu__room li button:focus-visible { outline: 3px solid #ffd27a; outline-offset: -4px; border-radius: 12px; }
+.ed--monitoring .bu__lamp { position: absolute; left: 0; top: 0; width: 150px; height: 244px; }
+.ed--monitoring .bu__cone { fill: #ffdf9a; opacity: .26; }
+.ed--monitoring :is(.bu__plate, .bu__dome) { position: absolute; left: 0; bottom: 0; width: 150px; height: 103px; overflow: visible; }
+.ed--monitoring .bu__dome { transition: transform .36s cubic-bezier(.3, 1.3, .5, 1); }
+.ed--monitoring .bu__room li[data-up] .bu__dome { transform: translateY(-88px) rotate(-9deg); }
+.ed--monitoring .bu__room li:nth-child(even)[data-up] .bu__dome { transform: translateY(-88px) rotate(8deg); }
+.ed--monitoring .bu__room li button:hover .bu__dome { translate: 0 -5px; }
+.ed--monitoring .bu__roll { animation: bu-roll 2.6s ease-in-out infinite alternate; }
+@keyframes bu-roll { from { transform: translateX(-26px); } to { transform: translateX(26px); } }
+.ed--monitoring .bu__room li p { position: absolute; left: 6px; right: 6px; top: 330px; display: grid; gap: 1px; justify-items: center; height: 96px; align-content: center; border-radius: 10px; text-align: center; color: #2b211c; background: #fff; box-shadow: 0 6px 16px -8px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(0, 0, 0, .08); }
+.ed--monitoring .bu__room li strong { font-size: 14px; font-weight: 500; }
+.ed--monitoring .bu__room li p > span { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; align-content: center; gap: 0 5px; min-height: 52px; opacity: 0; transform: scale(.8); transition: opacity .12s, transform .2s cubic-bezier(.3, 1.7, .5, 1); color: #1d6b3d; }
+.ed--monitoring .bu__room li p > span[data-on] { opacity: 1; transform: none; }
+.ed--monitoring .bu__room li p b { flex: 1 0 100%; font-size: 26px; font-weight: 600; line-height: 1.1; letter-spacing: -.03em; }
+.ed--monitoring .bu__room li p small { font-size: 13.5px; font-weight: 500; }
+.ed--monitoring .bu__room li[data-up]:not([data-fine]) p > span { color: #a3301f; }
+.ed--monitoring .bu__late, .ed--monitoring .bu__gone { position: absolute; width: 130px; height: 260px; }
+.ed--monitoring :is(.bu__late, .bu__gone) .pp { width: 130px; height: 260px; overflow: visible; }
+.ed--monitoring .bu__late { left: calc(50% - 618px); bottom: 34px; z-index: 1; }
+.ed--monitoring .bu__late b { position: absolute; left: 4px; bottom: calc(100% + 10px); padding: 8px 13px; border-radius: 14px 14px 14px 3px; font-size: 16px; white-space: nowrap; color: #1d1a17; background: #fff; }
+.ed--monitoring .bu__gone { left: calc(50% + 474px); bottom: 34px; z-index: 1; transform-origin: 50% 100%; }
+.ed--monitoring .bu__k { display: flex; justify-content: center; gap: 4px; width: fit-content; margin: 28px auto 0; padding: 5px; border-radius: 18px; background: var(--fill); }
+.ed--monitoring .bu__k button { min-height: 46px; padding: 0 20px; border-radius: 13px; font-size: 16px; font-weight: 500; color: var(--fg-2); cursor: pointer; }
+.ed--monitoring .bu__k button[aria-pressed="true"] { color: var(--bg); background: var(--fg); }
+/* Monitoring with both kinds of check */
+.ed--monitoring .nl { padding: clamp(84px, 8vw, 128px) var(--gutter) 0; }
+.ed--monitoring .nl h3 { margin-bottom: 30px; text-align: center; font-size: var(--t2); font-weight: 500; line-height: 1.12; letter-spacing: -.04em; }
+.ed--monitoring .nl__w { width: min(780px, 100%); margin: 0 auto; padding: 24px 26px 14px; border-radius: 18px; text-align: left; box-shadow: var(--rise); }
+.ed--monitoring .nl__h { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; font-size: 14px; }
+.ed--monitoring .nl__h > b { font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
+.ed--monitoring .nl__h em { margin-right: 16px; font-weight: 600; color: var(--attention); }
+.ed--monitoring .nl__k { display: flex; flex-wrap: wrap; gap: 4px; margin: 14px 0 6px -4px; }
+.ed--monitoring .nl__k button { min-height: 40px; padding: 0 13px; border-radius: 10px; font-size: 13.5px; font-weight: 500; color: var(--fg-2); cursor: pointer; }
+.ed--monitoring .nl__k button[aria-pressed="true"] { color: var(--fg); background: var(--aui-fill-2); }
+.ed--monitoring .nl h4 { padding: 14px 0 4px; font-size: 13px; font-weight: 600; }
+.ed--monitoring .nl li { display: grid; grid-template-columns: 18px minmax(0, 1fr) 178px 118px; align-items: center; gap: 0 14px; min-height: 58px; border-top: 1px solid var(--aui-hair); }
+.ed--monitoring .nl li[hidden], .ed--monitoring .nl section[hidden] { display: none; }
+.ed--monitoring .nl li > svg { color: var(--fg-3); }
+.ed--monitoring .nl li b { display: block; font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+.ed--monitoring .nl li small { display: block; font-size: 13px; line-height: 1.35; color: var(--fg-2); }
+.ed--monitoring .nl__bars { display: flex; align-items: flex-end; gap: 2px; height: 20px; }
+.ed--monitoring .nl__bars i { flex: 1; border-radius: 1px; background: var(--live); opacity: .8; }
+.ed--monitoring .nl__bars i[data-bad] { background: var(--attention); opacity: 1; }
+.ed--monitoring .nl__v { text-align: right; font-variant-numeric: tabular-nums; }
+.ed--monitoring .nl li[data-need] .nl__v :is(b, small) { color: var(--attention); }
+@media (max-width: 1290px) and (min-width: 1041px) { .ed--monitoring .bu__room ul { grid-template-columns: repeat(6, 138px); gap: 8px; } .ed--monitoring .bu__room li button, .ed--monitoring :is(.bu__lamp, .bu__plate, .bu__dome) { width: 138px; } .ed--monitoring .bu__late { left: calc(50% - 588px); } .ed--monitoring .bu__gone { left: calc(50% + 438px); width: 112px; height: 224px; } .ed--monitoring .bu__gone .pp { width: 112px; height: 224px; } }
+@media (max-width: 1040px) { .ed--monitoring .bu__room ul { grid-template-columns: repeat(3, 150px); height: 446px; } .ed--monitoring .bu__room li:nth-child(n + 4) { display: none; } }
+@media (max-width: 819px) {
+  .ed--monitoring .bu__room { height: 420px; }
+  .ed--monitoring .bu__room ul { grid-template-columns: repeat(3, 112px); gap: 8px; height: 420px; }
+  .ed--monitoring .bu__room li { height: 420px; }
+  .ed--monitoring .bu__room li button { width: 112px; height: 300px; }
+  .ed--monitoring .bu__lamp { width: 112px; height: 182px; }
+  .ed--monitoring :is(.bu__plate, .bu__dome) { width: 112px; height: 77px; }
+  .ed--monitoring .bu__room li[data-up] .bu__dome { transform: translateY(-62px) rotate(-9deg); }
+  .ed--monitoring .bu__room li p { left: 2px; right: 2px; top: 312px; }
+  .ed--monitoring :is(.bu__late, .bu__gone) { display: none; }
+  .ed--monitoring .bu__k button { padding: 0 14px; font-size: 14.5px; }
+  .ed--monitoring .nl__w { padding: 20px 16px 10px; }
+  .ed--monitoring .nl li { grid-template-columns: 18px minmax(0, 1fr) auto; padding: 9px 0; }
+  .ed--monitoring .nl__bars { grid-area: 2 / 2 / 3 / 4; margin-top: 8px; }
+}

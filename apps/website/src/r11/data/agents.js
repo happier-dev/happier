@@ -321,7 +321,7 @@ export default {
       lede: 'Give one session the Orchestrator role and a job that splits. The lead hands out the work, and each worker reports back to it.',
       html: `${build.html}${facts([
         ['The order is part of the plan', 'What can start, starts at once. What builds on something else waits for it.'],
-        ['Nobody gets in the way', 'Every worker has a branch and <a href="/features/projects#worktrees">a Git worktree of its own</a>.'],
+        ['Nobody gets in the way', 'Every worker can have <a href="/features/projects#worktrees">a branch and a Git worktree of its own</a>. Or they share one folder: <a href="/features/parallel-agents#choose">you choose</a>.'],
         ['Nothing starts before you say so', 'Ask for changes or reject the plan, and the lead comes back with another.'],
         ['The lead keeps it together', 'Workers ask the lead and report to it. When all are back, it marks the work ready for your review.'],
       ])}`,
@@ -376,7 +376,7 @@ export default {
       lede: 'Choose <b>Make coordinator</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
       html: `<article id="make-coordinator">${hang.html}${facts([
         ['Routine answers stay with the lead', 'Turn on Answer worker questions, and it replies to what the brief settles. Your decisions still come to you.'],
-        ['One tree', 'Open Agents to see every worker under its lead, as a list or a map, on desktop and phone.'],
+        ['One tree', 'Open <b>Work</b> to see every worker under its lead, as a list, a board or a map, on desktop and phone.'],
         ['Reuse a Crew', 'Save the lead and everyone under it, and start them together next time. <a href="/features/agent-swarms#crew-shape">See how crews nest</a>.'],
         ['Consult a specialist', 'Ask a specialist for a second opinion, inspect what they used, and save the useful method or role instructions for later.'],
       ])}<p class="ed-more"><a href="/use-cases/orchestration">Follow the orchestration walkthrough →</a></p></article>`,
@@ -535,7 +535,7 @@ export default {
       lede: 'Claude Code and Codex pools switch accounts before hitting a usage limit. The request in flight finishes, then the turn continues on the next account without a restart.',
       html: `${tracks.html}${facts([
         ['Automatic', 'The pool moves to the next account that still has quota, early at 15% remaining by default.'],
-        ['Expiring first', 'It spends the quota that resets soonest.'],
+        ['Expiring first', 'When it changes, it takes the account whose quota resets soonest, so as little as possible is lost. <a href="/features/usage-limits#soonest-first">See what that saves</a>'],
         ['Always in view', 'Live quota gauges in the composer show what’s left.'],
         ['All used up?', 'The session can wait and pick up again at the first reset.'],
       ])}`,
@@ -585,6 +585,7 @@ export default {
         { id: 'permission-modes', label: 'Permissions', icon: 'lock', pic: { r11: 'agents/perm-modes', size: WINDOW, crop: [1030, 490, 1436, 900], mcrop: [1258, 810, 894, 572], alt: 'The permission mode menu: Default asks before editing files or running commands, Read only, Auto edits without asking, and YOLO runs everything without asking.' }, title: 'Control every tool with permission modes and an AI reviewer.', text: 'Switch between Read-only, Default, Auto, YOLO, and Plan modes, or let an AI approval reviewer handle routine prompts and escalate only risky actions.',
           points: [
             'Switch per session between Read-only, Default, Auto, YOLO, and Plan modes',
+            'In Auto, Codex’s own reviewer looks at risky steps first, and you are asked when it can’t. In Read-only and Plan, writing is refused without a question',
             'Let an AI approval reviewer clear routine prompts while escalating risky actions',
             'Keep subagents strictly within their lead session’s permission ceiling',
           ] },
@@ -673,7 +674,7 @@ export default {
       items: [
         { icon: 'review', href: '/features/reviews', title: 'Reviews and second opinions', text: 'Ask for a read-only second opinion, or run CodeRabbit, DeepSec, RoboRev and your own agents in rounds.' },
         { icon: 'workflow', href: '/features/workflows#in-session', title: 'Workflows, saved or one-off', text: 'Save Workflows for schedules and events, or let an agent run one on the fly inside the session.' },
-        { icon: 'plan', href: '/features/boards', title: 'Session Board and Overview', text: 'Charts, notes and live widgets an agent posts, pinned beside the chat.' },
+        { icon: 'plan', href: '/features/boards', title: 'Session Widgets and Overview', text: 'Charts, notes and live widgets an agent posts, pinned beside the chat.' },
         { icon: 'key', href: '/features/machines#places', title: 'Temporary computer', text: 'Run one session on a teammate’s computer after they approve it; it stops when the session ends.' },
         { icon: 'agent', href: '/features/bots', title: 'Bots', text: 'Long-running agents that keep working on a queue or a schedule.' },
         { icon: 'issue', href: '/features/issues', title: 'Issues and PRs to agents', text: 'Hand an issue or an error to an agent and get a pull request back.' },

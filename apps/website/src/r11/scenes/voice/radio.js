@@ -9,7 +9,7 @@ const NEWS = [
   { name: 'Ready', n: 2, at: 83, say: 'And two are ready for you: Relay retry and Fix settings modal. That’s all, enjoy your coffee.' },
 ];
 /** Seconds: the needle travels, the news is read, a breath. */
-const TUNE = 0.9, READ = 4.6, LAP = 7.4;
+const TUNE = 0.35, READ = 4.2, LAP = 6.4;
 const THINGS = {
   clock: '<svg viewBox="0 0 80 84"><circle cx="22" cy="14" r="10" fill="#c9604a"/><circle cx="58" cy="14" r="10" fill="#c9604a"/><path d="M20 76l-7 8M60 76l7 8" stroke="#8d4030" stroke-width="6" stroke-linecap="round"/><circle cx="40" cy="46" r="34" fill="#d96c53"/><circle cx="40" cy="46" r="26" fill="#fbf4e6"/><path d="M40 46V29M40 46l-9 13" stroke="#2a2622" stroke-width="4" stroke-linecap="round"/></svg>',
   plant: '<svg viewBox="0 0 96 130"><path d="M48 86C44 56 26 44 8 40c2 22 16 38 40 46zM48 84c2-34 18-50 40-56-1 28-14 46-40 56zM48 80C38 54 40 26 50 6c12 22 12 50-2 74z" fill="#5f9a68"/><path d="M48 80C42 56 44 30 50 6c-2 26-3 50-2 74z" fill="#4a8053"/><path d="M24 84h48l-6 46H30z" fill="#c98a5e"/><path d="M20 80h56v10H20z" fill="#b5764b"/></svg>',
@@ -31,7 +31,7 @@ export const html = `<div class="vra"><canvas aria-hidden="true"></canvas><div c
 
 export function mount(host) {
   const el = host.querySelector('.vra'), canvas = el.querySelector('canvas'), grille = el.querySelector('.vra__g'), dots = [...grille.querySelectorAll('circle')], needle = el.querySelector('.vra__n'), knobs = [...el.querySelectorAll('.vra__r > p i')], says = el.querySelector('.vra__t span'), buttons = [...el.querySelectorAll('button')], mug = el.querySelector('[data-thing="mug"]');
-  let cur = 0, start = 0, now = 0, x = NEWS[0].at, mid = [0, 0], cup = null, sun = '', beat = 0;
+  let cur = 0, start = 0, now = 0, x = STILL ? NEWS[0].at : NEWS.at(-1).at, /* the needle runs to the first station */ mid = [0, 0], cup = null, sun = '', beat = 0;
   const go = (i, t = now) => { cur = i; start = t; press(buttons, i); if (STILL) { x = NEWS[i].at; } };
   const scene = {
     el, canvas, still: 0, threshold: 0.25,

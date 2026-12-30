@@ -1,0 +1,340 @@
+/* Home, a bell on anything: a film evening on the sofa, and "Not it!". It stands on the page's own ground. */
+.sc--bell {
+  --floor: #201f1d;
+  --rug: #3a3350;
+  --sofa: #2f7f86;
+  --sofa-2: #276b72;
+}
+:root[data-theme='light'] .sc--bell {
+  --floor: #ece7dd;
+  --rug: #cfc3ea;
+  --sofa: #3f9aa1;
+  --sofa-2: #32838a;
+}
+.sc--bell .cou {
+  position: relative;
+  height: 440px;
+  margin-top: 34px;
+  overflow-x: clip;
+}
+.sc--bell .cou i {
+  font-style: normal;
+}
+.sc--bell .cou__floor {
+  position: absolute;
+  inset: auto 0 0;
+  height: 132px;
+  background: var(--floor);
+}
+.sc--bell .cou__rug {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  width: min(880px, 96%);
+  height: 74px;
+  margin-left: calc(min(880px, 96%) / -2);
+  border-radius: 50%;
+  background: var(--rug);
+}
+.sc--bell .cou__set {
+  position: absolute;
+  left: 50%;
+  bottom: 44px;
+  width: 640px;
+  height: 300px;
+  margin-left: -320px;
+}
+.sc--bell .cou__back {
+  position: absolute;
+  left: 0;
+  bottom: 60px;
+  width: 640px;
+  height: 200px;
+}
+.sc--bell .cou__front {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  bottom: 0;
+  width: 640px;
+  height: 136px;
+}
+.sc--bell .cou__s {
+  position: absolute;
+  z-index: 1;
+  left: calc(56px + var(--s) * 106px);
+  bottom: 92px;
+  width: 104px;
+  height: 135px;
+  transform-origin: 50% 100%;
+  transition: transform 0.18s;
+}
+.sc--bell .cou__s[data-s='2'] {
+  left: 262px;
+  width: 118px;
+  height: 130px;
+  bottom: 108px;
+}
+.sc--bell .cou__s > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.sc--bell .cou__s[data-out] {
+  z-index: 5;
+  transition: none;
+}
+.sc--bell .cou__s[data-out] > svg {
+  transform: scaleX(var(--turn, 1));
+}
+.sc--bell .cou__nose,
+.sc--bell .cou__torch {
+  opacity: 0;
+}
+.sc--bell .cou__s[data-nose] .cou__nose {
+  opacity: 1;
+  animation: cou-nose 0.16s ease-out;
+}
+@keyframes cou-nose {
+  from {
+    transform: translateY(26px);
+  }
+}
+.sc--bell .cou__s[data-nose] .ao-r__a--2 {
+  opacity: 0;
+}
+.sc--bell .cou__s[data-out] .cou__torch {
+  opacity: 1;
+}
+.sc--bell .cou__s[data-walks] .ao-r__l {
+  animation: cou-walk 0.18s ease-in-out infinite alternate;
+  transform-origin: 50px 104px;
+}
+.sc--bell .cou__s[data-walks] .ao-r__l--2 {
+  animation-direction: alternate-reverse;
+}
+@keyframes cou-walk {
+  from {
+    transform: rotate(16deg);
+  }
+  to {
+    transform: rotate(-16deg);
+  }
+}
+.sc--bell .cou__corn {
+  position: absolute;
+  z-index: 4;
+  left: 284px;
+  bottom: 82px;
+  width: 74px;
+  height: 66px;
+  overflow: visible;
+}
+.sc--bell .cou[data-at='ring'] .cou__corn circle {
+  animation: cou-pop 0.42s ease-out;
+  animation-delay: calc(var(--n) * 18ms);
+}
+@keyframes cou-pop {
+  45% {
+    transform: translateY(calc(-24px - var(--n) * 5px));
+  }
+}
+.sc--bell .cou__t {
+  position: absolute;
+  bottom: 34px;
+  display: grid;
+  justify-items: center;
+  width: 124px;
+  padding: 0;
+  border-radius: 16px;
+  cursor: pointer;
+  color: var(--fg);
+}
+.sc--bell .cou__t--0 {
+  left: calc(50% - 592px);
+}
+.sc--bell .cou__t--1 {
+  left: calc(50% - 456px);
+  bottom: 58px;
+}
+.sc--bell .cou__t--2 {
+  left: calc(50% + 334px);
+  bottom: 58px;
+}
+.sc--bell .cou__t--3 {
+  left: calc(50% + 470px);
+}
+.sc--bell .cou__bell {
+  width: 58px;
+  height: 52px;
+  margin-bottom: -48px;
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+}
+.sc--bell .cou__ding {
+  transform-origin: 30px 8px;
+}
+.sc--bell .cou__rays {
+  opacity: 0;
+}
+.sc--bell .cou__t[data-rings] .cou__rays {
+  opacity: 1;
+}
+.sc--bell .cou__thing {
+  width: 112px;
+  height: 116px;
+  transition: transform 0.2s;
+}
+.sc--bell .cou__t:hover .cou__thing {
+  transform: translateY(-4px);
+}
+.sc--bell .cou__t b {
+  margin-top: 6px;
+  font-size: 15px;
+  font-weight: 500;
+}
+.sc--bell .cou__t:focus-visible {
+  outline: 3px solid var(--fg);
+  outline-offset: 4px;
+}
+.sc--bell .cou__say {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  top: 40px;
+  margin: 0;
+  width: max-content;
+  max-width: 280px;
+  padding: 10px 16px;
+  border-radius: 18px;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: center;
+  color: #1d1a17;
+  background: #fff;
+  box-shadow: 0 10px 26px -10px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  transform: translate(-50%, -88%) scale(0.9);
+  transition:
+    opacity 0.12s,
+    transform 0.2s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.sc--bell .cou__say[data-on] {
+  opacity: 1;
+  transform: translate(-50%, -100%);
+}
+.sc--bell .cou__do {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 28px 20px clamp(52px, 7vh, 84px);
+  background: var(--floor);
+}
+.sc--bell .cou__do p {
+  margin: 0;
+  font-size: 17px;
+}
+.sc--bell .cou__do div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.sc--bell .cou__do button {
+  height: 46px;
+  padding: 0 20px;
+  border-radius: 23px;
+  font-size: 15.5px;
+  font-weight: 500;
+  color: var(--fg);
+  background: var(--fill-2);
+}
+.sc--bell .cou__do button[aria-pressed='true'] {
+  color: var(--on-btn);
+  background: var(--btn);
+}
+@media (max-width: 1160px) and (min-width: 820px) {
+  .sc--bell .cou__set {
+    scale: 0.8;
+    transform-origin: 50% 100%;
+  }
+  .sc--bell .cou__t--0 {
+    left: 8px;
+  }
+  .sc--bell .cou__t--1 {
+    left: 112px;
+  }
+  .sc--bell .cou__t--2 {
+    left: auto;
+    right: 112px;
+  }
+  .sc--bell .cou__t--3 {
+    left: auto;
+    right: 8px;
+  }
+  .sc--bell .cou__t {
+    scale: 0.84;
+  }
+}
+@media (max-width: 819px) {
+  .sc--bell .cou {
+    height: 456px;
+  }
+  .sc--bell .cou__set {
+    scale: 0.58;
+    transform-origin: 50% 100%;
+    bottom: 188px;
+  }
+  .sc--bell .cou__floor {
+    height: 270px;
+  }
+  .sc--bell .cou__rug {
+    bottom: 158px;
+  }
+  .sc--bell .cou__t {
+    width: 25%;
+    bottom: 10px;
+  }
+  .sc--bell .cou__t--0 {
+    left: 0;
+  }
+  .sc--bell .cou__t--1 {
+    left: 25%;
+  }
+  .sc--bell .cou__t--2 {
+    left: 50%;
+  }
+  .sc--bell .cou__t--3 {
+    left: 75%;
+  }
+  .sc--bell .cou__thing {
+    width: 78px;
+    height: 81px;
+  }
+  .sc--bell .cou__bell {
+    width: 46px;
+    height: 41px;
+    margin-bottom: -38px;
+  }
+  .sc--bell .cou__t b {
+    font-size: 13.5px;
+  }
+  .sc--bell .cou__say {
+    max-width: 210px;
+    font-size: 15.5px;
+  }
+  .sc--bell .cou__do button {
+    padding: 0 15px;
+  }
+}
+.sc--bell .cou__tv { position: absolute; z-index: 5; left: 232px; bottom: -42px; width: 176px; height: 111px; }
+.sc--bell .cou__glow { position: absolute; z-index: 2; left: 60px; right: 60px; bottom: 70px; height: 190px; background: radial-gradient(60% 100% at 50% 100%, rgba(168, 208, 255, .5), transparent); mix-blend-mode: screen; pointer-events: none; animation: cou-film 3.4s steps(1) infinite; }
+@keyframes cou-film { 0%, 100% { opacity: .7; } 18% { opacity: .35; } 27% { opacity: .9; } 52% { opacity: .5; } 60% { opacity: 1; } 81% { opacity: .4; } }
+.sc--bell .cou__s em { position: absolute; z-index: 2; left: 50%; bottom: calc(100% + 26px); padding: 6px 12px; border-radius: 13px; font-style: normal; font-size: 16px; font-weight: 600; white-space: nowrap; color: #1d1a17; background: #ffe39a; opacity: 0; transform: translateX(-50%) scale(.6); transition: opacity .08s, transform .18s cubic-bezier(.3, 1.8, .5, 1); }
+.sc--bell .cou__s:nth-child(odd) em { bottom: calc(100% + 60px); }
+.sc--bell .cou__s[data-nose] em { opacity: 1; transform: translateX(-50%); }
+@media (max-width: 819px) { .sc--bell .cou__s em { font-size: 25px; padding: 9px 17px; border-radius: 20px; } }
+@media (prefers-reduced-motion: reduce) { .sc--bell .cou__glow { animation: none; } }

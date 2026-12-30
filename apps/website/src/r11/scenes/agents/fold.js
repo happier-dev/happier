@@ -16,7 +16,7 @@ const STEPS = [
   { id: 'report', label: 'Report', title: 'A report, then your review', text: 'Each worker hands back checks run, the PR, screenshots, a preview link and any deviation from the plan. When all are done, the lead marks the work ready for your review. <a href="/features/software-factory">Automate the loop in Software Factory →</a>', drawn: `<div class="fld__r"><p>${mark('claude')}<b>Discord rate limits</b></p><ul>${['64 tests passed', 'PR #2493, checks passed', 'Two screenshots', 'A preview link', 'One deviation from the plan'].map((x, i) => `<li style="--i:${i}">${x}</li>`).join('')}</ul></div>` },
 ];
 const SAYS = { go: (i) => `Step ${i + 1} of 5. ${STEPS[i].label}.`, wait: 'It waits for you here. Nothing goes on before you say so.', change: 'Sent back. The lead changes the plan and asks again.', no: 'Rejected. Nothing was started.', done: 'Everything is back. Ready for your review.' };
-const OPEN = 1, EVERY = 5.2, PATIENCE = 5, REST = 9;
+const OPEN = 1, EVERY = 4.6, PATIENCE = 2.8, REST = 6.5;
 
 /** A folded part leans one way, the next one back, so the sheet stays one piece: `up` is how high the left edge of a part stands. */
 const lean = (i, open) => { const far = Math.abs(i - open); if (!far) return '--up:0;--down:0'; const near = far % 2 ? 0 : 1, away = far % 2 ? 1 : 0; return i < open ? `--up:${away};--down:${near}` : `--up:${near};--down:${away}`; };
@@ -27,7 +27,7 @@ export const html = `<div class="fld" data-open="${OPEN}"><ol class="fld__s">${S
 
 export function mount(host) {
   const el = host.querySelector('.fld'), parts = [...el.querySelectorAll('.fld__p')], tabs = parts.map((p) => p.firstElementChild), says = el.querySelector('.fld__g span'), answers = [...el.querySelectorAll('[data-a]')], replies = [...el.querySelectorAll('[data-q]')];
-  let open = STILL ? OPEN : 0, since = 0, held = STILL, line = '';
+  let open = STILL ? OPEN : 0, since = EVERY - 0.5, /* it opens at your yes soon after you arrive */ held = STILL, line = '';
   const show = () => {
     parts.forEach((p, i) => { p.toggleAttribute('data-on', i === open); p.style.cssText = lean(i, open); p.lastElementChild.inert = i !== open; tabs[i].setAttribute('aria-expanded', String(i === open)); });
     el.dataset.open = open; set(says, line || (open === 1 ? SAYS.wait : open === 4 ? SAYS.done : SAYS.go(open)));

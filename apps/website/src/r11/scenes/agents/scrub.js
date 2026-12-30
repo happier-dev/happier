@@ -40,8 +40,8 @@ export function mount(host) {
   const words = () => { const turn = turnAt(Math.round(at)); set(says, cut ? `The code is back at turn ${cut}. The conversation is all still there.` : at >= STEPS - 0.5 ? 'Two turns ago, everything worked. Drag back and see.' : turn ? `Turn ${turn}. ${TURNS[turn][2] ? 'Everything worked here.' : 'It was already broken here.'}` : 'Before the first turn.'); set(key, cut ? 'Bring it all back' : 'Roll back to here'); key.inert = !cut && at >= STEPS - 0.5; };
   const move = (to) => { want = to; cut = 0; fall = 0; if (STILL) { at = to; show(); words(); draw(); } };
   const cutHere = () => { cut = Math.max(1, turnAt(Math.round(want))); if (STILL) fall = 1; };
-  timeline({ el, len: 22, frame(t, dt) {
-    if (!STILL && !held) { if (t < 0.1) { want = STEPS; cut = 0; fall = 0; } else if (t > 2.6 && t < 9) want = STEPS + (ENDS[GOOD] - STEPS) * clamp((t - 2.6) / 4.6); else if (t >= 9 && !cut && t < 18) cutHere(); else if (t >= 18.5) { cut = 0; fall = 0; want = STEPS; } }
+  timeline({ el, len: 15.4, frame(t, dt) {
+    if (!STILL && !held) { if (t < 0.1) { want = STEPS; cut = 0; fall = 0; } else if (t > 0.5 && t < 4.6) want = STEPS + (ENDS[GOOD] - STEPS) * clamp((t - 0.5) / 3.2); else if (t >= 4.6 && !cut && t < 13) cutHere(); else if (t >= 13.4) { cut = 0; fall = 0; want = STEPS; } }
     if (!STILL) { at += (want - at) * clamp(dt * (dragging ? 24 : 7)); if (Math.abs(want - at) < 0.02) at = want; if (cut) fall = clamp(fall + dt * 1.8); }
     if (!dragging) range.value = String(at); show(); words(); draw();
   } });

@@ -7,16 +7,16 @@ const STEPS = [
   { time: '14:04', name: 'Not reviewed', title: 'All tests pass. Nobody read it.', text: 'Claude changed 9 files and all 48 tests are green. Happier tells you nobody has looked at the change, and one press starts a review.' },
   { time: '14:05', name: 'Reviewers', title: 'Several read it at once.', text: 'Fresh Claude and Codex sessions read on their own, so they don’t copy each other. You can add a session you already have, a Bot, a teammate or an engine like CodeRabbit.' },
   { time: '14:12', name: 'Double-check', title: 'Then they check each other.', text: 'In the Double-check, another agent looks at every finding and says what it would do, and why. The finding stays open until you decide. If a reviewer hit a rate limit, you see that too, with Retry.' },
-  { time: '14:18', name: 'Fixes sent', title: 'You choose. Your agent fixes.', text: 'Mark what matters with Implement fix and ignore the rest. The fixes go to this session, another one or a new draft, and each one links to its commit.' },
-  { time: '14:31', name: 'Round 2', title: 'Everybody looks again.', text: 'Round 2 marks each finding New, Still there or Not found, in the same Review. You decide what’s fixed.' },
+  { time: '14:18', name: 'Fixes sent', title: 'You choose. Your agent fixes.', text: 'Press Fix it on what matters and leave the rest. The fixes go to this session, another one or a new draft, and each one links to its commit.' },
+  { time: '14:31', name: 'Round 2', title: 'Everybody looks again.', text: 'Round 2 marks each finding New, Still there or, once somebody has checked it, Fixed. It’s all in the same Review.' },
 ];
 const PENS = ['claude', 'codex', 'antigravity', 'you'];
 /** The page. `wrong` is what gets struck, `right` what is written over it, `note` what stands in the margin, `last` what round 2 says. */
 const PAGE = [
   ['function closeWindow() {'],
-  ['  if (', 'closing', ') clearDraft()', { right: 'saved', by: 'claude', also: 'codex', note: 'Loses what you typed', word: 'fix', last: 'Not found' }],
+  ['  if (', 'closing', ') clearDraft()', { right: 'saved', by: 'claude', also: 'codex', note: 'Loses what you typed', word: 'fix', last: 'Fixed' }],
   ['  hide(window)'], ['}'], ['function openTab(tab) {'],
-  ['  setKey(route', ' + tab', ')', { right: '', by: 'codex', also: 'claude', note: 'Jumps back to the top', word: 'fix', last: 'Not found' }],
+  ['  setKey(route', ' + tab', ')', { right: '', by: 'codex', also: 'claude', note: 'Jumps back to the top', word: 'fix', last: 'Fixed' }],
   ['  show(tab)'], ['}'],
   ['export ', 'default', ' closeWindow', { by: 'codex', note: 'A matter of taste', word: 'skip', last: 'Still there' }],
 ];
@@ -71,6 +71,6 @@ export function mount(host) {
     });
   };
   const END = EACH - 0.05;
-  const scene = timeline({ el, len: EACH * STEPS.length, still: EACH * 3 + END, frame(t) { if (held >= 0 && t > held * EACH + END) scene.t = t = held * EACH + END; draw(t); } });
+  const scene = timeline({ el, len: EACH * STEPS.length, still: EACH * 3 + END, frame(t, dt) { if (dt && held < 0 && t < EACH - 0.15) scene.t = t = EACH - 0.15; /* by itself, the clean page is only a moment */ if (held >= 0 && t > held * EACH + END) scene.t = t = held * EACH + END; draw(t); } });
   keys.forEach((key, i) => { key.onclick = () => { held = i; scene.t = i * EACH + (STILL ? END : 0.05); scene.redraw(); }; });
 }

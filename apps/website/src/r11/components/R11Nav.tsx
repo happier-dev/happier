@@ -517,6 +517,10 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                                 <span>All of the Store</span>
                                 {ARROW_SVG}
                             </a>
+                            <a className="mega__ag-all" {...linkProps('/community')}>
+                                <span>Meet the community</span>
+                                {ARROW_SVG}
+                            </a>
                         </div>
                     </div>
                 </div>
@@ -682,6 +686,11 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                                     )}
                                 </li>
                             ))}
+                            <li>
+                                <a onClick={() => setSheetOpen(false)} {...linkProps('/community')}>
+                                    Community
+                                </a>
+                            </li>
                             <li>
                                 <a href="https://github.com/happier-dev/happier" target="_blank" rel="noreferrer">
                                     GitHub{stars ? <span className="count">{stars}</span> : null}

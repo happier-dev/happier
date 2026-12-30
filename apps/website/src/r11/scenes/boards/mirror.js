@@ -24,5 +24,5 @@ export function mount(host) {
   const el = host.querySelector('.mi'), keys = [...el.querySelectorAll('button')], says = [...el.querySelectorAll('.mi__t span')]; let at = START, since = 0, now = 0, held = false;
   const go = (i) => { at = i; since = now; press(keys, i); says.forEach((s, k) => s.toggleAttribute('data-on', k === i)); el.dataset.w = WHO[i].id; };
   keys.forEach((k, i) => { k.onclick = () => { held = true; go(i); }; });
-  timeline({ el, frame(t) { now = t; if (!STILL && !held && t - since > (since ? 3.6 : 2.2)) go((at + 1) % WHO.length); } });
+  timeline({ el, frame(t) { now = t; if (!STILL && !held && t - since > (since ? 3.4 : 0.6)) go((at + 1) % WHO.length); } });
 }

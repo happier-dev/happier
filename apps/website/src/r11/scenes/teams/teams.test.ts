@@ -20,7 +20,7 @@ const open = (id: string) => {
 const press = (section: Element, name: string) => [...section.querySelectorAll('button')].find((b) => b.textContent!.includes(name))!.click();
 
 it('keeps every chapter other pages and saved links point to', () => {
-    for (const id of ['invite', 'share', 'grants', 'public-links', 'session-policy', 'defaults', 'follow', 'together', 'team-context', 'team-setup', 'settings-levels', 'encryption', 'team-clouds', 'shared-compute', 'keys', 'credentials', 'external-api', 'usage-activity', 'limits', 'company-directory', 'directory-sync', 'governance']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['invite', 'share', 'grants', 'public-links', 'session-policy', 'defaults', 'follow', 'together', 'team-context', 'team-setup', 'settings-levels', 'encryption', 'team-clouds', 'forgotten', 'shared-compute', 'keys', 'credentials', 'external-api', 'usage-activity', 'limits', 'company-directory', 'directory-sync', 'governance']) expect(document.getElementById(id), id).not.toBeNull();
     for (const link of document.querySelectorAll('a[href^="#"]')) expect(document.getElementById(link.getAttribute('href')!.slice(1))).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
@@ -71,4 +71,13 @@ it('starts new cloud computers at the next provider when one is paused, and stop
     expect(clouds.querySelector('[data-next]')!.textContent).toContain('start at Fly.io');
     clouds.querySelector<HTMLButtonElement>('[data-stop]')!.click();
     expect(clouds.querySelectorAll('li[data-runs]')).toHaveLength(2);
+});
+
+it('deletes the computer nobody booked, and only that one', () => {
+    const house = open('forgotten');
+    const gone = () => [...house.querySelectorAll('li[data-gone] b')].map((e) => e.textContent), booked = () => house.querySelectorAll('li[data-ok]').length, before = booked();
+    expect(gone()).toEqual([]);
+    press(house, 'Delete this one');
+    expect(gone()).toEqual(['Whose?']);
+    expect(booked()).toBe(before);
 });

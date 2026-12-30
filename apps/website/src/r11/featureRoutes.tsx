@@ -60,7 +60,12 @@ import workflowsData from './data/workflows.js';
 import ciReleasesData from './data/ci-releases.js';
 import projectsData from './data/projects.js';
 import littleThingsData from './data/little-things.js';
+import builtAsDesignedData from './data/built-as-designed.js';
+import sharedAccessData from './data/shared-access.js';
 import officeFilesData from './data/office-files.js';
+import storeData from './data/store.js';
+import yourHomeData from './data/your-home.js';
+import parallelAgentsData from './data/parallel-agents.js';
 import abTestingData from './data/ab-testing.js';
 import featureFlagsData from './data/feature-flags.js';
 import tellMeWhenData from './data/tell-me-when.js';
@@ -342,7 +347,7 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'secrets',
-        title: 'Credentials & secrets — 1Password, vault & E2EE | Happier',
+        title: 'Credentials & secrets — encrypted vault, 1Password | Happier',
         description:
             'Store API keys in an end-to-end encrypted vault or 1Password, inject them at runtime without exposing plaintext, and gate secret access.',
         ogTitle: 'End-to-end encrypted secrets with masked approvals and 1Password',
@@ -381,6 +386,36 @@ const NEW_FEATURES: FeatureMeta[] = [
         data: appTestingData,
     },
     {
+        slug: 'shared-access',
+        title: 'Shared access — use an API key without seeing it | Happier',
+        description:
+            'Share an AI Gateway key, a model plan, deployments, a database or a cloud account with your team. Nobody gets the key itself, and you set the limits.',
+        ogTitle: 'Let them in. Keep the key.',
+        ogDescription:
+            'One gateway key, one deploy account and one cloud account for the whole team: used within your limits, never handed out.',
+        data: sharedAccessData,
+    },
+    {
+        slug: 'store',
+        title: 'The Store — workflows, crews and Bots to copy | Happier',
+        description:
+            'Take a workflow, crew, Bot, design or prompt that works for somebody else and make it yours. Publish your own, with keys and private things left out.',
+        ogTitle: 'What is that? I’ll have one, too.',
+        ogDescription:
+            'Look at it first, take your own copy, compare before you update, and give something back.',
+        data: storeData,
+    },
+    {
+        slug: 'your-home',
+        title: 'Your Home page — widgets, order and sky, your way | Happier',
+        description:
+            'Fill Happier’s first screen with widgets for limits, pull requests, services, checks and your own numbers. Drag them, size them, find them on your phone.',
+        ogTitle: 'The first thing you see. Make it good.',
+        ogDescription:
+            'Choose what greets you, in which order and under which sky. The same page on every device, and back to the start whenever you like.',
+        data: yourHomeData,
+    },
+    {
         slug: 'office-files',
         title: 'Office files — Word, Excel & PowerPoint edits | Happier',
         description:
@@ -389,6 +424,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Word, Excel and PowerPoint files changed by pointing, with old and new in place and every earlier version kept.',
         data: officeFilesData,
+    },
+    {
+        slug: 'built-as-designed',
+        title: 'Built as designed — the agent checks its own build | Happier',
+        description:
+            'Say “build this” and the agent brings back a picture of the running app beside your design. It repairs what you would notice and asks you the rest.',
+        ogTitle: '“It’s built!” And it looks like it',
+        ogDescription:
+            'Websites, phone apps and desktop apps held up against their design: repaired, looked at again, and every version kept beside what it answered.',
+        data: builtAsDesignedData,
     },
     {
         slug: 'ab-testing',
@@ -411,6 +456,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         data: featureFlagsData,
     },
     {
+        slug: 'parallel-agents',
+        title: 'Parallel agents — one folder, worktrees, sandboxes | Happier',
+        description:
+            'Run many coding agents at once: in one folder, a Git worktree each or a sandbox each. Tests and builds run on your other computers.',
+        ogTitle: 'Ten agents at work. Not a sound from your laptop',
+        ogDescription:
+            'Choose how your agents share the code, and send tests, typechecks and builds to computers that have room for them.',
+        data: parallelAgentsData,
+    },
+    {
         slug: 'tell-me-when',
         title: 'Tell me when — alerts on any number or list | Happier',
         description:
@@ -422,12 +477,12 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'goals',
-        title: 'Goals and experiments — agents that keep going | Happier',
+        title: 'Goals and hill climbs — measurably better | Happier',
         description:
-            'Give an agent a goal in one sentence. It keeps going until the checks are true, tries several ways, measures each one and keeps the best that holds up.',
-        ogTitle: 'Say what done looks like, and let agents keep trying',
+            'Ask for twice as fast. Agents hill climb to your goal: they try, measure, keep what helps and check that nothing broke, until you’re satisfied.',
+        ogTitle: 'Don’t ask for better. Ask for twice as fast.',
         ogDescription:
-            'Goals in any session, experiments overnight, and your limits on tries, money and time.',
+            'Goals with real numbers, hill climbs overnight, and your limits on tries, money and time.',
         data: goalsData,
     },
     {
@@ -452,12 +507,12 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'projects',
-        title: 'Projects and worktrees — one place per repository | Happier',
+        title: 'Projects and worktrees — all of it in one place | Happier',
         description:
-            'Give each repository one place for its code, changes, scripts, dev servers and sessions, a worktree for every agent, and one setup for the whole team.',
-        ogTitle: 'One place for each repository, and a worktree for each agent',
+            'One place for a piece of work: code, agent sessions, dev servers, deployments and decisions, on all your computers. With a worktree for every agent.',
+        ogTitle: 'A project is more than its code',
         ogDescription:
-            'Clone it and it runs: setup, scripts and dev servers in the project, and a separate copy of the code for each agent.',
+            'Its conversations, what runs, what is live and what you decided, in one place. Look around without starting an agent.',
         data: projectsData,
     },
     {

@@ -37,8 +37,8 @@ export function mount(host) {
   timeline({ el, frame(t, dt) {
     if (STILL) return; if (filling) { filling += dt; const m = Math.min(12, Math.floor(filling / 0.05)); if (m !== n) { n = m; show(); } if (filling > 1.1) { filling = 0; go('done'); } return; }
     if (held) { idle += dt; if (idle > 6 && state !== 'idle') { n = 0; go('idle'); show(); } return; }
-    since += dt; const at = (k) => 0.9 + k * 0.33;
-    if (beat < TYPED.length && since > at(beat)) { type(TYPED[beat]); beat += 1; } if (beat === TYPED.length && since > 3.7) { beat += 1; type(11); }
-    if (since > 7) { since = 0; beat = 0; n = 0; go('idle'); show(); }
+    since += dt; const at = (k) => 0.35 + k * 0.33;
+    if (beat < TYPED.length && since > at(beat)) { type(TYPED[beat]); beat += 1; } if (beat === TYPED.length && since > 2.8) { beat += 1; type(11); }
+    if (since > 5.8) { since = 0; beat = 0; n = 0; go('idle'); show(); }
   } });
 }

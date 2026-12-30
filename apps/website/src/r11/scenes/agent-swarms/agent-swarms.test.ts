@@ -77,3 +77,11 @@ it('finds the helper that never came back, and the one that changed agents', asy
     button('Who changed agents?').click();
     expect(says()).toContain('Claude Code began it, Codex finished it.');
 });
+
+it('checks the whole after its parts, and says which two don’t fit', async () => {
+    const page = (await import('../../data/agent-swarms.js')).default, { renderEditorialHtml } = await import('../../editorialRenderer');
+    document.body.innerHTML = renderEditorialHtml('agent-swarms', page);
+    const whole = document.getElementById('whole')!;
+    for (const t of ['between the fourth and the fifth', '3 cm too wide', 'Have it repaired', 'the warehouse reads cents']) expect(whole.textContent).toContain(t);
+    expect(document.getElementById('one-breath')).not.toBeNull();
+});

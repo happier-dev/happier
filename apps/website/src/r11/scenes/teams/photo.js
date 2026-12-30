@@ -20,7 +20,7 @@ export const html = `<div class="ph">${symbols}<div class="ph__p"><ul class="ph_
   <div class="ph__k" role="group" aria-label="What happens in the directory">${NEWS.map((n, i) => `<button type="button" aria-pressed="${!i}">${n.name}</button>`).join('')}</div><p class="ph__s ed-reserve"><span aria-live="polite">${NEWS[0].say}</span>${reserveHTML(NEWS.map((n) => n.say))}</p></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.ph'), rows = [...el.querySelectorAll('ul')], keys = [...el.querySelectorAll('button')], say = el.querySelector('.ph__s span'), sum = el.querySelector('.ph__c b'), flash = el.querySelector('.ph__f'); let next = 2.5, now = 0, step = 0, n = 0, count = ALL, side = 0;
+  const el = host.querySelector('.ph'), rows = [...el.querySelectorAll('ul')], keys = [...el.querySelectorAll('button')], say = el.querySelector('.ph__s span'), sum = el.querySelector('.ph__c b'), flash = el.querySelector('.ph__f'); let next = 0.3, now = 0, step = 0, n = 0, count = ALL, side = 0;
   const go = (i) => {
     press(keys, i); say.innerHTML = NEWS[i].say; el.toggleAttribute('data-down', i === 2); if (!STILL && i < 2) flash.animate([{ opacity: 0.9 }, { opacity: 0 }], { duration: 520, easing: 'ease-out' });
     const row = rows[side % 2], live = [...row.children].filter((li) => !li.hasAttribute('data-gone')), mid = Math.floor(live.length / 2);

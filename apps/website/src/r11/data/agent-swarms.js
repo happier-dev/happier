@@ -4,13 +4,14 @@
 // Truth: .project/plans/2026-12-27-agents-at-work (01, 02 U3 and U6, 07 U7, CONTRACT 1, 3, 11; asking first, room, eight at once, silence,
 // the timeline, handing over), .project/plans/2026-12-20-goal-directed-work (COORDINATION.md, PLAN.md) and 2026-12-11-presets-and-crews; apps/docs
 // sessions/orchestrator, sessions/work, agents/crews, extending/subagents; the default depth is the account setting workDepthLimit. The pictures
-// are frames of the approved labs goal-directed-work-1220 (launch, progress/agents, team) and presets-crews-final. The goal, the first
+// are frames of the approved labs agents-at-work-1227 (stories 7 and 12: work-*), goal-directed-work-1220 (team) and presets-crews-final. The goal, the first
 // try and competing attempts belong to Software factory, answering a set of questions to Decisions: this page links to them.
 import { facts } from '../scenes/markup.js';
 import * as ants from '../scenes/agent-swarms/ants.js';
 import * as dolls from '../scenes/agent-swarms/dolls.js';
 import * as fair from '../scenes/agent-swarms/fair.js';
 import * as flock from '../scenes/agent-swarms/flock.js';
+import * as horn from '../scenes/agent-swarms/horn.js';
 import * as islands from '../scenes/agent-swarms/islands.js';
 import * as peckers from '../scenes/agent-swarms/peckers.js';
 import * as penguins from '../scenes/agent-swarms/penguins.js';
@@ -25,8 +26,6 @@ import * as washing from '../scenes/agent-swarms/washing.js';
 
 const FULL = [2880, 1800];
 const pic = (id, crop, alt, mcrop, size = FULL) => ({ r11: `agent-swarms/${id}`, size, crop, mcrop, alt });
-/** The part of the Agents pane a step is about, with its phone crop. */
-const pane = (id, crop, alt, mcrop = crop) => pic(id, crop, alt, mcrop);
 const more = (href, label) => `<p class="ed-more"><a href="${href}">${label} <span aria-hidden="true">→</span></a></p>`;
 /** A scene, what else is true about it, and the id older links use. */
 const scene = (id, s, list, link = '') => ({ html: `<article id="${id}">${s.html}</article>${facts(list)}${link}`, mount: s.mount, bleed: true });
@@ -56,7 +55,7 @@ export default {
         ['It starts right away', 'For a big job it says in two or three lines who does what, and begins. No crew to set up first, and no list to write.'],
         ['You hear what didn’t work', '“10 of 12 pictures. Two didn’t work.” You get the ten, and only the two are tried again.'],
         ['Not more than it takes', 'The work comes first, the number follows. One agent takes twenty small things, and a change of its own gets an agent of its own.'],
-        ['You keep talking to one', 'The same agent, the same chat. If a helper has a question, you answer it where it was asked.'],
+        ['You keep talking to one', 'The same agent, the same chat. If a helper has a question, you answer it where it was asked. <a href="/use-cases/one-person-company">One person, hundreds of helpers, one day</a>.'],
       ]),
     },
 
@@ -93,8 +92,8 @@ export default {
       ...scene('stacking', dolls, [
         ['Save what worked', 'When a team you put together on the spot does well, save all of it, or just one branch, as a crew. Jobs, instructions and setup come along.'],
         ['Add while it runs', 'Start a member that hasn’t been needed yet, or put a new session or subagent under anyone. Nobody else has to stop.'],
-        ['Pass it on', 'Share a crew with people or your Team, publish it to the Store, or make it the crew behind a Bot. Everybody runs it with their own agents and accounts.'],
-        ['Next time it’s one name', 'Pick the crew in the composer when you start a session. Sessions that already run keep the setup they started with.'],
+        ['Pass it on', 'Share a crew with people or your Team, publish it to <a href="/features/store">the Store</a>, or make it the crew behind a Bot. Everybody runs it with their own agents and accounts.'],
+        ['Next time it’s one name', 'Pick the crew in the composer when you start a session. Four come with Happier, among them Bug squad and Research. Sessions that already run keep the setup they started with.'],
       ]),
     },
     {
@@ -138,7 +137,7 @@ export default {
       lede: 'Start with “as many as fit” over several computers. A full one takes no more, and the next agent goes to another or waits for room.',
       ...scene('as-many-as-fit', tubs, [
         ['Full is measured, not guessed', 'A computer is full when its processor is above 90% or less than 10% of its memory is free, for two minutes. You can change both numbers.'],
-        ['Nobody has to get out', 'Work that is already there goes on. And a session you start yourself is never turned away.'],
+        ['Nobody has to get out', 'Work that is already there goes on. And a session you start yourself is never turned away. Too warm? <a href="/features/parallel-agents#heavy">Send only the tests elsewhere</a>.'],
         ['Change it while it runs', 'Another number at once, or other computers. It counts for whoever starts next, and a lower number stops nobody.'],
         ['All of them full?', 'A pool can start a cloud computer when you let it. <a href="/features/machines#pools">See Machine Pools</a>.'],
       ]),
@@ -190,6 +189,19 @@ export default {
 
     {
       type: 'custom',
+      id: 'whole',
+      title: 'Every part is fine.<br>Does the whole thing work?',
+      lede: 'Six agents finish a part each, and each part is checked. Then one real order goes through all six, from the first press to the parcel.',
+      ...scene('one-breath', horn, [
+        ['What six green ticks don’t see', 'The shop charges in euros, and the warehouse reads cents. Both are right by themselves. One order that goes all the way finds it.'],
+        ['Which two, and by how much', 'You see where it broke, which two parts don’t fit, and what each of them expected.'],
+        ['One press', 'One of the two is repaired, and the whole goes through once more from the start.'],
+        ['Nothing is lost', 'The parts keep what they had shown. The last check is an ordinary one, and you can open it like the others. <a href="/features/reviews">How results are checked</a>'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'questions',
       title: 'It rains questions.<br>You stay dry.',
       lede: 'Small questions stop at the lead, which answers from its brief. What it can’t settle goes to the lead above it, and only then to you.',
@@ -208,26 +220,26 @@ export default {
       lede: 'Stop one agent and everything that runs under it, and nothing beside it slows down. Its conversations and branches stay, ready to continue.',
       ...scene('fairground', fair, [
         ['Hold what’s next', 'Hold a task and nothing new starts on it until you say so. What is running may finish.'],
-        ['No surprises', 'Stop names what will stop before you confirm, and shows which agents have confirmed it.'],
+        ['No surprises', 'Beside Stop you read what ends and what goes on. One press, no second question, and then you see which agents have really stopped.'],
         ['Or everybody', 'Stop all agents stops the lead and everyone under it that you may stop. Continue their sessions later.'],
       ]),
     },
     {
       type: 'spotlights',
       id: 'see-everyone',
-      label: 'The whole tree beside the conversation',
+      label: 'All of the work, and everybody on it',
       items: [
         {
           id: 'everyone',
           wide: true,
           title: 'See everyone at a glance.',
-          text: 'One checkout job grew into twelve agents, with an invoices crew inside it. The whole tree stands beside the conversation, each agent under its lead.',
+          text: 'A new look for a whole shop grew into 99 agents. <b>Work</b> counts what they carry, not how many they are: 16 of 70 pieces are done. The same tab stands beside every conversation, as a list, a board or a map.',
           points: [
             '<strong>Who is working, who finished and who needs you</strong>, in one list.',
-            '<strong>Show only what needs you</strong>, and answer right on the row.',
+            '<strong>What needs you stands first</strong>: one question that holds up nine screens is one card, and you answer it right there.',
             '<strong>A crew inside the crew</strong> folds away under its own lead.',
           ],
-          pic: pic('list', [648, 82, 2134, 1396], 'The lead’s session beside Agents: twelve agents in one tree, two that need you, QA’s question “Should CHF refunds round the same way?” with Answer, and the Invoices team folded under its own lead.', [2030, 372, 752, 850]),
+          pic: pic('work-board', [18, 84, 2766, 1706], 'Work as a board: 16 of 70 pieces are done, 24 agents are working. One card needs you: the new button has no small size, and nine screens wait for the answer.', [18, 690, 672, 560], [2880, 1808]),
         },
       ],
     },
@@ -235,35 +247,35 @@ export default {
       type: 'walk',
       id: 'step-in',
       title: 'Follow it. Step in.',
-      lede: 'Here is how you keep hold of all twelve.',
+      lede: 'Here is how you keep hold of all of them.',
       beats: [
         {
           station: 'Map',
           icon: 'workflow',
           title: 'The same crew as a map',
-          text: 'Each agent sits under the one it reports to. What waits for you is amber, what failed is red, and finished work folds away.',
-          pic: pane('map', [652, 255, 1226, 1166], 'The crew as a map: the lead on top, Builder, QA, which needs you, and Invoices lead with its own workers below.', [652, 255, 1226, 1166]),
+          text: 'Each agent sits under the one it reports to. What waits for you stands out, and finished work folds away. Press a group to see who is in it.',
+          pic: pic('work-map', [20, 190, 2040, 1600], 'The work as a map: Claude on top, three leads for screens, tests and review below, and under each lead its agents with the pieces they carry.', [40, 196, 1360, 1180], [2160, 1808]),
         },
         {
           station: 'Messages',
           icon: 'chat',
           title: 'Who talked to whom',
           text: 'Turn on recent messages to see reports going up and questions passing between workers. Open one to read it where it was said.',
-          pic: pane('messages', [646, 263, 1372, 1038], 'Recent messages on the map: lines between the agents, and a list with Builder reporting 212 passing cart tests to Invoices lead.', [1494, 274, 516, 799]),
+          pic: pic('work-messages', [1322, 170, 1440, 950], 'Messages on the map: a line between Review and Screens is open, and beside it stands what they wrote. “Can the new table keep its height?” “Yes. I changed it in the table itself, so every screen gets it.”', [1990, 90, 780, 760], [2880, 1808]),
         },
         {
           station: 'Steer',
           icon: 'pointer',
           title: 'Open any worker and talk to it',
           text: 'Read along in its own conversation, send a correction, or take the task over yourself.',
-          pic: pane('worker', [2030, 82, 752, 840], 'Builder opened from the tree, with Open session and Message, its task, its own subagents, and where it runs.'),
+          pic: pic('work-steer', [1884, 612, 880, 990], 'Email opened beside the lead’s chat: the letter so far, and a message to this one agent, “Put the code at the very top, above the picture.”', undefined, [2880, 1616]),
         },
         {
           station: 'Hold or stop',
           icon: 'lock',
           title: 'Stop one, keep the rest',
-          text: 'Hold a task, or stop one agent and what runs under it. The question tells you what stops with it and what stays.',
-          pic: pane('stop', [2030, 82, 752, 840], 'Stop Builder? Explore stops with it, its conversation and branch stay, and the rest of the crew keeps working.'),
+          text: 'Hold a task, or stop one agent and what runs under it. Beside Stop you read what ends with it and what goes on.',
+          pic: pic('work-stop', [1890, 536, 880, 1070], 'One agent’s menu in Work: Pause new work, it completes the piece it’s on, and Stop only Email, now, in the middle of it. The others are not in it.', undefined, [2880, 1808]),
         },
       ],
     },
@@ -350,7 +362,7 @@ export default {
         ['How deep can the tree go?', 'By default, there is no limit on how far agents can hand work down. Set or clear a limit in Settings, under Subagents. With a limit set, an agent that would go deeper is refused, and you see it in the tree.'],
         ['Can workers use different agents, models and accounts?', 'Yes. Each one can have its own agent, model, account and computer, so a Claude Code lead can hand the build to Codex on another machine. <a href="/features/agents">See which agents work with Happier</a>.'],
         ['Who answers when a worker has a question?', 'Its lead, for the routine questions you let it answer. Anything it can’t settle goes up to the next lead and then to you. Lasting decisions always come to you, and tool approvals follow <a href="/features/actions">your approval settings</a>.'],
-        ['Can I stop one branch and keep the rest running?', 'Yes. Stop names what will stop before you confirm, and shows which agents have confirmed it. You can also hold new work and let the current work finish. A teammate’s session is theirs to stop, so there you ask.'],
+        ['Can I stop one branch and keep the rest running?', 'Yes. Beside Stop you read what ends and what goes on. One press, no second question, and then you see which agents have really stopped. You can also hold new work and let the current work finish. A teammate’s session is theirs to stop, so there you ask.'],
         ['Can a session I already have become the lead?', 'Yes. Make it the coordinator and put other sessions under it. Nothing restarts, and every worker keeps its computer and its conversation. <a href="/use-cases/orchestration">See the steps</a>.'],
         ['Can I give a running job to somebody else?', 'Yes. Choose another agent in the same chat, another session or a person. Helpers go along unless you leave one out, a question stays where it was asked, and what comes back goes to the new lead. A person is asked first, and until they accept, the present lead goes on.'],
         ['What if a helper hangs?', 'Its lead is told once and looks into it. The helper isn’t stopped. You choose after how long, or never.'],

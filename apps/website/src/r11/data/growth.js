@@ -4,6 +4,7 @@
 // are the app's words) and apps/docs plugins/bundled.mdx. Limits of the networks are providerRegistry.ts. Every demo shows one made-up site,
 // northwind.coffee, which /use-cases/marketing draws too.
 import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 import * as bench from '../scenes/growth/bench.js';
 import * as boards from '../scenes/growth/boards.js';
 import * as boxes from '../scenes/growth/boxes.js';
@@ -61,7 +62,7 @@ export default {
       lede: 'People already search for what you have. Happier shows which of your pages only just miss them, and an agent gives each a&nbsp;hand.',
       html: wall.html + facts([
         ['The words your audience uses', 'Keep them in keyword lists. Search Console and Bing terms come free, and your DataForSEO credentials add volume, difficulty and ideas.'],
-        ['One page for one search', 'The keyword map gives every search its page, and shows you when two of your own pages compete for the same one.'],
+        ['One page for one search', 'The keyword map gives every search its page, and shows you when two of your own pages compete for the same one. <a href="/use-cases/first-hundred-customers">How the first hundred people find you</a>'],
         ['Your agents know them too', 'A Session that works on a matching page starts with your saved keyword priorities and the page they aim at.'],
         ['What others are found for', 'Approve a paid competitor comparison on the Keywords tab, and add its suggestions to your list without paying twice.'],
       ]),
@@ -81,7 +82,7 @@ export default {
       title: 'Somebody asks an&nbsp;AI.<br>Does it send them to&nbsp;you?',
       lede: 'Write down the questions your customers ask. Happier measures in how many AI answers your site appears, so you know which page to write&nbsp;next.',
       html: square.html + facts([
-        ['Ask Google or ChatGPT', 'You choose the questions, one on each line. The measurement uses your DataForSEO credentials and asks you before it runs.'],
+        ['Ask Google or ChatGPT', 'You choose the questions, one on each line, and also see whether Google’s AI Overviews name you. The measurement uses your DataForSEO credentials and asks you before it runs.'],
         ['Don’t shut them out', 'Every crawl checks whether your <code>robots.txt</code> blocks an AI search bot, and tells search, reading for somebody and model training apart.'],
         ['See who has been here', 'AI assistants and search engines that visited in 28 days, day by day. They never count as people.'],
         ['See who they sent', 'Visits from search, AI answers and social stand side by side, and each number keeps its source.'],
@@ -109,8 +110,8 @@ export default {
       lede: 'Your Search Console history with every deploy marked in it. Press one and see what it did to search, page by&nbsp;page.',
       html: hedge.html + facts([
         ['Connect it once', 'Google sign-in, or a service account JSON key for a team or CI. Final daily totals, top queries and pages stay in local SQLite. On Happier Cloud they keep syncing while your Machines are offline, once you opt in.'],
-        ['Told when it matters', 'You hear about it when clicks drop from one finalized Search Console reporting window to the next.'],
-        ['Look closer', 'Filter Overview and deploy Search impact by country. Inspect rendered pages, structured-data issues and Open Graph previews.'],
+        ['Told when it matters', 'You hear about it when clicks drop from one finalized Search Console reporting window to the next. ' + bellLink('Any other number: choose when you hear') + '.'],
+        ['Look closer', 'See what a release did in Bing as well as in Google, beside how fast it was for visitors. Filter Overview and deploy Search impact by country. Inspect rendered pages, structured-data issues and Open Graph previews.'],
         ['Learn from every release', 'Turn on SEO deploy-impact learning, and a Workflow saves editable takeaways after releases. <a href="/features/ab-testing">Two headlines? Let visitors decide</a>'],
       ]),
       mount: hedge.mount,

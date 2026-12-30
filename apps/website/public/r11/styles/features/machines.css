@@ -516,3 +516,32 @@
 @media (prefers-reduced-motion: reduce) {
   .ed--machines :is(.rm__r, .rm__p, .rm__a, .rm__a *, .tp__c, .tp__c *, .bb__a *, .bb__l li, .fe *, .fe li::before, .fe li::after) { transition: none !important; animation: none !important; }
 }
+
+/* c1 presets: a noodle bar, five computers, and “Same.” */
+.ed--machines #presets { --ink: #fff; --ink-2: rgba(255, 255, 255, .82); --rule: rgba(255, 255, 255, .2); --ground: #0f3436; --wood: #a9683a; --front: #6d3f24; --string: rgba(255, 255, 255, .3); overflow: clip; margin-top: clamp(96px, 9vw, 148px); padding-block: clamp(76px, 7vw, 112px) clamp(56px, 5.4vw, 88px); background: var(--ground); color: var(--ink); }
+:root[data-theme="light"] .ed--machines #presets { --ink: #2b1a10; --ink-2: rgba(43, 26, 16, .84); --rule: rgba(43, 26, 16, .22); --ground: #ffd277; --wood: #b87443; --front: #8a5230; --string: rgba(43, 26, 16, .4); }
+.ed--machines #presets :is(h2, .sc-facts b, .sc-facts a) { color: var(--ink); } .ed--machines #presets :is(.ed-lede, .sc-facts) { color: var(--ink-2); } .ed--machines #presets .sc-facts { border-color: var(--rule); margin-top: clamp(44px, 4.4vw, 72px); } .ed--machines #presets .sc-facts a { text-decoration-color: var(--rule); }
+.ed--machines #presets .ed-head { margin-bottom: 0; }
+.ed--machines .nb { text-align: center; }
+.ed--machines .nb__v { --u: max(.9px, 100vw / 2000); position: relative; height: calc(500 * var(--u)); margin-top: 30px; overflow: clip; }
+.ed--machines .nb__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(500 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.ed--machines .nb text { font-family: inherit; }
+.ed--machines :is(.nb__s, .nb__p) { opacity: 0; } .ed--machines .nb__g:is([data-sip], [data-happy]) .nb__o { opacity: 0; } .ed--machines .nb__g:is([data-sip], [data-happy]) .nb__s { opacity: 1; }
+.ed--machines .nb__g[data-sip] .nb__p { opacity: 1; } .ed--machines .nb__g[data-sip] .nb__m { opacity: 0; } .ed--machines .nb__f { transition: transform .25s; }
+.ed--machines .nb__g[data-happy] .nb__s { transform: scaleY(1.15); transform-box: fill-box; }
+.ed--machines :is(.nb__n, .nb__sl) { transform-box: fill-box; transform-origin: 50% 100%; }
+.ed--machines .nb__q { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; } .ed--machines .nb__t[data-on] .nb__q { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset .4s; }
+.ed--machines .nb__l { transform-box: fill-box; transform-origin: 50% 0; animation: nb-sway 3.4s calc(var(--i) * -.8s) ease-in-out infinite alternate; } @keyframes nb-sway { from { transform: rotate(-2.4deg); } to { transform: rotate(2.4deg); } }
+.ed--machines .nb__st path { opacity: 0; animation: nb-steam 2.6s linear infinite; } .ed--machines .nb__st path + path { animation-delay: -1.2s; } @keyframes nb-steam { 0% { opacity: 0; transform: translateY(14px); } 40% { opacity: .34; } 100% { opacity: 0; transform: translateY(-22px); } }
+.ed--machines .nb__y { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); padding: 8px 14px 9px; border-radius: 15px 15px 15px 4px; background: #fff; color: #17181f; font-size: 16.5px; font-weight: 500; line-height: 1.3; white-space: nowrap; opacity: 0; transform: translate(-22px, -80%) scale(.7); transform-origin: 0 100%; transition: opacity .12s, transform .28s cubic-bezier(.3, 1.7, .5, 1); }
+.ed--machines .nb__y[data-on] { opacity: 1; transform: translate(-22px, -100%); }
+.ed--machines .nb > button { min-width: 226px; min-height: 46px; margin-top: 26px; padding: 0 22px; border-radius: 13px; background: #ffd277; color: #2b1a10; font-size: 15.5px; font-weight: 500; transition: transform .14s; } .ed--machines .nb > button:active { transform: scale(.97); } .ed--machines .nb > button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+:root[data-theme="light"] .ed--machines .nb > button { background: #2b1a10; color: #fff; }
+.ed--machines .nb .nb__a { justify-items: center; max-width: 720px; margin: 15px auto 0; padding: 0 var(--gutter); font-size: 17px; line-height: 1.5; text-wrap: balance; }
+@media (max-width: 1023px) { .ed--machines .nb__v { --u: .74px; } .ed--machines .nb__y:last-of-type { left: auto; right: 14px; } }
+@media (max-width: 819px) {
+  .ed--machines .nb__v { --u: .345px; height: 208px; margin-top: 12px; } .ed--machines .nb__d { top: 36px; } .ed--machines :is(.nb__t, .nb__l) { display: none; }
+  .ed--machines .nb__y { top: calc(var(--y) * var(--u) + 36px); max-width: 108px; padding: 5px 9px 6px; font-size: 13.5px; white-space: normal; text-align: left; translate: 0 calc(var(--n, 0) * 1px); } .ed--machines .nb__y:last-of-type { left: auto; right: 8px; top: 46px; max-width: none; white-space: nowrap; border-radius: 13px 13px 4px 13px; }
+}
+@media (prefers-reduced-motion: reduce) { .ed--machines .nb * { animation: none; transition: none; } }
+/* end of c1 presets */

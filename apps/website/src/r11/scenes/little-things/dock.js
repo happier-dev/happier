@@ -36,7 +36,7 @@ export const html = `<div class="dc"><div class="dc__band"><ul class="dc__d" ari
   <p class="dc__t ed-reserve"><span aria-live="polite">${LOOKS[3].text}</span>${reserveHTML(LOOKS.map((l) => l.text))}</p></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.dc'), me = el.querySelector('.dc__me span'), img = me.firstElementChild, keys = [...el.querySelectorAll('.dc__k button')], text = el.querySelector('.dc__t > span'); let i = 3, held = false, next = 0.9;
+  const el = host.querySelector('.dc'), me = el.querySelector('.dc__me span'), img = me.firstElementChild, keys = [...el.querySelectorAll('.dc__k button')], text = el.querySelector('.dc__t > span'); let i = 3, held = false, next = 0.2;
   const wear = (n) => {
     i = n; press(keys, n); text.innerHTML = LOOKS[n].text; el.querySelectorAll('q').forEach((q) => { q.textContent = ''; q.toggleAttribute('data-on', false); });
     const change = () => { img.src = src(LOOKS[n].id); LOOKS[n].says.forEach(([who, words]) => { const q = el.querySelector(`[data-icon="${who}"] q`); q.textContent = words; q.toggleAttribute('data-on', true); }); el.toggleAttribute('data-look', false); void el.offsetWidth; el.toggleAttribute('data-look', true); };

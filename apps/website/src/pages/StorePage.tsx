@@ -40,7 +40,8 @@ export function StorePage() {
                         <p className="ed-lede">
                             Every plugin in the Happier Store runs under explicit workspace permissions, installs with one
                             click, and works across every coding agent you connect—whether you use Happier Cloud or your
-                            own server. The apps, CLI, and daemon are MIT-licensed. You can self-host the server for free under FSL-1.1-MIT. <a href="/integrations">See everything Happier works with →</a>
+                            own server. The apps, CLI, and daemon are MIT-licensed. You can self-host the server for free under FSL-1.1-MIT. <a href="/features/store">How taking, changing and giving back works →</a>{' '}
+                            <a href="/integrations">See everything Happier works with →</a>
                         </p>
                     </div>
                     <ul className="ed-bn" style={{ '--bn-cols': 2 } as React.CSSProperties}>

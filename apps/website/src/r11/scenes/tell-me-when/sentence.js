@@ -50,8 +50,8 @@ export function mount(host) {
   draw();
   const place = (node, dx = 0.5, dy = 0.6) => { const a = node.getBoundingClientRect(), b = win.getBoundingClientRect(); return [a.left - b.left + a.width * dx, a.top - b.top + a.height * dy]; };
   // Until somebody touches it, a pointer shows what can be done: it pulls the limit up and hears about it too often, pulls it back, and asks for two in a row.
-  timeline({ el, still: 0, len: 9, frame(t) {
-    if (mine || STILL) return; const [hx, hy] = place(handle), up = ease((t - 0.7) / 0.9) - ease((t - 3.2) / 0.8), value = Math.round(N.limit + 7 * up); if (value !== limit) to(value);
+  timeline({ el, still: 0, len: 8.5, frame(at) {
+    if (mine || STILL) return; const t = at + 0.5; const [hx, hy] = place(handle), up = ease((t - 0.7) / 0.9) - ease((t - 3.2) / 0.8), value = Math.round(N.limit + 7 * up); if (value !== limit) to(value);
     const k = ease((t - 4.3) / 0.7) - ease((t - 8.2) / 0.6), [tx, ty] = place(rows.children[1], 0.5, 0.6), want = t < 5.15 ? 1 : 2; pointer.toggleAttribute('data-on', t > 0.15);
     pointer.style.transform = `translate(${(hx + (tx - hx) * k).toFixed(1)}px, ${(hy + (ty - hy) * k).toFixed(1)}px)`; pointer.toggleAttribute('data-press', (t > 0.6 && t < 4) || (t > 5.05 && t < 5.25)); if (row !== want) { row = want; draw(); }
   } });

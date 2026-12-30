@@ -4,6 +4,7 @@
 // What the page may say: Happier Voice is shown as the full feature it is, and nobody behind it is ever named; no speed
 // numbers; Codex Live reads requests aloud and its approvals stay tap-only; a message goes to the one session its name identifies.
 import { facts } from '../scenes/markup.js';
+import * as bags from '../scenes/voice/bags.js';
 import * as buttons from '../scenes/voice/buttons.js';
 import * as cans from '../scenes/voice/cans.js';
 import { facesHTML, mount as mountFaces } from '../scenes/voice/faces.js';
@@ -228,6 +229,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'go-through',
+      title: 'Five questions.<br>One walk home.',
+      lede: 'Say “Go through my questions”. Voice reads what your agents ask, one after the other. You answer, it says your answer back, and it goes out when you say&nbsp;yes.',
+      html: `${bags.html}${facts([
+        ['In the order of your Inbox', 'The question at the top comes first. At the end you hear what was sent and what is still open.'],
+        ['“Skip” or “later”', 'Skip leaves a question open. Say later with a time, and Happier reminds you then.'],
+        ['The rest on your screen', 'Say “Check them all together”, and the questions that are left open side by side, to send in one&nbsp;go.'],
+        ['Approvals are not part of it', 'Whether an agent may do something is <a href="#voice-tools">asked on its own</a>. Here you only answer <a href="/features/decisions">questions</a>.'],
+      ])}`,
+      mount: bags.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'interrupt',
       title: 'Too much?<br>Just talk over it.',
       lede: 'Interrupt Voice in the middle of a sentence. It stops, listens, and goes on from there.',
@@ -248,7 +264,7 @@ export default {
           text: 'Show live Voice in the Top bar, a floating Island or the Orb, and open its section in the session’s Overview, without dropping the call. The Voice mark moves only when your microphone hears you and stays still in silence. It notices when you stop talking and filters out background noise. Mute, Interrupt and End are separate buttons, and ⌥⌘V starts or ends Voice.',
           points: [
             '<strong>Decoupled language controls.</strong> Set I speak, Reply in, and output Voice independently, and choose Off, Right away, or After I speak greetings.',
-            '<strong>Clean turn boundaries.</strong> Tap Send while muted to submit deliberately, or End to discard unsubmitted speech. Turn on Hold to talk to speak one turn while you hold the Voice mark (with OpenAI Realtime in Manual mode).',
+            '<strong>Clean turn boundaries.</strong> Tap Send while muted to submit deliberately, or End to discard unsubmitted speech. Turn on Hold to talk to speak one turn while you hold the Voice mark (with Happier Voice, your own stack or OpenAI Realtime).',
             '<strong>Interrupt mid-sentence.</strong> Start talking mid-reply to interrupt playback immediately and redirect the agent.',
           ],
           pic: { ...ISLAND, crop: [690, 92, 2092, 1108], mcrop: [2136, 196, 632, 640], alt: 'A Happier session on the desktop with a live Voice conversation in the Overview: the Daybreak dot mark, Speaking, what you asked, the spoken answer, the Relay retry work it is watching, and Mute, Interrupt and End.' },
@@ -285,7 +301,7 @@ export default {
         {
           id: 'transcripts',
           title: 'Said on Monday.<br>Still there on Friday.',
-          text: 'Every spoken turn is saved as a normal transcript. In Local Voice, choose Continue my last conversation to pick up where you left off, or Start a new conversation each time, and open earlier ones from Voice History as ordinary Sessions. Happier Voice and the live voice services start each call fresh and keep what was said to read later. If an input ever stalls, recovery keeps it from blocking your next call.',
+          text: 'Every spoken turn is saved as a normal transcript. Choose Continue my last conversation to pick up where you left off, or Start a new conversation each time, and open earlier ones from Voice History as ordinary Sessions. A conversation you continue remembers its recent part, as long as it goes on with the same service, connection and key. Words from Local Voice never go to a cloud service. If an input ever stalls, recovery keeps it from blocking your next call.',
           points: [
             '<strong>Real Actions, not guesswork.</strong> Voice sends, asks, answers and approves through the same Actions as the app and CLI, so the transcript shows exactly what it did.',
             '<strong>Search, export &amp; clear History.</strong> Search past Voice conversations, export transcripts as JSON, or clear owned Voice History cleanly.',
@@ -391,6 +407,7 @@ export default {
       lede: 'More built into Voice: details for daily hands-free work.',
       items: [
         { icon: 'bell', title: 'Audible waiting cue &amp; a11y', text: 'Optional subtle waiting cue plus screen-reader phase announcements and reduced-motion poses.' },
+        { icon: 'inbox', title: '“Go through my questions”', text: 'Voice reads them in the order of your Inbox. You answer, say skip or later, and each answer goes out when you confirm it. Approvals are not part of it.', href: '#go-through' },
         { icon: 'voice', title: 'Send while muted', text: 'Stay muted in noisy spaces and tap Send explicitly; End discards unsubmitted speech.' },
         { icon: 'check', title: 'Verified model downloads', text: 'Resumable speech-pack downloads verify file integrity and exclude iOS cloud backups.' },
         { icon: 'machines', title: 'Dynamic machine model catalogs', text: 'Model pickers probe your selected Machine live and respect Team credential guardrails.', href: '/features/teams' },
@@ -493,6 +510,10 @@ export default {
           'Nothing about your sessions or Actions changes. You can switch between Happier Voice, your own pipeline, and realtime providers you bring at any time in Voice settings.',
         ],
         [
+          'Can I answer all my agents’ questions by voice, one after the other?',
+          'Yes. Say "Go through my questions", and Voice reads them in the order of your Inbox. Answer, hear your answer once more, and say yes to send it. "Skip" leaves a question open, "later" with a time reminds you, and "Check them all together" opens the rest on your screen. Approvals and permissions are not part of this round.',
+        ],
+        [
           'Can I approve tool permissions by voice?',
           'Yes, in supported Voice modes you can say "Yes, allow it" or "No, deny it", tap the approval card instead, or turn spoken approvals off mid-call. Codex Live is excluded from spoken approval delegation (it reads requests aloud and directs you to tap or switch to Local Voice).',
         ],
@@ -522,7 +543,7 @@ export default {
         ],
         [
           'Can I continue a previous Voice conversation or open it like a normal Session?',
-          'In Local Voice, yes. "Continue my last conversation" (default) picks up where you left off, "Start a new conversation each time" begins again, and earlier conversations open from Voice History as ordinary Sessions. Happier Voice and the live voice services start each call fresh. What you said there stays readable, in the session you called from or in one shared Voice transcript.',
+          'Yes. "Continue my last conversation" (default) picks up where you left off, "Start a new conversation each time" begins again. Voice remembers the recent part only with the service, connection and key that heard it. If you change one of them, a note in the conversation says that earlier words could not be used. Words from Local Voice stay out of cloud calls. Earlier conversations open from Voice History as ordinary Sessions. What you say to Happier Voice and the live voice services stays readable, in the session you called from or in one shared Voice transcript.',
         ],
         [
           'How does desktop-to-phone handoff work?',

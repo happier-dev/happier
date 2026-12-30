@@ -2,7 +2,7 @@
 // pictures are the server's real SVGs, the snippets come out as the app copies them (buildPublicProfileEmbed).
 import { icon } from '../../engines/aui.js';
 import { reserveHTML } from '../../engines/reserve.js';
-import { press, set } from '../scene.js';
+import { STILL, press, set, timeline } from '../scene.js';
 import { esc, svgPair } from './pics.js';
 
 const BADGES = [['tokens', 'Happier: 1.4B tokens', 'tokens'], ['agent-time', 'Happier: 512h agent time', 'agent time'], ['merged-prs', 'Happier: 63 merged PRs', 'merged PRs'], ['streak', 'Happier: 23 day streak', 'streak'], ['peak-parallel', 'Happier: 7 peak parallel', 'peak parallel']];
@@ -29,6 +29,10 @@ export const html = `<div class="pp-emb"><div class="pp-readme"><p class="pp-rea
 export function mount(host) {
   const el = host.querySelector('.pp-emb'), picks = [...el.querySelectorAll('[data-badge]')], forms = [...el.querySelectorAll('.p-keys button')], code = el.querySelector('[data-snippet]'), copy = el.querySelector('[data-copy]'), title = el.querySelector('[data-title]'), on = new Set(START); let form = 0;
   const show = () => { const k = SYNTAX[form][0]; set(code, snippet(k, on)); copy.dataset.copy = snippet(k, on); set(title, k === 'picture' ? 'Card that follows light and dark' : on.size ? 'Badges and card' : 'Card'); };
-  picks.forEach((b) => { b.onclick = () => { const k = b.dataset.badge, now = !on.has(k); if (now) on.add(k); else on.delete(k); b.setAttribute('aria-pressed', String(now)); el.querySelector(`[data-in="${k}"]`).hidden = !now; show(); }; });
+  const flip = (b) => { const k = b.dataset.badge, now = !on.has(k); if (now) on.add(k); else on.delete(k); b.setAttribute('aria-pressed', String(now)); el.querySelector(`[data-in="${k}"]`).hidden = !now; show(); };
+  picks.forEach((b) => { b.onclick = () => flip(b); });
+  // Until somebody presses one, a badge goes up and another comes down.
+  const PLAY = ['agent-time', 'streak', 'peak-parallel', 'agent-time', 'streak', 'peak-parallel']; let used = STILL, step = 0, due = 0.4; ['pointerdown', 'focusin'].forEach((name) => el.addEventListener(name, () => { used = true; }));
+  timeline({ el, frame(t) { if (used || t < due) return; flip(picks.find((b) => b.dataset.badge === PLAY[step % PLAY.length])); step += 1; due = t + 2.2; } });
   forms.forEach((b, i) => { b.onclick = () => { form = i; press(forms, i); show(); }; });
 }

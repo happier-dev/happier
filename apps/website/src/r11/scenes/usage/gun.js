@@ -16,7 +16,7 @@ const STEP = 0.86, START = 0.7;
 
 export function mount(host) {
   const el = host.querySelector('.us-g'), canvas = el.querySelector('canvas'), items = [...el.querySelectorAll('li')], text = el.querySelector('p span'), quiet = patience(8);
-  let W, H, k, small, back, shelf, gap, clock = STILL ? 20 : 0, spots = [], open = -1, lid = 0;
+  let W, H, k, small, back, shelf, gap, clock = STILL ? 20 : 0.6, /* the gun is on its way when you arrive */ spots = [], open = -1, lid = 0;
   items.forEach((li, i) => { li.querySelector('button').onclick = () => { open = i; lid = STILL ? 1 : 0; li.toggleAttribute('data-on', true); speak(text, says(PRS[i])); quiet.wait(text); scene.redraw(); }; });
   function build(c) {
     const night = isDark(); box(c, 0, 0, W, H, night ? '#2b3a52' : '#cfe0ee'); c.fillStyle = night ? 'rgba(255,255,255,.035)' : 'rgba(255,255,255,.4)'; for (let x = 0; x < W; x += 90) c.fillRect(x, 0, 45, shelf);

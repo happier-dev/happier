@@ -48,7 +48,7 @@ export const html = `<div class="fl" style="--face:${FACES[0][1]};--a:${LOOKS[0]
 
 export function mount(host) {
   const el = host.querySelector('.fl'), $$ = (s) => [...el.querySelectorAll(s)], colours = $$('.fl__c'), faces = $$('.fl__f'), modes = $$('.fl__m');
-  let used = false, step = 0, next = 1, colour = 0, dark = 0;
+  let used = false, step = 0, next = 0.3, colour = 0, dark = 0;
   /** Dark swaps ink and paper; everything drawn with them follows. */
   const paint = () => {
     const [, a, b, p, i, g] = LOOKS[colour], v = { a, b, p: dark ? i : p, i: dark ? p : i, g: dark ? `color-mix(in srgb, ${g} 45%, #14100e)` : g };

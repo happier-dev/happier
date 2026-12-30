@@ -459,3 +459,66 @@
   .ed--deployments .fd__c li { left: calc(50% + var(--s) * 46px - 21px); bottom: 66px; width: 42px; }
   .ed--deployments .fd__p .fd__r p { font-size: 48px; }
 }
+
+/* ── A folder without Git: the car boot sale (dbo) ── */
+.ed--deployments #folder { --sky: #173b45; --field: #2b4d47; --rug: #8f3f4c; --rug-2: #b86470; --stuff: #cbb58d; background: linear-gradient(var(--sky), var(--sky)); padding-bottom: clamp(64px, 6vw, 96px); overflow: clip; --fg: #f4f8f3; --fg-2: #cfe0da; --line: rgba(255, 255, 255, .2); }
+:root[data-theme="light"] .ed--deployments #folder { --sky: #ffe6a6; --field: #bcd58c; --rug: #d9707c; --rug-2: #f0a3a8; --stuff: #f3e2bd; --fg: #221a0c; --fg-2: #4f4228; --line: rgba(60, 40, 0, .2); }
+.ed--deployments #folder h2, .ed--deployments #folder .ed-lede { color: var(--fg); }
+.ed--deployments .dbo p { margin: 0; }
+.ed--deployments .dbo__s { --u: max(1px, 100vw / 2000); position: relative; height: calc(466 * var(--u)); margin-top: -14px; }
+.ed--deployments .dbo__v { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(470 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.ed--deployments .dbo text { font: 600 15px/1 var(--mono); text-anchor: middle; fill: #2a1e08; }
+.ed--deployments .dbo text.dbo__pt { font: 700 17px/1 Inter, sans-serif; letter-spacing: -.02em; fill: #4a2413; }
+.ed--deployments .dbo text.dbo__nm { font-size: 12.5px; fill: #fff; } .ed--deployments .dbo text.dbo__pl { font-size: 17px; }
+.ed--deployments :is(.dbo__at, .dbo__q) { position: absolute; z-index: 2; white-space: nowrap; opacity: 0; transition: opacity .14s, transform .28s cubic-bezier(.3, 1.6, .5, 1); }
+.ed--deployments .dbo__at { left: 50%; top: calc(4 * var(--u)); display: flex; align-items: center; gap: 10px; padding: 9px 20px 9px 15px; border-radius: 24px; font: 600 18px/1.3 var(--mono); color: #fff; background: #17130b; translate: -50% 0; transform: translateY(26px) scale(.7); }
+.ed--deployments .dbo__at .mk { display: none; color: #fff; } .ed--deployments .dbo[data-at="vercel"] .mk--vercel, .ed--deployments .dbo[data-at="cloudflare"] .mk--cloudflare { display: grid; }
+.ed--deployments .dbo__at .mk--cloudflare { color: #f6a04d; }
+.ed--deployments .dbo__q { left: calc(50% + 178 * var(--u)); top: calc(216 * var(--u)); padding: 10px 17px; border-radius: 19px 19px 19px 5px; font-size: 18px; font-weight: 600; line-height: 1.3; color: #1c1a17; background: #fffaf0; transform: translateY(10px) scale(.86); }
+.ed--deployments .dbo__q--a { left: calc(50% - 508 * var(--u)); top: calc(146 * var(--u)); border-radius: 19px 19px 19px 5px; }
+.ed--deployments :is(.dbo__at, .dbo__q)[data-on] { opacity: 1; transform: none; }
+.ed--deployments .dbo__k { position: relative; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-top: 26px; }
+.ed--deployments .dbo__k > div { display: flex; gap: 4px; padding: 5px; border-radius: 16px; background: rgba(0, 0, 0, .2); } :root[data-theme="light"] .ed--deployments .dbo__k > div { background: rgba(90, 60, 0, .12); }
+.ed--deployments .dbo__k button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg); }
+.ed--deployments .dbo__k button .mk { width: 17px; height: 17px; color: inherit; }
+.ed--deployments .dbo__k button[aria-pressed="true"] { background: #fffaf0; color: #1c1a17; }
+.ed--deployments .dbo__k .go { min-height: 48px; border-radius: 24px; padding: 0 24px; background: #17130b; color: #fff; } .ed--deployments .dbo__k .go:active { transform: scale(.96); }
+.ed--deployments .dbo__k button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.ed--deployments #folder .sc-facts { position: relative; }
+.ed--deployments .dbo .dbo__t { position: relative; margin: 16px auto 0; padding: 0 var(--gutter); text-align: center; font-size: 17px; line-height: 1.45; text-wrap: balance; color: var(--fg-2); } .ed--deployments .dbo__t b { font-weight: 600; color: var(--fg); }
+@media (max-width: 819px) {
+  .ed--deployments .dbo__s { --u: .66px; height: 356px; margin-top: 8px; } .ed--deployments .dbo__v { top: 40px; }
+  .ed--deployments .dbo__at { font-size: 15.5px; top: 4px; }
+  .ed--deployments .dbo__q { left: auto; right: 12px; top: 128px; font-size: 15.5px; border-radius: 17px 17px 5px 17px; } .ed--deployments .dbo__q--a { left: 12px; right: auto; top: 92px; border-radius: 17px 17px 17px 5px; }
+  .ed--deployments .dbo__who { translate: 324px 0; }
+}
+
+/* ── What runs, behind the television: the cables (dcb) ── */
+.ed--deployments .dcb { --tv: #1f1f25; --tv-2: #292a32; } :root[data-theme="light"] .ed--deployments .dcb { --tv: #e3e2e6; --tv-2: #d3d2d9; }
+.ed--deployments .dcb p { margin: 0; }
+.ed--deployments .dcb__s { --u: 1px; position: relative; height: 424px; margin-top: -10px; overflow-x: clip; }
+.ed--deployments .dcb__v { position: absolute; left: 50%; top: 0; width: 2000px; height: 440px; margin-left: -1000px; overflow: visible; }
+.ed--deployments .dcb__c { transition: opacity .25s; }
+.ed--deployments .dcb__f { position: absolute; left: calc(50% - 172px); top: 30px; width: 726px; height: 334px; border: 1.5px dashed var(--line-2); border-radius: 20px; }
+.ed--deployments .dcb__f b { position: absolute; right: 20px; top: -11px; padding: 0 10px; font: 500 14px/22px var(--mono); color: var(--fg-2); background: var(--bg); }
+.ed--deployments .dcb__n { position: absolute; z-index: 1; left: 50%; top: 0; display: flex; align-items: center; gap: 9px; height: 42px; padding: 0 13px; border-radius: 11px; font-size: 15px; white-space: nowrap; color: var(--fg); background: var(--card); box-shadow: 0 0 0 1px var(--cardline), 0 10px 20px -12px rgba(0, 0, 0, .5); transition: opacity .25s, box-shadow .2s; will-change: transform; }
+.ed--deployments .dcb__n svg { flex: none; color: var(--fg-2); }
+.ed--deployments .dcb__n b { font-weight: 500; font-family: var(--mono); font-size: 14px; }
+.ed--deployments .dcb__n--service { width: 272px; } .ed--deployments .dcb__n--service b { font: 600 15.5px/1 Inter, sans-serif; } .ed--deployments .dcb__n span { font-size: 13.5px; color: var(--fg-2); }
+.ed--deployments .dcb__n em { margin-left: auto; font-style: normal; font-size: 13.5px; color: var(--fg-2); } .ed--deployments .dcb__n em::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: #37b36b; }
+.ed--deployments .dcb__n[data-dim] { opacity: .72; } .ed--deployments .dcb__n[data-dim] :is(span, em) { color: var(--fg); } .ed--deployments .dcb__n[data-lit] { box-shadow: 0 0 0 1.5px var(--fg); }
+.ed--deployments .dcb__n:hover { opacity: 1; } .ed--deployments .dcb__n:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; }
+.ed--deployments .dcb__k { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 24px; margin-top: 18px; padding: 0 var(--gutter); }
+.ed--deployments .dcb__k .go { min-height: 46px; padding: 0 22px; border-radius: 23px; font-size: 15.5px; font-weight: 600; } .ed--deployments .dcb__k .go:active { transform: scale(.96); }
+.ed--deployments .dcb__k p { min-width: min(100%, 560px); font-size: 17px; line-height: 1.4; color: var(--fg-2); } .ed--deployments .dcb__k p b { font-weight: 600; color: var(--fg); }
+@media (max-width: 819px) {
+  .ed--deployments .dcb__s { height: 566px; } .ed--deployments .dcb__v { top: 154px; } .ed--deployments .dcb__c { translate: 0 -154px; }
+  .ed--deployments .dcb__f { display: none; } .ed--deployments .dcb__n { height: 40px; padding: 0 11px; } .ed--deployments .dcb__n--service { height: 40px; width: 262px; }
+  .ed--deployments .dcb__k p { min-width: 0; width: 100%; min-height: 48px; text-align: center; text-wrap: balance; }
+}
+
+/* ── Who may deploy: the stop button in the bus ── */
+.ed--deployments .bs { --sky: #bfe3f2; --grass: #97c474; --leaf: #6aa65a; --road: #7d8494; --in: #f6ecdc; } :root[data-theme="dark"] .ed--deployments .bs { --sky: #25456b; --grass: #33604c; --leaf: #2d6b4f; --road: #343a4d; --in: #4a4553; }
+.ed--deployments .bs-lit { fill: #5b5f6b; } .ed--deployments [data-lit] .bs-lit { fill: #ff8a5c; }
+.ed--deployments .bs .sa-s { --cam: -90; }
+@media (max-width: 819px) { .ed--deployments .bs .sa-s { --u: .52px; --cam: -240; } }

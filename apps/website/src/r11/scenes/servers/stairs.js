@@ -18,6 +18,6 @@ export const html = `<div class="up" data-at="0"><div class="up__s">${keysHTML(S
 
 export function mount(host) {
   const el = host.querySelector('.up'), says = el.querySelector('.up__m b');
-  const walk = steps({ el, every: 6.5, show(i) { el.dataset.at = i; el.style.setProperty('--at', i); says.textContent = STOPS[i].says; el.querySelector('.up__b').getAnimations?.().forEach((a) => a.cancel()); if (!STILL) el.querySelector('.up__b').animate?.([{ transform: 'none' }, { transform: 'translateY(-34px) rotate(3deg)', offset: 0.45 }, { transform: 'none' }], { duration: 760, easing: 'cubic-bezier(.4, 0, .3, 1)' }); } });
+  const walk = steps({ el, every: 6, first: 0.6, show(i) { el.dataset.at = i; el.style.setProperty('--at', i); says.textContent = STOPS[i].says; el.querySelector('.up__b').getAnimations?.().forEach((a) => a.cancel()); if (!STILL) el.querySelector('.up__b').animate?.([{ transform: 'none' }, { transform: 'translateY(-34px) rotate(3deg)', offset: 0.45 }, { transform: 'none' }], { duration: 760, easing: 'cubic-bezier(.4, 0, .3, 1)' }); } });
   timeline({ el, frame(t, dt) { if (!STILL) walk.tick(dt); } });
 }

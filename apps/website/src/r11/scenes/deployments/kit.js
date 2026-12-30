@@ -18,7 +18,7 @@ const PARTS = [
   { file: 'next.config.js', at: [382, 134, -3], go: 4.1, tag: [0, -152], art: `<path d="M-146-182H146L160-138H-160z" fill="#fbf3e2"/><path d="${[-146, -87.6, -29.2, 29.2, 87.6].map((x) => `M${x}-182h29.2l2.8 44H${(x * 1.0959).toFixed(1)}z`).join('')}" fill="#d9603b"/>` },
   { file: 'package-lock.json', at: [372, 128, 5], go: 4.7, tag: [0, -208], art: '<rect x="-96" y="-230" width="192" height="42" rx="6" fill="#33241a"/><text x="0" y="-202" text-anchor="middle" class="kt__n">Rye &amp; Co.</text>' },
 ];
-const OPEN = 5.6, LAP = 15;
+const OPEN = 5.6, LAP = 11;
 
 export const html = `<div class="kt" data-s="open"><svg class="kt__v" viewBox="-600 -262 1200 296" aria-hidden="true"><path d="M-2000 0H2000" stroke="var(--line-2)" stroke-width="2"/>
     <g class="kt__box"><path d="M-590 0v-62h118V0z" fill="#b98a55"/><path d="M-590-62l-24-22h116l26 22zM-472-62l26-20" fill="#d1a56e" stroke="#d1a56e" stroke-width="4" stroke-linejoin="round"/><text x="-531" y="-26" text-anchor="middle">bakery-menu</text></g>
@@ -32,7 +32,7 @@ export const html = `<div class="kt" data-s="open"><svg class="kt__v" viewBox="-
 export function mount(host) {
   const el = host.querySelector('.kt'), parts = [...el.querySelectorAll('.kt__p')], [again, ...doors] = el.querySelectorAll('button'), url = el.querySelector('.kt__u span > span'), line = el.querySelector('.kt__s > span'); let door = 0, start = 0, held = false, said = '', scene;
   const draw = (t) => {
-    const u = STILL ? 99 : t - start, open = u > OPEN; parts.forEach((p, i) => p.toggleAttribute('data-up', u > PARTS[i].go)); if ((el.dataset.s === 'open') !== open) el.dataset.s = open ? 'open' : 'build';
+    const u = STILL ? 99 : (t - start) * 1.7 + 0.5, open = u > OPEN; parts.forEach((p, i) => p.toggleAttribute('data-up', u > PARTS[i].go)); if ((el.dataset.s === 'open') !== open) el.dataset.s = open ? 'open' : 'build';
     const text = open ? DOORS[door].note : STEPS[u < 1.1 ? 0 : u < 2.2 ? 1 : u < 4.2 ? 2 : u < 5 ? 3 : 4]; if (text !== said) { said = text; line.innerHTML = text; }
   };
   scene = timeline({ el, still: 0, frame(t) { if (!STILL && !held && t - start > LAP) start = t; draw(t); } });

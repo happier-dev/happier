@@ -9,6 +9,8 @@ export function R11StoryIsland({ slug }: { slug: string }) {
         const root = document.querySelector('[data-story]');
         if (!root) return;
         void import('../scenes/stories/stage.js').then((m) => m.mount(root));
+        const week = document.querySelector('[data-week]');
+        if (week) void import('../scenes/stories/week.js').then((m) => m.mount(week));
         void PLAYS[`../scenes/stories/${slug}/play.js`]?.().then((m) => m.play(root.querySelector('.st__stage')!));
     }, [slug]);
     return null;

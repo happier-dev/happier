@@ -27,5 +27,5 @@ export function mount(host) {
   const el = host.querySelector('.pn'), button = el.querySelector('.tk-go'), label = button.querySelector('.ed-reserve > span'), says = el.querySelector('.tk-say span'); let at = STILL ? 1 : 0, held = false;
   const show = (n) => { at = n; el.dataset.at = n; tell(says, LINES[n]); tell(label, DO[n === 2 ? 1 : 0]); }; show(at);
   button.onclick = () => { held = true; show(at === 2 ? 1 : 2); };
-  timeline({ el, len: 14, frame(t) { if (STILL || held) return; const n = t < 1 ? 0 : t < 6.2 ? 1 : 2; if (n !== at) show(n); } });
+  timeline({ el, len: 11.5, frame(t) { if (STILL || held) return; const n = t < 0.4 ? 0 : t < 4.6 ? 1 : 2; if (n !== at) show(n); } });
 }

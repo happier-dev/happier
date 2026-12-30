@@ -37,7 +37,7 @@ export function mount(host) {
   yes.onclick = () => { used = true; answer('yes'); }; no.onclick = () => { used = true; answer('no'); };
   // By itself: chalk, a yes, and on to the next piece; one of the five is a no.
   timeline({ el, frame(t) {
-    if (used || STILL) return; const n = Math.floor(t / 3.4), k = t - n * 3.4, i = n % 5;
+    if (used || STILL) return; const s = t + 0.9, n = Math.floor(s / 3.4), k = s - n * 3.4, i = n % 5;
     if (n !== turn) { turn = n; if (!i) pieces.forEach((p) => { p.dataset.state = 'open'; }); show(i); }
     if (k > 1.5 && pieces[i].dataset.state === 'open') answer(i === 3 ? 'no' : 'yes');
   } });

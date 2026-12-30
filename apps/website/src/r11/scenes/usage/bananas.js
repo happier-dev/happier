@@ -26,6 +26,6 @@ export function mount(host) {
   const el = host.querySelector('.us-b'), say = el.querySelector('.mp-say span'), day = el.querySelector('.us-b__day'), [go, leave] = el.querySelectorAll('button'); let at = '', since = 0, times = 0;
   const show = (s) => { if (s === at) return; at = s; since = 0; el.dataset.s = s; say.innerHTML = SAYS[s]; day.children[0].textContent = DAY[s][0]; day.children[1].textContent = DAY[s][1]; };
   go.onclick = () => show('bake'); leave.onclick = () => show('gone');
-  show(STILL ? 'bake' : 'tue');
+  show(STILL ? 'bake' : 'tue'); since = 0.9; // Wednesday comes soon after you arrive
   timeline({ el, frame(t, dt) { if (STILL) return; since += dt; if (since < LAST[at]) return; if (at === 'tue') show('wed'); else if (at === 'wed') { times += 1; show(times % 3 ? 'bake' : 'gone'); } else show('tue'); } });
 }

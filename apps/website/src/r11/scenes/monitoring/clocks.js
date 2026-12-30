@@ -5,7 +5,7 @@ import { MARKS } from '../../engines/marks-r11.js';
 import { STILL, hash, set, timeline } from '../scene.js';
 
 const logo = (id) => `<svg viewBox="${MARKS[id].viewBox}" aria-hidden="true">${MARKS[id].markup}</svg>`;
-const N = 14, LOUD = 2, FIRST = 12, EVERY = 0.62, START = 0.9, END = START + N * EVERY, LAP = END + 6.5;
+const N = 14, LOUD = 2, FIRST = 12, EVERY = 0.62, START = 0.35, END = START + N * EVERY, LAP = END + 6.5;
 const bell = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6c0 6-2.5 7-2.5 7h17S18 15 18 9a6 6 0 0 0-6-6zm-2 16a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const phone = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 18.6h2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 const hook = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8 5 12l4 4m6-8 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';

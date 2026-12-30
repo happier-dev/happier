@@ -12,4 +12,6 @@ export function look(values, limit, { row = 1, more = false } = {}) {
 export const times = (n) => (n === 0 ? 'never' : n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
 
 export const keys = (label, list, on = 0) => `<div class="tw-keys" role="group" aria-label="${label}">${list.map((x, i) => `<button type="button" aria-pressed="${i === on}">${x}</button>`).join('')}</div>`;
+/** The way to this page from another one: a small bell in the text, and what it is for. */
+export const bellLink = (text, at = '') => `<a href="/features/tell-me-when${at}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:inline;vertical-align:-2px;margin-right:4px" aria-hidden="true"><path d="M5 17v-6a7 7 0 0 1 14 0v6l1.600 2H3.400zM9.800 21a2.300 2.300 0 0 0 4.400 0z"/></svg>${text}</a>`;
 export const BELL = '<svg class="tw-bell" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17v-6a7 7 0 0 1 14 0v6l1.600 2H3.400z" fill="currentColor"/><path d="M9.800 21a2.300 2.300 0 0 0 4.400 0z" fill="currentColor"/></svg>';

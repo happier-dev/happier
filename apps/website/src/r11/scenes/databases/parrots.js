@@ -14,12 +14,12 @@ export const html = `<div class="pt" data-s="ok"><div class="pt__q"><p><b>Bakery
   <div class="pt__k"><button type="button" class="go">${SAYS.ok[1]}</button></div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.pt'), version = el.querySelector('.pt__q p span'), when = el.querySelector('pre button'), birds = [...el.querySelectorAll('li')], act = el.querySelector('.pt__k button'); let since = 0, state = 'ok', at = 0, held = false, known = 3, scene;
+  const el = host.querySelector('.pt'), version = el.querySelector('.pt__q p span'), when = el.querySelector('pre button'), birds = [...el.querySelectorAll('li')], act = el.querySelector('.pt__k button'); let since = 0, state = 'ok', at = -3.4, /* the query changes soon after you arrive */ held = false, known = 3, scene;
   const say = (i) => { const fresh = state === 'new'; set(birds[i].querySelector('b'), `€${SINCE[since][fresh ? 2 : 1]}`); set(birds[i].querySelector('small'), `Version ${fresh ? 4 : 3}`); birds[i].classList.remove('is-new'); void birds[i].offsetWidth; birds[i].classList.add('is-new'); };
   const go = (next) => { state = el.dataset.s = next; at = scene ? scene.t : 0; set(version, SAYS[state][0]); set(act, SAYS[state][1]); if (next === 'draft') return; known = 0; if (STILL) while (known < 3) say(known++); };
   scene = timeline({ el, still: 0, frame(t) {
     const u = t - at; if (STILL) return; while (known < 3 && u > (known + 0.6) * LEARN) say(known++);
-    if (!held && u > (state === 'new' ? 7 : 4)) go(NEXT[state]);
+    if (!held && u > (state === 'new' ? 6.5 : state === 'draft' ? 2.4 : 4)) go(NEXT[state]);
   } });
   when.onclick = () => { held = true; since = (since + 1) % SINCE.length; set(when, SINCE[since][0]); when.setAttribute('aria-label', `Start date: ${SINCE[since][0]}. Press to change`); if (state === 'draft') birds.forEach((_, i) => say(i)); else go(state); };
   act.onclick = () => { held = true; go(NEXT[state]); };

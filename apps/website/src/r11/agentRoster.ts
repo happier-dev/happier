@@ -259,7 +259,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
       vendor: 'Any ACP CLI',
       command: 'happier custom-acp',
       standfirst:
-        'Wire in any CLI that speaks the Agent Client Protocol (ACP) as a first-class backend without waiting for a release.',
+        'Wire in any CLI that speaks the Agent Client Protocol (ACP) as a first-class backend without waiting for a release. goose comes from the ACP Registry this way, and sessions you started with it in an older Happier go on.',
       tags: ['mcp'],
       chips: ['Native MCP', 'Custom ACP'],
     },

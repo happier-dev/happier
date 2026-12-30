@@ -48,7 +48,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
     ] },
     { id: 'lead', verb: 'Lead', hue: 'amber', say: 'Say what you want. A lead session plans it and hands it out.', items: [
         { page: 'sessions', icon: 'sessions', line: 'Queue the next message, steer a running turn, fork any point.' },
-        { page: 'goals', name: 'Goals', line: 'Say what done looks like. Get back the result with its proof.' },
+        { page: 'goals', name: 'Goals', line: 'Say what should be true, also as a number. Agents climb until it is.' },
         { page: 'tasks', line: 'A hundred tasks on one page: what can start, what waits, and what waits for you.' },
         { page: 'agent-swarms', lead: true, line: 'One lead, many agents on one job. They split it, work side by side and report back up.' },
         { page: 'agent-swarms', at: 'crew-shape', name: 'Crews', icon: 'team', lead: true, line: 'Save the team that works well. A crew can have crews of its own, each with its own lead.' },
@@ -68,11 +68,12 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
     ] },
     { id: 'check', verb: 'Check', hue: 'rose', say: 'Nothing lands on trust alone.', items: [
         { page: 'reviews', lead: true, line: 'Several agents read the same diff. You pick which findings go back.' },
+        { page: 'built-as-designed', line: 'The agent holds what it built up against your design, and repairs what you would notice.' },
         { page: 'app-testing', lead: true, line: 'Agents use your app like a person would, record every step, and rerun it as a test.' },
         { page: 'issues', name: 'PRs and issues', icon: 'branch', line: 'Turn an issue or an alert into a session, and land it as a pull request.' },
         { page: 'ci-releases', line: 'Open the red run, hand it to an agent, and publish the release.' },
         { page: 'actions', name: 'Approvals', icon: 'shield', line: 'Decide once what agents may do, and what always asks you first.' },
-        { page: 'goals', at: 'experiments', name: 'Experiments', icon: 'flask', line: 'Let agents try several fixes, measure each one, and keep the best that holds up.' },
+        { page: 'goals', at: 'experiments', name: 'Experiments', icon: 'flask', line: 'Try several ways, measure each one, and keep the best that holds up.' },
     ] },
     { id: 'ship', verb: 'Ship', hue: 'violet', say: 'From repository to a live address.', items: [
         { page: 'deployments', lead: true, line: 'A preview for each pull request, then production after your yes.' },
@@ -103,11 +104,13 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
         { page: 'machines', at: 'isolation', name: 'Sandboxes', icon: 'cube', line: 'A container or VM on your own hardware, away from your files.' },
         { page: 'machines', at: 'lazy-start', name: 'Cloud computers', icon: 'cloud', lead: true, line: 'A fresh one starts when you press Send, even from your phone.' },
         { page: 'machines', at: 'machine-pools', name: 'Machine pools', icon: 'layers', lead: true, line: 'Shows live load and places each session on the least busy computer.' },
+        { page: 'parallel-agents', line: 'One folder for all, a worktree or a sandbox each, and the heavy commands elsewhere.' },
         { page: 'remote-workspaces', name: 'Remote folders', line: 'Open a folder over SSH or Coder as if it were here.' },
-        { page: 'projects', name: 'Projects', line: 'One place for each repository, and a separate copy of the code for each agent.' },
+        { page: 'projects', name: 'Projects', line: 'Everything about one piece of work in one place: code, sessions, what runs, what is live and what you decided.' },
     ] },
     { id: 'share', verb: 'Share', hue: 'lime', say: 'People, Bots and agents in the same room.', items: [
         { page: 'teams', name: 'Teams', icon: 'person', line: 'Share a session, a computer or a key, and take it back when you like.' },
+        { page: 'shared-access', line: 'Your models, deployments and computers for the team, and nobody gets a key.' },
         { page: 'managed-sign-in', line: 'Let people in with their work account or a certificate on the device you gave them.' },
         { page: 'discussions', lead: true, line: 'One room for people, Bots and agents, encrypted end to end.' },
         { page: 'boards', name: 'Boards', icon: 'plan', line: 'Tasks, widgets and live status on one page.' },
@@ -117,13 +120,14 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
     { id: 'own', verb: 'Own', hue: 'sand', say: 'Your models, your keys, your server.', items: [
         { page: 'providers', name: 'Any model', icon: 'chip', lead: true, line: 'Your subscriptions, any API, or a model on your own computer.' },
         { page: 'plugins', name: 'Plugins and MCP', icon: 'plug', line: 'Set up a tool once and choose which sessions get it.' },
-        { to: '/store', name: 'Store', icon: 'store', line: 'Apps, skills, servers and Workflows, one click away.' },
+        { page: 'store', name: 'Store', line: 'Take what works for others, publish what works for you.' },
         { page: 'cli-sdk', name: 'SDK and CLI', icon: 'code', line: 'Drive Happier from scripts, CI and your own code.' },
         { page: 'extensibility', name: 'Custom plugins', icon: 'blocks', line: 'Build your own agents, screens and tools on the same base.' },
+        { page: 'your-home', name: 'Your Home', line: 'Your cards, your order, your sky, on every device.' },
         { page: 'little-things', line: 'Your own sky, a pet, twelve sounds and an agent that is percolating.' },
         { page: 'secrets', name: 'Secrets', line: 'Agents use a key without ever reading it.' },
         { page: 'self-hosting', name: 'Your own server', line: 'Host all of it yourself with one command.' },
-        { to: '/security', name: 'Encryption', icon: 'lock', lead: true, line: 'End to end, and post-quantum by default.' },
+        { to: '/security', name: 'Encryption', icon: 'lock', lead: true, line: 'End to end, and post-quantum ready.' },
     ] },
 ];
 

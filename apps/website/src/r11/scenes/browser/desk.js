@@ -35,7 +35,7 @@ export const html = `<div class="dz aui" data-tour>${rail}<div class="dz__talk">
 export function mount(host) {
   const el = host.querySelector('.dz'), page = el.querySelector('.sh'), parts = [...el.querySelectorAll('[data-el]')], keys = [...el.querySelectorAll('.dz__say3 button')], you = el.querySelector('.yz'), agent = el.querySelector('.az');
   const feed = el.querySelector('.dz__feed'), ask = el.querySelector('.dz__ask'), chips = [feed.querySelector('.dz__chip'), el.querySelector('.dz__in .dz__chip')], said = feed.querySelector('.dz__w'), file = feed.querySelector('.dz__tool span'), says = feed.querySelector('.dz__say span');
-  let picked = null, job = null, touring = !STILL, step = 0, since = EVERY - 0.2;
+  let picked = null, job = null, touring = !STILL, step = 0, since = EVERY - 0.05;
   /** Puts a pointer on an element; the way there is a CSS transition. */
   const goTo = (pointer, node, fx = 0.6, fy = 0.62) => { const a = el.getBoundingClientRect(), b = node.getBoundingClientRect(); pointer.style.translate = `${Math.round(b.left - a.left + b.width * fx)}px ${Math.round(b.top - a.top + b.height * fy)}px`; pointer.dataset.on = ''; };
   const at = (id) => parts.find((p) => p.dataset.el === id);
@@ -71,8 +71,8 @@ export function mount(host) {
     if (job) work(dt); if (!touring || STILL) return; since += dt;
     if (since > EVERY) { since = 0; if (step === TOUR.length) { step = 0; for (const id of Object.keys(PARTS)) { page.dataset[id] = ''; if (TEXT[id]) set(id === 'head' ? at(id).firstElementChild : at(id), TEXT[id]['']); } } goTo(you, at(TOUR[step][0]), TOUR[step][0] === 'ground' ? 0.52 : 0.4, TOUR[step][0] === 'ground' ? 0.5 : 0.6); u0 = 0; }
     const [id, i] = TOUR[clamp(step, 0, TOUR.length - 1)];
-    if (u0 === 0 && since > 0.6) { u0 = 1; pick(id); }
-    if (u0 === 1 && since > 0.95) { u0 = 2; goTo(you, keys[i], 0.6, 0.6); }
-    if (u0 === 2 && since > 1.6) { u0 = 3; send(id, i); step += 1; }
+    if (u0 === 0 && since > 0.4) { u0 = 1; pick(id); }
+    if (u0 === 1 && since > 0.65) { u0 = 2; goTo(you, keys[i], 0.6, 0.6); }
+    if (u0 === 2 && since > 1.15) { u0 = 3; send(id, i); step += 1; }
   } });
 }

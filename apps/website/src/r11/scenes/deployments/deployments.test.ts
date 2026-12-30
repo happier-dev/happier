@@ -10,12 +10,12 @@ it('has every chapter a jump link or a saved link points to', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(10);
     // Other pages and the docs link to these.
-    for (const id of [...jumps, 'journey', 'app-catalog', 'railpack-grade']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'journey', 'app-catalog', 'what-runs', 'folder', 'railpack-grade']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('reads completely before a script runs', () => {
     document.body.innerHTML = renderEditorialHtml('deployments', deployments);
-    for (const text of ['Put it live?', 'An empty note stops the order.', 'Back to Sun, 3:00.', 'A dark look for the evening', 'rye.example.com', 'Your own address, with HTTPS set up for you', 'Every release, its logs, and Investigate', 'Path routing']) expect(document.body.textContent).toContain(text);
+    for (const text of ['Put it live?', 'An empty note stops the order.', 'Back to Sun, 3:00.', 'A dark look for the evening', 'rye.example.com', 'Your own address, with HTTPS set up for you', 'Every release, its logs, and Investigate', 'Path routing', 'summer-party/', 'node_modules', '/var/lib/postgresql']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 
@@ -50,4 +50,33 @@ it('never runs more copies than you allow, and says so', async () => {
     expect(section.querySelector('.fd__l span')!.textContent).toContain('the most you allow');
     press('.go');
     expect(running()).toBe(2);
+});
+
+/** A scene in its settled state, as somebody who asked for less motion sees it. */
+async function settled(load: () => Promise<{ mount: (section: Element) => unknown }>, id: string) {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    vi.resetModules();
+    const { mount } = await load();
+    document.body.innerHTML = renderEditorialHtml('deployments', deployments);
+    const section = document.getElementById(id)!;
+    mount(section);
+    return section;
+}
+
+it('puts a folder where you say, and private files stay behind each time', async () => {
+    const section = await settled(() => import('./boot.js'), 'folder'), says = () => section.querySelector('.dbo__t span')!.textContent;
+    section.querySelectorAll<HTMLElement>('.dbo__k [role] button')[1]!.click();
+    expect(section.querySelector('.dbo__at b')!.textContent).toBe('rye-party.pages.dev');
+    section.querySelector<HTMLElement>('.go')!.click();
+    expect(says()).toContain('113 files');
+    expect(says()).toContain('Three things stay in the car.');
+});
+
+it('lights only what belongs to the thing you press', async () => {
+    const section = await settled(() => import('./cables.js'), 'what-runs'), lit = () => [...section.querySelectorAll('.dcb__n[data-lit] b')].map((b) => b.textContent);
+    [...section.querySelectorAll<HTMLElement>('.dcb__n')].find((b) => b.textContent!.includes('/var/lib/postgresql'))!.click();
+    expect(lit()).toEqual(['postgres', '/var/lib/postgresql']);
+    [...section.querySelectorAll<HTMLElement>('.dcb__n')].find((b) => b.textContent!.includes('www.rye'))!.click();
+    expect(lit().sort()).toEqual(['/uploads', 'rye.example.com', 'shop', 'www.rye.example.com']);
 });

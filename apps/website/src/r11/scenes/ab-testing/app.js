@@ -44,5 +44,7 @@ export function mountResult(host) {
   const el = host.querySelector('.rs'), keys = [...el.querySelectorAll('.ab-k button')], q = (s) => el.querySelector(s); let i = 0, since = 0, hold = 0;
   function go(n, mine) { i = n; since = 0; hold = mine ? 12 : 0; const c = CASES[n]; keys.forEach((b, k) => b.setAttribute('aria-pressed', String(k === n))); q('[data-title]').textContent = c.title; q('[data-text]').textContent = c.text; q('[data-act]').textContent = c.act; q('.rs__l').innerHTML = limits(c); ['a', 'b'].forEach((id, k) => { const f = facts(c, k), v = q(`[data-v="${id}"]`); v.style.setProperty('--a', pct(f.a)); v.style.setProperty('--b', pct(f.b)); v.style.setProperty('--p', pct(f.r)); v.querySelector('[data-of]').textContent = f.of; v.querySelector('[data-pct]').textContent = f.pct; v.querySelector('[data-range]').textContent = f.range; }); }
   keys.forEach((b, n) => { b.onclick = () => go(n, true); });
-  timeline({ el, frame(t, dt) { since += dt; if (!STILL && since > 5.2 + hold) go((i + 1) % CASES.length, false); } });
+  // The ranges draw themselves when you arrive.
+  let drawn = STILL; if (!STILL) el.querySelectorAll('[data-v]').forEach((v) => ['--a', '--b', '--p'].forEach((k) => v.style.setProperty(k, '0%')));
+  timeline({ el, frame(t, dt) { since += dt; if (!drawn && dt) { drawn = true; go(i, false); } if (!STILL && since > 4.6 + hold) go((i + 1) % CASES.length, false); } });
 }

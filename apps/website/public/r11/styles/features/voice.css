@@ -1,4 +1,4 @@
-/* Voice only. Each scene's rules carry its prefix: vca cans, vth this, vfi find, vbu buttons, vmo mouse, vst stove, vho street, vra radio, vpl plane, vfa faces, vva valley. */
+/* Voice only. Each scene's rules carry its prefix: vca cans, vth this, vfi find, vbu buttons, vmo mouse, vst stove, vho street, vra radio, vpl plane, vfa faces, vva valley, vbg shopping bags. */
 .ed--voice { --said: #ffc27a; --warn: #ffb14a; }
 :root[data-theme="light"] .ed--voice { --said: #b85c00; --warn: #b86800; }
 .ed--voice :is(.vca, .vst, .vho, .vra, .vpl, .vfa, .vva) :is(p, ul, figure) { margin: 0; padding: 0; list-style: none; }
@@ -477,3 +477,27 @@
   .ed--voice .vva__c { margin-top: -70px; }
 }
 @media (prefers-reduced-motion: reduce) { .ed--voice :is(.vca, .vst, .vho, .vra, .vpl, .vfa, .vva) * { transition: none !important; animation: none !important; } }
+
+/* ── The shopping bags: go through my questions ── */
+.ed--voice .vbg { --hedge: #24402f; --fence: #6d5a45; --bark: #4b3a2c; --leaf: #2c5239; --path: #23211f; --wall-a: #2a2931; --wall-b: #302a2c; --wall-c: #292d2f; --roof: #1f1e24; --pane: #e9b45c; position: relative; }
+:root[data-theme="light"] .ed--voice .vbg { --hedge: #7fb07a; --fence: #b58d63; --bark: #8a6a4c; --leaf: #97c48c; --path: #e5dfd4; --wall-a: #ece6ee; --wall-b: #f3e6dc; --wall-c: #e4ecea; --roof: #cfc4cb; --pane: #fff; }
+.ed--voice .vbg p { margin: 0; }
+.ed--voice .vbg__s { --u: max(1px, 100vw / 2000); position: relative; height: calc(462 * var(--u)); overflow-x: clip; margin-top: -14px; }
+.ed--voice .vbg__v { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(460 * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.ed--voice .vbg__h { opacity: .8; }
+.ed--voice .vbg__o circle { fill: #fffaf0; } .ed--voice .vbg__o text { font: 600 22px/1 Inter, sans-serif; text-anchor: middle; fill: #1c1a17; }
+.ed--voice .vbg__o[data-k="yes"] circle { fill: #2f9e64; } .ed--voice .vbg__o[data-k="yes"] text { fill: #fff; }
+.ed--voice .vbg__o[data-k="open"] circle { fill: #f4c35a; }
+.ed--voice .vbg__q { position: absolute; z-index: 2; left: 50%; top: 0; display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100% - 2 * var(--gutter)); min-height: 58px; padding: 10px 22px 10px 14px; border-radius: 29px; translate: -50% 0; font-size: clamp(18px, 1.7vw, 23px); font-weight: 500; line-height: 1.25; letter-spacing: -.015em; color: var(--fg); background: var(--card); box-shadow: var(--rise); }
+.ed--voice .vbg__q .v-mark { flex: none; }
+.ed--voice .vbg__y { position: absolute; z-index: 2; left: calc(50% - 246 * var(--u)); top: calc(158 * var(--u)); translate: -100% -50%; padding: 10px 18px; border-radius: 20px 20px 5px 20px; font-size: 19px; font-weight: 600; line-height: 1.3; white-space: nowrap; color: #fff; background: #2f6fd6; opacity: 0; transform: translateX(12px) scale(.9); transition: opacity .12s, transform .24s cubic-bezier(.3, 1.6, .5, 1); }
+.ed--voice .vbg__y[data-on] { opacity: 1; transform: none; }
+.ed--voice .vbg__k { margin-top: 24px; } .ed--voice .vbg__k button { min-width: 112px; justify-content: center; }
+.ed--voice .vbg .vbg__n { margin-top: 14px; text-align: center; font-size: 17px; color: var(--fg-2); }
+@media (max-width: 819px) {
+  .ed--voice .vbg__s { --u: .74px; height: 398px; margin-top: 0; }
+  .ed--voice .vbg__v { top: 44px; }
+  .ed--voice .vbg__q { width: calc(100% - 2 * var(--gutter)); font-size: 17px; }
+  .ed--voice .vbg__y { left: var(--gutter); top: 104px; translate: 0 0; font-size: 17px; }
+  .ed--voice .vbg__k { display: grid; grid-template-columns: 1fr 1fr; width: calc(100% - 2 * var(--gutter)); margin-inline: auto; }
+}

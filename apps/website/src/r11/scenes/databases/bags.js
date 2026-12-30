@@ -14,7 +14,7 @@ const ASKS = [
   { ask: 'How many rye loaves do I bake?', sql: 'SELECT sum(rye_loaves) FROM orders_today;', rows: rye, tag: (o) => `${o.rye} rye`, says: `${rye.reduce((n, o) => n + o.rye, 0)} rye loaves, for ${rye.length} orders.` },
   { ask: 'Which order is the biggest?', sql: 'SELECT * FROM orders_today ORDER BY total DESC LIMIT 1;', rows: [big], tag: (o) => money(o.total), says: `${nameOf(big)}, for ${money(big.total)}.` },
 ];
-const EVERY = 7;
+const EVERY = 5.5;
 const tag = (o, ask) => (ask.rows.includes(o) ? ask.tag(o) : o.pickup);
 
 /** The breads that look out of a bag: some of everything in it, tall ones at the back. */
@@ -30,7 +30,7 @@ export const html = `<div class="bg"><div class="bg__k" role="group" aria-label=
   <p class="bg__a ed-reserve"><span aria-live="polite">${ASKS[0].says}</span>${reserveHTML(ASKS.map((a) => a.says))}</p></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.bg'), keys = [...el.querySelectorAll('button')], line = el.querySelector('.bg__s code'), says = el.querySelector('.bg__a > span'), bags = [...el.querySelectorAll('li')], tags = bags.map((b) => b.querySelector('span')); let at = 0, since = 0, held = false, shown = -1, ready = true;
+  const el = host.querySelector('.bg'), keys = [...el.querySelectorAll('button')], line = el.querySelector('.bg__s code'), says = el.querySelector('.bg__a > span'), bags = [...el.querySelectorAll('li')], tags = bags.map((b) => b.querySelector('span')); let at = 0, since = 0.4 - EVERY, /* the next question comes soon after you arrive */ held = false, shown = -1, ready = true;
   // The words of the SQL stand in their places from the start and appear one after another, so the line never moves.
   const write = () => { line.innerHTML = sql(ASKS[at].sql).replace(/(<i[^>]*>.*?<\/i>|[^\s<]+)/g, '<b>$1</b>'); shown = -1; };
   const answer = () => { const a = ASKS[at]; ORDERS.forEach((o, i) => { bags[i].toggleAttribute('data-hit', a.rows.includes(o)); tags[i].textContent = tag(o, a); }); says.textContent = a.says; ready = true; el.removeAttribute('data-ask'); };

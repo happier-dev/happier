@@ -274,3 +274,8 @@
 .ed--profiles .pif__l b { font-weight: 600; }
 .ed--profiles .pif__l span { min-width: 96px; color: #5d564f; }
 @media (max-width: 819px) { .ed--profiles .pif__s { height: 300px; } .ed--profiles .pif__s > svg { transform: translateX(10px) scale(.48); transform-origin: 50% 100%; } .ed--profiles .pif__l.pif__l { bottom: 0; font-size: 14px; } }
+/* What you share: courgettes at the garden gate */
+.ed--profiles .cg { --sky: #c9ebf5; --far: #a8d398; --wall: #fbe6c8; --roof: #c96a50; --in: #7d6250; --curtain: #f3b8a6; --fold: #e39f8c; --lawn: #83bd6b; --fence: #fff; --rail: #eef0ea; --path: #e2d3b8; --kerb: #cbb994; }
+:root[data-theme="dark"] .ed--profiles .cg { --sky: #22315a; --far: #29505a; --wall: #6b5a62; --roof: #7c4039; --in: #2a2230; --curtain: #ffce86; --fold: #eeb468; --lawn: #2c5b48; --fence: #a9b4c6; --rail: #93a0b5; --path: #4a4c60; --kerb: #5b5e76; }
+.ed--profiles .cg + .sg-k button:disabled { opacity: .45; }
+.ed--profiles #shared .cg { margin-inline: calc(-1 * var(--out)); }

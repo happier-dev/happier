@@ -24,7 +24,7 @@ export const html = `<div class="ts" data-s="calm"><div class="ts__t"><div class
   <p class="ts__s ed-reserve"><span aria-live="polite">${SAYS.calm}</span>${reserveHTML(Object.values(SAYS))}</p></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.ts'), says = el.querySelector('.ts__s > span'), [main, drill] = el.querySelectorAll('button'), lights = [...el.querySelectorAll('ol li')]; let state = 'calm', since = 0, held = false, scene;
+  const el = host.querySelector('.ts'), says = el.querySelector('.ts__s > span'), [main, drill] = el.querySelectorAll('button'), lights = [...el.querySelectorAll('ol li')]; let state = 'calm', since = -2.5, /* three are lost soon after you arrive */ held = false, scene;
   const show = (next) => {
     state = el.dataset.s = next; since = scene ? scene.t : 0; says.innerHTML = SAYS[next]; main.textContent = next === 'lost' ? 'Bring them back' : 'Delete three by mistake'; main.disabled = next === 'back' || next === 'drill'; drill.disabled = main.disabled || next === 'lost';
     if (next !== 'back') lights.forEach((l) => l.toggleAttribute('data-on', next !== 'lost'));
@@ -32,7 +32,7 @@ export function mount(host) {
   };
   scene = timeline({ el, still: 0, frame(t) {
     if (STILL) return; const u = t - since;
-    if (state === 'calm' && u > 3 && !held) show('lost'); else if (state === 'lost' && u > 4 && !held) show('back'); else if (state === 'done' && u > 5.5 && !held) show('drill'); else if (state === 'passed' && u > 5 && !held) show('calm');
+    if (state === 'calm' && u > 3 && !held) show('lost'); else if (state === 'lost' && u > 2.2 && !held) show('back'); else if (state === 'done' && u > 5.5 && !held) show('drill'); else if (state === 'passed' && u > 5 && !held) show('calm');
     else if (state === 'back') { lights.forEach((l, i) => l.toggleAttribute('data-on', u > (i + 1) * STEP)); if (u > STEP * 6 + 0.25) show('done'); } else if (state === 'drill' && u > 3.6) show('passed');
   } });
   main.onclick = () => { held = true; show(state === 'lost' ? 'back' : 'lost'); }; drill.onclick = () => { held = true; show('drill'); };
