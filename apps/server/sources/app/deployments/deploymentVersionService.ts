@@ -156,6 +156,7 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
         }
         case 'stop':
         case 'turnOff':
+            if (change.kind === 'stop' && test?.state !== 'running') return null;
             return turnOffDeploymentVersionServing(serving, nowMs, 'tested');
         case 'keep': {
             const { versionId } = change.input;

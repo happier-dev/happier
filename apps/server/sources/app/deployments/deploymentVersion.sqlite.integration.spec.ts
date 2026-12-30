@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
     DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
-    type DeploymentVersionWriteActionIdV1,
+    DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     DeploymentVersionAnswerV1Schema, DeploymentVersionListResultV1Schema,
@@ -336,7 +336,7 @@ describe('Deployment wording versions through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it('refuses to change a tested audience until it settles and preserves the rule selected by Keep', async () => {
+    it('protects the tested audience, serves the original at the result date, and refuses Stop after Keep', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
             const source = await inTx(tx => createProjectSourceInTx(tx, actor.id, {
@@ -355,7 +355,10 @@ describe('Deployment wording versions through the Home', () => {
             };
             const serving = {
                 versions: [{ id: 'a', value: { kind: 'text', text: 'Sign up' } }, { id: 'b', value: { kind: 'text', text: 'Join now' } }],
-                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', off: false, versionId: 'a' }],
+                originalVersionId: 'a', rules: [
+                    { id: 'rollout', kind: 'everyone', off: false, versionId: 'b' },
+                    { id: 'other-audience', kind: 'share', off: false, percent: 50, versionId: 'b' },
+                ],
                 allowedOrigins: [],
             };
             expect((await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving })).statusCode).toBe(200);
@@ -370,13 +373,45 @@ describe('Deployment wording versions through the Home', () => {
             }
             const kept = await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { expectedRevision: 2, versionId: 'b' });
             expect(kept.statusCode, kept.body).toBe(200);
-            const restarted = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: 3, ...schedule });
-            expect(restarted.statusCode, restarted.body).toBe(200);
-            const stopped = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 4 });
-            expect(stopped.statusCode, stopped.body).toBe(200);
-            const answer = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
-                payload: { path: '/', consent: 'refused', pins: [] } });
-            expect(answer.json()).toMatchObject({ versions: [{ key, versionId: 'a' }] });
+            const answer = async (consent: 'allowed' | 'unknown' | 'refused', visitorId?: string) => {
+                const response = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                    payload: { path: '/', consent, pins: [], ...(visitorId ? { visitorId } : {}) } });
+                expect(response.statusCode).toBe(200);
+                const [version] = DeploymentVersionAnswerV1Schema.parse(response.json()).versions;
+                expect(version?.key).toBe(key);
+                return version;
+            };
+            expect(await answer('refused')).toMatchObject({ versionId: 'b', revision: 3 });
+            const otherAudience = () => answer('allowed', 'other-audience-visitor');
+            const now = Date.now();
+            const resultOnMs = now + 60_000;
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+            try {
+                const restarted = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: 3, ...schedule, resultOnMs });
+                expect(restarted.statusCode, restarted.body).toBe(200);
+                clock.mockReturnValue(resultOnMs - 1);
+                for (const consent of ['unknown', 'refused'] as const) {
+                    const before = await answer(consent);
+                    expect(before).toMatchObject({ versionId: 'b', revision: 4 });
+                    expect(before.assignment).toBeUndefined();
+                }
+                const otherBefore = await otherAudience();
+                expect(otherBefore).toMatchObject({ versionId: 'b', revision: 4 });
+                expect(otherBefore.assignment).toBeUndefined();
+                clock.mockReturnValue(resultOnMs);
+                for (const consent of ['allowed', 'unknown', 'refused'] as const) {
+                    const atResult = await answer(consent, 'test-visitor');
+                    expect.soft(atResult, consent).toMatchObject({ versionId: 'a', revision: 4 });
+                    expect(atResult.assignment).toBeUndefined();
+                }
+                expect(await otherAudience()).toEqual(otherBefore);
+                const stopped = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 4 });
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect(await answer('refused')).toMatchObject({ versionId: 'a', revision: 5 });
+                expect(await otherAudience()).toMatchObject({ versionId: 'b', revision: 5 });
+            } finally {
+                clock.mockRestore();
+            }
             const edited = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: 5, rules });
             expect(edited.statusCode, edited.body).toBe(200);
             const startedAgain = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: 6, ...schedule, ruleId: rules[0].id });
@@ -391,6 +426,26 @@ describe('Deployment wording versions through the Home', () => {
             const stillServing = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
                 payload: { path: '/', consent: 'allowed', visitorId: 'test-visitor', pins: [] } });
             expect(stillServing.json()).toMatchObject({ versions: [{ key, versionId: 'b', value: { kind: 'text', text: 'Join now' } }] });
+
+            expect((await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { expectedRevision: 8, versionId: 'b' })).statusCode).toBe(200);
+            expect(await answer('refused')).toMatchObject({ versionId: 'b', revision: 9 });
+            const readRow = () => db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: environment.id, key } } });
+            const beforeStop = await readRow();
+            const historyCount = () => db.deploymentVersionHistory.count({ where: { versionId: beforeStop.id } });
+            const beforeHistory = await historyCount();
+            const keepWithoutTest = await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { expectedRevision: 9, versionId: 'b' });
+            expect(keepWithoutTest.json()).toMatchObject({ error: 'deployment_invalid' });
+            const stopWithoutTest = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 9 });
+            expect.soft(stopWithoutTest.statusCode).toBe(keepWithoutTest.statusCode);
+            expect.soft(stopWithoutTest.json()).toEqual(keepWithoutTest.json());
+            const afterStop = await readRow();
+            expect.soft(afterStop).toEqual(beforeStop);
+            expect.soft(await historyCount()).toBe(beforeHistory);
+            expect.soft(await answer('refused')).toMatchObject({ versionId: 'b', revision: 9 });
+
+            const off = await write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, { expectedRevision: afterStop.revision });
+            expect(off.statusCode, off.body).toBe(200);
+            expect(await answer('refused')).toMatchObject({ versionId: 'a', revision: afterStop.revision + 1 });
         }, { authentication: 'real' });
     });
 

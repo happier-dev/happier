@@ -256,10 +256,11 @@ export function decideDeploymentVersionV1(
     if (!rule) return selected(originalVersionId, 'noRule');
     const ordinary = rule.off ? originalVersionId : rule.versionId;
     const reason = rule.off ? 'off' : rule.kind;
-    if (test?.state !== 'running' || test.ruleId !== rule.id || visitorId === undefined) {
+    if (test?.state !== 'running' || test.ruleId !== rule.id) {
         return selected(ordinary, reason, groupName);
     }
     if (test.resultOnMs !== null && nowMs >= test.resultOnMs) return selected(originalVersionId, 'test', groupName);
+    if (visitorId === undefined) return selected(ordinary, reason, groupName);
 
     let bucket = draw([key, 'test', test.id, test.allocationRevision, visitorId]);
     const versionId = test.shares.find(share => {
