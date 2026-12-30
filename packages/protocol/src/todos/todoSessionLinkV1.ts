@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { hasResourceAccessLevelV1, type ResourceCallerAccessV1 } from '../teams/resourceGrantAccessV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '../plugins/actions/protocolComposableSchema.js';
@@ -375,6 +376,26 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
   return todo.attemptBinding ? { ready: false, reason: 'task_claimed' } : { ready: true };
 }
 
+/** Select among About matches for an outside Take. Legacy personal rows have no access field. */
+export function selectTodoOutsideTakeV1<T extends Readonly<{
+  todo: Pick<TodoItemV1, 'done'>;
+  access?: ResourceCallerAccessV1 | undefined;
+}>>(matches: readonly T[]): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
+  | Readonly<{ kind: 'selected'; candidate: T }>
+  | Readonly<{ kind: 'none' }> {
+  const candidates = matches.filter(({ todo, access }) => !todo.done && hasResourceAccessLevelV1(access ?? 'owner', 'edit'));
+  if (candidates.length > 1) return { kind: 'choices', candidates };
+  const candidate = candidates[0];
+  return candidate === undefined ? { kind: 'none' } : { kind: 'selected', candidate };
+}
+
+/** A different attempt needs an explicit replacement to take active or returned work. */
+export function readTodoOutsideTakeWorkBlockV1(readiness: TodoReadinessV1 | undefined) {
+  if (readiness?.ready !== false) return undefined;
+  const { reason } = readiness;
+  return reason === 'task_claimed' || reason === 'task_review_pending' ? reason : undefined;
+}
+
 export type TodoClaimObservationV1 =
   | Readonly<{ kind: 'run_terminal'; sessionId: string; runId: string }>
   | Readonly<{ kind: 'host_lost'; sessionId: string; observedAt: number }>
@@ -453,7 +474,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
       return { ok: false, reason: 'task_claim_lost' };
     }
     const reason = readiness?.ready === false ? readiness.reason : undefined;
-    const canReplace = claim.replaceAttempt && (reason === 'task_claimed' || reason === 'task_review_pending');
+    const canReplace = claim.replaceAttempt && readTodoOutsideTakeWorkBlockV1(readiness) !== undefined;
     if (readiness?.ready !== true && !canReplace) {
       if (claim.takeKey !== undefined && reason !== undefined
         && (['task_claimed', 'on_hold'] as readonly string[]).includes(reason)) return { ok: false, reason };

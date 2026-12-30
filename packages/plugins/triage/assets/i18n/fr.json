@@ -1609,5 +1609,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "Pull request {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "Ouvrir",
   "plugins.triage.surface.detail.fixPr.several": "Correctif",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} sur {total} fusionnées"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} sur {total} fusionnées",
+  "plugins.triage.surface.detail.actionField.fix": "Corriger {item}",
+  "plugins.triage.surface.detail.actionField.ask": "Poser une question sur {item}",
+  "plugins.triage.surface.detail.actionField.investigate": "Examiner {item}",
+  "plugins.triage.surface.detail.actionField.other": "{action} : {item}",
+  "plugins.triage.surface.detail.actionField.takes": "Devient votre travail",
+  "plugins.triage.surface.detail.actionField.answers": "Juste une réponse, rien ne change",
+  "plugins.triage.surface.detail.actionField.findsOut": "Cherche seulement à comprendre, rien ne change",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "Que faut-il faire ?",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "Posez une question à ce sujet…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "Que voulez-vous savoir ?",
+  "plugins.triage.surface.actions.openSession": "Ouvrir la session",
+  "plugins.triage.surface.actions.openTask": "Ouvrir la tâche",
+  "plugins.triage.surface.detail.agent.tookOn": "Vous vous en chargez dans Happier. Dans {source}, personne ne l’a.",
+  "plugins.triage.surface.actions.severalTasks": "Rien n’a été lancé : plusieurs de vos tâches portent là-dessus. Ouvrez celle à faire et lancez-la là."
 }

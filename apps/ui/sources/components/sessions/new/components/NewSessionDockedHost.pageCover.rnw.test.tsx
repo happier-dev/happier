@@ -674,7 +674,8 @@ async function pressPageOwnedMenuTestElement(testId: string) {
   await React.act(async () => element.click());
 }
 
-async function openPageOwnedMenuTestDraft(payload: { prompt: string; actionDefault?: {
+async function openPageOwnedMenuTestDraft(payload: { prompt?: string; taskComposer?: 'question';
+  pageOwned?: { title: string; detail?: string; placeholder?: string }; actionDefault?: {
   pluginId: string; configuredActionId: string; label: string; launchMode: 'review' | 'start';
 } }) {
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -690,12 +691,41 @@ async function openPageOwnedMenuTestDraft(payload: { prompt: string; actionDefau
     executeSelectedOperation: async () => { throw new Error('No workspace preparation is requested'); },
   });
   await React.act(async () => {
-    expect(await openNewSession({ ...payload, pageOwned: true })).toBeNull();
+    expect(await openNewSession({ pageOwned: true, ...payload })).toBeNull();
   });
   const draftId = shell?.host.params.draftId;
   if (typeof draftId !== 'string') throw new Error('Expected the dock to own the seeded draft');
   return () => readNewSessionDraftFromRepository({ scope: lifetime.scope, draftId });
 }
+
+it.each([1440, 390])('says over the message what a page\'s own field is for, and closes from there at width %i', async (width) => {
+  const { ModalProvider } = await import('@/modal/ModalProvider');
+  const restoreLayout = mockPageOwnedMenuBrowserLayout();
+  dimensions.width = width;
+  let page: Awaited<ReturnType<typeof renderDockedPage>> | undefined;
+  try {
+    page = await renderDockedPage(<ModalProvider>{null}</ModalProvider>);
+    await openPageOwnedMenuTestDraft({ taskComposer: 'question',
+      pageOwned: { title: 'Fix #7', detail: 'Becomes your work', placeholder: 'What should be done?' } });
+    const head = await vi.waitFor(() => {
+      const found = findPageOwnedMenuTestElement('new-session-page-field-head');
+      if (!found) throw new Error('Expected the head of the page field');
+      return found;
+    });
+    expect(head.textContent).toContain('Fix #7');
+    expect(head.textContent).toContain('Becomes your work');
+    expect(document.body.innerHTML).toContain('What should be done?');
+    const closers = document.querySelectorAll<HTMLElement>('[data-testid="new-session-composer-close"]');
+    expect(closers).toHaveLength(1);
+    expect(head.contains(closers[0]!)).toBe(true);
+    await React.act(async () => closers[0]!.click());
+    await vi.waitFor(() => expect(shell?.visible).toBe(false));
+  } finally {
+    await page?.close();
+    dimensions.width = 1440;
+    restoreLayout();
+  }
+});
 
 it('cancels and then confirms deleting a page-owned draft from the + menu', async () => {
   const { ModalProvider } = await import('@/modal/ModalProvider');

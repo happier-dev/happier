@@ -1,5 +1,9 @@
 import { isPluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
-import { hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoReturnAcceptanceV1, sameTriageEntryReference } from '@happier-dev/plugin-sdk/protocol';
+import { isHostCancellation } from '../hostCancellation.js';
+import {
+  hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
+  sameTriageEntryReference, selectTodoOutsideTakeV1,
+} from '@happier-dev/plugin-sdk/protocol';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
 
@@ -88,13 +92,31 @@ export type DetailTaskReturn = Readonly<{
   report?: string;
 }>;
 
-/** Both detail pages consume the same authorized Task inventory. */
-export function projectDetailTaskLinks(
-  pass: TaskList,
-  webUrl: string,
-  issueRef: TriageEntryRefV1 | undefined,
-) {
+export type IssueOwnTask = IssueLinkedTask & Readonly<{
+  version: Task['version'];
+  ownership: 'own' | 'shared';
+  ownerAccountId: string;
+  ownerDisplayName: Task['ownerDisplayName'];
+  responsibleAccountId: Task['owner'];
+  assignee: Task['assignee'];
+  inJob: boolean;
+  claim?: Readonly<{ attemptBinding: NonNullable<Task['attemptBinding']>; claimedAt: Task['claimedAt'] }>;
+}>;
+export type IssueFixBlock =
+  | Readonly<{ reason: 'task_claimed' | 'task_review_pending'; task: IssueOwnTask }>
+  | Readonly<{ reason: 'task_choices'; tasks: readonly IssueOwnTask[] }>;
+
+export const UNREAD_DETAIL_TASKS = {
+  tasks: [] as readonly IssueLinkedTask[], choices: [] as readonly IssueTaskChoice[],
+  returns: [] as readonly DetailTaskReturn[], ownTasks: null, fixBlock: null,
+};
+
+/** Both detail pages consume the same authorized Task inventory; own Tasks, links and choices belong to an issue only. */
+export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | undefined, issueRef: TriageEntryRefV1 | undefined) {
+  if (pass === null || (issueRef === undefined && webUrl === undefined)) return UNREAD_DETAIL_TASKS;
   const seen = new Set<string>();
+  const ownTasks: IssueOwnTask[] = [];
+  const matches: { todo: Task; access: Task['access']; projected: IssueOwnTask }[] = [];
   const tasks: IssueLinkedTask[] = [];
   const returns: DetailTaskReturn[] = [];
   const openChoices: IssueTaskChoice[] = [];
@@ -104,11 +126,11 @@ export function projectDetailTaskLinks(
     const key = taskKey(task.id, owner);
     if (seen.has(key)) continue;
     seen.add(key);
-    const linked = issueRef !== undefined && task.links?.some(link => link.url === webUrl) === true;
     const { about, handoff, lastReturned, report } = task;
+    const linked = issueRef !== undefined && webUrl !== undefined && task.links?.some(link => link.url === webUrl) === true;
+    const isAbout = issueRef !== undefined && about !== undefined && sameTriageEntryReference(about, issueRef);
     if (handoff !== undefined && lastReturned !== undefined && handoff.returnVersion === lastReturned.version
-      && (issueRef === undefined ? handoff.prRef.url === webUrl
-        : linked || (about !== undefined && sameTriageEntryReference(about, issueRef)))) {
+      && (issueRef === undefined ? handoff.prRef.url === webUrl : linked || isAbout)) {
       returns.push({
         pullRequest: handoff.prRef,
         sessionId: lastReturned.by.sessionId,
@@ -118,14 +140,35 @@ export function projectDetailTaskLinks(
       });
     }
     if (issueRef === undefined) continue;
-    if (!linked && task.access === 'view') continue;
     const projected = { address: taskRef(task.id, owner, pass.scope.accountId), title: task.title, state: task.state };
+    if (isAbout) {
+      const ownTask: IssueOwnTask = {
+        ...projected, version: task.version, ownership: owner === pass.scope.accountId ? 'own' : 'shared',
+        ownerAccountId: owner, ownerDisplayName: task.ownerDisplayName, responsibleAccountId: task.owner,
+        assignee: task.assignee, inJob: task.parentId !== undefined,
+        ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding, claimedAt: task.claimedAt } }),
+      };
+      ownTasks.push(ownTask);
+      matches.push({ todo: task, access: task.access, projected: ownTask });
+      continue;
+    }
+    if (webUrl === undefined) continue;
     if (linked) tasks.push(projected);
     if (task.access === 'view') continue;
     const choices = internalTaskStateV1(task.state).presentation === 'active' ? openChoices : closedChoices;
     choices.push({ ...projected, linked });
   }
-  return { tasks, choices: [...openChoices, ...closedChoices], returns };
+  if (issueRef === undefined) return { ...UNREAD_DETAIL_TASKS, returns };
+  const selection = selectTodoOutsideTakeV1(matches);
+  let fixBlock: IssueFixBlock | null = null;
+  if (selection.kind === 'choices') {
+    fixBlock = { reason: 'task_choices', tasks: selection.candidates.map(({ projected }) => projected) };
+  } else if (selection.kind === 'selected') {
+    const { todo, projected } = selection.candidate;
+    const reason = readTodoOutsideTakeWorkBlockV1(todo.readiness);
+    if (reason !== undefined) fixBlock = { reason, task: projected };
+  }
+  return { tasks, choices: [...openChoices, ...closedChoices], returns, ownTasks, fixBlock };
 }
 
 function blockerRef(blocker: NonNullable<Task['blockedBy']>[number], ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {
@@ -157,7 +200,7 @@ async function executeTaskList(context: TaskListReadContext, input: PluginAction
   try {
     const result = await context.services.actions.execute('tasks.internal.list', input, { signal: context.signal });
     return !isPluginActionApprovalRequestCreated(result) && result.status === 'ok' ? result : null;
-  } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
+  } catch (error) { if (isHostCancellation(error, context.signal) || isPluginError(error)) throw error; return null; }
 }
 
 async function readTasks(context: TaskListReadContext, input: PluginActionInputById['tasks.internal.list'] = {}): Promise<TaskList | null> {
@@ -223,9 +266,15 @@ export function projectInternalTaskSessionDisplayV1(taskId: string, title: strin
   };
 }
 
+export function projectInternalTaskHeadingV1(task: Pick<Task, 'id' | 'title' | 'state'>) {
+  const title = projectTriageDisplayTextV1(task.title);
+  const display = projectInternalTaskSessionDisplayV1(task.id, title.value);
+  return { ...display, snapshot: { ...display.snapshot, state: internalTaskStateV1(task.state), facts: [] },
+    truncated: title.truncated };
+}
+
 function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskChildren,
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
-  const title = projectTriageDisplayTextV1(task.title);
   const dueDate = taskDueDate(task);
   const ownerAccountId = ownerOf(task, list);
   const assignee = task.owner;
@@ -234,13 +283,13 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskC
   const assigneeLabel = assignee === undefined && task.assignee === undefined ? null
     : assigneeName === undefined ? undefined : projectTriageDisplayTextV1(assigneeName).value || undefined;
   const ref = (id: string) => taskRef(id, ownerAccountId, list.scope.accountId);
-  const display = projectInternalTaskSessionDisplayV1(task.id, title.value);
+  const heading = projectInternalTaskHeadingV1(task);
   return {
     kind: 'present', localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId),
-    locator: display.locator,
-    snapshot: { v: 1, ...display.snapshot, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
+    locator: heading.locator,
+    snapshot: { v: 1, ...heading.snapshot, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
       scopeUnitId: ownerAccountId === list.scope.accountId ? INTERNAL_TASK_OWNERSHIP_SCOPE_V1.mine : INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared,
-      state: internalTaskStateV1(task.state), createdAtMs: task.createdAt, facts: [],
+      createdAtMs: task.createdAt,
       ...(task.labels === undefined ? {} : { labels: task.labels }),
       ...(task.labelColors === undefined ? {} : { labelColors: task.labelColors }),
       ...(task.access === 'view' ? { taskCapabilities: { editFields: [], transitions: [] } } : {}),
@@ -255,7 +304,7 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskC
           total: children.tasks.length, entries: children.tasks.map(child => ref(child.id)),
           ...(children.complete ? { completed: children.tasks.filter(child => child.done).length, complete: true as const } : {}),
         } } : {}) },
-      ...(title.truncated ? { projectionTruncated: true } : {}),
+      ...(heading.truncated ? { projectionTruncated: true } : {}),
     },
     viewer: { involvement: [...(assignee === list.scope.accountId ? ['assignee' as const] : []),
       ...(task.createdBy === list.scope.accountId ? ['author' as const] : []),

@@ -1,4 +1,4 @@
-import { TriageTakeTaskV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
+import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
 import {
     defineProtocolLiteral,
     defineProtocolObject,
@@ -68,7 +68,7 @@ export const TriageLinkExistingSessionInputV1Schema = defineProtocolObject({
 export const TriageLinkEntryToSessionInputV1Schema = defineProtocolUnion([
     TriageLinkExistingSessionInputV1Schema,
     // A Task claim binds an exact planned ID. The live Session resolver still owns sessionId.
-    defineProtocolObject({ ...linkEntryFields, claimSessionId: SessionIdSchema, take: TriageTakeTaskV1Schema }, { policy: 'closed' }),
+    defineProtocolObject({ ...linkEntryFields, claimSessionId: SessionIdSchema, take: TriageEntrySessionTakeV1Schema }, { policy: 'closed' }),
     defineProtocolObject({ ...linkEntryFields, claimSessionId: SessionIdSchema, release: TriageTaskClaimReceiptV1Schema }, { policy: 'closed' }),
 ]);
 export type TriageLinkEntryToSessionInputV1 =

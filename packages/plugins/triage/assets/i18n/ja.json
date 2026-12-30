@@ -1609,5 +1609,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "プルリクエスト {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "開く",
   "plugins.triage.surface.detail.fixPr.several": "修正",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "{total} 件中 {merged} 件をマージ済み"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "{total} 件中 {merged} 件をマージ済み",
+  "plugins.triage.surface.detail.actionField.fix": "{item} を修正",
+  "plugins.triage.surface.detail.actionField.ask": "{item} について質問",
+  "plugins.triage.surface.detail.actionField.investigate": "{item} を調査",
+  "plugins.triage.surface.detail.actionField.other": "{action}：{item}",
+  "plugins.triage.surface.detail.actionField.takes": "あなたの作業になります",
+  "plugins.triage.surface.detail.actionField.answers": "回答だけで、何も変わりません",
+  "plugins.triage.surface.detail.actionField.findsOut": "調べるだけで、何も変わりません",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "何をすればよいですか？",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "何でも質問してください…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "何を知りたいですか？",
+  "plugins.triage.surface.actions.openSession": "セッションを開く",
+  "plugins.triage.surface.actions.openTask": "タスクを開く",
+  "plugins.triage.surface.detail.agent.tookOn": "Happier であなたが引き受けました。{source} では担当者がいません。",
+  "plugins.triage.surface.actions.severalTasks": "何も開始されていません。これに関するタスクが複数あります。進めたいタスクを開いて、そこから開始してください。"
 }

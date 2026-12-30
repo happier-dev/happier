@@ -199,7 +199,11 @@ function executionHarness(input: Readonly<{
 }
 
 describe('bulk Session execution lifecycle', () => {
-    it('checks one job before any selected piece can start a Session', async () => {
+    it.each([
+        { previousStart: undefined },
+        { previousStart: { type: 'openPending' as const, delivery: 'failed' as const } },
+        { previousStart: { type: 'linkPending' as const, takeRefusal: 'task_claimed' } },
+    ])('checks one job before any selected piece can start a Session ($previousStart.type)', async ({ previousStart }) => {
         const scope = { accountId: 'owner', serverId: 'server-a' };
         const job = createTodoItemV1({ id: 'job', title: 'Job', group: true, workSpendingLimit: {
             amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
@@ -228,15 +232,21 @@ describe('bulk Session execution lifecycle', () => {
         });
         const lifecycle: string[] = [];
         const harness = executionHarness({ spawnSessionIds: ['unexpected-1', 'unexpected-2'] });
+        const units = pieces.map(piece => unit(piece.id, [{
+            ...selectedEntry(piece.id), entryRef: internalTaskRef(piece.id, scope.accountId, scope.accountId),
+        }]));
         const result = await runTriageBulkEntrySessionStartsV1({
             host: { ...harness.host, executeAction: async (id, input, options) => {
                 if (id === 'tasks.internal.list') return await execute(input);
                 lifecycle.push('start');
                 return await harness.host.executeAction(id, input, options);
             } },
-            units: pieces.map(piece => unit(piece.id, [{
-                ...selectedEntry(piece.id), entryRef: internalTaskRef(piece.id, scope.accountId, scope.accountId),
-            }])),
+            units,
+            ...(previousStart === undefined ? {} : { previousResults: units.map(unit => ({
+                unit, status: 'settled' as const, outcome: { entries: [], start: {
+                    ...previousStart, v: 1 as const, sessionId: unit.creationKey, disposition: 'created' as const, restartRequired: true as const,
+                } },
+            })) }),
             action: action('send'),
             destination: 'oneSessionPerEntry',
             promptText: 'Start each piece',

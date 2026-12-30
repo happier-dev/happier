@@ -1609,5 +1609,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "Pull request {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "Open",
   "plugins.triage.surface.detail.fixPr.several": "Fix",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} of {total} merged"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} of {total} merged",
+  "plugins.triage.surface.detail.actionField.fix": "Fix {item}",
+  "plugins.triage.surface.detail.actionField.ask": "Ask about {item}",
+  "plugins.triage.surface.detail.actionField.investigate": "Investigate {item}",
+  "plugins.triage.surface.detail.actionField.other": "{action} {item}",
+  "plugins.triage.surface.detail.actionField.takes": "Becomes your work",
+  "plugins.triage.surface.detail.actionField.answers": "Only an answer, nothing changes",
+  "plugins.triage.surface.detail.actionField.findsOut": "Only finds out, nothing changes",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "What should be done?",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "Ask anything about it…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "What do you want to know?",
+  "plugins.triage.surface.actions.openSession": "Open Session",
+  "plugins.triage.surface.actions.openTask": "Open the Task",
+  "plugins.triage.surface.detail.agent.tookOn": "You took this on in Happier. In {source} nobody has it.",
+  "plugins.triage.surface.actions.severalTasks": "Nothing was started: several of your Tasks are about this. Open the one you want done and start it there."
 }

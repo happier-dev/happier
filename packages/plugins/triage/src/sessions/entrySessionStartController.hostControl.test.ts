@@ -35,6 +35,12 @@ describe('Session start host-control preparation', () => {
             prompt: 'Check the cache first.', configuredPrompt: 'Check the cache first.' },
         { name: 'issue Add instructions', entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }) },
             mode: 'review', taskComposer: undefined, prompt: 'Fix this.' },
+        { name: 'Add instructions in the issue page\'s own field',
+            entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), pageOwned: { title: 'Fix #7', placeholder: 'What should be done?' } },
+            mode: 'review', taskComposer: 'question', prompt: undefined },
+        { name: 'configured instructions in the issue page\'s own field',
+            entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), pageOwned: { title: 'Fix #7' } },
+            mode: 'review', taskComposer: 'question', prompt: 'Check the cache first.', configuredPrompt: 'Check the cache first.' },
         { name: 'pull request Add instructions', entry: request, mode: 'review', taskComposer: undefined, prompt: 'Fix this.' },
     ] as const)('opens $name with the right draft input', async (scenario) => {
         const { entry, mode, taskComposer, prompt } = scenario;
@@ -58,11 +64,11 @@ describe('Session start host-control preparation', () => {
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             const seed = openNewSession.mock.calls[0]?.[0];
             expect(seed?.taskComposer).toBe(taskComposer);
-            expect(seed?.pageOwned).toBe('pageOwned' in entry ? true : undefined);
+            expect(seed?.pageOwned).toEqual('pageOwned' in entry ? entry.pageOwned : undefined);
             expect(seed?.prompt).toBe(prompt);
             expect(seed?.postCreateAction?.input).toHaveProperty('entryRef', entry.entryRef);
             const claim = seed?.postCreateAction?.input as { take?: unknown } | undefined;
-            expect(claim?.take).toEqual(taskComposer === undefined ? undefined : { expectedVersion: 4 });
+            expect(claim?.take).toEqual('taskVersion' in entry ? { expectedVersion: 4 } : undefined);
             expect(seed?.attachments).toHaveLength(1);
         } finally { owner.dispose(); }
     });

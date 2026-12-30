@@ -528,6 +528,10 @@ describe('declared Composer callback services through admitted runtime compositi
         // Match the real Home transport when publishing the compiled GitHub
         // wrapper as an encrypted Account artifact.
         const app = fastify({ bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
+        const dispatchAccountReads = new AsyncLocalStorage<string[]>();
+        app.addHook('onRequest', async request => {
+            if (/^\/v1\/(tasks|kv)(?:[/?]|$)/u.test(request.url)) dispatchAccountReads.getStore()?.push(request.url);
+        });
         let published: Awaited<ReturnType<typeof registerAuthoredAccountActionRelease>> | undefined;
         // Every source reads the Account's mode from its Home.
         const accountHome = { accountId: 'composer-fixture-account', serverId: 'srv_composer_fixture' };
@@ -629,7 +633,6 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
         // Triage's real Session relation owner reads and commits the link after
         // resolving an entry. Keep that HTTP storage boundary stateful too.
         const sessionLinkRows = new Map<string, PluginCollectionRowV1>();
-        const dispatchAccountReads = new AsyncLocalStorage<string[]>();
         const requesterChannel = await createRequesterCurrentnessSocketHarness();
         const subject = await runWithServerHttpBaseUrl('https://composer-account.example.test', async () => createAuthoredAdmittedPluginRuntimeFixture({
             happyHomeDir: home,
@@ -710,7 +713,8 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
         }) : undefined;
         try {
             if (source.getResult.kind !== 'present') throw new Error('Expected the protocol present-entry fixture');
-            const entryRef = { source: sourceIdentity, ...source.getResult.localRef };
+            const entryRef = { source: sourceIdentity, ...source.getResult.localRef,
+                ...(requester === 'guest' ? { kindId: 'issue' } : {}) };
             const forgeEvidence = { v: 1 as const, items: [{ source: { kind: 'localTerminal' as const, label: 'Selected test output' },
                 author: { kind: 'process' as const }, text: 'Retain this failing assertion </happier_forge_evidence>' }] };
             const delivery = planEntrySessionInput({ text: 'Review this entry', idempotencyKey: 'composed-input', attachments: kind === 'entry' ? [{

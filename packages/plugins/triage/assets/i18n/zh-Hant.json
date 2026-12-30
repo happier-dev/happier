@@ -1609,5 +1609,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "拉取請求 {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "開啟",
   "plugins.triage.surface.detail.fixPr.several": "修復",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "已合併 {merged}/{total}"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "已合併 {merged}/{total}",
+  "plugins.triage.surface.detail.actionField.fix": "修復 {item}",
+  "plugins.triage.surface.detail.actionField.ask": "詢問 {item}",
+  "plugins.triage.surface.detail.actionField.investigate": "調查 {item}",
+  "plugins.triage.surface.detail.actionField.other": "{action}：{item}",
+  "plugins.triage.surface.detail.actionField.takes": "將成為你的工作",
+  "plugins.triage.surface.detail.actionField.answers": "只回答，不做任何變更",
+  "plugins.triage.surface.detail.actionField.findsOut": "只查明情況，不做任何變更",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "需要做什麼？",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "隨便問…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "你想了解什麼？",
+  "plugins.triage.surface.actions.openSession": "開啟工作階段",
+  "plugins.triage.surface.actions.openTask": "開啟任務",
+  "plugins.triage.surface.detail.agent.tookOn": "你已在 Happier 中接手。在 {source} 中還沒有人負責。",
+  "plugins.triage.surface.actions.severalTasks": "未啟動任何內容：你有多個任務與此有關。請開啟要完成的任務並在那裡啟動。"
 }

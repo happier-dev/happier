@@ -1609,5 +1609,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "Pull request {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "Obre",
   "plugins.triage.surface.detail.fixPr.several": "Correcció",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} de {total} fusionades"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} de {total} fusionades",
+  "plugins.triage.surface.detail.actionField.fix": "Corregeix {item}",
+  "plugins.triage.surface.detail.actionField.ask": "Pregunta sobre {item}",
+  "plugins.triage.surface.detail.actionField.investigate": "Investiga {item}",
+  "plugins.triage.surface.detail.actionField.other": "{action}: {item}",
+  "plugins.triage.surface.detail.actionField.takes": "Passa a ser feina teva",
+  "plugins.triage.surface.detail.actionField.answers": "Només una resposta, res no canvia",
+  "plugins.triage.surface.detail.actionField.findsOut": "Només esbrina, res no canvia",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "Què cal fer?",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "Pregunta el que vulguis…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "Què vols saber?",
+  "plugins.triage.surface.actions.openSession": "Obre la sessió",
+  "plugins.triage.surface.actions.openTask": "Obre la tasca",
+  "plugins.triage.surface.detail.agent.tookOn": "T’ocupes d’això a Happier. A {source} no ho té ningú.",
+  "plugins.triage.surface.actions.severalTasks": "No s’ha iniciat res: diverses tasques teves tracten d’això. Obre la que vulguis fer i inicia-la allà."
 }

@@ -913,7 +913,7 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
     receiptPath: InputPathSchema,
     releasePath: InputPathSchema,
     nextInput: PluginUiJsonObjectV1Schema,
-    nextVersionPath: InputPathSchema,
+    nextVersionPath: z.optional(InputPathSchema),
     releasedVersionPath: InputPathSchema,
   })),
   /** Where to open the created Session after the Action runs. */
@@ -945,6 +945,7 @@ export function rearmPluginUiNewSessionStartPrerequisiteV1(
   if (!refusal) return null;
   const version = readInputPath(released, refusal.releasedVersionPath);
   if (version === undefined) return null;
+  if (refusal.nextVersionPath === undefined) return { ...intent, input: refusal.nextInput };
   const input = PluginUiJsonObjectV1Schema.parse(writeInputPath(refusal.nextInput, refusal.nextVersionPath, version));
   return { ...intent, input };
 }
@@ -1075,6 +1076,18 @@ export const SessionAuthoringOpenResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionAuthoringOpenResultV1 = z.infer<typeof SessionAuthoringOpenResultV1Schema>;
 
+/** The head of a page's own message field: what the message is for, in the page's words, and where that thing lives. */
+export const PluginUiPageFieldHeadV1Schema = lazyZodSchema(() => z.strictObject({
+  title: z.string().check(z.minLength(1)),
+  detail: z.optional(z.string().check(z.minLength(1))),
+  /** What the empty field asks for. */
+  placeholder: z.optional(z.string().check(z.minLength(1))),
+  /** The mark of the item's own source. */
+  brand: z.optional(z.strictObject({ pluginId: asProtocolZod(PluginIdSchema) })),
+  /** The seeded attachment this head already names, by its author key, so the field doesn't show it a second time. */
+  attachmentKey: z.optional(z.string().check(z.minLength(1))),
+}));
+
 /**
  * Open the incumbent New Session screen with one author-shaped handoff.
  *
@@ -1085,10 +1098,11 @@ export type SessionAuthoringOpenResultV1 = z.infer<typeof SessionAuthoringOpenRe
 export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
   /** A Session within the mounted Account. It contributes only its qualified Team model and Agent. */
   teamModelFromSessionId: z.optional(asProtocolZod(SessionIdSchema)),
-  /** The open field belongs to its originating page. */
-  pageOwned: z.optional(z.literal(true)),
+  /** The open field belongs to its originating page. With a head, the field says over the message what sending it does. */
+  pageOwned: z.optional(z.union([z.literal(true), PluginUiPageFieldHeadV1Schema])),
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
+export type PluginUiPageFieldV1 = NonNullable<PluginUiOpenNewSessionRequestV1['pageOwned']>;
 
 /**
  * A `canvas` app page opens the host's own Machine picker from the Machine chip it draws (`context().page.machine`).

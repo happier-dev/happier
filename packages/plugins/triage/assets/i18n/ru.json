@@ -1611,5 +1611,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "Пулреквест {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "Открыть",
   "plugins.triage.surface.detail.fixPr.several": "Исправление",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "Слито {merged} из {total}"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "Слито {merged} из {total}",
+  "plugins.triage.surface.detail.actionField.fix": "Исправить {item}",
+  "plugins.triage.surface.detail.actionField.ask": "Спросить о {item}",
+  "plugins.triage.surface.detail.actionField.investigate": "Изучить {item}",
+  "plugins.triage.surface.detail.actionField.other": "{action}: {item}",
+  "plugins.triage.surface.detail.actionField.takes": "Станет вашей работой",
+  "plugins.triage.surface.detail.actionField.answers": "Только ответ, ничего не меняется",
+  "plugins.triage.surface.detail.actionField.findsOut": "Только выясняет, ничего не меняется",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "Что нужно сделать?",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "Спросите что угодно…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "Что вы хотите узнать?",
+  "plugins.triage.surface.actions.openSession": "Открыть сессию",
+  "plugins.triage.surface.actions.openTask": "Открыть задачу",
+  "plugins.triage.surface.detail.agent.tookOn": "Вы взяли это в Happier. В {source} этим никто не занят.",
+  "plugins.triage.surface.actions.severalTasks": "Ничего не запущено: к этому относятся несколько ваших задач. Откройте нужную и запустите её там."
 }

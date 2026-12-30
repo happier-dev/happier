@@ -26,6 +26,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
+import { isOutsideTaskSubjectV1 } from '../internalTasks/identity.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
 import { openLinkedSession } from '../sessions/entrySessionOpen.js';
@@ -80,6 +81,7 @@ import {
 } from '../ui/header/newSessionDestination.js';
 import {
     type TriageNewSessionSeedHostV1,
+    type TriageNewSessionSeedV1,
     type TriageNewSessionFailureV1,
 } from '../ui/header/newSessionSeedCommand.js';
 import { requestTriageNewSessionDraft } from '../ui/header/newSessionDraftCommand.js';
@@ -170,7 +172,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     comparisonDestination?: PluginActionInputById['session.open']['destination'];
     linkedSessionIds?: readonly string[];
     teamModelFromSessionId?: string;
-    pageOwned?: true;
+    pageOwned?: TriageNewSessionSeedV1['pageOwned'];
     comparisonSource?: ScmComparisonSource;
     entryRef: TriageEntryRefV1;
     display: TriageStartEntrySessionInputV1['display'];
@@ -610,7 +612,7 @@ export function planTriageEntryTaskTakeV1(
         if (readTriageActionIntentV1(action) === 'ask') return undefined;
         return entry.taskVersion === undefined ? null : { expectedVersion: entry.taskVersion };
     }
-    return readTriageActionTakesTaskV1(action) && (entry.workflowSubject === 'issue' || entry.workflowSubject === 'errorIssue')
+    return readTriageActionTakesTaskV1(action) && isOutsideTaskSubjectV1(entry.workflowSubject)
         ? { kind: 'outside', title: entry.presentation.label }
         : undefined;
 }
@@ -738,7 +740,7 @@ export function createTriageEntrySessionStartController(
         // Keep the original creation and delivery identities for any phase retry.
         const retained = retainedStartInput(input);
         const creationResume = readTriageCreationResumeV1(result);
-        const restart = result.type === 'openPending' && result.restartRequired === true;
+        const restart = 'restartRequired' in result && result.restartRequired === true;
         if (restart && result.takeExpectedVersion !== undefined && input.take !== undefined && 'expectedVersion' in input.take) {
             releasedTakeVersion = {
                 entryRef: input.entryRef, from: input.take.expectedVersion, to: result.takeExpectedVersion,
@@ -753,7 +755,7 @@ export function createTriageEntrySessionStartController(
                 pending: creationResume,
                 ...(reviewInstructions === undefined ? {} : { reviewInstructions }),
             }
-            : result.type === 'linkPending' || (result.type === 'openPending' && !restart)
+            : (result.type === 'linkPending' || result.type === 'openPending') && !restart
                 ? {
                     actionId: request.action.actionId,
                     input: retained,
@@ -1182,9 +1184,7 @@ export function createTriageEntrySessionStartController(
                 const take = released !== undefined && plannedTake != null && 'expectedVersion' in plannedTake
                     && plannedTake.expectedVersion === released.from && sameTriageEntryReference(released.entryRef, request.entryRef)
                     ? { expectedVersion: released.to } : plannedTake;
-                // The composer sends later, so its draft carries the take of a Happier Task.
-                const composerTake = composes && isInternalTaskReferenceV1(request.entryRef)
-                    ? planTriageEntryTaskTakeV1(request.action, request) : undefined;
+                const composerTake = composes ? planTriageEntryTaskTakeV1(request.action, request) : undefined;
                 if (take === null || composerTake === null) {
                     setPhase(unavailable('dispatch'));
                     return;
@@ -1219,12 +1219,14 @@ export function createTriageEntrySessionStartController(
                     const taskIntent = composes && isInternalTaskReferenceV1(request.entryRef)
                         ? readTriageActionIntentV1(action) : undefined;
                     const taskComposer = taskIntent === 'fix' ? 'instructions' : taskIntent === 'ask' ? 'question' : undefined;
-                    const useTaskDefault = taskComposer === 'instructions' && usesTriageDefaultFixInstructionV1(action)
+                    // The page's own field asks what should be done, so the shipped instruction doesn't answer it beforehand.
+                    const asksInPlace = composes && typeof request.pageOwned === 'object';
+                    const useTaskDefault = (taskComposer === 'instructions' || asksInPlace) && usesTriageDefaultFixInstructionV1(action)
                         && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
                         entries: [request], linkEntry: request, promptText: useTaskDefault ? null : promptText,
-                        taskComposer, pageOwned: request.pageOwned, profileId: action.profileId,
-                        ...(takeForDraft !== undefined && 'expectedVersion' in takeForDraft ? { take: takeForDraft } : {}),
+                        taskComposer: taskComposer ?? (asksInPlace ? 'question' : undefined), pageOwned: request.pageOwned, profileId: action.profileId,
+                        ...(takeForDraft === undefined ? {} : { take: takeForDraft }),
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
                         ...(request.comparisonDestination === undefined
                             ? { creationReview: triageSessionCreationReviewV1(action) }

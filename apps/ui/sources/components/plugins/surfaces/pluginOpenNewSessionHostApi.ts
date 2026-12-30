@@ -1,3 +1,4 @@
+import type { PluginUiPageFieldV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiOpenNewSessionRequestV1Schema,
     PluginUiOpenSideChatRequestV1Schema,
@@ -43,7 +44,7 @@ type OpenNewSession = (params: Readonly<{
     isCurrent: () => boolean;
     /** The control that asked, so a docked New Session seats in that control's pane. */
     origin?: unknown;
-    pageOwned?: true;
+    pageOwned?: PluginUiPageFieldV1;
 }>) => Promise<SessionNewSessionSeedOutcome>;
 
 function failure(outcome: Exclude<SessionNewSessionSeedOutcome, Readonly<{ kind: 'opened' }>>): PluginUiJsonValueV1 {

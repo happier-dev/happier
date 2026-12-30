@@ -1,5 +1,5 @@
-import { TriageTakeTaskV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
-export { TriageTakeTaskV1Schema } from './taskTakeProtocol.js';
+import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
+export { TriageEntrySessionTakeV1Schema, TriageTakeTaskV1Schema } from './taskTakeProtocol.js';
 export type { TriageTakeTaskV1, TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -474,13 +474,6 @@ const TriageStartEntrySessionFinalOpenV1Schema = defineProtocolUnion([
     defineProtocolLiteral('suppressed'),
 ]);
 
-const takeOutsideTask = defineProtocolObject({
-    kind: defineProtocolLiteral('outside'),
-    title: defineProtocolString({ minLength: 1 }),
-}, { policy: 'closed' });
-
-export const TriageEntrySessionTakeV1Schema = defineProtocolUnion([TriageTakeTaskV1Schema, takeOutsideTask]);
-
 const startEntrySessionInputMembers = {
     v: defineProtocolLiteral(1),
     workspaceMode: TriageStartEntrySessionWorkspaceModeV1Schema,
@@ -687,9 +680,15 @@ export interface TriageStartEntrySessionLinkedV1 extends ProtocolSchemaOutput<St
 const startEntrySessionLinked: ProtocolComposableSchema<Readonly<TriageStartEntrySessionLinkedAuthoredV1>, Readonly<TriageStartEntrySessionLinkedV1>> =
     defineProtocolObject(startEntrySessionLinkedMembers, { policy: 'closed' });
 
+const emptySessionRestartMembers = {
+    restartRequired: defineProtocolLiteral(true).optional(),
+    cleanupFailure: TriageNewSessionFailureV1Schema.optional(),
+};
+
 const startEntrySessionLinkPendingMembers = {
     v: defineProtocolLiteral(1),
-    /** The Session exists; the link did not commit. Retry links, then opens. */
+    /** Linking or taking stopped the start before delivery. */
+    ...emptySessionRestartMembers,
     type: defineProtocolLiteral('linkPending'),
     takeRefusal: triageIdentifier.optional(),
     outsideTake: TodoOutsideTakeFailureV1ProtocolSchema.optional(),
@@ -722,8 +721,7 @@ const startEntrySessionOpenPendingMembers = {
     takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
     retryDelivery: defineProtocolLiteral(true).optional(),
-    restartRequired: defineProtocolLiteral(true).optional(),
-    cleanupFailure: TriageNewSessionFailureV1Schema.optional(),
+    ...emptySessionRestartMembers,
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
     deliveryFailure: triageEntrySessionDeliveryFailure.optional(),

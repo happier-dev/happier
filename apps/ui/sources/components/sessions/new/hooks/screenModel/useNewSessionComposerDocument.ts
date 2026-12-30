@@ -238,6 +238,8 @@ export function isNewSessionComposerEditable(input: Readonly<{
 }
 
 export function useNewSessionComposerDocument(params: Readonly<{
+    /** The seeded attachment the page's own field head already names: it keeps its row only when it can't be sent. */
+    headAttachmentKey?: string;
     /** Required by the routed New Session owner; optional only for isolated legacy harnesses. */
     draftId?: string;
     draftScope?: ServerAccountScope | null;
@@ -1044,7 +1046,8 @@ export function useNewSessionComposerDocument(params: Readonly<{
         [attachmentViews, pendingAttachmentViews, projectionPhase],
     );
     const attachmentRowItems = React.useMemo(() => projectComposerAttachmentRowItems({
-        attachments: [...attachmentViews, ...pendingAttachmentViews],
+        attachments: [...attachmentViews, ...pendingAttachmentViews].filter(view => params.headAttachmentKey === undefined
+            || view.key !== params.headAttachmentKey || view.availability.status !== 'ready'),
         // Mirrors this scope's `ComposerSnapshotV1.state.editable`: readiness
         // only gates submit, so an unavailable pending seed remains removable.
         ...(isNewSessionComposerEditable({
@@ -1063,6 +1066,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         composerPluginPresentation.renderAttachmentSurface,
         composerPluginPresentation.resolveAttachmentInteraction,
         params.composerAttachmentEntriesById,
+        params.headAttachmentKey,
         removeAttachment,
     ]);
 

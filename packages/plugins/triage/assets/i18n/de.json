@@ -1609,5 +1609,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "Pull Request {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "Öffnen",
   "plugins.triage.surface.detail.fixPr.several": "Korrektur",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} von {total} gemergt"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} von {total} gemergt",
+  "plugins.triage.surface.detail.actionField.fix": "{item} beheben",
+  "plugins.triage.surface.detail.actionField.ask": "Zu {item} fragen",
+  "plugins.triage.surface.detail.actionField.investigate": "{item} untersuchen",
+  "plugins.triage.surface.detail.actionField.other": "{action}: {item}",
+  "plugins.triage.surface.detail.actionField.takes": "Wird deine Arbeit",
+  "plugins.triage.surface.detail.actionField.answers": "Nur eine Antwort, nichts ändert sich",
+  "plugins.triage.surface.detail.actionField.findsOut": "Findet nur etwas heraus, nichts ändert sich",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "Was soll getan werden?",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "Frag etwas dazu…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "Was möchtest du wissen?",
+  "plugins.triage.surface.actions.openSession": "Session öffnen",
+  "plugins.triage.surface.actions.openTask": "Aufgabe öffnen",
+  "plugins.triage.surface.detail.agent.tookOn": "Du hast das in Happier übernommen. In {source} hat es niemand.",
+  "plugins.triage.surface.actions.severalTasks": "Nichts wurde gestartet: Mehrere deiner Aufgaben gehören dazu. Öffne die, die erledigt werden soll, und starte sie dort."
 }

@@ -7,7 +7,7 @@ import { ActionFailureCauseV1Schema, isPluginError } from '@happier-dev/plugin-s
 import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1, isSessionInputClearlyRefusedV1,
     SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import type { TriageEntrySessionDeliveryFailureV1, TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
+import { canRetryTriageOutsideTakeV1, type TriageEntrySessionDeliveryFailureV1, type TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
@@ -173,6 +173,11 @@ export type TriageEntrySessionDispositionV1 = ReturnType<
 type TriageTaskClaimReceiptV1 = import('../actions/entrySessionProtocol.js').TriageTaskClaimReceiptV1;
 type TodoOutsideTakeFailureV1 = import('@happier-dev/plugin-sdk/protocol').TodoOutsideTakeFailureV1;
 
+type EmptySessionRestart = Readonly<{
+    restartRequired: true;
+    cleanupFailure?: TriageNewSessionFailureV1;
+}>;
+
 export type TriageEntrySessionStartResultV1 = (
     | Readonly<{
         type: 'opened';
@@ -200,19 +205,17 @@ export type TriageEntrySessionStartResultV1 = (
         disposition: TriageEntrySessionDispositionV1;
         workspace: TriageEntrySessionWorkspaceFactsV1;
         delivery?: TriageEntrySessionDeliveryOutcomeV1;
-    }>
+    }> & Partial<EmptySessionRestart>
     | Readonly<{
         type: 'openPending';
         retryDelivery?: true;
-        restartRequired?: true;
-        cleanupFailure?: TriageNewSessionFailureV1;
         takeExpectedVersion?: number;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
         workspace: TriageEntrySessionWorkspaceFactsV1;
         delivery: TriageEntrySessionDeliveryOutcomeV1;
-    }>
+    }> & Partial<EmptySessionRestart>
     | Readonly<{
         type: 'creationPending';
         creationKey: string;
@@ -318,8 +321,17 @@ async function completeEntrySessionDestination(
                 ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
                 ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
             });
-            return input.reportServerId === true && session.serverId !== undefined
-                ? { ...result, serverId: session.serverId } : result;
+            // The creator's receipt and a Take refusal before delivery prove this start owns an empty Session.
+            // A retained link/open resume can carry a Session id without proving its Send history.
+            const restart = result.type === 'linkPending' && result.disposition === 'created' && result.delivery === undefined
+                && (result.takeRefusal !== undefined
+                    || (result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)
+                        && !(result.outsideTake.status === 'refused' && result.outsideTake.reason === 'approvalRequired')))
+                ? await putAwayEmptySession(deps, session) : undefined;
+            return {
+                ...result, ...restart,
+                ...(input.reportServerId === true && session.serverId !== undefined ? { serverId: session.serverId } : {}),
+            };
         },
     }, deps.signal);
     if (completed.kind === 'completed') return completed.result;
@@ -429,19 +441,19 @@ async function linkDeliverThenOpen(
 async function putAwayEmptySession(
     deps: TriageEntrySessionDepsV1,
     input: Pick<LinkedSessionDeliveryInput, 'sessionId' | 'serverId'>,
-): Promise<TriageNewSessionFailureV1 | undefined> {
+): Promise<EmptySessionRestart> {
     try {
         await deps.execute('session.archive', { sessionId: input.sessionId }, {
             ...(input.serverId === undefined ? {} : { sessionAddress: { serverId: input.serverId, sessionId: input.sessionId } }),
             ...(deps.signal === undefined ? {} : { signal: deps.signal }),
         });
-        return undefined;
+        return { restartRequired: true };
     } catch (error) {
         const failure = projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] };
         if (failure.codes.includes('session_not_found') || failure.codes.includes('session_access_session_not_found')) {
-            return undefined;
+            return { restartRequired: true };
         }
-        return failure;
+        return { restartRequired: true, cleanupFailure: failure };
     }
 }
 
@@ -464,8 +476,7 @@ async function deliverThenOpen(
     }
     const requested = input.delivery;
     let retryDelivery = false;
-    let restartRequired = false;
-    let cleanupFailure: TriageNewSessionFailureV1 | undefined;
+    let restart: EmptySessionRestart | undefined;
     let takeExpectedVersion: number | undefined;
     let releaseFailure: TriageNewSessionFailureV1 | undefined;
     let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;
@@ -512,8 +523,7 @@ async function deliverThenOpen(
                 }
             }
             if (refused && retryDelivery && taskClaim === undefined && input.disposition === 'created') {
-                restartRequired = true;
-                cleanupFailure = await putAwayEmptySession(deps, input);
+                restart = await putAwayEmptySession(deps, input);
             }
             return { delivery, ...(deliveryResult === undefined ? {} : { deliveryResult }) };
         } }),
@@ -526,8 +536,7 @@ async function deliverThenOpen(
         ...result,
         ...(taskClaim === undefined ? {} : { taskClaim }),
         ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const } : {}),
-        ...(restartRequired ? { restartRequired: true as const } : {}),
-        ...(cleanupFailure === undefined ? {} : { cleanupFailure }),
+        ...restart,
         ...(takeExpectedVersion === undefined ? {} : { takeExpectedVersion }),
         ...(releaseFailure === undefined ? {} : { failure: releaseFailure }),
         ...(deliveryFailure === undefined ? {} : { deliveryFailure }),

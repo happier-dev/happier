@@ -1,3 +1,4 @@
+import type { PluginUiPageFieldV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionNewSessionSeedOutcome } from '@happier-dev/protocol/plugins/ui';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -74,7 +75,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     isCurrent: () => boolean;
     /** The control that asked; a docked New Session seats in the pane that holds it. */
     origin?: unknown;
-    pageOwned?: true;
+    pageOwned?: PluginUiPageFieldV1;
 }>): Promise<OrdinaryNewSessionSeedOutcome> {
     try {
         const [{ seedAndOpenNewSession }, { router }, { interceptNewSessionEntry }] = await Promise.all([

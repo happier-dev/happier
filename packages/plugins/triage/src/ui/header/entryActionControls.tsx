@@ -91,6 +91,8 @@ export type TriageEntryActionRequestV1 = Readonly<{
  */
 export type TriageEntryActionRefusalV1 =
   | Readonly<{ kind: 'missing' }>
+  /** Several open Tasks were made for this entry: the person opens the one to start. */
+  | Readonly<{ kind: 'severalTasks'; tasks: readonly Readonly<{ id: string; title: string; open(): void }>[] }>
   | Readonly<{ kind: 'unavailable' | 'catalogUnavailable'; failure?: PluginError }>;
 
 export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
@@ -131,6 +133,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   agentAtWork?: boolean;
   /** What leads instead of the Agent's start, which is then a row of ⋯; `null` where the page itself leads. */
   leadInstead?: React.ReactElement | null;
+  /** Somebody already works on this entry: the way to that work leads, Fix isn't offered and Ask is a row of ⋯. */
+  worked?: Readonly<{ title: string; busy: boolean; open(): void }>;
   /**
    * More things this entry can do that are not the one primary action: the header's More menu lists them after the
    * entry's other actions (a walkthrough, orchestration). Rows of the shared menu, never controls or a form.
@@ -329,6 +333,11 @@ export function TriageEntryActionControls(
   props: TriageEntryActionControlsPropsV1,
 ): React.ReactElement {
   const { target, actions, workflowSubject, reviewPreparation, viewerIsAuthor, onAction, sendControl } = props;
+  // The press that is starting keeps its own button until it has settled, though its Task is already taken by then.
+  const worked = props.starting === true ? undefined : props.worked;
+  const isWorked = worked !== undefined;
+  const leadInstead = worked === undefined ? props.leadInstead
+    : <Button title={worked.title} variant="secondary" busy={worked.busy} onPress={worked.open} />;
   const text = usePluginTranslation();
   const [moreOpen, setMoreOpen] = React.useState(false);
   const compact = props.compact === true;
@@ -343,8 +352,8 @@ export function TriageEntryActionControls(
   const fixAvailable = reviewWork !== 'unresolved' && reviewWork !== 'nothingToFix';
   const offered = React.useMemo(() => {
     const planned = planTriageOfferedActionsV1(actions, workflowSubject);
-    return fixAvailable ? planned : planned.filter((action) => readTriageActionIntentV1(action) !== 'fix');
-  }, [actions, workflowSubject, fixAvailable]);
+    return fixAvailable && !isWorked ? planned : planned.filter((action) => readTriageActionIntentV1(action) !== 'fix');
+  }, [actions, workflowSubject, fixAvailable, isWorked]);
   const [refusal, setRefusal] = React.useState<TriageEntryActionRefusalV1 | null>(null);
   const catalogRecovered = refusal?.kind === 'catalogUnavailable' && props.accountCatalogReadable === true;
   if (catalogRecovered) setRefusal(null);
@@ -481,11 +490,11 @@ export function TriageEntryActionControls(
     ?? offered.find((action) => action !== primary && readTriageActionIntentV1(action) === 'ask') ?? null;
   // The pinned band's one rule (DESIGN-F 1115 g): the primary keeps its word. When the band cannot hold the primary,
   // Ask and ⋯ at their own widths, Ask yields into ⋯ (its first row); it comes back once the band has that width again.
-  const askYields = compact && asking !== null && bandNeed !== null && bandRoom !== null && bandRoom < bandNeed;
+  const askYields = isWorked && asking !== null || compact && asking !== null && bandNeed !== null && bandRoom !== null && bandRoom < bandNeed;
   const beside = askYields ? null : asking;
   const overflowActions = [
     ...(askYields && asking !== null ? [asking] : []),
-    ...offered.filter((action) => (action !== primary || props.leadInstead !== undefined) && action !== asking),
+    ...offered.filter((action) => (action !== primary || leadInstead !== undefined) && action !== asking),
   ];
   // Measured from the band's own layout, never from a guessed breakpoint: the primary's words, the agent it names and
   // the locale all change the width the row needs. The controls are drawn at their own widths while Ask is beside the
@@ -688,8 +697,8 @@ export function TriageEntryActionControls(
 
   const primaryControl = (
     <>
-      {props.leadInstead !== undefined ? (compact && props.leadInstead !== null
-        ? <Stack style={COMPACT_LEAD_STYLE_V1}><PinnedLeadAction>{props.leadInstead}</PinnedLeadAction></Stack> : props.leadInstead) : primary === null ? null : !startDestinations ? (
+      {leadInstead !== undefined ? (compact && leadInstead !== null
+        ? <Stack style={COMPACT_LEAD_STYLE_V1}><PinnedLeadAction>{leadInstead}</PinnedLeadAction></Stack> : leadInstead) : primary === null ? null : !startDestinations ? (
         compact ? <Stack style={COMPACT_PRIMARY_STYLE_V1}>{button(primary, pressButton)}</Stack> : button(primary, pressButton)
       ) : (
         // One control with two presses (lab c7/t1, owner ruling 2026-11-07): the action in its own launch mode,
@@ -779,13 +788,21 @@ export function TriageEntryActionControls(
           <Row grow gap="small" align="center" onLayout={onBandRoom} testID={TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1}>
             <Row gap="small" align="center" onLayout={onBandControls} testID={TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1}
               style={{ ...(asking !== null && !askYields ? COMPACT_BAND_OWN_WIDTH_STYLE_V1 : COMPACT_BAND_SHRINK_STYLE_V1),
-                ...(props.leadInstead == null ? {} : COMPACT_BAND_LEAD_STYLE_V1) }}>
+                ...(leadInstead == null ? {} : COMPACT_BAND_LEAD_STYLE_V1) }}>
               {controls}
             </Row>
           </Row>
         ) : props.leading === undefined ? verbs : null}
       </Row>
-      {visibleRefusal === null ? null : visibleRefusal.kind === 'missing' ? (
+      {visibleRefusal === null ? null : visibleRefusal.kind === 'severalTasks' ? (
+        <Stack gap="xsmall" align="flex-start">
+          <Status tone="warning" labelKey="plugins.triage.surface.actions.severalTasks"
+            label="Nothing was started: several of your Tasks are about this. Open the one you want done and start it there." />
+          {visibleRefusal.tasks.map((task) => (
+            <Button key={task.id} title={task.title} variant="secondary" size="small" onPress={task.open} />
+          ))}
+        </Stack>
+      ) : visibleRefusal.kind === 'missing' ? (
         <Status
           tone="warning"
           labelKey="plugins.triage.surface.actions.noLongerAvailable"

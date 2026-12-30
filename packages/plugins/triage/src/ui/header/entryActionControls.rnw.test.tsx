@@ -483,6 +483,64 @@ describe('the mounted configured entry action controls', () => {
     expect(requests.map(request => request.action.actionId)).toEqual([TRIAGE_DEFAULT_FIX_ACTION_ID_V1]);
   });
 
+  it.each([false, true])('leads to the work already on an issue instead of offering another Fix (phone: %s)', async (compact) => {
+    const requests: TriageEntryActionRequestV1[] = [];
+    const opened = vi.fn();
+    let setStarting!: (starting: boolean) => void;
+    const Controls = () => {
+      const [starting, update] = React.useState(true);
+      setStarting = update;
+      return <TriageEntryActionControls
+        target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ kindId: 'issue' }),
+          sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+        actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false} reviewPreparation="unsupported"
+        compact={compact} starting={starting} worked={{ title: 'Open Session', busy: false, open: opened }}
+        onAction={(request) => { requests.push(request); }} />;
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'worked-issue', mountNonce: String(compact) },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(Controls),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {},
+    });
+    mounted.push(fixture);
+    // The press that took the issue is still starting: its own button stays until it has settled.
+    await expect(fixture.findByRole('button', { name: 'Fix' })).resolves.toBeDefined();
+    await act(async () => { setStarting(false); });
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Open Session' })); });
+    expect(opened).toHaveBeenCalledOnce();
+    await expect(fixture.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
+    await expect(fixture.queryByRole('button', { name: 'Ask' })).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
+    await expect(fixture.queryByRole('menuitem', { name: 'Fix' })).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Ask' })); });
+    expect(requests.map(request => request.action.actionId)).toEqual(['ask']);
+  });
+
+  it('names the Tasks when several are about the issue, and opens the pressed one', async () => {
+    const opened: string[] = [];
+    const task = (id: string, title: string) => ({ id, title, open: () => { opened.push(id); } });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'several-tasks', mountNonce: 'one' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageEntryActionControls
+        target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ kindId: 'issue' }),
+          sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+        actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false} reviewPreparation="unsupported"
+        onAction={() => ({ kind: 'severalTasks', tasks: [task('a', 'Accept every postcode'), task('b', 'Tell the customers')] })} />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {},
+    });
+    mounted.push(fixture);
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Fix' })); });
+    await expect(fixture.findByRole('button', { name: 'Accept every postcode' })).resolves.toBeDefined();
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Tell the customers' })); });
+    expect(opened).toEqual(['b']);
+  });
+
   it('orders the wide row as the house header does: Ask, the primary, then ⋯ on the trailing edge', async () => {
     // UI refinements 2026-11-23 08:22Z: "…" sits on the trailing edge at the same x on every page, the primary nearest it.
     const surface = defineUiSurface(() => (

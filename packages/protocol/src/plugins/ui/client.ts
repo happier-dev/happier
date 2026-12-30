@@ -286,6 +286,7 @@ export type {
   PluginUiInspectComposerContentResultV1,
   PluginUiJsonObjectV1,
   PluginUiOpenNewSessionRequestV1,
+  PluginUiPageFieldV1,
   PluginUiPickWorkspaceFileResultV1,
   PluginUiOpenConnectedAccountsRequestV1,
   PluginUiOpenConnectedAccountsResultV1,

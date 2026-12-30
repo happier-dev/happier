@@ -1611,5 +1611,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "Pull request {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "Otwórz",
   "plugins.triage.surface.detail.fixPr.several": "Poprawka",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "Scalono {merged} z {total}"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "Scalono {merged} z {total}",
+  "plugins.triage.surface.detail.actionField.fix": "Napraw {item}",
+  "plugins.triage.surface.detail.actionField.ask": "Zapytaj o {item}",
+  "plugins.triage.surface.detail.actionField.investigate": "Zbadaj {item}",
+  "plugins.triage.surface.detail.actionField.other": "{action}: {item}",
+  "plugins.triage.surface.detail.actionField.takes": "Staje się twoją pracą",
+  "plugins.triage.surface.detail.actionField.answers": "Tylko odpowiedź, nic się nie zmienia",
+  "plugins.triage.surface.detail.actionField.findsOut": "Tylko sprawdza, nic się nie zmienia",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "Co trzeba zrobić?",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "Zapytaj o cokolwiek…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "Co chcesz wiedzieć?",
+  "plugins.triage.surface.actions.openSession": "Otwórz sesję",
+  "plugins.triage.surface.actions.openTask": "Otwórz zadanie",
+  "plugins.triage.surface.detail.agent.tookOn": "Zajmujesz się tym w Happier. W {source} nikt tego nie ma.",
+  "plugins.triage.surface.actions.severalTasks": "Nic nie uruchomiono: dotyczy tego kilka twoich zadań. Otwórz to, które chcesz wykonać, i uruchom je tam."
 }

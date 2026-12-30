@@ -30,6 +30,7 @@ import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart'
 import { NewSessionManagedRunSlot } from './NewSessionManagedRunSlot';
 import { NewSessionAutomationStatusLine } from './NewSessionAutomationStatusLine';
 import { NewSessionComposerCloseButton } from './NewSessionComposerCloseButton';
+import { NewSessionPageFieldHead } from './NewSessionPageFieldHead';
 import { useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '../navigation/newSessionHost';
 import { router as appRouter, type Href } from 'expo-router';
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
@@ -87,6 +88,8 @@ export function NewSessionComposerCard(input: Readonly<{
     }, [atmosphereBoundary, props.composerDocument]);
     const reservedHeight = input.reservedHeight ?? 0;
     const embeddedHost = useNewSessionEmbeddedHost();
+    // The page says over the message what sending it does; Close then ends that line instead of standing beside Send.
+    const pageHead = typeof embeddedHost?.pageOwned === 'object' ? embeddedHost.pageOwned : undefined;
     // A host's creation profile fixes what a visitor starts: the account, tags, workflows, prompt library and
     // composer layout are the owner's, so none of them is offered or named.
     const offersOwnerTools = embeddedHost?.creationProfile === undefined;
@@ -295,9 +298,9 @@ export function NewSessionComposerCard(input: Readonly<{
                         engineControls={input.engineControls}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(offersOwnerTools ? {} : { promptLibrary: 'none' as const, allowPlacementCustomization: false })}
-                        controlPreset={embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
+                        controlPreset={pageHead ? 'pageOwnedHeaded' : embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
                         trailingActionMenuActions={props.trailingActionMenuActions}
-                        trailingAccessory={embeddedHost?.onClosePageOwned
+                        trailingAccessory={embeddedHost?.onClosePageOwned && !pageHead
                             ? <NewSessionComposerCloseButton inComposerRail onPress={embeddedHost.onClosePageOwned} /> : undefined}
                         // A Side Chat is a narrow card its host sizes: its chips wrap whole, as an embedded Session's do.
                         {...(sideChat ? { hostActionBarLayout: 'wrap' as const } : {})}
@@ -364,7 +367,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         statusTrailingActions={props.statusTrailingActions}
                         collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} onSend={() => handleSend()} /> : undefined}
-                        cardNotice={props.composerCardNotice}
+                        cardNotice={pageHead ? <NewSessionPageFieldHead head={pageHead} onClose={embeddedHost?.onClosePageOwned} /> : props.composerCardNotice}
                         showStatusPermissionMode={false}
                         machineName={selectedMachineJoining ? joiningMachineLabel : props.machineName ?? joiningMachineLabel ?? props.machineName}
                         machinePopover={props.machinePopover}

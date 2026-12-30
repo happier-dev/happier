@@ -1609,5 +1609,19 @@
   "plugins.triage.surface.detail.fixPr.kind": "Pull request {number}",
   "plugins.triage.surface.detail.fixPr.openIt": "Apri",
   "plugins.triage.surface.detail.fixPr.several": "Correzione",
-  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} di {total} unite"
+  "plugins.triage.surface.detail.fixPr.mergedOf": "{merged} di {total} unite",
+  "plugins.triage.surface.detail.actionField.fix": "Correggi {item}",
+  "plugins.triage.surface.detail.actionField.ask": "Chiedi di {item}",
+  "plugins.triage.surface.detail.actionField.investigate": "Esamina {item}",
+  "plugins.triage.surface.detail.actionField.other": "{action}: {item}",
+  "plugins.triage.surface.detail.actionField.takes": "Diventa il tuo lavoro",
+  "plugins.triage.surface.detail.actionField.answers": "Solo una risposta, non cambia nulla",
+  "plugins.triage.surface.detail.actionField.findsOut": "Cerca solo di capire, non cambia nulla",
+  "plugins.triage.surface.detail.actionField.fixPlaceholder": "Che cosa bisogna fare?",
+  "plugins.triage.surface.detail.actionField.askPlaceholder": "Chiedi quello che vuoi…",
+  "plugins.triage.surface.detail.actionField.investigatePlaceholder": "Che cosa vuoi sapere?",
+  "plugins.triage.surface.actions.openSession": "Apri sessione",
+  "plugins.triage.surface.actions.openTask": "Apri l’attività",
+  "plugins.triage.surface.detail.agent.tookOn": "Te ne occupi tu in Happier. In {source} non ce l’ha nessuno.",
+  "plugins.triage.surface.actions.severalTasks": "Non è stato avviato nulla: più attività tue riguardano questo. Apri quella da svolgere e avviala da lì."
 }

@@ -21,6 +21,9 @@ import { deriveSessionLinkEntryTag, deriveUserMarkTag } from '../corpus/identity
 import { setPinned } from '../corpus/marks/setPinned.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
+import { internalTaskRef } from '../internalTasks/source.js';
 import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
 import { TESTKIT_LINK_DISPLAY } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { projectTriageDispatchContext, resolveTriageEntryForDispatch } from './resolveForDispatch.js';
@@ -259,6 +262,7 @@ function createHarness(options: Readonly<{
     rows?: readonly CorpusSourceInstanceRowV1[];
     sources?: readonly Readonly<{ pluginId: string; localId: string }>[];
     get?: GetFn;
+    descriptor?: TriageAdmittedSourceV1['descriptor'];
     sourceDiscoveryFails?: boolean;
 }> = {}) {
     const { collections, control } = createTestkitCorpusCollections();
@@ -292,7 +296,7 @@ function createHarness(options: Readonly<{
             // The descriptor the source actually publishes. The merge path
             // qualifies the named successor against exactly these declared
             // kinds, so a harness without one would qualify nothing.
-            descriptor: TriageSourceDescriptorV1Schema.parse({
+            descriptor: options.descriptor ?? TriageSourceDescriptorV1Schema.parse({
                 v: 1,
                 purpose: 'triage-source',
                 displayName: 'Example forge',
@@ -571,6 +575,22 @@ describe('the admitted attachment runtime relation owner', () => {
 });
 
 describe('resolving an attached Triage entry for dispatch', () => {
+    it('does not read the Task inventory for a native Task attachment', async () => {
+        const { instance } = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+        const entryRef = internalTaskRef('task-a', 'account-a', 'account-a');
+        const harness = createHarness({ rows: [], sources: [instance.source], descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+            get: async input => ({ kind: 'present', localRef: input.localRef,
+                locator: testkitLocator(), snapshot: testkitSnapshot({ title: 'The attached Task' }), viewer: testkitViewer() }),
+        });
+        const readTasks = vi.fn(async () => null);
+        const result = await resolveTriageEntryForDispatch({ sessionId: 'session-a', attachments: [
+            attachment({ value: { v: 1, entryRef, sourceInstance: instance } }),
+        ] }, { ...harness.deps, readTasks });
+        expect(result.attachments[0]).toMatchObject({ status: 'ready',
+            context: expect.stringContaining('title: The attached Task') });
+        expect(readTasks).not.toHaveBeenCalled();
+    });
+
     it('maps the real Collection drag value to identity-only attachment context and reads the current entry at each dispatch', async () => {
         let title = 'Current first dispatch';
         const harness = createHarness({ get: async () => ({ kind: 'present', localRef: LOCAL_REF, locator: testkitLocator(), snapshot: testkitSnapshot({ title }), viewer: testkitViewer() }) });

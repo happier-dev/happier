@@ -74,6 +74,11 @@ type TriageBulkStartedSessionResultV1 = TriageBulkSessionUnitResultV1<
     TriageBulkSelectedEntryV1
 >;
 
+function requiresTriageBulkSessionRestart(result: TriageStartEntrySessionResultV1 | undefined):
+    result is Extract<TriageStartEntrySessionResultV1, { type: 'openPending' | 'linkPending' }> & { restartRequired: true } {
+    return result !== undefined && 'restartRequired' in result && result.restartRequired === true;
+}
+
 /**
  * Projects an already-answered start onto the incumbent phase-resume arm.
  *
@@ -91,7 +96,7 @@ function readTriageBulkStartResumeV1(
     const result = previous.outcome.start;
     const creationResume = readTriageCreationResumeV1(result);
     if (creationResume !== undefined) return creationResume;
-    if (result.type === 'openPending' && result.restartRequired === true) return undefined;
+    if (requiresTriageBulkSessionRestart(result)) return undefined;
     if (result.type === 'linkPending' || result.type === 'openPending') {
         return {
             phase: result.type,
@@ -179,8 +184,9 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
         const previous = previousByKey.get(unit.creationKey);
         if (!previous || previous.status === 'notStarted') return true;
         if (previous.status !== 'settled' || readTriageBulkStartResumeV1(previous)) return false;
-        const type = previous.outcome.start.type;
-        return type === 'creationFailed' || type === 'rejected' || type === 'workspacePreparationFailed';
+        const start = previous.outcome.start;
+        return requiresTriageBulkSessionRestart(start)
+            || start.type === 'creationFailed' || start.type === 'rejected' || start.type === 'workspacePreparationFailed';
     });
     const targets = unitsToAdmit.flatMap(unit => unit.entries.map(entry => entry.entryRef).filter(isInternalTaskReferenceV1));
     const admission = targets.length ? await admitSelectedTaskStartsV1(
@@ -230,8 +236,7 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
             const previous = previousByKey.get(unit.creationKey);
             const previousStart = previous?.status === 'settled' ? previous.outcome.start : undefined;
             let start = original;
-            if (previousStart?.type === 'openPending' && previousStart.restartRequired === true
-                && original.destination.kind !== 'existing') {
+            if (requiresTriageBulkSessionRestart(previousStart) && original.destination.kind !== 'existing') {
                 // A lost reply leaves the prior settled result in batch custody.
                 // The abandoned Session gives the next dispatch a repeatable, fresh identity.
                 const creationKey = `triage-restart-${previousStart.sessionId}`;

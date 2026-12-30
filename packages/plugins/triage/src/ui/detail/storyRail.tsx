@@ -94,6 +94,8 @@ export function TriageAgentStep(props: Readonly<{
    * linked, where the agent's work will appear (lab t1). Absent: the entry has no agent action to offer.
    */
   entry?: TriageAgentEntryV1 | null;
+  /** One quiet sentence under the Session cards: whose work this is, where the source itself says nothing of it. */
+  note?: string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
@@ -238,6 +240,7 @@ export function TriageAgentStep(props: Readonly<{
         {...(props.pageState === undefined ? {} : { pageState: props.pageState })}
         {...(props.onLoadMore === undefined ? {} : { onLoadMore: props.onLoadMore })}
       />
+      {props.note === undefined ? null : <Text variant="meta" tone="secondary" value={props.note} />}
     </Step>
   );
 }

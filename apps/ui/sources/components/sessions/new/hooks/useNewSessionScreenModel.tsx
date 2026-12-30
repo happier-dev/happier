@@ -3070,6 +3070,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         isSubmitting: isCreating,
         isPresented: newSessionRouteIsFocused,
         documentActive: embeddedHost?.documentActive,
+        ...(typeof embeddedHost?.pageOwned === 'object' ? { headAttachmentKey: embeddedHost.pageOwned.attachmentKey } : {}),
         setDirectoryIntent: directoryIntentFixed ? undefined : commitDirectoryIntent,
         applyAgentIntent: async intent => applyNewSessionDraftAgentIntent({ intent, entries: resolvedBackendEntries,
             getPreferredPlacement: entry => getBackendEntryPlaceRefusal(entry) ? null : getBackendEntryPlacementAvailability(entry).preferred,
@@ -6523,7 +6524,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;
     }, [checkoutCreationDraft, checkoutChipModel, displayedMachineHomeDir]);
 
-    const taskInputPlaceholder = taskComposer ? t('newSession.taskInputPlaceholder', { agent: agentLabel }) : undefined;
+    const taskInputPlaceholder = typeof embeddedHost?.pageOwned === 'object' && embeddedHost.pageOwned.placeholder !== undefined
+        ? embeddedHost.pageOwned.placeholder : taskComposer ? t('newSession.taskInputPlaceholder', { agent: agentLabel }) : undefined;
     return { sessionStartComposerSources, taskInputPlaceholder, ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
             inheritedConsequence: inheritedTeamVisibility?.notice },

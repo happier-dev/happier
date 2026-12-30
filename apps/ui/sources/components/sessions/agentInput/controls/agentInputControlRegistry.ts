@@ -95,8 +95,9 @@ export const AGENT_INPUT_COMPACT_CONTROL_IDS = ['engine'] as const satisfies rea
 const PAGE_OWNED_PHONE_CONTROL_IDS = [...AGENT_INPUT_COMPACT_CONTROL_IDS, 'permission', 'machine'] as const;
 const PAGE_OWNED_DESKTOP_CONTROL_IDS = [...PAGE_OWNED_PHONE_CONTROL_IDS, 'path'] as const;
 
-export function getPageOwnedAgentInputPinnedControls(phone: boolean): readonly AgentInputHostControlId[] {
-    return phone ? PAGE_OWNED_PHONE_CONTROL_IDS : PAGE_OWNED_DESKTOP_CONTROL_IDS;
+/** A headed field keeps to the phone's controls on every width: its folder waits behind +. */
+export function getPageOwnedAgentInputPinnedControls(phone: boolean, headed: boolean): readonly AgentInputHostControlId[] {
+    return phone || headed ? PAGE_OWNED_PHONE_CONTROL_IDS : PAGE_OWNED_DESKTOP_CONTROL_IDS;
 }
 
 const NEW_SESSION_CONTROL_REGISTRY: readonly AgentInputCatalogControlDescriptor[] = [

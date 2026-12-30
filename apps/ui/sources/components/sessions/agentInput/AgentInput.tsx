@@ -650,7 +650,7 @@ interface AgentInputProps {
      * A1). The composer contains only where it runs and which model answers, on one rail; every
      * other choice keeps the new session's default. Default `full`.
      */
-    controlPreset?: 'full' | 'compact' | 'pageOwned';
+    controlPreset?: 'full' | 'compact' | 'pageOwned' | 'pageOwnedHeaded';
     trailingActionMenuActions?: readonly AgentInputActionMenuRow[];
     /**
      * `document`: the composer is one card in a document (a workflow step), not the floating
@@ -1450,7 +1450,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Interactive local samples have conversation presentation without live Session runtime authority.
     const localSampleSource = transcriptSource?.kind === 'readOnly' && transcriptSource.actions !== null ? transcriptSource : null;
     const isConversation = Boolean(props.sessionId || localSampleSource);
-    const pageOwnedControls = props.controlPreset === 'pageOwned';
+    const pageHeadedControls = props.controlPreset === 'pageOwnedHeaded';
+    const pageOwnedControls = props.controlPreset === 'pageOwned' || pageHeadedControls;
     const compactControls = props.controlPreset === 'compact' || pageOwnedControls;
     const narrowPageOwnedControls = pageOwnedControls && isMobileLayoutWidth(screenWidth);
     const column = resolveAgentInputColumn({
@@ -4065,11 +4066,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         phone: phoneHardware,
         newSession: placementContext === 'newSession',
         ...(pageOwnedControls
-            ? { pinnedControlIds: getPageOwnedAgentInputPinnedControls(narrowPageOwnedControls) }
+            ? { pinnedControlIds: getPageOwnedAgentInputPinnedControls(narrowPageOwnedControls, pageHeadedControls) }
             : compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),
     }), [hasAgent, showPermissionChip, shouldRenderSessionModeChip, hasProfile, hasEnvVars, hasMachine, hasPath, hasResume, hasFiles,
         isConversation, props.machineName, folderChipState.kind, extraActionChips, accessoryPlacements, phoneHardware, compactControls, placementContext,
-        readOnly, fixedEngine, props.agentType, props.engineLabel, pageOwnedControls, narrowPageOwnedControls]);
+        readOnly, fixedEngine, props.agentType, props.engineLabel, pageOwnedControls, pageHeadedControls, narrowPageOwnedControls]);
     const resolvedControls = React.useMemo(() => resolveAgentInputControlLines({
         controls: placementDescriptors,
         preferences: composerPlacementPreferences,
@@ -4452,7 +4453,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         themeTint: chipTint,
         showChipLabels: pageOwnedControls || readOnly || showChipLabels,
         permissionIconOnly: pageOwnedControls,
-        machineIconOnly: narrowPageOwnedControls,
+        machineIconOnly: narrowPageOwnedControls && !pageHeadedControls,
         showAutoHideChipLabels: readOnly || showAutoHideChipLabels,
         chipStyle,
         chipStyleAutoHide,

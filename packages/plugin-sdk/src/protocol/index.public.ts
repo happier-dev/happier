@@ -131,6 +131,8 @@ export {
     readTodoClaimedSessionIdV1,
     selectTodoStatusSessionsV1,
     hasTodoEarlierWorkV1,
+    readTodoOutsideTakeWorkBlockV1,
+    selectTodoOutsideTakeV1,
     readTodoReturnAcceptanceV1,
     type TodoClaimObservationV1,
     type TodoReadinessV1,

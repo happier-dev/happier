@@ -88,10 +88,14 @@ describe('Host API negotiation admission', () => {
     });
 });
 
-it.each([
+const FIELD_HEAD = { title: 'Fix #7', detail: 'Becomes your work', placeholder: 'What should be done?',
+    brand: { pluginId: 'happier.scm.forge.github' }, attachmentKey: 'issue-7' } as const;
+it.each<{ apiVersion: string; pageOwned?: true | typeof FIELD_HEAD; fields: object }>([
     { apiVersion: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, fields: { pageOwned: true, taskComposer: 'instructions' } },
+    { apiVersion: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, pageOwned: FIELD_HEAD,
+        fields: { pageOwned: FIELD_HEAD, taskComposer: 'instructions' } },
     { apiVersion: '1.13.0', fields: {} },
-])('opens the draft with the fields Host API $apiVersion supports', async ({ apiVersion, fields }) => {
+])('opens the draft with the fields Host API $apiVersion supports', async ({ apiVersion, fields, pageOwned = true }) => {
     let receive: ((message: unknown) => void) | undefined;
     const sent: PluginUiHostApiWireEnvelopeV1[] = [];
     const api = await createPluginUiHostApiClientFromTransport({
@@ -108,7 +112,7 @@ it.each([
             },
         },
     });
-    await expect(api.openNewSession({ prompt: 'Check the cache', taskComposer: 'instructions', pageOwned: true })).resolves.toBeUndefined();
+    await expect(api.openNewSession({ prompt: 'Check the cache', taskComposer: 'instructions', pageOwned })).resolves.toBeUndefined();
     expect(sent[1]).toMatchObject({ kind: 'request', method: 'openNewSession' });
     const request = sent[1];
     expect(request?.kind === 'request' && request.payload).toEqual({ prompt: 'Check the cache', ...fields });

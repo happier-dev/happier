@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/plugin-sdk';
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
+import { readInternalTaskList } from '../internalTasks/source.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { resolveTriageEntryForDispatch } from './resolveForDispatch.js';
 import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
@@ -35,6 +36,7 @@ export function createTriageEntryAttachmentRuntime(): ComposerAttachmentRuntime 
                 ...(sessionId === undefined ? {} : { sessionId }) }, {
                 sourceRelations: createTriageSourceSessionRelations(context, collections),
                 sessionLinks: collections.sessionLinks,
+                readTasks: signal => readInternalTaskList({ signal, services: context.services }),
                 executeGet: async (operation, getInput, options) => admitSourceFacts(await context.services.actions
                     .executeAdmittedTargetedOperation(operation, getInput, options ?? {})),
                 ...(context.signal === undefined ? {} : { signal: context.signal }),

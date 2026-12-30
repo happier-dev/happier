@@ -23,6 +23,8 @@ export {
     hasTodoEarlierWorkV1,
     readTodoClaimedSessionIdV1,
     selectTodoStatusSessionsV1,
+    readTodoOutsideTakeWorkBlockV1,
+    selectTodoOutsideTakeV1,
     type TodoClaimObservationV1,
     type TodoReadinessV1,
 } from '@happier-dev/protocol/todos/todoSessionLinkV1';

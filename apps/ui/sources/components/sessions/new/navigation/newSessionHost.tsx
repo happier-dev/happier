@@ -1,3 +1,4 @@
+import type { PluginUiPageFieldV1 } from '@happier-dev/protocol/plugins/ui/client';
 import * as React from 'react';
 import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { useLocalSearchParams, useNavigation, useRouter, type HrefObject } from 'expo-router';
@@ -77,7 +78,7 @@ export type NewSessionEmbeddedHost = Readonly<{
      * close capsule).
      */
     statusTrailingActions?: React.ReactNode;
-    pageOwned?: true;
+    pageOwned?: PluginUiPageFieldV1;
     onClosePageOwned?: () => void;
     /** Chips for what this host's start is about, after the draft's own. */
     extraActionChips?: readonly AgentInputExtraActionChip[];

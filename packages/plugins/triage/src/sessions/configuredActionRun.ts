@@ -100,6 +100,20 @@ export async function runTriageConfiguredHandoffV1(
     const targetUnavailable = (reason: NonNullable<Extract<TriageSessionHandoffResultV1, { kind: 'unavailable' }>['detail']>['reason'],
         cause?: string, recovery = options.resumeStart, failure?: TriageHandoffRunConfiguredActionResultV1['failure']) =>
         finish({ kind: 'unavailable', reason: 'targetUnavailable', detail: { reason, ...(cause === undefined ? {} : { cause }) } }, recovery, failure);
+    const takeRefusal = (result: TriageStartEntrySessionResultV1): TriageHandoffRunConfiguredActionResultV1 | undefined => {
+        if (result.type !== 'linkPending') return undefined;
+        const outside = result.outsideTake;
+        if (outside !== undefined && !canRetryTriageOutsideTakeV1(outside)) {
+            const cause = 'reason' in outside ? outside.reason : outside.status;
+            return { ...finish({ kind: 'unavailable', reason: 'targetUnavailable',
+                detail: { reason: 'entry_start_refused', cause } }, result.restartRequired ? undefined : options.resumeStart), result };
+        }
+        if (result.takeRefusal !== undefined) {
+            return { ...finish({ kind: 'unavailable', reason: 'targetUnavailable',
+                detail: { reason: 'entry_start_refused', cause: result.takeRefusal } }, undefined, result.failure), result };
+        }
+        return undefined;
+    };
     const reviewWorkspaceUnavailable = (failure?: TriageHandoffRunConfiguredActionResultV1['failure'], recovery = options.resumeStart) =>
         targetUnavailable('existing_session_review_verification_failed', failure?.codes[0], recovery, failure);
     const composerUnavailable = (failure: TriageHandoffRunConfiguredActionResultV1['failure']) => {
@@ -132,14 +146,8 @@ export async function runTriageConfiguredHandoffV1(
             sourceInstanceId: selected.sourceInstanceId, destination: { kind: 'existing', ...session },
             take, delivery, finalOpen: 'suppressed', ...(state.pending === undefined ? {} : { resume: state.pending }),
         }, placement);
-        if (result.type === 'linkPending' && result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)) {
-            const take = result.outsideTake;
-            return { ...targetUnavailable('entry_start_refused', 'reason' in take ? take.reason : take.status), result };
-        }
-        if (result.type === 'linkPending' && result.takeRefusal !== undefined) {
-            return { ...finish({ kind: 'unavailable', reason: 'targetUnavailable',
-                detail: { reason: 'entry_start_refused', cause: result.takeRefusal } }, undefined, result.failure), result };
-        }
+        const refusal = takeRefusal(result);
+        if (refusal !== undefined) return refusal;
         if (result.type === 'rejected' || result.type === 'workspacePreparationFailed') {
             return { ...targetUnavailable('entry_start_refused', result.reason,
                 result.type === 'workspacePreparationFailed' && result.retryable ? custody : undefined,
@@ -467,10 +475,8 @@ export async function runTriageConfiguredHandoffV1(
                     result,
                 };
             }
-            if (result.type === 'linkPending' && result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)) {
-                const take = result.outsideTake;
-                return { ...targetUnavailable('entry_start_refused', 'reason' in take ? take.reason : take.status), result };
-            }
+            const refusal = takeRefusal(result);
+            if (refusal !== undefined) return refusal;
             const session = result.sessionAddress;
             if (session === undefined) return unavailable('sessionUnavailable');
             if (result.type === 'linkPending' || result.delivery === 'outcomeUnknown') return finish({ kind: 'uncertain',

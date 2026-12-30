@@ -1,5 +1,5 @@
 import { changeTodoAskV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  isTodoBlockerFinishedV1, transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
+  isTodoBlockerFinishedV1, transitionTodoClaimV1, selectTodoOutsideTakeV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
@@ -16,7 +16,6 @@ import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, TaskResourceAddressV1S
 import { readTodoParentVisibilityV1, readTodoReadinessGraphV1, type TaskGraphRow, type TaskGraphInventory } from './todoReadinessGraphV1.js';
 import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './todoRemovalV1.js';
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
-import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
@@ -586,21 +585,21 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_resource_unsupported') return undefined;
         throw error;
       });
-      const candidates = opened?.tasks.filter(({ resource }) => hasResourceAccessLevelV1(resource.access, 'edit')).map(({ todo, resource }) => ({
-        todo, version: resource.version, ownerAccountId: resource.ownerAccountId,
+      const candidates = opened?.tasks.map(({ todo, resource }) => ({
+        todo, version: resource.version, ownerAccountId: resource.ownerAccountId, access: resource.access,
       })) ?? (await args.port.list('todo.')).filter(row => row.key !== 'todo.index').map(row => ({
         todo: parseTodo(row.key.slice(5), row.value), version: row.version, ownerAccountId: args.scope.accountId,
       }));
       args.requireCurrent();
       const replay = outsideClaim.replay;
-      const matches = candidates.filter(({ todo, ownerAccountId }) => !todo.done && todo.about
+      const selection = selectTodoOutsideTakeV1(candidates.filter(({ todo, ownerAccountId }) => todo.about
         && sameTriageEntryReference(todo.about, about)
-        && (!replay || (replay.ownerAccountId === ownerAccountId && replay.taskId === todo.id)));
-      if (matches.length > 1) return {
+        && (!replay || (replay.ownerAccountId === ownerAccountId && replay.taskId === todo.id))));
+      if (selection.kind === 'choices') return {
         status: 'task_choices',
-        choices: matches.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
+        choices: selection.candidates.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
       };
-      selected = matches[0];
+      if (selection.kind === 'selected') selected = selection.candidate;
       if (replay && !selected?.todo.attemptBinding) return { status: 'refused', reason: 'task_claim_lost' };
     }
     const transition: ReturnType<typeof InternalTaskTransitionInputSchema.parse> | null = outsideClaim && selected

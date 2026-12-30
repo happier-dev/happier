@@ -7,6 +7,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { bindTodoClaimV1, createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import type { PluginUiDataClient } from '@happier-dev/plugin-sdk/ui';
@@ -110,7 +111,7 @@ it('links existing Tasks with their current version, opens them, refreshes from 
   const writes: unknown[] = [];
   const issue = { ...observation, locator, workflowSubject: 'issue' as const };
   const pr = { ...observation, workflowSubject: 'pullRequest' as const };
-  let entry: typeof issue | typeof pr = pr;
+  let entry: Parameters<typeof useDetailTaskLinks>[0]['entry'] = pr;
   let controls!: ReturnType<typeof useDetailTaskLinks>;
   const surface = defineUiSurface(() => {
     controls = useDetailTaskLinks({ entry });
@@ -151,9 +152,12 @@ it('links existing Tasks with their current version, opens them, refreshes from 
   try {
     expect(listReads).toBe(0);
     expect(controls.tasks).toEqual([]);
+    expect(controls.ownTasks).toBeNull();
+    expect(controls.fixBlock).toBeNull();
     entry = issue;
     await act(async () => { await mount.update(kit.context); });
     expect(listReads).toBe(1);
+    expect(controls.ownTasks).toEqual([]);
     expect(controls.choices).toEqual([
       { address: one, title: first.title, state: first.state, linked: false },
       { address: two, title: second.title, state: second.state, linked: false },
@@ -215,6 +219,26 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     await act(async () => { await controls.link(one); });
     expect(controls.failure).toEqual({ status: 'refused', reason: 'issueAddressMissing' });
     expect(writes).toHaveLength(priorWrites);
+
+    const errorRef = { ...issue.entryRef, kindId: 'error-issue' };
+    const binding = { sessionId: 'worker', runId: 'fix-run' };
+    rows.set('todo.fix', { version: 5, value: bindTodoClaimV1(createTodoItemV1({
+      id: 'fix', title: 'The error Task', about: errorRef,
+    }, 1), binding, 2) });
+    const beforeErrorRead = listReads;
+    entry = { ...issue, locator: { ...locator, webUrl: undefined }, entryRef: errorRef, workflowSubject: 'errorIssue' };
+    await act(async () => { await mount.update(kit.context); });
+    expect(listReads).toBe(beforeErrorRead + 1);
+    expect(changeListeners.size).toBe(1);
+    expect(controls).toMatchObject({
+      known: true, tasks: [], ownTasks: [{ address: makeAddress('fix'), claim: { attemptBinding: binding, claimedAt: 2 } }],
+      fixBlock: { reason: 'task_claimed' },
+    });
+
+    listFails = true;
+    await act(async () => { emitTaskChange('fix'); });
+    expect(controls).toMatchObject({ readFailed: true, known: true, fixBlock: null,
+      ownTasks: [{ address: makeAddress('fix') }] });
   } finally {
     await act(async () => { await kit.dispose(); });
   }

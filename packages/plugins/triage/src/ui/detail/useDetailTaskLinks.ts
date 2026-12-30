@@ -5,9 +5,9 @@ import type { TriageEntryRefV1, TriageSourceWorkflowSubjectV1 } from '@happier-d
 
 import { entryReferenceComponents } from '../../corpus/identity/components.js';
 import { isHostCancellation } from '../../hostCancellation.js';
-import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, isOutsideTaskSubjectV1 } from '../../internalTasks/identity.js';
 import {
-  projectDetailTaskLinks, readPassInternalTaskList, type DetailTaskReturn, type IssueLinkedTask, type IssueTaskChoice, type TaskLinkEntry, type TaskList,
+  projectDetailTaskLinks, readPassInternalTaskList, UNREAD_DETAIL_TASKS, type TaskLinkEntry, type TaskList,
 } from '../../internalTasks/source.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 
@@ -17,12 +17,6 @@ export type IssueTaskLinkFailure =
   | ReadFailure | EditFailure
   | Readonly<{ status: 'refused'; reason: 'issueAddressMissing' | 'invalidTaskAddress' | 'taskVersionMissing' }>
   | Readonly<{ status: 'failed'; error: unknown }>;
-
-const EMPTY_LINKS = {
-  tasks: [] as readonly IssueLinkedTask[],
-  choices: [] as readonly IssueTaskChoice[],
-  returns: [] as readonly DetailTaskReturn[],
-};
 
 type DetailTaskLinkEntry = TaskLinkEntry & Readonly<{ workflowSubject: TriageSourceWorkflowSubjectV1 | null }>;
 
@@ -36,7 +30,7 @@ export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly
   const { accountScope } = useSurfaceContext();
   const accountId = accountScope?.accountId;
   const serverId = accountScope?.serverId;
-  const issue = entry?.workflowSubject === 'issue' ? entry : null;
+  const issue = entry !== null && isOutsideTaskSubjectV1(entry.workflowSubject) ? entry : null;
   const subject = issue ?? (entry?.workflowSubject === 'pullRequest' && hasLinkedSession ? entry : null);
   const webUrl = subject?.locator.webUrl;
   const issueRef = issue?.entryRef;
@@ -48,7 +42,7 @@ export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly
   }> | null>(null);
   const reread = React.useRef<(() => void) | null>(null);
   React.useEffect(() => {
-    if (webUrl === undefined) return;
+    if (key === null) return;
     const lifetime = new AbortController();
     let pending: AbortController | undefined;
     let watch: { dispose(): void } | undefined;
@@ -84,11 +78,11 @@ export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly
       pending?.abort();
       watch?.dispose();
     };
-  }, [data, host, readScope, webUrl]);
+  }, [data, host, key, readScope]);
   const read = inventory?.scope === readScope ? inventory : null;
   const taskPass = read?.pass ?? null;
   const links = React.useMemo(
-    () => webUrl === undefined || taskPass === null ? EMPTY_LINKS : projectDetailTaskLinks(taskPass, webUrl, issueRef),
+    () => projectDetailTaskLinks(taskPass, webUrl, issueRef),
     [issueRef, taskPass, webUrl],
   );
   const [operation, setOperation] = React.useState<Readonly<{
@@ -135,7 +129,8 @@ export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly
   };
   return {
     ...links,
-    returns: read?.readFailed === true ? EMPTY_LINKS.returns : links.returns,
+    returns: read?.readFailed === true ? UNREAD_DETAIL_TASKS.returns : links.returns,
+    fixBlock: read?.readFailed === true ? null : links.fixBlock,
     /** The person's Tasks have answered at least once, so an empty list means there are none. */
     known: taskPass !== null,
     readFailed: read?.readFailed ?? false,

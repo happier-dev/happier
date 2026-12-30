@@ -1,4 +1,4 @@
-import type { TriageTakeTaskV1 } from '../actions/taskTakeProtocol.js';
+import type { TriageEntrySessionTakeV1 } from '../actions/taskTakeProtocol.js';
 import type { PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { hasTriageActionInstructionSourceV1, readTriageActionLaunchModeV1, type TriageActionV1 } from '../settings/actions.js';
@@ -65,7 +65,7 @@ export async function requestTriageNewSessionAuthoringV1(
         entries: readonly AuthoringEntry[];
         linkEntry?: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'display'>
             & Partial<Pick<TriageEntrySessionStartRequestV1, 'sourceInstance'>>;
-        take?: TriageTakeTaskV1;
+        take?: TriageEntrySessionTakeV1;
         actionDefault?: TriageNewSessionSeedV1['actionDefault'];
         creationReview?: TriageNewSessionSeedV1['creationReview'];
         taskComposer?: TriageNewSessionSeedV1['taskComposer'];
@@ -141,8 +141,11 @@ export async function requestTriageNewSessionAuthoringV1(
                     beforeFirstMessage: true as const,
                     onStartRefused: {
                         input: linkInput, receiptPath: 'taskClaim', releasePath: 'release',
-                        nextInput: { ...linkInput, take: { expectedVersion: input.take.expectedVersion } },
-                        nextVersionPath: 'take.expectedVersion', releasedVersionPath: 'taskClaim.version',
+                        releasedVersionPath: 'taskClaim.version',
+                        ...('expectedVersion' in input.take ? {
+                            nextInput: { ...linkInput, take: { expectedVersion: input.take.expectedVersion } },
+                            nextVersionPath: 'take.expectedVersion',
+                        } : { nextInput: { ...linkInput, take: input.take } }),
                     },
                 }),
                 ...(input.comparisonDestination === undefined ? {} : { destination: input.comparisonDestination }),
