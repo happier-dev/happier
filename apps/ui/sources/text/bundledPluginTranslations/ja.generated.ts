@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "オン",
   "plugins.triage.internal.ownedByYou": "所有しているタスク",
   "plugins.triage.internal.personal": "個人のタスク",
+  "plugins.triage.internal.plainAccount.description": "暗号化されていて、あなたのアカウントは Home 管理ストレージを使用しています。開くには、設定 → アカウント → サインインとセキュリティでエンドツーエンド暗号化を有効にするか、暗号化されていないタスクを依頼してください。",
+  "plugins.triage.internal.plainAccount.title": "あなたのアカウントではこのタスクを開けません",
   "plugins.triage.internal.retry": "再試行",
   "plugins.triage.internal.setupFailed": "Happier タスクを有効にできませんでした",
   "plugins.triage.internal.sharedCanEdit": "共有されたタスク · 編集できます",

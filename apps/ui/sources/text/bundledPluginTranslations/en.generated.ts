@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "On",
   "plugins.triage.internal.ownedByYou": "Owned by you",
   "plugins.triage.internal.personal": "Personal tasks",
+  "plugins.triage.internal.plainAccount.description": "It’s encrypted, and your account uses Home-managed storage. To open it, turn on end-to-end encryption in Settings → Account → Sign-in & security, or ask for a task that isn’t encrypted.",
+  "plugins.triage.internal.plainAccount.title": "Your account can’t open this task",
   "plugins.triage.internal.retry": "Try again",
   "plugins.triage.internal.setupFailed": "Happier tasks could not be enabled",
   "plugins.triage.internal.sharedCanEdit": "Shared with you · You can edit",

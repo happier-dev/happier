@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "Вкл.",
   "plugins.triage.internal.ownedByYou": "Ваши",
   "plugins.triage.internal.personal": "Личные задачи",
+  "plugins.triage.internal.plainAccount.description": "Она зашифрована, а ваш аккаунт использует хранилище под управлением Home. Чтобы открыть её, включите сквозное шифрование в разделе «Настройки → Аккаунт → Вход и безопасность» или попросите незашифрованную задачу.",
+  "plugins.triage.internal.plainAccount.title": "Ваш аккаунт не может открыть эту задачу",
   "plugins.triage.internal.retry": "Повторить",
   "plugins.triage.internal.setupFailed": "Не удалось включить задачи Happier",
   "plugins.triage.internal.sharedCanEdit": "Доступно вам · Можно редактировать",

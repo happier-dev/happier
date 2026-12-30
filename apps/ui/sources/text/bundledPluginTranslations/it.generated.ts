@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "Attivo",
   "plugins.triage.internal.ownedByYou": "Di tua proprietà",
   "plugins.triage.internal.personal": "Attività personali",
+  "plugins.triage.internal.plainAccount.description": "È cifrata e il tuo account usa l’archiviazione gestita dall’Home. Per aprirla, attiva la crittografia end-to-end in Impostazioni → Account → Accesso e sicurezza, oppure chiedi un’attività non cifrata.",
+  "plugins.triage.internal.plainAccount.title": "Il tuo account non può aprire questa attività",
   "plugins.triage.internal.retry": "Riprova",
   "plugins.triage.internal.setupFailed": "Impossibile attivare le attività Happier",
   "plugins.triage.internal.sharedCanEdit": "Condivisa con te · Puoi modificare",

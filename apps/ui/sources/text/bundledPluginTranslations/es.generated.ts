@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "Activado",
   "plugins.triage.internal.ownedByYou": "De tu propiedad",
   "plugins.triage.internal.personal": "Tareas personales",
+  "plugins.triage.internal.plainAccount.description": "Está cifrada y tu cuenta usa almacenamiento gestionado por el Home. Para abrirla, activa el cifrado de extremo a extremo en Configuración → Cuenta → Inicio de sesión y seguridad, o pide una tarea sin cifrar.",
+  "plugins.triage.internal.plainAccount.title": "Tu cuenta no puede abrir esta tarea",
   "plugins.triage.internal.retry": "Reintentar",
   "plugins.triage.internal.setupFailed": "No se pudieron activar las tareas de Happier",
   "plugins.triage.internal.sharedCanEdit": "Compartida contigo · Puedes editar",

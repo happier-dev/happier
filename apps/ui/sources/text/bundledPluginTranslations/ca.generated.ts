@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "Activat",
   "plugins.triage.internal.ownedByYou": "De la teva propietat",
   "plugins.triage.internal.personal": "Tasques personals",
+  "plugins.triage.internal.plainAccount.description": "Està xifrada i el teu compte fa servir emmagatzematge gestionat pel Home. Per obrir-la, activa el xifratge d’extrem a extrem a Configuració → Compte → Inici de sessió i seguretat, o demana una tasca sense xifrar.",
+  "plugins.triage.internal.plainAccount.title": "El teu compte no pot obrir aquesta tasca",
   "plugins.triage.internal.retry": "Torna-ho a provar",
   "plugins.triage.internal.setupFailed": "No s’han pogut activar les tasques de Happier",
   "plugins.triage.internal.sharedCanEdit": "Compartida amb tu · Pots editar",

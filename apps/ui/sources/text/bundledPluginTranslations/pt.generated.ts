@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "Ativado",
   "plugins.triage.internal.ownedByYou": "Suas",
   "plugins.triage.internal.personal": "Tarefas pessoais",
+  "plugins.triage.internal.plainAccount.description": "Ela está criptografada e sua conta usa armazenamento gerenciado pelo Home. Para abri-la, ative a criptografia de ponta a ponta em Configurações → Conta → Início de sessão e segurança ou peça uma tarefa sem criptografia.",
+  "plugins.triage.internal.plainAccount.title": "Sua conta não consegue abrir esta tarefa",
   "plugins.triage.internal.retry": "Tentar novamente",
   "plugins.triage.internal.setupFailed": "Não foi possível ativar as tarefas Happier",
   "plugins.triage.internal.sharedCanEdit": "Compartilhada com você · Você pode editar",

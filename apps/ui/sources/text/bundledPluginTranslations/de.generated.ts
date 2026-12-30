@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "An",
   "plugins.triage.internal.ownedByYou": "Gehört dir",
   "plugins.triage.internal.personal": "Persönliche Aufgaben",
+  "plugins.triage.internal.plainAccount.description": "Sie ist verschlüsselt, und dein Konto nutzt Home-verwalteten Speicher. Um sie zu öffnen, aktiviere die Ende-zu-Ende-Verschlüsselung unter Einstellungen → Konto → Anmeldung & Sicherheit, oder bitte um eine unverschlüsselte Aufgabe.",
+  "plugins.triage.internal.plainAccount.title": "Dein Konto kann diese Aufgabe nicht öffnen",
   "plugins.triage.internal.retry": "Erneut versuchen",
   "plugins.triage.internal.setupFailed": "Happier-Aufgaben konnten nicht aktiviert werden",
   "plugins.triage.internal.sharedCanEdit": "Mit dir geteilt · Du kannst bearbeiten",

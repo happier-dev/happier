@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "Wł.",
   "plugins.triage.internal.ownedByYou": "Twoje",
   "plugins.triage.internal.personal": "Osobiste zadania",
+  "plugins.triage.internal.plainAccount.description": "Jest zaszyfrowane, a twoje konto korzysta z pamięci zarządzanej przez Home. Aby je otworzyć, włącz szyfrowanie od końca do końca w Ustawienia → Konto → Logowanie i bezpieczeństwo albo poproś o zadanie bez szyfrowania.",
+  "plugins.triage.internal.plainAccount.title": "Twoje konto nie może otworzyć tego zadania",
   "plugins.triage.internal.retry": "Spróbuj ponownie",
   "plugins.triage.internal.setupFailed": "Nie udało się włączyć zadań Happier",
   "plugins.triage.internal.sharedCanEdit": "Udostępnione Tobie · Możesz edytować",

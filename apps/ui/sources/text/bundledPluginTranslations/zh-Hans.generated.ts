@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "已开启",
   "plugins.triage.internal.ownedByYou": "你拥有的",
   "plugins.triage.internal.personal": "个人任务",
+  "plugins.triage.internal.plainAccount.description": "它已加密，而你的账户使用 Home 托管存储。要打开它，请在“设置 → 账户 → 登录与安全”中开启端到端加密，或请对方提供未加密的任务。",
+  "plugins.triage.internal.plainAccount.title": "你的账户无法打开此任务",
   "plugins.triage.internal.retry": "重试",
   "plugins.triage.internal.setupFailed": "无法启用 Happier 任务",
   "plugins.triage.internal.sharedCanEdit": "与你共享 · 你可以编辑",

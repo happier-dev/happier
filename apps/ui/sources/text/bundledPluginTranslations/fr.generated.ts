@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "Activé",
   "plugins.triage.internal.ownedByYou": "À vous",
   "plugins.triage.internal.personal": "Tâches personnelles",
+  "plugins.triage.internal.plainAccount.description": "Elle est chiffrée et votre compte utilise le stockage géré par le Home. Pour l’ouvrir, activez le chiffrement de bout en bout dans Réglages → Compte → Connexion et sécurité, ou demandez une tâche non chiffrée.",
+  "plugins.triage.internal.plainAccount.title": "Votre compte ne peut pas ouvrir cette tâche",
   "plugins.triage.internal.retry": "Réessayer",
   "plugins.triage.internal.setupFailed": "Impossible d’activer les tâches Happier",
   "plugins.triage.internal.sharedCanEdit": "Partagée avec vous · Vous pouvez modifier",

@@ -10500,6 +10500,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.internal.on": "已開啟",
   "plugins.triage.internal.ownedByYou": "你擁有的",
   "plugins.triage.internal.personal": "個人任務",
+  "plugins.triage.internal.plainAccount.description": "它已加密，而你的帳戶使用 Home 代管儲存空間。要開啟它，請在「設定 → 帳戶 → 登入與安全性」中開啟端對端加密，或請對方提供未加密的任務。",
+  "plugins.triage.internal.plainAccount.title": "你的帳戶無法開啟此任務",
   "plugins.triage.internal.retry": "重試",
   "plugins.triage.internal.setupFailed": "無法啟用 Happier 任務",
   "plugins.triage.internal.sharedCanEdit": "與你共用 · 你可以編輯",

@@ -10498,6 +10498,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.internal.on'
     | 'plugins.triage.internal.ownedByYou'
     | 'plugins.triage.internal.personal'
+    | 'plugins.triage.internal.plainAccount.description'
+    | 'plugins.triage.internal.plainAccount.title'
     | 'plugins.triage.internal.retry'
     | 'plugins.triage.internal.setupFailed'
     | 'plugins.triage.internal.sharedCanEdit'
@@ -22761,6 +22763,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.internal.on",
   "plugins.triage.internal.ownedByYou",
   "plugins.triage.internal.personal",
+  "plugins.triage.internal.plainAccount.description",
+  "plugins.triage.internal.plainAccount.title",
   "plugins.triage.internal.retry",
   "plugins.triage.internal.setupFailed",
   "plugins.triage.internal.sharedCanEdit",
