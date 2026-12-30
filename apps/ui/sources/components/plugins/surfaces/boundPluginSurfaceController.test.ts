@@ -341,6 +341,14 @@ it('runs and applies through a Can-use mount, including inline commits and typed
             errorCode: 'machine_manage_required', httpStatus: null } } as const;
     const reviewed = { target, operation: 'edits.apply', relation: { schema: 'public', name: 'dbw_f3' },
         changes: [{ kind: 'insert', values: [{ column: 'id', value: { kind: 'default' } }] }] };
+    const { restoreServerAccountForTest, installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { createHomeHubArtifactHttpBoundary } = await import('@/dev/testkit/harness/homeHubArtifactHttpBoundary');
+    installDisconnectedServerSocketBoundary();
+    const accountId = CURRENT_ACCOUNT_LIFETIME.scope.accountId;
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://workbench-guest-home.test',
+        accountId, request: createHomeHubArtifactHttpBoundary(accountId).request });
+    onTestFinished(connection.dispose);
+    const accountLifetime = { ...CURRENT_ACCOUNT_LIFETIME, scope: { serverId: connection.home.id, accountId } };
     let revoked = false;
     const effects: string[] = [];
     const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
@@ -358,9 +366,9 @@ it('runs and applies through a Can-use mount, including inline commits and typed
     }), CURRENT_ACCOUNT_LIFETIME.scope.accountId);
     const execute = createFrontDoorActionExecute(executor);
     async function exercise(editor: boolean) {
-        storage.setState({ machineListByServerId: { [FACTS.serverId]: editor ? [shared] : owned } });
+        storage.setState({ machineListByServerId: { [connection.home.id]: editor ? [shared] : owned } });
         const controller = createBoundPluginSurfaceController({
-            facts: { ...FACTS, pluginId: run.pluginId, executionOrigin: {
+            facts: { ...FACTS, serverId: connection.home.id, accountLifetime, pluginId: run.pluginId, executionOrigin: {
                 ...FACTS.executionOrigin, materializationRef: { ...FACTS.executionOrigin.materializationRef, pluginId: run.pluginId },
             }, resolveContributedAction: identity => ({
                 ...resolveDaemonTargetAction(identity), occurrenceId: FACTS.occurrenceId,
@@ -416,7 +424,16 @@ it('runs and applies through a Can-use mount, including inline commits and typed
         } finally { controller.dispose(); }
     }
     await exercise(false);
-    await exercise(true);
+    const appReview = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        if (typeof config.props.onAnswer !== 'function') throw new Error('Expected the App approval review');
+        const answer = config.props.onAnswer;
+        queueMicrotask(() => answer(true));
+        return 'database-review';
+    });
+    try {
+        await exercise(true);
+        expect(appReview).toHaveBeenCalledTimes(2);
+    } finally { appReview.mockRestore(); }
     expect(effects).toEqual([run.localId, apply.localId, run.localId, apply.localId, run.localId]);
 });
 

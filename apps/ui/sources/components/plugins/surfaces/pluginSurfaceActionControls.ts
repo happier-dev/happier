@@ -21,6 +21,8 @@ import { readDeploymentTelemetryEnvironmentAddressV1 } from '@happier-dev/protoc
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
+import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/invocation';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizePluginUiMountedContributedActionReferenceV1, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -34,6 +36,20 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
+
+async function readMountedDaemonActionReview(input: unknown, declaration: PluginUiActionProjection | null | undefined) {
+    const [{ readContributedActionReview }, { projectTargetActionApprovalInput }, { projectedActionToDefinition }] = await Promise.all([
+        import('@happier-dev/protocol/actions/executor/approvalPreparation'),
+        import('@happier-dev/protocol/actions/actionApprovalPresentation'),
+        import('@/components/appShell/currentUiContext/contributedActionDefinition'),
+    ]);
+    const definition = declaration ? projectedActionToDefinition(declaration, null) : undefined;
+    const review = readContributedActionReview({ listContributedActionDefinitions: () => definition ? [definition] : [] }, input);
+    if (!review) return undefined;
+    const projected = projectTargetActionApprovalInput(input, [...review.secretInputPaths,
+        ...(declaration?.secretInputPaths ?? []).map(path => `input.${path}`)]);
+    return projected ? { input: projected.input, preview: { actionArgs: projected.input, contributedAction: review.presentation } } : undefined;
+}
 
 export type MountedPluginActionControl = Readonly<{
     id: string;
@@ -250,7 +266,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     };
 
     // The one person-admission path, shared by slot buttons and host inline editors.
-    const execute = async ({ hostId, contributed }: Binding['action'], preparation: PluginUiActionControlPreparationV1,
+    const execute = async ({ hostId, contributed, environmentDatabaseCandidate }: Binding['action'], preparation: PluginUiActionControlPreparationV1,
         signal: AbortSignal, requestId: string, reviewedInput?: PluginUiJsonValueV1): Promise<PluginUiActionControlExecutionV1> => {
         let execution: PluginUiActionControlExecutionV1;
         if (!hostId?.success && !contributed) execution = { ok: false, errorCode: 'invalid_action', error: 'invalid_action' };
@@ -349,9 +365,11 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             // The page wrote this button's words and chose what it does. On another person's computer the
             // press is not a yes to that, so the App shows the real Action first.
             const ownComputer = input.isPageFromOwnComputer();
-            const asksFirst = !isReview && !ownComputer
-                && (hostId?.success ? getActionSpec(hostId.data).safety : behavior?.dangerLevel) !== 'safe';
-            // On someone else's computer the contributed Action's own App review settles the exact operands.
+            const daemonAction = contributed && (declaration ? declaration.execution.target === 'daemon' : Boolean(behavior));
+            const daemonRead = daemonAction && behavior && pluginActionDeclarationIsReadOnlyForInput(behavior, actionOperands);
+            const asksFirst = !ownComputer && !daemonRead && (isReview ? daemonAction
+                : (hostId?.success ? getActionSpec(hostId.data).safety : behavior?.dangerLevel) !== 'safe');
+            // A reviewed Account Action asks at its receiving executor.
             const dispatch = (isReview && ownComputer) || asksFirst ? input.hostAction.execute.confirmed : input.hostAction.execute;
             const accountScope = input.accountLifetime?.scope;
             if (!dispatch || asksFirst && !accountScope) {
@@ -362,7 +380,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                     import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/actionConfirmationPresenter')]);
                 const account = await captureLazyActionAccountContext(accountScope.serverId, signal, undefined, accountScope);
                 try {
-                    if (!await createActionConfirmationPresenter(account)({ actionId, input: actionInput, context: { ...context, signal } })) {
+                    const review = daemonAction ? await readMountedDaemonActionReview(actionInput, declaration) : undefined;
+                    if (daemonAction && (isReview || environmentDatabaseCandidate) && !review) {
+                        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false };
+                    }
+                    if (!await createActionConfirmationPresenter(account)({
+                        actionId, input: review?.input ?? actionInput, preview: review?.preview, context: { ...context, signal },
+                    })) {
                         return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
                     }
                 } finally { account.dispose(); }

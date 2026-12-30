@@ -1625,6 +1625,213 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
 });
 
 
+it('names the other daemon Action and its visible input on a shared computer page', async () => {
+    const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
+    const home = rpcHomes.get('server-client-action')!;
+    const lifetime = clientAccountLifetime(home.id);
+    const identity = { pluginId: 'example.preview', localId: 'refresh-index' };
+    const action = PluginProjectedActionV2Schema.parse({
+        ...resolveDaemonTargetAction(identity),
+        title: 'Refresh workspace index',
+        dangerLevel: 'writesLocal',
+        secretInputPaths: ['token'],
+        confirmation: { title: 'Review index refresh', inputFields: [{ path: 'workspace', title: 'Workspace' }, { path: 'token', title: 'Token' }] },
+    });
+    const describeDialog = vi.fn<(dialog: string) => void>();
+    nestedActionConfirmation.onShow = (_confirm, cancel, dialog) => {
+        describeDialog(dialog);
+        queueMicrotask(cancel);
+    };
+    onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+    const confirmed = vi.fn();
+    const controls = createPluginSurfaceActionControls({
+        pluginId: identity.pluginId, surfaceId: 'guest-workspace-index',
+        hostAction: { execute: Object.assign(vi.fn(), { confirmed }),
+            context: { serverId: home.id, runtimeAccountId: lifetime.scope.accountId } },
+        resolveContributedAction: resolveExactClientAction(action),
+        readMountedActionMachineId: () => 'teammate-computer',
+        accountLifetime: lifetime, projectionScope: lifetime.scope,
+        signal: new AbortController().signal, isPageFromOwnComputer: () => false,
+        isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent,
+    });
+    onTestFinished(controls.dispose);
+
+    const result = await controls.commit({
+        action: identity,
+        prepare: () => ({ input: { workspace: 'frontend', token: 'private-index-token' } }),
+        onSettled: execution => execution,
+    }, undefined);
+
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(describeDialog).toHaveBeenCalledTimes(1);
+    const dialog = describeDialog.mock.calls[0]![0];
+    expect(JSON.parse(dialog)).toMatchObject({
+        props: { preview: { actionArgs: { input: { workspace: 'frontend' } },
+            contributedAction: { title: 'Refresh workspace index', fields: [{ path: 'workspace', title: 'Workspace' }] } } },
+    });
+    expect(dialog).not.toContain('private-index-token');
+});
+
+it.each([
+    { operation: 'edits', guest: true, decision: 'approve', questions: 1 },
+    { operation: 'edits', guest: true, decision: 'decline', questions: 1 },
+    { operation: 'edits', guest: true, decision: 'changed', questions: 0 },
+    { operation: 'edits', guest: false, decision: 'approve', questions: 0 },
+    { operation: 'write', guest: true, decision: 'approve', questions: 1 },
+    { operation: 'write', guest: true, decision: 'decline', questions: 1 },
+    { operation: 'write', guest: false, decision: 'approve', questions: 0 },
+    { operation: 'read', guest: true, decision: 'approve', questions: 0 },
+] as const)('settles a mounted Database $operation press (guest=$guest, $decision)', async ({ operation, guest, decision, questions }) => {
+    const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/database-workbench/src/manifest');
+    const { WORKBENCH_PAGE_VIEW_ID } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/views');
+    const { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+        DatabaseEditsApplyInputV1Schema, DatabaseStatementRunInputV1Schema } = await import('@happier-dev/plugin-sdk/database');
+    const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+    const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+    const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const { createMountedPluginUiPresentationHost } = await import('./mountedPluginUiPresentationHost');
+    const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { Action } = await import('@happier-dev/plugin-ui');
+
+    const home = rpcHomes.get('server-client-action')!;
+    const lifetime = clientAccountLifetime(home.id);
+    const machineId = 'workbench-database-machine';
+    const installationId = 'workbench-database-installation';
+    const occurrenceId = 'workbench-database-current';
+    const pluginId = PLUGIN_MANIFEST.id;
+    const localId = databaseActionLocalIdV1(operation === 'edits' ? DATABASE_EDITS_APPLY_ACTION_ID_V1 : DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const identity = { pluginId, localId };
+    const qualifiedId = buildQualifiedPluginContributionKey(identity);
+    const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === localId)!;
+    const origin = clientActionExecutionOrigin(pluginId);
+    const executionOrigin = { ...origin, materializationRef: { ...origin.materializationRef, machineId } };
+    const target = { kind: 'managed_deployment', environment: { serverId: 'srv_client_action',
+        environmentId: 'billing-environment', projectSourceId: 'billing-project' }, targetLinkId: 'billing-database',
+        contribution: { pluginId: 'happier.deploy.railway-data', contributionId: 'postgresql' },
+        platformProjectId: 'billing', branchId: 'staging', database: 'billing_db' } as const;
+    const relation = { schema: 'public', name: 'invoice_items' };
+    const sql = 'UPDATE invoice_items SET paid = true';
+    const input = operation === 'edits'
+        ? DatabaseEditsApplyInputV1Schema.parse({ operation: 'edits.apply', target, relation,
+            changes: [{ kind: 'insert', values: [{ column: 'paid', value: { kind: 'default' } }] }] })
+        : DatabaseStatementRunInputV1Schema.parse(operation === 'write'
+            ? { operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql, parameters: [] }] }
+            : { operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT 1', parameters: [] } });
+    const describeDialog = vi.fn<(dialog: string) => void>();
+    nestedActionConfirmation.onShow = (approve, cancel, dialog) => {
+        describeDialog(dialog);
+        queueMicrotask(decision === 'decline' ? cancel : approve);
+    };
+    onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+    const received = vi.fn<(input: unknown, digest: string | undefined, priorQuestions: number) => void>();
+    const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
+        serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId, installationId,
+        ...(guest ? { custodian: { accountId: 'database-owner', displayName: 'Database owner' }, sharedMachineRole: 'use' } : {}),
+        actionId: 'action.invoke', tokenEpoch: 0,
+        execute(value, context) {
+            const action = ActionInvokeInputSchema.parse(value);
+            received(action, context.invocation.presentUserConfirmation?.inputDigest, describeDialog.mock.calls.length);
+            return {};
+        },
+        failure: () => ({ errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }),
+    });
+    const previous = getStorage().getState();
+    onTestFinished(() => { accountBrowserRelay.enabled = false; getStorage().setState(previous); });
+    accountBrowserRelay.enabled = true;
+    network.setHttpResponder(async (url, init) => {
+        const request = new URL(String(url));
+        return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
+    });
+    await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+        id: machineId, accountId: lifetime.scope.accountId, machine: {
+            activeAt: Date.now(), access: boundary.machine.access, installationId,
+            installationPublicKey: boundary.machine.installationPublicKey,
+        },
+    })]);
+    const daemonAction = PluginProjectedActionV2Schema.parse({
+        id: localId, pluginId, occurrenceId, available: true, title: declaration.title,
+        scopes: declaration.scopes, approvalScope: declaration.approvalScope,
+        surfaces: declaration.surfaces, execution: declaration.execution, dangerLevel: declaration.dangerLevel,
+        confirmation: declaration.confirmation, confirmationWhen: declaration.confirmationWhen, readOnly: declaration.readOnly,
+        secretInputPaths: declaration.secretInputPaths,
+    });
+    const action = { ...daemonAction, executionOrigin,
+        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, machineId, executionOrigin } };
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [qualifiedId]: action },
+        installedPackagesById: { [pluginId]: PluginProjectionInstalledPackageV2Schema.parse({ id: pluginId,
+            displayName: 'Database Workbench', version: PLUGIN_MANIFEST.version, enabled: true,
+            source: { kind: 'localPath', locator: pluginId }, occurrenceId, executionOrigin }) },
+    };
+    clientActionSchemasByQualifiedId.set(qualifiedId, { inputSchema: declaration.inputSchema!, outputSchema: declaration.resultSchema! });
+    onTestFinished(() => { clientActionSchemasByQualifiedId.delete(qualifiedId); });
+    daemonRpc.mockImplementation(async request => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({
+                v: 2, generation: 1, familiesById: {}, actionsById: { [qualifiedId]: daemonAction },
+            }) };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            throw new Error('Mounted Database presses require signed Action admission');
+        }
+        return answerActionSchemasRead(request);
+    });
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
+    const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
+        pluginId, contributionId: WORKBENCH_PAGE_VIEW_ID, surfaceId: 'workbench-database-press',
+        placement: 'appSurface', platform: 'web', channel: 'internal', machineId, serverId: home.id,
+        occurrenceId, executionOrigin, accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true,
+        actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: pluginId }),
+        pluginUiProjection: projection, resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
+    } }));
+    const controller = hook.getCurrent();
+    if (!controller.actionControls) throw new Error('Expected mounted Database controls');
+    const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+        destination: { pluginId, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
+    const facade = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
+        requestIdPrefix: 'workbench-database-press', installedMethods: controller.hostApi.admissionMethods,
+        handleRequest: controller.hostApi.handleRequest });
+    onTestFinished(facade.retire);
+    const onSettled = vi.fn();
+    const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: facade.api, context: surface,
+        presentationHost: createMountedPluginUiPresentationHost(undefined, { actionControls: controller.actionControls }),
+    }, React.createElement(Action.Control, { action: identity, title: 'Run',
+        reviewedInput: operation === 'edits' ? decision === 'changed' ? { ...input, relation: { ...relation, name: 'other_table' } } : input : undefined,
+        controller: { prepare: () => ({ input }), onSettled },
+    })));
+    await vi.waitFor(() => expect(controller.actionControls!.getSnapshot()).toHaveLength(1));
+    await screen.pressByTestIdAsync(`plugin-surface-action-control:${controller.actionControls.getSnapshot()[0]!.id}`);
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+    if (decision === 'approve') {
+        expect(onSettled.mock.calls[0]?.[0], JSON.stringify({ outcome: onSettled.mock.calls[0]?.[0], dialogs: describeDialog.mock.calls.length, requests: received.mock.calls.length })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        expect(received).toHaveBeenCalledOnce();
+        const [request, digest, priorQuestions] = received.mock.calls[0]!;
+        expect(request).toMatchObject({ action: identity, expectedContributorOccurrenceId: occurrenceId, input });
+        expect({ digest, priorQuestions }).toEqual({
+            digest: operation === 'edits' || guest && operation === 'write'
+                ? computeActionInputApprovalDigestV1('action.invoke', request) : undefined,
+            priorQuestions: questions,
+        });
+    } else {
+        expect(onSettled.mock.calls[0]?.[0], JSON.stringify({ outcome: onSettled.mock.calls[0]?.[0], dialogs: describeDialog.mock.calls.length, requests: received.mock.calls.length })).toMatchObject({ ok: false,
+            errorCode: decision === 'changed' ? 'approval_stale' : 'approval_canceled' });
+        expect(received).not.toHaveBeenCalled();
+    }
+    expect(describeDialog).toHaveBeenCalledTimes(questions);
+    if (questions) {
+        expect(describeDialog.mock.calls[0]![0]).toContain('billing_db');
+        expect(describeDialog.mock.calls[0]![0]).toContain(operation === 'edits' ? relation.name : sql);
+        const dialog = JSON.parse(describeDialog.mock.calls[0]![0]);
+        expect(dialog.props.preview.contributedAction.fields).toEqual(expect.arrayContaining([
+            expect.objectContaining({ path: operation === 'edits' ? 'changes.[].kind' : 'statements.[].sql' }),
+        ]));
+    }
+});
+
 it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
   'settles a mounted Workbench read-only login setup through the Action front door (%s)', async mount => {
     const [
