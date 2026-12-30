@@ -1792,6 +1792,81 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally { await controller.dispose(); }
         });
 
+        it.each([
+            { scenario: 'inactive Home target', stayInVoiceHome: true, archivedAt: null, targetKind: 'global' },
+            { scenario: 'archived Home target', stayInVoiceHome: true, archivedAt: 1, targetKind: 'global' },
+            { scenario: 'inactive required Session root', stayInVoiceHome: false, archivedAt: null, targetKind: 'session' },
+            { scenario: 'archived required Session root', stayInVoiceHome: false, archivedAt: 1, targetKind: null },
+        ] as const)('History Continue reuses the exact carrier for an $scenario', async ({ stayInVoiceHome, archivedAt, targetKind }) => {
+            const state = await getStorage();
+            const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+            const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+            const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+            const { getVoiceSessionPresentedAttemptId, setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+            const { readVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
+            const { readVoiceSessionOwnerMetadataFromState } = await import('@/voice/shared/readVoiceSessionOwnerMetadata');
+            const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const { Modal } = await import('@/modal');
+            const settings = state.getState().settings;
+            const config = readLocalConversationVoiceSettings(settings.voice);
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+                providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
+                    conversationMode: 'agent', agent: { ...config.agent, stayInVoiceHome, prewarmOnConnect: false } } } },
+            } } });
+            await loadLocalVoiceEngineWithCompatState();
+            const controller = createVoiceSessionLifecycleController();
+            controller.setConfiguredProviderId('local_conversation');
+            setVoiceSessionLifecycleController(controller);
+            acknowledgeVoiceSessionRuntimeReady(true);
+            const unsubscribe = controller.subscribe(() => setVoiceSessionSnapshot(controller.getSnapshot()));
+            const modalBoundary = createModalModuleMock({ confirmResult: true });
+            const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(modalBoundary.module.Modal.confirm);
+            const show = vi.spyOn(Modal, 'show').mockImplementation(modalBoundary.module.Modal.show);
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'ui' as const, serverId: localVoiceHomeId };
+            const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+            try {
+                expect(await executor.execute('ui.voice_global.new_conversation', {
+                    target: { kind: 'session', sessionAddress: target }, expectedAttempt: null,
+                }, context)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                const binding = voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID);
+                if (!binding) throw new Error('Missing Voice binding after Start');
+                const conversation = binding.conversationSessionAddress;
+                expect(binding.targetSessionAddress).toEqual(target);
+                expect(readVoiceConversationScopeMetadata(readVoiceSessionOwnerMetadataFromState(state.getState(), conversation)))
+                    .toEqual(stayInVoiceHome ? { kind: 'voice_home' } : { kind: 'session_root', sessionRootId: 's1' });
+                expect(await executor.execute('ui.voice_global.end', {
+                    expectedAttempt: getVoiceSessionPresentedAttemptId(),
+                }, context)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                expect(await executor.execute('ui.voice_global.dismiss', {
+                    kind: 'ended', expectedAttempt: getVoiceSessionPresentedAttemptId(),
+                }, context)).toMatchObject({ ok: true, result: { status: 'completed' } });
+
+                const session = state.getState().sessions.s1!;
+                state.getState().applySessions([{ ...session, active: false, archivedAt, updatedAt: session.updatedAt + 1 }]);
+                const continued = await executor.execute('ui.voice_global.continue_conversation', {
+                    conversationSessionAddress: conversation, expectedAttempt: null,
+                }, context);
+                if (targetKind === null) {
+                    expect(continued).toMatchObject({ ok: true, result: { status: 'unavailable', code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' } });
+                    expect(controller.getSnapshot().canStop).toBe(false);
+                } else {
+                    expect(continued).toMatchObject({ ok: true, result: { status: 'completed', voice: {
+                        status: 'connected', conversationSessionAddress: conversation,
+                        targetSessionAddress: targetKind === 'session' ? target : null,
+                    } } });
+                }
+            } finally {
+                await controller.dispose();
+                unsubscribe();
+                setVoiceSessionLifecycleController(null);
+                confirm.mockRestore();
+                show.mockRestore();
+            }
+        });
+
         it('starts and sends on an executable conversation while exact blocked and uncertain inputs remain held', async () => {
             const state = await getStorage();
             const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');

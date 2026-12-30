@@ -48,7 +48,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { revealVoiceCompanionSection, setVoiceGlanceOpen, setVoiceSetupOpen, setVoicePresencePosition } from '@/components/voice/presence/voiceCompanionSectionReveal';
 import { areVoiceTurnsShown, setVoiceActivityFeedExpanded } from '@/components/voice/surface/voiceActivityFeedExpansionStore';
 import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
-import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
+import { resolveHiddenCarrierLogicalTarget } from '@/voice/binding/resolveVoiceConversationBindingResolution';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { isVoiceConversationCustodySessionMetadata, isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { readVoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
@@ -220,10 +220,16 @@ async function resolveHistoryConversation(
     }
     if (!isConversation) return { code: 'session_unavailable' };
     if (!isVoiceConversationSystemSessionMetadata(metadata)) return { code: 'voice_conversation_retired' };
-    const target = voiceConversationBindingResolver.resolveByConversationSessionId({ conversationSessionId: address.sessionId })?.targetSessionAddress;
-    if (target) return { address, target: { kind: 'session', sessionAddress: target } };
-    if (readVoiceConversationScopeMetadata(metadata)?.kind === 'session_root') return { code: 'session_unavailable' };
-    return { address, target: { kind: 'global' } };
+    try {
+        const target = resolveHiddenCarrierLogicalTarget(address, metadata);
+        if (target) return { address, target: { kind: 'session', sessionAddress: target } };
+        if (readVoiceConversationScopeMetadata(metadata)?.kind === 'session_root') return { code: 'session_unavailable' };
+        return { address, target: { kind: 'global' } };
+    } catch (error) {
+        const code = readSafeVoiceRuntimeFailureCode(error);
+        if (!code) throw error;
+        return { code };
+    }
 }
 
 export async function executeVoiceConversationAction(
