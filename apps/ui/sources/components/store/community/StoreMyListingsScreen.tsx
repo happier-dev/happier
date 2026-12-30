@@ -248,7 +248,6 @@ export function StoreMyListingsScreen(
     [router],
   );
   const phone = useDeviceType() === 'phone';
-  const { theme } = useUnistyles();
   const matches = mine.listings?.filter(row => row.listing.slug === props.slug);
   const entry = matches?.length === 1 ? matches[0] : matches?.find(row => row.destination.kind === 'home');
 
@@ -364,15 +363,13 @@ export function StoreMyListingsScreen(
             alwaysShowTitle
             description={t('capabilities.store.community.mine.subtitle')}
             // What can be published is one of the person's own things: its Share holds Publish to Store.
-            actions={requested.length === 0 ? undefined : (
-              <RoundButton
-                testID="store.mine.publish"
-                title={t('capabilities.store.community.mine.publishListing')}
-                display="secondary"
-                leading={<Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
-                onPress={() => go('/artifacts')}
-              />
-            )}
+            primaryAction={requested.length === 0 ? undefined : {
+              testID: 'store.mine.publish',
+              title: t('capabilities.store.community.mine.publishListing'),
+              icon: 'plus',
+              presentation: 'secondary',
+              onPress: () => go('/artifacts'),
+            }}
           />
           {mine.listings === null && (loading || mine.loading) && !mine.failure ? (
             <ItemGroup surface="none" testID="store.mine.loading">
@@ -437,29 +434,21 @@ async function withdrawListing(destination: StorePublishDestination, listing: My
   return confirmed ? withdrawCommunityListing(destination, listing.slug) : null;
 }
 
-/** The wide list's heads: a row of the same frame, so each word stands over its column. */
+/** The wide list's heads, on the rows' own edges: each word stands over its column. */
 function ListingColumnHeads() {
   const head = (key: 'listing' | 'status' | 'reports' | 'updated') => (
-    <Text variant="meta" emphasis="semiBold" style={styles.quiet}>{t(`capabilities.store.community.mine.columns.${key}`)}</Text>
+    <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={styles.quiet}>{t(`capabilities.store.community.mine.columns.${key}`)}</Text>
   );
   return (
-    <Item
-      testID="store.mine.heads"
-      mode="info"
-      density="compact"
-      title={head('listing')}
-      leftElement={<View />}
-      iconBoxSize={PAGE_LIST_METRICS.rowLeadingMediaPx.width}
-      showChevron={false}
-      rightElement={(
-        <View style={styles.columns}>
-          <View style={styles.statusColumn}>{head('status')}</View>
-          <View style={styles.reportsColumn}>{head('reports')}</View>
-          <View style={styles.updatedColumn}>{head('updated')}</View>
-          <View style={styles.menuColumn} />
-        </View>
-      )}
-    />
+    <View style={styles.heads} testID="store.mine.heads">
+      <View style={styles.listingHead}>{head('listing')}</View>
+      <View style={styles.columns}>
+        <View style={styles.statusColumn}>{head('status')}</View>
+        <View style={styles.reportsColumn}>{head('reports')}</View>
+        <View style={styles.updatedColumn}>{head('updated')}</View>
+        <View style={styles.menuColumn} />
+      </View>
+    </View>
   );
 }
 
@@ -557,7 +546,6 @@ function RestrictedNotice(
           listing.restrictionReason ??
           t('capabilities.store.community.listing.restrictedFallback'),
       })}
-      compactActionPlacement="full-width"
       action={{
         label: t('capabilities.store.community.mine.appeal'),
         display: 'default',
@@ -1180,7 +1168,20 @@ const styles = StyleSheet.create((theme) => ({
   inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
   rowFacts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   phoneFacts: { gap: theme.space.s4, paddingTop: theme.space.s2 },
-  columns: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
+  heads: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
+    paddingBottom: theme.space.s8,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border.default,
+  },
+  listingHead: {
+    flex: 1,
+    minWidth: 0,
+    paddingLeft: PAGE_LIST_METRICS.rowLeadingMediaPx.width + HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap,
+  },
+  columns: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s24 },
   statusColumn: { width: 96, alignItems: 'flex-start' },
   reportsColumn: { width: 72, alignItems: 'flex-end' },
   updatedColumn: { width: 72, alignItems: 'flex-start' },
