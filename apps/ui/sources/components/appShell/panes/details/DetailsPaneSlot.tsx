@@ -3,6 +3,8 @@ import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScr
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierBreadcrumb, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { PluginUiDetailsPaneHost, PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
@@ -205,7 +207,9 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                     // list it keeps two lines; a phone sheet is the whole page, so it wraps whole (lab p7Issues/issuep).
                     titleNumberOfLines={phone ? null : 2}
                     overline={props.frame.breadcrumb?.length ? <HappierBreadcrumb
-                        items={props.frame.breadcrumb.map((label, index) => ({ key: String(index), label }))} /> : undefined}
+                        items={props.frame.breadcrumb.map((label, index) => ({ key: String(index), label }))}
+                        separator={<Icon name="caret-right" size={12} color={styles.crumb.color} />}
+                        renderLabel={(item) => <Text variant="meta" numberOfLines={1} style={styles.crumb}>{item.label}</Text>} /> : undefined}
                     title={props.frame.title}
                     {...(props.frame.titlePresentation === 'crumb' ? { titleTextStyle: styles.crumbTitle } : {})}
                     {...(body?.subtitleLeading === undefined && typeof props.frame.subtitle !== 'object' && props.frame.subtitleAttention === undefined
@@ -325,6 +329,7 @@ export function DetailCompanionPane(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     // Pushed over the page's content, on the page's ground.
     pushed: { ...StyleSheet.absoluteFill, zIndex: 1, backgroundColor: theme.colors.surface.base },
+    crumb: { flexShrink: 1, color: theme.colors.text.secondary },
     // A crumb title ("› New task") reads at the facts line's size in secondary ink after its leading control.
     crumbTitle: { ...happierPageTextMetrics('pageDescription'), ...Typography.default(), color: theme.colors.text.secondary },
 }));
