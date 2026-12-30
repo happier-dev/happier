@@ -119,7 +119,7 @@ export function hasAnyDaemonLifecycleArtifactSync(
 export type DaemonRunningInspection =
   | { status: 'not-running' }
   | { status: 'starting'; pid: number }
-  | { status: 'starting'; state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>> }
+  | { status: 'starting'; state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>; processPresent?: true }
   | {
     status: 'running';
     state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>;
@@ -154,7 +154,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
         const presence = await inspectPublishedDaemonPresence(state);
         if (presence.status === 'running') {
           return state.httpPort === 0
-            ? { status: 'starting', state }
+            ? { status: 'starting', state, processPresent: true }
             : { status: 'running', state, machineControlReady: presence.machineControlReady };
         }
         if (presence.status === 'unverified') return { status: 'starting', state };
@@ -183,7 +183,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   const presence = await inspectPublishedDaemonPresence(state);
   if (presence.status === 'running') {
     return state.httpPort === 0
-      ? { status: 'starting', state }
+      ? { status: 'starting', state, processPresent: true }
       : { status: 'running', state, machineControlReady: presence.machineControlReady };
   }
   if (presence.status === 'unverified') return { status: 'starting', state };

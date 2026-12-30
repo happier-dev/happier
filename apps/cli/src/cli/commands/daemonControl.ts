@@ -246,7 +246,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs },
       daemonWaitMod,
       { inspectDaemonRunningStateAndCleanupStaleState },
-      { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
+      { daemonWaitingForHomeMessage, formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
     ] = await Promise.all([
       import('@/daemon/runtime/spawnDetachedDaemonStartSync'),
       import('@/daemon/startupWaitDefaults'),
@@ -351,7 +351,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
             ...(latestDaemonLog?.path ? { latestDaemonLogPath: latestDaemonLog.path } : {}),
           });
         } else {
-          console.log(warn(homeWait ? 'The daemon is running and waits for its Home' : 'Daemon is still starting in the background'));
+          console.log(warn(homeWait ? daemonWaitingForHomeMessage : 'Daemon is still starting in the background'));
           console.log(`  ${kv('Home:', configuration.serverUrl)}`);
           if (homeWait && homeWait !== reportedHomeWait) console.log(`  ${homeWait}`);
           if (latestDaemonLog?.path) {

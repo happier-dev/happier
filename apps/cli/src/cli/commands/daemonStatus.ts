@@ -201,6 +201,10 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
     const lightStateMod = state ? await import('@/daemon/lightweightLocalState') : null;
     const lightCtx = lightStateMod?.resolveLightweightActiveServerContext() ?? null;
 
+    const routeStatus = state?.homeRoute && (inspection.status === 'starting' || inspection.status === 'running')
+      ? await import('@/daemon/homeRouteStatus') : undefined;
+    const homeRoute = routeStatus?.readPublishedDaemonHomeRoute(state?.homeRoute);
+
     if (inspection.status === 'running') {
       const runningState = inspection.state;
       const { formatRelayAccountIdentity } = await import('@/auth/formatRelayAccountIdentity');
@@ -247,7 +251,9 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
           ? chalk.red(unregisteredMachineMessage)
           : chalk.gray('(unknown — readiness unconfirmed)')}`);
     } else if (inspection.status === 'starting') {
-      console.log(chalk.yellow('⚠️  Daemon is starting or control status is unknown'));
+      console.log(chalk.yellow('processPresent' in inspection && inspection.processPresent && homeRoute?.carrier === null && routeStatus
+        ? routeStatus.daemonWaitingForHomeMessage
+        : '⚠️  Daemon is starting or control status is unknown'));
       console.log(`  PID: ${'pid' in inspection ? inspection.pid : inspection.state.pid}`);
     } else if (state) {
       console.log(chalk.yellow('⚠️  Daemon state exists but process not running (stale)'));
@@ -255,10 +261,8 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       console.log(chalk.red('❌ Daemon is not running'));
     }
 
-    if (state?.homeRoute && (inspection.status === 'starting' || inspection.status === 'running')) {
-      const { readPublishedDaemonHomeRoute, formatPublishedDaemonHomeRoute } = await import('@/daemon/homeRouteStatus');
-      const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
-      if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
+    if (routeStatus && homeRoute) {
+      console.log(`  Home connection: ${await routeStatus.formatPublishedDaemonHomeRoute(homeRoute)}`);
     }
 
     if (state) {

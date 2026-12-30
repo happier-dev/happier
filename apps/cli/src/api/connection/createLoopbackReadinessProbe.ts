@@ -97,7 +97,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
         serverUrl,
         projection: 'public',
         fetchImpl: fetchHomeConnectionObservation,
-        readHomeRefusal: true,
+        readHomeRefusal: 'with_missing_client_certificate',
         // As long as an ordinary read waits: something can accept the connection and never answer.
         timeoutMs: resolveConnectedServicesServerApiTimeoutMs(),
         signal: params.signal,

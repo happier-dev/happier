@@ -5,6 +5,8 @@ import { formatHomeSignInAgain } from '@/auth/formatHomeSignInAgain';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { describeHomeCertificateFailure, describeHomeGatewayRefusal, HOME_GATEWAY_REFUSAL_REASON } from '@/server/homeClientCertificateFiles';
 
+export const daemonWaitingForHomeMessage = 'The daemon is running and waits for its Home';
+
 const homeWaitingMessages = {
   home_unreachable: 'Can’t reach this Home at its saved address. This computer keeps trying and connects when the Home is back.',
   home_identity_mismatch: 'A different Home is answering at this Home’s address. Your sign-in was not sent and is kept; this computer connects when your Home is back.',

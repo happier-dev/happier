@@ -43,15 +43,17 @@ it.each([
   { name: 'gateway rejection (403)', state: { readinessRefusal: { status: 403, retryable: true } }, reason: 'The Home gateway refused the connection (HTTP 403). The reason is unknown.', remedy: 'Check this computer’s client certificate' },
   { name: 'TLS close with a certificate', state: { certificateReason: 'handshake_closed' }, reason: 'The Home gateway closed the connection before the Home answered.', remedy: 'ask whoever runs the gateway.' },
   { name: 'TLS close without a certificate', state: { waitingReason: 'home_unreachable' }, reason: 'Can’t reach this Home at its saved address.', remedy: 'This computer keeps trying and connects when the Home is back.' },
-  { name: 'gateway rejection', state: { readinessRefusal: { status: 400, retryable: true } }, reason: 'The Home gateway refused the connection (HTTP 400)', remedy: 'Check this computer’s client certificate' },
+  { name: 'gateway rejection despite a configured certificate', state: { readinessRefusal: { status: 400, retryable: true } }, reason: 'The Home gateway refused the connection (HTTP 400)', remedy: 'Check this computer’s client certificate' },
+  { name: 'missing gateway certificate', state: { certificateReason: 'missing' }, reason: 'The configured Home certificate or private key file is missing.', remedy: 'happier server set --server-id' },
   { name: 'missing file', state: { certificateReason: 'missing' }, reason: 'The configured Home certificate or private key file is missing.', remedy: 'happier server set --server-id' },
   { name: 'expired certificate', state: { certificateReason: 'expired' }, reason: 'The configured Home certificate chain is outside its validity period.', remedy: 'happier server set --server-id' },
-])('reports a saved Home $name while both daemon start modes keep retrying', async ({ name, state, reason, remedy }) => {
+])('reports a saved Home $name while the daemon keeps retrying', async ({ name, state, reason, remedy }) => {
   const server = await createEphemeralTlsServerFixture();
   const clock = name === 'expired certificate' ? vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2020, 0, 1)) : undefined;
   const client = await createEphemeralTlsServerFixture({ usage: 'client' }).finally(() => clock?.mockRestore());
   const closesTls = name.startsWith('TLS close');
-  const withoutCertificate = name === 'TLS close without a certificate';
+  const gatewayRequiresCertificate = name === 'missing gateway certificate';
+  const withoutCertificate = name === 'TLS close without a certificate' || gatewayRequiresCertificate;
   const gatewayRejection = name.startsWith('gateway rejection');
   const [key, cert] = await Promise.all([readFile(server.privateKeyPath), readFile(server.leafCertificatePath)]);
   const clientFingerprint = new X509Certificate(await readFile(client.leafCertificatePath)).fingerprint256;
@@ -64,7 +66,9 @@ it.each([
       sawRejectedClientCertificate = true;
     }
     reply.writeHead(name === 'gateway rejection (403)' ? 403 : 400, { 'content-type': 'text/html' })
-      .end('<html><head><title>400 The SSL certificate error</title></head><body><h1>400 Bad Request</h1><center>The SSL certificate error</center></body></html>');
+      .end(gatewayRequiresCertificate || name === 'gateway rejection despite a configured certificate'
+        ? '<html><head><title>400 No required SSL certificate was sent</title></head><body><h1>400 Bad Request</h1><center>No required SSL certificate was sent</center></body></html>'
+        : '<html><head><title>400 The SSL certificate error</title></head><body><h1>400 Bad Request</h1><center>The SSL certificate error</center></body></html>');
   });
   let connections = 0;
   gateway.prependListener('connection', socket => {
@@ -152,6 +156,11 @@ it.each([
             return child;
           };
         }
+        // A renamed launcher can publish a daemon whose OS name is outside the CLI's known names.
+        if (${gatewayRequiresCertificate} && process.platform === 'linux'
+          && process.argv.at(-2) === 'daemon' && process.argv.at(-1) === 'start-sync') {
+          process.title = 'lab-cli';
+        }
         syncBuiltinESMExports();
       `);
       const env = {
@@ -172,12 +181,13 @@ it.each([
       const startupWaitMs = 60_000;
       const expectPublishedRoute = async (command: string) => await vi.waitFor(async () => {
         const published = await readDaemonState();
-        if (!published) throw new Error(`${command} has not published daemon state`);
+        if (!published?.homeRoute) throw new Error(`${command} has not published its Home route`);
+        if (gatewayRequiresCertificate) return published;
         expect(published).toMatchObject({ httpPort: 0, homeRoute: { carrier: null, ...state } });
         return published;
       }, { timeout: startupWaitMs });
 
-      if (!closesTls) {
+      if (!closesTls && !gatewayRequiresCertificate) {
         const foreground = runDaemon(env, 'start-sync');
         let foregroundOutput = '';
         for (const stream of [foreground.child.stdout, foreground.child.stderr]) {
@@ -208,11 +218,22 @@ it.each([
       }
       try {
         const published = await expectPublishedRoute('start');
-        if (closesTls || name === 'gateway rejection (403)') {
+        if (gatewayRequiresCertificate) {
+          expect.soft(published).toMatchObject({ httpPort: 0, homeRoute: { carrier: null, ...state } });
+        }
+        if (closesTls || gatewayRequiresCertificate || name === 'gateway rejection (403)') {
           const status = await runDaemon(env, 'status').result;
           expect(status.code).toBe(0);
           expectRemedy(status.stdout);
-          expect(status.stdout).toContain(`Home connection: ${reason}`);
+          expect.soft(status.stdout).toContain(`Home connection: ${reason}`);
+          if (gatewayRequiresCertificate) {
+            expect.soft(status.stdout).toContain('The daemon is running and waits for its Home');
+            const jsonStatus = await runDaemon(env, 'status', '--json').result;
+            expect(jsonStatus.code).toBe(0);
+            expect.soft(JSON.parse(jsonStatus.stdout)).toMatchObject({
+              daemon: { pid: published.pid, running: true, healthy: false, homeRoute: { carrier: null, ...state } },
+            });
+          }
         }
         if (closesTls) {
           const connectionCount = connections;
@@ -228,14 +249,17 @@ it.each([
           }
           await writeFile(checkpointFile, '');
         }
+        if (gatewayRequiresCertificate) {
+          await vi.waitFor(() => expect(background.child.exitCode).toBe(0), { timeout: 10_000 });
+        }
         const result = await background.result;
         // The parent reports pending startup before its configured reporting checkpoint.
         expect.soft(result.code).toBe(0);
         const output = result.stdout + result.stderr;
         expectRemedy(output);
-        if (closesTls) {
+        if (closesTls || gatewayRequiresCertificate) {
           expect(output).toContain('The daemon is running and waits for its Home');
-          if (withoutCertificate) expect(output).not.toMatch(/certificate/iu);
+          if (withoutCertificate && !gatewayRequiresCertificate) expect(output).not.toMatch(/certificate/iu);
           else expect(output.split(reason)).toHaveLength(2);
         }
         if (gatewayRejection) {
@@ -245,6 +269,9 @@ it.each([
           await vi.waitFor(() => {
             expect(requests.slice(requestCount)).toContain('/v1/features/authenticated');
           }, { timeout: 15_000 });
+        } else if (gatewayRequiresCertificate) {
+          expect(requests).toContain('/v1/features');
+          expect(requests).not.toContain('/v1/features/authenticated');
         } else {
           expect(requests).toEqual([]);
         }
@@ -254,6 +281,7 @@ it.each([
       } finally {
         try {
           if (closesTls) await writeFile(checkpointFile, '');
+          if (gatewayRequiresCertificate) background.child.kill();
           await background.result;
         } finally {
           const pid = await readDetachedPid();
