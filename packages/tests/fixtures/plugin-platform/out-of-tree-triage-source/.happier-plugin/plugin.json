@@ -2721,6 +2721,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -2848,6 +2851,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -3183,6 +3189,99 @@
                                         "required": [
                                           "ready",
                                           "reason"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": false
+                                          },
+                                          "reason": {
+                                            "const": "on_hold"
+                                          },
+                                          "taskId": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "hold": {
+                                            "type": "object",
+                                            "properties": {
+                                              "at": {
+                                                "type": "number"
+                                              },
+                                              "by": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "person"
+                                                      },
+                                                      "accountId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "accountId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "session"
+                                                      },
+                                                      "sessionId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "sessionId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "bot"
+                                                      },
+                                                      "botId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "botId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                ]
+                                              },
+                                              "reason": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "at",
+                                              "by"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "required": [
+                                          "ready",
+                                          "reason",
+                                          "taskId",
+                                          "hold"
                                         ],
                                         "additionalProperties": false
                                       }
@@ -4544,6 +4643,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -4671,6 +4773,9 @@
                                             },
                                             {
                                               "const": "blockedBy"
+                                            },
+                                            {
+                                              "const": "discussion"
                                             }
                                           ]
                                         },
@@ -5006,6 +5111,99 @@
                                         "required": [
                                           "ready",
                                           "reason"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": false
+                                          },
+                                          "reason": {
+                                            "const": "on_hold"
+                                          },
+                                          "taskId": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          "hold": {
+                                            "type": "object",
+                                            "properties": {
+                                              "at": {
+                                                "type": "number"
+                                              },
+                                              "by": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "person"
+                                                      },
+                                                      "accountId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "accountId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "session"
+                                                      },
+                                                      "sessionId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "sessionId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  },
+                                                  {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "kind": {
+                                                        "const": "bot"
+                                                      },
+                                                      "botId": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "kind",
+                                                      "botId"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                ]
+                                              },
+                                              "reason": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "at",
+                                              "by"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        },
+                                        "required": [
+                                          "ready",
+                                          "reason",
+                                          "taskId",
+                                          "hold"
                                         ],
                                         "additionalProperties": false
                                       }
@@ -6216,6 +6414,9 @@
             "includeTaskFieldChoices": {
               "const": true
             },
+            "summaryOnly": {
+              "const": true
+            },
             "comparisonHeadSha": {
               "type": "string",
               "minLength": 1,
@@ -6733,6 +6934,9 @@
                               },
                               {
                                 "const": "blockedBy"
+                              },
+                              {
+                                "const": "discussion"
                               }
                             ]
                           },
@@ -6860,6 +7064,9 @@
                               },
                               {
                                 "const": "blockedBy"
+                              },
+                              {
+                                "const": "discussion"
                               }
                             ]
                           },
@@ -7195,6 +7402,99 @@
                           "required": [
                             "ready",
                             "reason"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "ready": {
+                              "const": false
+                            },
+                            "reason": {
+                              "const": "on_hold"
+                            },
+                            "taskId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "hold": {
+                              "type": "object",
+                              "properties": {
+                                "at": {
+                                  "type": "number"
+                                },
+                                "by": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "const": "person"
+                                        },
+                                        "accountId": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "accountId"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "const": "session"
+                                        },
+                                        "sessionId": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "sessionId"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "const": "bot"
+                                        },
+                                        "botId": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "botId"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "at",
+                                "by"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "ready",
+                            "reason",
+                            "taskId",
+                            "hold"
                           ],
                           "additionalProperties": false
                         }
@@ -7689,6 +7989,9 @@
                             },
                             {
                               "const": "reconciled"
+                            },
+                            {
+                              "const": "committed"
                             }
                           ]
                         }
@@ -7733,6 +8036,10 @@
                               "const": "both"
                             }
                           ]
+                        },
+                        "baseOid": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$"
                         }
                       },
                       "required": [
@@ -8314,6 +8621,34 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "discussion": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "serverId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                            },
+                            "discussionId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 191,
+                              "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                            }
+                          },
+                          "required": [
+                            "serverId",
+                            "discussionId"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "const": null
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -9298,6 +9633,34 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "discussion": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "serverId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                                  },
+                                  "discussionId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 191,
+                                    "pattern": "^(?!\\s)[\\s\\S]*\\S$(?![\\s\\S])"
+                                  }
+                                },
+                                "required": [
+                                  "serverId",
+                                  "discussionId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "const": null
+                              }
+                            ]
                           }
                         },
                         "additionalProperties": false
