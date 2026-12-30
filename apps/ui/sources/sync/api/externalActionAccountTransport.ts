@@ -3647,6 +3647,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     // answer cannot tell which. It is access loss, never an admission to retry.
     if (homeRead?.notFound && !deploymentCarrierDispatch) {
         const refusal = { ...failure('access_denied' satisfies MachineAccessRefusalCodeV1), effectAttempted: false,
+            // The Machine refused, not the resource the Action names: a surface can say which one to ask for.
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error' as const,
+                errorCode: 'access_denied' satisfies MachineAccessRefusalCodeV1, httpStatus: 403 },
             [machineMissingAtHome]: true };
         return refusal;
     }
