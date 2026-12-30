@@ -362,7 +362,11 @@ it.skipIf(process.platform !== 'linux').each([
                         } },
                     } : {
                         presetAgentCliEnvironment: { HAPPIER_OPENCODE_PATH: presetProgram },
-                        async prepareNativeOperation() { return { agentIsolation: prepared }; },
+                        async prepareNativeOperation(signal: AbortSignal) {
+                            return { signal, agentIsolation: prepared, workingDirectory: home,
+                                requesterIdentity: { kind: 'isolated' as const, separationRequired: true, requester },
+                                async dispose() {} };
+                        },
                     }),
                 };
                 const selection = registry.createRetainedRunnerAgentInvocationServices(invocation)

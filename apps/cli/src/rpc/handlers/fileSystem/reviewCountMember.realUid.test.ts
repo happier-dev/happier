@@ -230,7 +230,9 @@ main();
       const memberIdentity = { username: 'nobody', primaryGroup: 'nogroup', agentUid: 65534, agentGid: 65534, home: member,
               homeServerIdentityId: 'home', requester, digest: 'guest', workspaceRoot: repository,
               ownershipMarker: join(member, 'binding.json') };
-      const runnerCommand = resolveAgentCliManagedCommandPathForRuntime(getAgentCliRuntimeSpec('codex'), {
+      const runnerSpec = getAgentCliRuntimeSpec('codex');
+      if (!runnerSpec) throw new Error('Missing Codex runner declaration');
+      const runnerCommand = resolveAgentCliManagedCommandPathForRuntime(runnerSpec, {
         processEnv: buildMemberAgentInstallEnvironment(member),
       });
       installMemberDirectory(join(member, '.happier'));
@@ -255,7 +257,8 @@ main();
                   read() {
                     const material = input.readMaterial(memberIdentity)!;
                     return { ...placement, memberIdentity, launch: { managedHappierBinaryPath: binary, runtimeHome: scratch,
-                      environment: material.environment, selectedMaterials: material.selectedMaterials,
+                      environment: material.environment, selectedEnvironmentKeys: Object.keys(material.environment),
+                      selectedMaterials: material.selectedMaterials,
                       providerEnvironmentKeys: material.providerEnvironmentKeys } };
                   },
                 } };

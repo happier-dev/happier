@@ -89,6 +89,7 @@ it.each(['required', 'missing-binding', 'undeclared'] as const)('uses the declar
     const runtime: AgentRuntime = { executionRuns: {
         ...(placement !== 'undeclared' ? { memberProcess: true as const } : {}),
         open(request, context) {
+            if (request.kind !== 'create') throw new Error('Expected a new Run');
             directOpens += 1;
             return createFiniteExecutionRunHostRuntime({
                 request, signal: context.signal,

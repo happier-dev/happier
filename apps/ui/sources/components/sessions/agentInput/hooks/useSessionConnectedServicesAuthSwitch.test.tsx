@@ -1677,7 +1677,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         seedNovelProfile();
         const hook = await renderHook(() =>
             useSessionConnectedServicesAuthSwitch({
-                applyBinding: async () => ({ ok: false, errorCode: 'session_connected_account_new_session_required' }),
+                applyBinding: vi.fn().mockResolvedValue({ ok: false, errorCode: 'session_connected_account_new_session_required' }),
                 guestAccountPicker: true,
                 sessionId: 'session-novel',
                 agentId: 'acme.review/reviewer',

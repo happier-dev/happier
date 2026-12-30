@@ -5,6 +5,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { readRequestPluginCollectionQuery, retainApprovedAskPluginData, retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { databaseConnections } from '../../../../../../packages/plugins/database-workbench/src/connectionRecords.js';
 import { PLUGIN_MANIFEST as workbenchManifest } from '@happier-dev/plugins-database-workbench/manifest';
@@ -4624,7 +4625,7 @@ describe('bundled Collection queries in a guest Session', () => {
         const signal = new AbortController().signal;
         const { account, bind, closeApp, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
             signal, 'plain', 'ends');
-        const actions = { async execute() { throw new Error('Unexpected request to a deployment'); } };
+        const { actions } = createUnavailablePluginServices();
         const scan = (storage: typeof account) => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, {
             signal, accountScope: { serverId: 'guest-home', accountId },
             services: { storage: { account: storage }, actions },
@@ -4639,7 +4640,7 @@ describe('bundled Collection queries in a guest Session', () => {
         const signal = new AbortController().signal;
         const { account, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, signal, mode);
         const context = { signal, accountScope: { serverId: 'guest-home', accountId },
-            services: { storage: { account }, actions: { async execute() { throw new Error('Unexpected request to a deployment'); } } },
+            services: { storage: { account }, actions: createUnavailablePluginServices().actions },
         } satisfies Parameters<typeof scanTelemetryExceptions>[1];
         await expect(scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, context))
             .resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-issue' } }] });

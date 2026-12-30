@@ -4104,9 +4104,9 @@ describe('default Action executor mode and catalog contracts', () => {
       agentState: { requests: { [requestId]: request } } });
     storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: cached } });
     const publishedQuestion = published === 'marked' ? { ...question, isSecret: true } : question;
-    const current = { ...cached, agentState: { requests: published === 'absent' ? {} : { [requestId]: {
+    const current = createSessionFixture({ ...cached, agentState: { requests: published === 'absent' ? {} : { [requestId]: {
       ...request, createdAt: 200, arguments: { questions: [publishedQuestion] },
-    } } } };
+    } } } });
     const homeResponse = { body: createPlainSessionByIdResponseFixture(current) };
     homes.answer(serverId, `/v2/sessions/${sessionId}`, homeResponse);
     homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, homeResponse);
