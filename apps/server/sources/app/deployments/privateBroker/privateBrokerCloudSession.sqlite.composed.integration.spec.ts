@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
 
 import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -79,7 +80,7 @@ import { requestTriageNewSessionAuthoringV1 } from '../../../../../../packages/p
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
-import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof, withInstalledBrokerJobSigningSeed } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { readBrokerNdjson } from './privateBrokerNdjson';
@@ -126,11 +127,12 @@ const firstDeliveryScenarios = [
     'lost_admission_press', 'lost_admission_open', 'offered_options', 'before_start',
     'withdrawn_after_admission', 'replaced_after_admission', 'changed_launch',
     'picture_refusal', 'lost_receipt', 'lost_original_observations', 'lost_original_acceptance', 'lost_original_turn_start',
+    'lost_turn_start_before_receipt_then_open', 'lost_turn_start_before_receipt_then_restart',
     'twice', 'concurrent', 'restart_home', 'restart_broker', 'expired_before_broker',
 ] as const;
 
 it.each(firstDeliveryScenarios)('settles first-message delivery after %s', firstDelivery =>
-    exerciseBrokerCloudSession('e2ee', { pictures: true, firstDelivery }));
+    exerciseBrokerCloudSession(firstDelivery.startsWith('lost_turn_start_before_receipt') ? 'plain' : 'e2ee', { pictures: true, firstDelivery }));
 
 async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
     verifyAllow?: true; outageOnly?: true; pictures?: true; sessionChoice?: true | 'catalog_unavailable';
@@ -186,9 +188,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 const completed = { ...selected.signedEntry.entry, completion: {
                     stateDigest: selected.entryDigest, callbackUrl: 'https://cloud-broker.example.test/v1/broker/oauth/callback',
                 } };
-                const signature = encodeBase64(await signAccountMlDsa65(
-                    createBrokerEntrySigningInputV1(completed), deriveAccountSigningSeedV2(secret), randomBytes,
-                ), 'base64url');
+                const signature = await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) =>
+                    encodeBase64(await signAccountMlDsa65(createBrokerEntrySigningInputV1(completed), seed, randomBytes), 'base64url'));
+                if (!signature) throw new Error('Expected the App to sign the completed entry');
                 const entryDigest = computeBrokerEntryDigestV1(completed);
                 const store = await connectPrivateBrokerStore(storage.url);
                 try {
@@ -354,10 +356,41 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     throw new Error(`Unexpected provider path ${url.pathname}`);
                 },
             };
+            const reopenBeforeReceipt = options?.firstDelivery === 'lost_turn_start_before_receipt_then_open';
+            const restartBeforeReceipt = options?.firstDelivery === 'lost_turn_start_before_receipt_then_restart';
+            const delayStartReceipt = reopenBeforeReceipt || restartBeforeReceipt;
+            const releaseStartReceipt = Promise.withResolvers<void>();
+            const originalRecovery = Promise.withResolvers<{ ok: boolean; result: unknown }>();
+            const signedRecoveryRead = new AsyncLocalStorage<{ issued: boolean }>();
+            let startReceiptWriteHeld = false;
+            let heldStartOperation: string | undefined;
+            const originalQuery = Pool.prototype.query;
+            const databaseTiming = delayStartReceipt ? vi.spyOn(Pool.prototype, 'query').mockImplementation(function (this: Pool, ...args: unknown[]) {
+                const [sql, parameters] = args;
+                if (typeof sql === 'string' && Array.isArray(parameters) && parameters[0] === heldStartOperation) {
+                    if (sql === 'UPDATE broker_operation SET result = $2 WHERE operation_id = $1 AND result IS NULL') {
+                        startReceiptWriteHeld = true;
+                        return releaseStartReceipt.promise.then(() => Reflect.apply(originalQuery, this, args));
+                    }
+                    const recovery = signedRecoveryRead.getStore();
+                    if (recovery && sql.includes('FROM broker_operation o WHERE o.operation_id = $1')) {
+                        recovery.issued = true;
+                        return Promise.resolve(Reflect.apply(originalQuery, this, args)).finally(releaseStartReceipt.resolve);
+                    }
+                }
+                return Reflect.apply(originalQuery, this, args);
+            } as Pool['query']) : undefined;
             async function createBroker() {
                 const broker = await createPrivateDeploymentBroker(brokerSettings);
                 broker.app.addHook('preHandler', (request, _reply, done) => {
-                    if (request.url === BROKER_SESSIONS_PATH) brokerClock.run(brokerOffsetMs, done);
+                    const body = request.body as { kind?: string; startOperationId?: string; startRetry?: unknown } | undefined;
+                    if (delayStartReceipt && request.url === BROKER_SESSIONS_PATH && body?.kind === 'read'
+                        && body.startOperationId === heldStartOperation && body.startRetry) {
+                        const recovery = { issued: false };
+                        signedRecoveryRead.run(recovery, () => brokerClock.run(brokerOffsetMs, done));
+                        // A read that joins the running Start cannot issue SQL until this write is released.
+                        setImmediate(() => { if (!recovery.issued) releaseStartReceipt.resolve(); });
+                    } else if (request.url === BROKER_SESSIONS_PATH) brokerClock.run(brokerOffsetMs, done);
                     else done();
                 });
                 return broker;
@@ -389,7 +422,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             let corruptNextPicture = options?.firstDelivery === 'picture_refusal';
             let corruptedPictureResponse: unknown;
             const lostOriginalAcceptance = options?.firstDelivery === 'lost_original_acceptance';
-            const lostOriginalTurnStart = options?.firstDelivery === 'lost_original_turn_start';
+            const lostOriginalTurnStart = options?.firstDelivery === 'lost_original_turn_start' || delayStartReceipt;
             let cutOriginalStream = lostOriginalAcceptance || lostOriginalTurnStart || options?.firstDelivery === 'lost_original_observations';
             const originalAcceptance = Promise.withResolvers<string>();
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
@@ -455,6 +488,10 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         const event = privateBrokerSessionEventSchema.safeParse(frame);
                         if (lostOriginalTurnStart && !acceptedInput && event.success) prefix += JSON.stringify(frame) + '\n';
                         if (event.success && event.data.event.kind === 'input-accepted') acceptedInput = event.data.event.inputIds[0];
+                        if (acceptedInput && delayStartReceipt) {
+                            originalAcceptance.resolve(acceptedInput);
+                            return new Response(prefix, { headers: response.headers });
+                        }
                         if (acceptedInput && event.success && event.data.event.kind === 'turn-start') droppedTurnStart = true;
                         if (privateBrokerSessionAcceptedSchema.safeParse(frame).success) {
                             if (!acceptedInput) throw new Error('Expected the Broker to accept the original input before its durable receipt');
@@ -468,6 +505,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         }
                     }
                     throw new Error('Expected the Broker to settle the original Start');
+                }
+                if (delayStartReceipt && request?.kind === 'read' && request.startRetry) {
+                    originalRecovery.resolve(await response.clone().json());
                 }
                 if (willCorruptPicture && !options?.firstDelivery) corruptedPictureResponse = await response.clone().json();
                 if (request?.kind === 'stop') brokerStopReplies.push(await response.clone().json());
@@ -979,6 +1019,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         brokerId, actionId, sessionId, entries: [options.firstDelivery ? selected : successor], proofLifetimeMs, input: candidate,
                     });
                     if (!startJob) throw new Error('Expected the App to sign the picture Start');
+                    heldStartOperation = startJob.press.request.operationId;
                     const release = Promise.withResolvers<void>();
                     heldRecoveryReplies.set('run-1', release.promise);
                     const startRequest = {
@@ -992,13 +1033,69 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         try {
                             const localId = await originalAcceptance.promise;
                             const operationId = startJob.press.request.operationId;
-                            const receipt = await storage.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [operationId]);
-                            expect(receipt.rows).toEqual([expect.objectContaining({ result: {
-                                ok: true, result: expect.objectContaining({ sessionId, providerSessionId }),
-                            } })]);
+                            const firstRecovery = delayStartReceipt ? await originalRecovery.promise : undefined;
+                            if (delayStartReceipt) expect(startReceiptWriteHeld).toBe(true);
+                            await vi.waitFor(async () => {
+                                const receipt = await storage.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [operationId]);
+                                expect(receipt.rows).toEqual([expect.objectContaining({ result: {
+                                    ok: true, result: expect.objectContaining({ sessionId, providerSessionId }),
+                                } })]);
+                            }, { timeout: 5000 });
                             expect(posts).toHaveLength(1);
                             release.resolve();
                             const pendingUrl = `/v2/sessions/${sessionId}/pending`;
+                            if (firstRecovery?.result === null) {
+                                await vi.waitFor(async () => expect(await db.session.findUnique({
+                                    where: { id: sessionId }, select: { active: true },
+                                })).toEqual({ active: false }), { timeout: 5000 });
+                            }
+                            if (delayStartReceipt) {
+                                const visibleState = async (target: typeof app) => {
+                                    const reply = await target.inject({ method: 'GET', url: pendingUrl, headers });
+                                    expect(reply.statusCode, reply.body).toBe(200);
+                                    return {
+                                        pending: reply.json<{ pending: { localId: string; deliveryStatus: unknown }[] }>().pending
+                                            .map(({ localId, deliveryStatus }) => ({ localId, deliveryStatus })),
+                                        turns: await db.sessionTurn.findMany({ where: { sessionId }, select: { agentTurnId: true, status: true } }),
+                                        accepted: await db.sessionMessage.count({ where: { sessionId, localId, acceptedTurnKind: 'newTurn' } }),
+                                        transcript: JSON.stringify(await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } })),
+                                        providerStarts: posts.length,
+                                    };
+                                };
+                                const first = await visibleState(app);
+                                const expectCompleted = async (target: typeof app, openStatus?: unknown) => {
+                                    await vi.waitFor(async () => {
+                                        expect(await visibleState(target), JSON.stringify({ firstRecovery, first, openStatus })).toMatchObject({
+                                            pending: [], turns: [{ agentTurnId: 'run-1', status: 'completed' }], accepted: 1,
+                                            transcript: expect.stringContaining('reply from Broker for run-1'), providerStarts: 1,
+                                        });
+                                        expect(observations.filter(({ kind }) => kind === 'turn-complete'
+                                            || kind === 'turn-failed' || kind === 'turn-cancelled')).toEqual([{ kind: 'turn-complete' }]);
+                                    }, { timeout: 5000 });
+                                };
+                                if (restartBeforeReceipt) {
+                                    if (firstRecovery?.result !== null) await expectCompleted(app);
+                                    await publisher.close();
+                                    const restartedHome = createAuthenticatedTestApp({ authentication: 'real' });
+                                    const restartedPublisher = startHomeCloudPublisherHost(restartedHome, createSessionPublisherPresence());
+                                    try {
+                                        sessionPendingRoutes(restartedHome);
+                                        await expectCompleted(restartedHome);
+                                    } finally {
+                                        await restartedPublisher.close();
+                                        await restartedHome.close();
+                                    }
+                                } else {
+                                    if (firstRecovery?.result !== null) await expectCompleted(app);
+                                    const opened = await app.inject({ method: 'POST', url: '/v1/actions/' + SESSION_OPEN_ACTION_ID_V1,
+                                        headers, payload: { v: 1, requestId: randomUUID(), input: { sessionId, intent: 'resume' } } });
+                                    const sessionPending = await app.inject({ method: 'GET',
+                                        url: `${pendingUrl}?includeDiscarded=1&includeNativeAnswers=1&reconcileAdmittedStart=1`, headers });
+                                    expect(sessionPending.statusCode, sessionPending.body).toBe(200);
+                                    await expectCompleted(app, opened.json().execution);
+                                }
+                                return;
+                            }
                             await vi.waitFor(async () => {
                                 expect((await app.inject({ method: 'GET', url: pendingUrl, headers })).json().pending,
                                     JSON.stringify({ traffic, observations, providerPaths })).toEqual([]);
@@ -2341,7 +2438,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 releaseFirstReceipt.resolve();
                 releaseThirdReply.resolve();
                 await device?.dispose();
+                releaseStartReceipt.resolve();
                 await publisher.close();
+                databaseTiming?.mockRestore();
                 clock.mockRestore();
                 relay.mockRestore();
                 await app.close();
