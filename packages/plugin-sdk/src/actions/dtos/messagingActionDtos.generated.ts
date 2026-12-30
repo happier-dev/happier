@@ -137,5 +137,10 @@ export type MessagingActionResultById = {
         sessionId: string;
         localId: string;
         persisted: true;
+        filesNotKept?: undefined | {
+            path: string;
+            code: string;
+            message?: string | undefined;
+        }[];
     };
 };

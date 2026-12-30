@@ -5542,7 +5542,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.editing'
     | 'plugins.documentPreviews.typing.field'
     | 'plugins.documentPreviews.typing.gone'
-    | 'plugins.documentPreviews.typing.inLatest'
     | 'plugins.documentPreviews.typing.isWords'
     | 'plugins.documentPreviews.typing.kept'
     | 'plugins.documentPreviews.typing.leaveIt'
@@ -5550,10 +5549,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.notSaved'
     | 'plugins.documentPreviews.typing.nowOriginal'
     | 'plugins.documentPreviews.typing.nowUnknown'
-    | 'plugins.documentPreviews.typing.reviewLatest'
     | 'plugins.documentPreviews.typing.save'
     | 'plugins.documentPreviews.typing.saveCopy'
     | 'plugins.documentPreviews.typing.savedCopy'
+    | 'plugins.documentPreviews.typing.somebodySaved'
     | 'plugins.documentPreviews.typing.tapPlace'
     | 'plugins.documentPreviews.typing.totalBecomes'
     | 'plugins.documentPreviews.typing.tryAgain'
@@ -17944,7 +17943,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.editing",
   "plugins.documentPreviews.typing.field",
   "plugins.documentPreviews.typing.gone",
-  "plugins.documentPreviews.typing.inLatest",
   "plugins.documentPreviews.typing.isWords",
   "plugins.documentPreviews.typing.kept",
   "plugins.documentPreviews.typing.leaveIt",
@@ -17952,10 +17950,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.notSaved",
   "plugins.documentPreviews.typing.nowOriginal",
   "plugins.documentPreviews.typing.nowUnknown",
-  "plugins.documentPreviews.typing.reviewLatest",
   "plugins.documentPreviews.typing.save",
   "plugins.documentPreviews.typing.saveCopy",
   "plugins.documentPreviews.typing.savedCopy",
+  "plugins.documentPreviews.typing.somebodySaved",
   "plugins.documentPreviews.typing.tapPlace",
   "plugins.documentPreviews.typing.totalBecomes",
   "plugins.documentPreviews.typing.tryAgain",
