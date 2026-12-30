@@ -78,13 +78,14 @@ function needRoom() {
 
 // ---------------------------------------------------------------- whose change was it
 
-/** The landed commits after `from`, newest first, with the files each one changed. */
+/** The landed commits after `from`, newest first, with the files each one changed. Those of this check are left out: they hold
+ *  only generated files, and the change behind these is in a commit before them. */
 export function commitsSince(from, to) {
   return git('log', '--no-merges', '--name-only', '--format=%x01%H%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)%x02', `${from}..${to}`)
     .split('\x01').slice(1).map(entry => {
       const [sha, subject, lane, files] = entry.split('\x02');
       return { sha, subject, lane: lane.trim(), files: lines(files) };
-    });
+    }).filter(({ lane }) => lane !== OWN_LANE);
 }
 
 /** The files or package folders a source file imports, as path starts. */

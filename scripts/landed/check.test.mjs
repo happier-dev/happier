@@ -113,6 +113,8 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/a/src/value.ts', "export const value = '1';\n");
   write('packages/b/messages', "src/use.ts(1,10): error TS2322: Type 'string' is not assignable to type 'number'.\n");
   commit('refactor: make the value a text', 'TWO');
+  write('packages/a/src/value.generated.ts', "export const shape = 'text';\n");
+  commit('chore(generated): refresh generated files', 'LANDED-CHECK');
   write('notes.md', 'x\n');
   commit('docs: unrelated', 'THREE');
   const broken = await types();
