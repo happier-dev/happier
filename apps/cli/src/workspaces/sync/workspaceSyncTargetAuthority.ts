@@ -39,7 +39,7 @@ import type { WorkspaceSyncTargetRoutingV1, WorkspaceSyncSourceWriterTargetRouti
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import type { WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { lstat, readdir, realpath, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readdir, realpath, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, normalize, resolve } from 'node:path';
 
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
@@ -63,6 +63,7 @@ import type { WorkspaceSyncSeedCarrierRequest } from './workspaceSyncSeedTransfe
 import { isPreviousFilesSetAside } from '@/scm/workspace/settleReplacedWorkspaceTarget';
 import { matchesWorkspaceSyncFinalReadyFact, type WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
+import { readWorkspaceSyncTargetDirectory } from './workspaceSyncTargetDirectory';
 import type { WorkspaceSyncCopySourceRequester, WorkspaceSyncSourceRootLoan } from './workspaceSyncTypes';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { DirectPeerOnDemandTransferScope } from '@/machines/transfer/directPeerTransport';
@@ -3370,13 +3371,7 @@ export function createWorkspaceSyncTargetAuthority(
       if (requested === resolve('/')) {
         throw authorityError('workspace_root_unsafe', 'Handoff target root is invalid');
       }
-      const before = await lstat(requested).catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw error;
-      });
-      if (before && (!before.isDirectory() || before.isSymbolicLink())) {
-        throw authorityError('workspace_root_unsafe', 'Handoff target root must be a real directory');
-      }
+      const before = await readWorkspaceSyncTargetDirectory(requested);
       const canonicalRoot = before
         ? await realpath(requested)
         : await realpathWithAbsentSuffix(requested)
@@ -3442,13 +3437,7 @@ export function createWorkspaceSyncTargetAuthority(
       try {
         signal?.throwIfAborted();
         await target.assertCurrent();
-        const current = await lstat(requested).catch((error: unknown) => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-          throw error;
-        });
-        if (current && (!current.isDirectory() || current.isSymbolicLink())) {
-          throw authorityError('workspace_root_unsafe', 'Handoff target root must be a real directory');
-        }
+        const current = await readWorkspaceSyncTargetDirectory(requested);
         // Only source materialization replaces what is already here; attaching
         // an existing checkout preserves it and reconciles the difference as
         // ordinary conflicts. This mirrors the bootstrap owner's own rule, so

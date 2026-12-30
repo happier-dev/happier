@@ -2715,6 +2715,28 @@ describe('workspace sync target authority', () => {
     }
   });
 
+  it('refuses a handoff destination below a regular file as an unsafe workspace root', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-target-preflight-'));
+    const alphaRoot = join(fixture, 'alpha');
+    const betaRoot = join(fixture, 'beta');
+    await Promise.all([mkdir(alphaRoot), mkdir(betaRoot)]);
+    const file = join(betaRoot, 'existing.txt');
+    await writeFile(file, 'preserve');
+    const harness = createAuthorityHarness({
+      getProjectSnapshot: () => snapshot(alphaRoot, betaRoot),
+    });
+    try {
+      await expect(harness.authority.preflightHandoffTargetReplacementHere({
+        v: 1, serverId: 'server-1', machineId: 'machine-b',
+        operationId: 'handoff-action-1', targetPath: join(file, 'destination'),
+      })).rejects.toMatchObject({ code: 'workspace_root_unsafe' });
+      await expect(readFile(file, 'utf8')).resolves.toBe('preserve');
+    } finally {
+      await harness.cleanup();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('stamps a non-empty handoff target proof under arbitration and releases before returning', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-target-preflight-'));
     const alphaRoot = join(fixture, 'alpha');
