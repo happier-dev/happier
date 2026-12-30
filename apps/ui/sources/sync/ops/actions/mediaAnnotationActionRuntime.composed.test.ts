@@ -277,7 +277,11 @@ describe('annotation Actions through the real composer occurrence', () => {
         await act(async () => {
             expect(await stageEdit!.commit({ document: annotator.store.getState().document, source })).toMatchObject({ ok: true, status: 'replaced' });
         });
-        expect(mounted.draft()).toEqual(agentDraft);
+        const stageDraft = mounted.draft();
+        expect(agentDraft.sourceRevision).toEqual(expect.any(String));
+        expect(stageDraft.sourceRevision).toEqual(expect.any(String));
+        expect(stageDraft.sourceRevision).not.toBe(agentDraft.sourceRevision);
+        expect({ ...stageDraft, sourceRevision: agentDraft.sourceRevision }).toEqual(agentDraft);
         expect(canvas.encodeCount()).toBe(beforeReset + 1);
         await act(async () => { expect(await stageEdit!.revert()).toMatchObject({ ok: true, status: 'reverted' }); });
         expect(mounted.draft().source).toBe(original);
