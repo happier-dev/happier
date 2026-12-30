@@ -17,6 +17,7 @@ import {
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 
+import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -26,7 +27,13 @@ import { waitFor } from '../../src/testkit/timing';
 // QB: QB-60, QB-36 / U: U-TASKS-T4, U-TASKS-T5, U-TASKS-T8, U-TASKS-T9
 const run = createRunDirs({ runLabel: 'triage-writes-tasks-internal' });
 
-it('takes a ready Task through the Triage Action and delivers its first Session message', () => takeInternalTask(false));
+it('takes a ready Task through the Triage Action and delivers its first Session message', async () => {
+  // The source CLI resolves Triage attachments through the compiled Account runtime graph.
+  const { prepareSourceCliPluginUiArtifacts } = await import('../../../../apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+  expect(await prepareSourceCliPluginUiArtifacts({ repoRoot: repoRootDir(), workspaceNames: ['plugins-triage'] }))
+    .toMatchObject({ pluginFailures: [] });
+  await takeInternalTask(false);
+});
 it('keeps an older Task editor’s extensions through the App and daemon', () => takeInternalTask(true));
 
 async function takeInternalTask(olderEditor: boolean) {
