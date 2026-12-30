@@ -552,11 +552,13 @@ type SubmittedBulk = Pick<DesignFillBatch, 'retry'> & Readonly<{
   mapping: DesignBulkMapping;
 }>;
 type BulkOutcomes = readonly (DesignBulkRowOutcome | undefined)[];
+type LoadBulkRows = (text: string, name: string) => void;
 type FillDraft = Readonly<{
   kind: 'single' | 'bulk';
   perRow: boolean;
   formatKey: string;
   bulk: BulkState | null;
+  bulkImportProblem: string | null;
   creating: boolean;
   submitted: SubmittedBulk | undefined;
   values: Readonly<Record<string, DesignParameterValue>>;
@@ -566,13 +568,28 @@ type FillDraft = Readonly<{
 
 /** Keep the Work's Fill input and settlement across changes of surface. */
 export function createDesignFillDraft() {
-  let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, creating: false, submitted: undefined,
+  let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, bulkImportProblem: null, creating: false, submitted: undefined,
     values: {}, fileNames: {}, imageRead: undefined };
   const listeners = new Set<() => void>();
   let parameters: DesignWorkV1['parameters'];
+  let bulkFileRead: Promise<string> | undefined;
   const set = (fields: Partial<FillDraft>) => {
     draft = { ...draft, ...fields };
     for (const listener of listeners) listener();
+  };
+  const setBulkImportProblem = (problem: string | null) => {
+    if (draft.bulkImportProblem !== problem) set({ bulkImportProblem: problem });
+  };
+  const reportBulkImportProblem = (error: unknown) => {
+    setBulkImportProblem(errorMessage(error, say('plugins.design.ui.theseRowsCouldNotBe', 'These rows could not be read.')));
+  };
+  const loadBulkRows = (text: string, name: string, load: LoadBulkRows) => {
+    try {
+      load(text, name);
+      setBulkImportProblem(null);
+    } catch (error) {
+      reportBulkImportProblem(error);
+    }
   };
   return {
     getSnapshot: () => draft,
@@ -581,6 +598,20 @@ export function createDesignFillDraft() {
       return () => { listeners.delete(listener); };
     },
     set,
+    clearBulkImportProblem: () => setBulkImportProblem(null),
+    async readBulkFile(file: File, load: LoadBulkRows) {
+      const read = file.text();
+      bulkFileRead = read;
+      const result = await read.then(text => ({ text }), (error: unknown) => ({ error }));
+      if (bulkFileRead !== read) return;
+      bulkFileRead = undefined;
+      if ('text' in result) loadBulkRows(result.text, file.name, load);
+      else reportBulkImportProblem(result.error);
+    },
+    pasteBulkRows(text: string, load: LoadBulkRows) {
+      bulkFileRead = undefined;
+      loadBulkRows(text, say('plugins.design.ui.pastedRows', 'Pasted rows'), load);
+    },
     reconcile(next: DesignWorkV1['parameters'], edits: readonly DesignLayerEditV1[] = []) {
       if (parameters === next) return;
       parameters = next;
@@ -815,24 +846,18 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
 
 function BulkSourceCard(props: {
   bulk: BulkState | null;
-  onLoad: (text: string, name: string) => void;
+  fillDraft: DesignFillDraft;
+  problem: string | null;
+  onLoad: LoadBulkRows;
   compact?: boolean;
 }) {
   const [pasting, setPasting] = useState(false);
   const [draft, setDraft] = useState('');
-  const [problem, setProblem] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const load = (text: string, name: string) => {
-    try {
-      props.onLoad(text, name);
-      setProblem(null);
-      setPasting(false);
-      setDraft('');
-    } catch (error) {
-      setProblem(
-        errorMessage(error, say('plugins.design.ui.theseRowsCouldNotBe', 'These rows could not be read.')),
-      );
-    }
+  const load: LoadBulkRows = (text, name) => {
+    props.onLoad(text, name);
+    setPasting(false);
+    setDraft('');
   };
   const { bulk } = props;
   const actions = (
@@ -861,7 +886,7 @@ function BulkSourceCard(props: {
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = '';
-          if (file) void file.text().then((text) => load(text, file.name));
+          if (file) void props.fillDraft.readBulkFile(file, load);
         }}
       />
     </div>
@@ -900,7 +925,7 @@ function BulkSourceCard(props: {
               type="button"
               className="dce-btn secondary"
               disabled={!draft.trim()}
-              onClick={() => load(draft, say('plugins.design.ui.pastedRows', 'Pasted rows'))}
+              onClick={() => props.fillDraft.pasteBulkRows(draft, load)}
             >
               {say('plugins.design.ui.useRows', 'Use rows')}
             </button>
@@ -909,7 +934,7 @@ function BulkSourceCard(props: {
               className="dce-btn ghost"
               onClick={() => {
                 setPasting(false);
-                setProblem(null);
+                props.fillDraft.clearBulkImportProblem();
               }}
             >
               {say('plugins.design.ui.cancel', 'Cancel')}
@@ -924,7 +949,7 @@ function BulkSourceCard(props: {
           {actions}
         </>
       )}
-      {problem ? <p className="dcf-err">{problem}</p> : null}
+      {props.problem ? <p className="dcf-err" role="alert">{props.problem}</p> : null}
     </div>
   );
 }
@@ -1947,7 +1972,7 @@ export function DesignFill(props: {
                 {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected}
                   {...bulkPictureControls} mapping={bulk.bulk.mapping} record={phoneRecord}
                   row={bulk.entryAt(selected)?.row} onEdit={bulk.edit} /> : null}
-                <BulkSourceCard bulk={bulk.bulk} onLoad={loadBulk} compact />
+                <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} compact />
                 <div className="dcf-acts">{askAgent}{addRow}</div>
                 {formatPicker}
                 {outputChoice}
@@ -1982,7 +2007,7 @@ export function DesignFill(props: {
             </>
           ) : (
             <>
-              <BulkSourceCard bulk={bulk.bulk} onLoad={loadBulk} />
+              <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} />
               {askAgent || !bulk.bulk ? <div className="dcf-acts">{askAgent}{!bulk.bulk ? addRow : null}</div> : null}
               {formatPicker}
               {outputChoice}

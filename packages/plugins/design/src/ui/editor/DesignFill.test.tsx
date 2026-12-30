@@ -167,7 +167,63 @@ function bulkCsv(rows: number, empty?: number) {
   return lines.join('\n');
 }
 
+async function chooseBulkFile(kit: Awaited<ReturnType<typeof mountKit>>, name: string) {
+  const read = Promise.withResolvers<string>();
+  const file = new File([], name, { type: 'text/csv' });
+  Object.defineProperty(file, 'text', { value: () => read.promise });
+  const picker = kit.host.querySelector<HTMLInputElement>('input[aria-label="Choose a rows file"]')!;
+  Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  return read;
+}
+
 describe('Design Fill', () => {
+  it('Bulk: keeps and applies the latest file when an earlier read finishes last', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const first = await chooseBulkFile(kit, 'first.csv');
+    const latest = await chooseBulkFile(kit, 'latest.csv');
+    const headline = () => kit.host.querySelector('button[aria-label="Row 1 headline"]')?.textContent;
+
+    await act(async () => latest.resolve('headline\nSpring launch'));
+    expect(headline()).toBe('Spring launch');
+    await act(async () => first.resolve('headline\nWinter launch'));
+
+    expect(headline()).toBe('Spring launch');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Spring launch', values: { headline: 'Spring launch' } }],
+    })]);
+  });
+
+  it('Bulk: reports a failed replacement and keeps the reviewed rows until another file is read', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const reviewed = await chooseBulkFile(kit, 'reviewed.csv');
+    await act(async () => reviewed.resolve('headline\nSpring launch'));
+
+    const older = await chooseBulkFile(kit, 'older.csv');
+    const latest = await chooseBulkFile(kit, 'unreadable.csv');
+    await act(async () => latest.reject(new DOMException('The file is unavailable.', 'NotReadableError')));
+    await act(async () => older.resolve('headline\nWinter launch'));
+
+    const problem = () => kit.host.querySelector('.dcf-src [role="alert"]');
+    expect(problem()?.textContent?.trim()).toBeTruthy();
+    expect(kit.host.querySelector('button[aria-label="Row 1 headline"]')?.textContent).toBe('Spring launch');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Spring launch', values: { headline: 'Spring launch' } }],
+    })]);
+
+    await kit.press('Replace file');
+    const retry = await chooseBulkFile(kit, 'retry.csv');
+    await act(async () => retry.resolve('headline\nSummer launch'));
+    expect(problem()).toBeNull();
+    expect(kit.host.querySelector('button[aria-label="Row 1 headline"]')?.textContent).toBe('Summer launch');
+  });
+
   it('keeps unsaved Single Fill text through wide, phone and wide Studio', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
