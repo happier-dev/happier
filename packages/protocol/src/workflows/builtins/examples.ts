@@ -6,6 +6,10 @@ import type { WorkflowDefinitionV1 } from '../workflowV1.js';
 import type { WorkflowValueReference } from '../workflowReferenceV1.js';
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '../../plugins/events/machineServiceObservationV1.js';
 import type { AutomationScheduleTriggerInput, AutomationSessionLifecycleAuthoredTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
+import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '../../actions/internalTaskActionIdsV1.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../../runtime/input/mentionRefV1.js';
 import { agent, input, literal, result } from './definitionParts.js';
 import { setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks } from '../workflowDefinitionEditV1.js';
 import type { AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
@@ -18,9 +22,14 @@ import { createPullRequestReviewWorkflowV1, REVIEW_PULL_REQUEST_WORKFLOW_V1 } fr
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './repositoryReview.js';
 import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1, WORK_THROUGH_A_JOB_EXAMPLE_V1 } from './taskWorkExamples.js';
 
+export const ASSIGNMENT_FIX_STARTER_KEY_V1 = 'fix-assigned-issue';
+export const ASSIGNED_ISSUE_INPUT_V1 = 'assignedIssue';
+export const ASSIGNMENT_RESPONDER_INPUT_V1 = 'assignmentResponder';
+export const ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1 = 'responder';
+
 export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'ask-once', 'review-pull-request', 'work-through-each-file', 'repair-until-it-passes',
-  'triage-an-issue', 'morning-digest', 'deploy-on-push',
+  'triage-an-issue', ASSIGNMENT_FIX_STARTER_KEY_V1, 'morning-digest', 'deploy-on-push',
   'notify-when-agent-waits', 'daily-summary-in-session', 'memory-upkeep-in-session', 'install-deps-in-worktree', 'test-after-every-turn',
   'check-for-drift', 'run-a-job-on-a-schedule',
   'backup-verify', 'nightly-backups', 'restore-drill', 'daily-health-digest', 'restart-when-needed', 'deployment-move', 'deployment-data-move',
@@ -60,6 +69,40 @@ const workThroughEachFile: WorkflowDefinitionV1 = {
     ],
   }],
   finalOutput: result('files'),
+};
+
+function assignmentInputReference(index: number, label: string) {
+  const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
+  return { kind: MENTION_KIND_V1.workflowInput, ref, label, token: formatInlineReferenceTokenV1({ ref, label }) };
+}
+const assignedIssue = assignmentInputReference(0, 'Assigned issue');
+const assignmentResponder = assignmentInputReference(1, 'Responder');
+
+const fixAssignedIssue: WorkflowDefinitionV1 = {
+  version: 1, defaults: {},
+  inputs: [
+    { name: ASSIGNED_ISSUE_INPUT_V1, valueType: 'json', required: true },
+    { name: ASSIGNMENT_RESPONDER_INPUT_V1, valueType: 'json', required: true },
+  ],
+  blocks: [{
+    kind: 'action', id: 'fix', name: 'Fix the issue',
+    actionId: formatQualifiedPluginActionId(TRIAGE_SESSION_HANDOFF_ACTION_REF_V1),
+    input: {
+      v: literal(1),
+      handoff: {
+        kind: 'text',
+        document: {
+          text: `{"task":"fix","configuredActionId":${JSON.stringify(TRIAGE_DEFAULT_FIX_ACTION_ID_V1)}`
+            + `,"context":{"kind":"entry","entry":${assignedIssue.token}}`
+            + `,"evidence":[{"kind":"entry","entry":${assignedIssue.token}}]`
+            + `,"sessionChoice":{"kind":"new"},"agentChoice":${assignmentResponder.token},"delivery":"send"}`,
+          references: [assignedIssue, assignmentResponder],
+        },
+        input: [input(ASSIGNED_ISSUE_INPUT_V1), input(ASSIGNMENT_RESPONDER_INPUT_V1)],
+      },
+    },
+  }],
+  finalOutput: result('fix'),
 };
 
 const triageAnIssue: WorkflowDefinitionV1 = {
@@ -322,6 +365,9 @@ const checksFailed: PluginUiOpenAutomationEventRequestV1 = {
 };
 const checksCompleted: PluginUiOpenAutomationEventRequestV1 = {
   eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' }, setupInput: {},
+};
+const githubIssueAssigned: PluginUiOpenAutomationEventRequestV1 = {
+  eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/issue-assigned-v1' }, setupInput: {},
 };
 const pullRequestLifecycle: PluginUiOpenAutomationEventRequestV1 = {
   eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' }, setupInput: {},
@@ -661,6 +707,7 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('work-through-each-file', 'workThroughEachFile', workThroughEachFile),
   example('repair-until-it-passes', 'repairUntilItPasses', repairUntilItPasses),
   example('triage-an-issue', 'triageAnIssue', triageAnIssue),
+  example(ASSIGNMENT_FIX_STARTER_KEY_V1, 'fixAssignedIssue', fixAssignedIssue, githubIssueAssigned),
   example('morning-digest', 'morningDigest', morningDigest),
   example('deploy-on-push', 'deployOnPush', deployOnPush),
   example('notify-when-agent-waits', 'notifyWhenAgentWaits', notifyWhenAgentWaits,

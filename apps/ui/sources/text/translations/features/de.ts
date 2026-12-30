@@ -24681,6 +24681,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         workThroughEachFile: { title: 'Jede Datei bearbeiten', description: 'Jede Datei der Liste einzeln analysieren und danach die Änderung prüfen.' },
         repairUntilItPasses: { title: 'Bis zum Erfolg reparieren', description: 'Reparieren und prüfen, bis die Prüfung besteht oder deine Versuche aufgebraucht sind. Dann prüfst du die letzte Reparatur.' },
         triageAnIssue: { title: 'Ein Issue einordnen', description: 'Ein Issue einordnen. Fehler beheben, sonst eine Antwort entwerfen.' },
+        fixAssignedIssue: { title: 'Mir zugewiesene Issues lösen', description: 'Sobald dir ein Issue zugewiesen wird, nimmt es ein Agent und legt los.' },
         morningDigest: { title: 'Morgenüberblick', description: 'Projektänderungen zusammenfassen und dir senden. Für jeden Morgen einen Auslöser hinzufügen.' },
         deployOnPush: { title: 'Bei Push oder Merge deployen', description: 'Konfiguriere einen autorisierten Repository-Auslöser und eine feste Umgebung, um den genauen Commit des Ereignisses über eine Aktion ohne Agenten zu deployen.' },
     } };

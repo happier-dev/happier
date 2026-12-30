@@ -3,6 +3,14 @@ import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execu
 import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '../../../../tests/src/testkit/actionExecutorBoundary.js';
 import { fanoutStarts } from '@happier-dev/protocol/actions/executor/executionRuns';
+import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
+import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import {
+    ASSIGNED_ISSUE_INPUT_V1, ASSIGNMENT_FIX_STARTER_KEY_V1, ASSIGNMENT_RESPONDER_INPUT_V1,
+    WORKFLOW_STARTER_EXAMPLES_V1,
+} from '@happier-dev/protocol/workflows/builtins/examples';
+import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { bindAutomationWorkflowInputs, resolveWorkflowActionFieldBinding } from '../../../../../apps/cli/src/daemon/workflows/input';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import {
@@ -53,6 +61,9 @@ import { projectTriageNewSessionDestinationV1 } from '../ui/header/newSessionDes
 import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
 import { createTriageEntrySessionStartController, type TriageEntrySessionStartRequestV1, type TriageStartHostV1 } from '../sessions/entrySessionStartController.js';
 import { createTriageBulkEntrySessionsController } from '../sessions/bulkEntrySessionsController.js';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from './entryDetailProtocol.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 } from './reobserveEntryProtocol.js';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 } from './actionsCatalogProtocol.js';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from './resolveResourceProtocol.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
@@ -76,6 +87,7 @@ import {
     testkitConfiguredInstance,
     testkitSourceInstanceDraft,
     testkitReadOnlySourceSnapshot,
+    testkitTriageActionId,
     createTestkitActionInvoker,
     createTestkitEntrySessionLinkWriter,
     spawnSuccess,
@@ -1310,8 +1322,10 @@ describe('the Session-start Action a mounted header can actually press', () => {
         { name: 'cancelled delivery', cancelled: true },
         { name: 'release refused', failRelease: true },
         { name: 'Action refusal before dispatch', actionRefusal: true, release: true },
+        { name: 'assignment delivered', assignment: 'accepted' },
+        { name: 'assignment refused', assignment: 'rejected', release: true },
     ])('settles an outside issue after $name', async ({
-        release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen,
+        release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen, assignment,
     }) => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
@@ -1336,20 +1350,48 @@ describe('the Session-start Action a mounted header can actually press', () => {
             claim: { kind: 'take', takeKey: 'earlier-press', attemptBinding: attempt },
         })).toMatchObject({ status: 'applied' });
         const { collections } = createTestkitCorpusCollections();
+        const agentTarget = TESTKIT_SPAWN_REQUEST.agentTarget;
+        const targetKey = buildAgentTargetKeyV2(agentTarget);
+        const failureCause = { phase: 'session.input.admission', errorClass: 'Error', errorCode: 'session_access_forbidden', httpStatus: 403 };
         const invoker = createTestkitActionInvoker({ spawn: [
             spawnSuccess({ sessionId: attempt.sessionId }), spawnSuccess({ sessionId: 'session-b' }),
-        ], send: [unknown ? { status: 'outcomeUnknown', localId: 'pending-local-id', code: 'action_outcome_unknown' }
+        ], send: [assignment === 'accepted' ? { status: 'accepted', localId: 'assignment-input' }
+                : unknown ? { status: 'outcomeUnknown', localId: 'pending-local-id', code: 'action_outcome_unknown' }
                 : failed ? { status: 'failed', localId: 'pending-local-id', code: 'session_input_turn_failed' }
                     : cancelled ? { status: 'cancelled', localId: 'pending-local-id', code: 'session_input_turn_cancelled' }
                     : { status: 'rejected', code: 'session_input_archived' }] });
         const refused = new PluginError({ code: 'session_access_forbidden', effectAttempted: false });
         const archived: unknown[] = [];
-        const context = await createContext(collections, invoker, async (id, input) => {
+        const context = await createContext(collections, invoker, async (actionId, input) => {
+            const id = testkitTriageActionId(actionId);
             if (id === 'session.archive') {
                 archived.push(input);
                 expect(rows.get('todo.issue-task')?.value).toMatchObject({ state: 'unstarted' });
                 if (archiveFailure !== undefined) throw new PluginError({ code: archiveFailure });
                 return { success: true, sessionId: attempt.sessionId };
+            }
+            if (assignment) {
+                switch (id) {
+                    case TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1: {
+                        const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
+                        if (!fix) throw new Error('The saved Fix defaults are missing');
+                        return { v: 1, revision: 'absent', availability: 'absent', actions: [{ ...fix, workspaceMode: 'reference_only', profileId: 'assignment-profile' }] };
+                    }
+                    case 'sessions.spawn.profiles.list':
+                        return { items: [{ id: 'assignment-profile', name: 'Assignment',
+                            placement: { fixed: TESTKIT_SPAWN_REQUEST.executionTarget, directoryIntent: { kind: 'managed' } },
+                            checkout: 'reuse_workspace' }], coverage: 'complete' };
+                    case 'agents.backends.list': return { items: [{ targetKey, agentTarget, enabled: true }] };
+                    case 'projects.list': return { items: [], truncated: false };
+                    case TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1:
+                    case TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1:
+                    case TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1:
+                        return registeredHandler(id)(normalizeStrictJsonValue(input), context);
+                    case 'session.message.send':
+                        expect(rows.get('todo.issue-task')?.value).toMatchObject({ state: 'started', attemptBinding: attempt });
+                        if (assignment === 'rejected') throw new PluginError({ code: failureCause.errorCode, failureCause, effectAttempted: false });
+                        break;
+                }
             }
             if (id === 'session.message.send' && actionRefusal) throw refused;
             if (id === 'tasks.internal.transition') {
@@ -1368,6 +1410,46 @@ describe('the Session-start Action a mounted header can actually press', () => {
             }
             return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input);
         }, true, true);
+        if (assignment) {
+            const example = WORKFLOW_STARTER_EXAMPLES_V1.find(starter => starter.key === ASSIGNMENT_FIX_STARTER_KEY_V1);
+            const step = example?.definition.blocks[0];
+            if (!example || step?.kind !== 'action') throw new Error('Missing assigned-issue Workflow Action');
+            const address = readAdmittedAutomationMissedIssueEvidenceV1({ pluginId: entryRef.source.pluginId,
+                sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, payload: { reviewTarget: { assignment: true, entryRef } } });
+            if (!address) throw new Error('Missing admitted issue address');
+            const inputs = bindAutomationWorkflowInputs({ definition: example.definition, evidence: {
+                [ASSIGNED_ISSUE_INPUT_V1]: address, [ASSIGNMENT_RESPONDER_INPUT_V1]: { kind: 'target', targetKey },
+            } });
+            const action = declaredAction(TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.localId);
+            const data = Object.fromEntries(await Promise.all(Object.entries(step.input).map(async ([name, binding]) => [
+                name, await resolveWorkflowActionFieldBinding(binding, {
+                    inputs,
+                    resolveResult: async () => { throw new Error('The one-step Workflow has no producer'); },
+                    resolveWorkspace: async () => { throw new Error('The one-step Workflow has no producer workspace'); },
+                }, undefined, readWorkflowActionFieldTextEncodingV1(action.inputSchema, name)),
+            ])));
+            const invocation: PluginInvocationContext & { accountScope: typeof scope } = { ...context, accountScope: scope,
+                caller: { kind: 'automationRun', runId: 'run-assignment', automationId: 'assignment', cause: { kind: 'manual', invokedAt: 1 } },
+            };
+            const execute = registeredHandler(action.id)(data, invocation);
+            if (assignment === 'accepted') {
+                await expect(execute).resolves.toMatchObject({ handoff: { kind: 'sendResult',
+                    session: { sessionId: attempt.sessionId }, result: { status: 'accepted', localId: 'assignment-input' } },
+                });
+                expect(rows.get('todo.issue-task')?.value).toMatchObject({ state: 'started', attemptBinding: attempt });
+                expect(await readLinkRows(collections, attempt.sessionId)).toEqual([
+                    expect.objectContaining({ entryRef, sessionId: attempt.sessionId }),
+                ]);
+                expect(invoker.callsFor('session.message.send')).toHaveLength(1);
+            } else {
+                await expect(execute).rejects.toMatchObject({ code: failureCause.errorCode, data: { failureCause } });
+                expect(rows.get('todo.issue-task')?.value).toMatchObject({ state: 'unstarted' });
+                expect(archived).toEqual([{ sessionId: attempt.sessionId }]);
+            }
+            expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({ agentTarget });
+            expect(invoker.callsFor('session.open')).toHaveLength(0);
+            return;
+        }
         const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
         let key = 0;
         const controller = createTriageEntrySessionStartController({

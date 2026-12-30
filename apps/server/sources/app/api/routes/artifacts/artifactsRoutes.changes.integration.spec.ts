@@ -8,7 +8,7 @@ import {
     encodePlainArtifactStoredContent,
     sealEncryptedDataKeyEnvelopeV1,
 } from "@happier-dev/protocol";
-import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -19,8 +19,8 @@ import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifac
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 import { artifactUpdateHandler } from '@/app/api/socket/artifactUpdateHandler';
 import { createFakeSocket, getSocketHandler } from '../../testkit/socketHarness';
-import { makeOwnedLibraryArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
-import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { derivePrivateArtifactSourceIdV1, makeOwnedLibraryArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -28,6 +28,8 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildEncryptedArtifactCreateRequestForCliAccessKey } from '../../../../../../../packages/tests/src/testkit/artifactApi';
+import { ASSIGNMENT_FIX_STARTER_KEY_V1, WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { initEncrypt } from '@/modules/encrypt';
 import { randomUUID } from 'node:crypto';
 
@@ -122,6 +124,51 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             owner.rotatedRoot.fill(0);
         }
     }
+
+    const workflowAccountModes: readonly ('plain' | 'e2ee')[] = ['plain', 'e2ee'];
+    it.each(workflowAccountModes)('accepts a new %s Workflow at its reserved Artifact ID after deletion', async mode => {
+        const owner = await seedArtifactWriter(mode);
+        const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === ASSIGNMENT_FIX_STARTER_KEY_V1);
+        if (!starter) throw new Error('Artifact fixture requires the assignment Workflow');
+        const source = JSON.stringify(['workflow-starter', owner.id, starter.key]);
+        const id = mode === 'plain' ? derivePrivateArtifactSourceIdV1(source, null)
+            : makeOwnedLibraryArtifactIdV1(tweetnacl.randomBytes(32), [owner.id, source]);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id, ...currentStoredContentHeaders };
+            const url = `/v1/artifacts/${id}`;
+            const create = async (title: string) => {
+                const { envelope, encode } = await owner.createContent();
+                const kind = WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
+                const header = WorkflowDefinitionArtifactHeaderV1Schema.parse({
+                    kind, definitionId: id, metadata: { title }, revision: { headerVersion: 1, bodyVersion: 1 },
+                });
+                return await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: {
+                    id, kind: deriveArtifactStoredKindV1(header), header: await encode(header),
+                    body: await encode({ body: JSON.stringify(WorkflowDefinitionArtifactBodyV1Schema.parse({
+                        kind, definition: starter.definition,
+                    })) }),
+                    ...envelope,
+                } });
+            };
+            const first = await create('First');
+            expect(first.statusCode, first.body).toBe(200);
+            const deleted = await app.inject({ method: 'DELETE', url, headers });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(404);
+
+            const attempts = await Promise.all([create('Replacement'), create('Other title')]);
+            const receipts = attempts.map(response => {
+                expect(response.statusCode, response.body).toBe(200);
+                return ArtifactCreateHttpResponseV1Schema.parse(response.json());
+            });
+            expect(receipts.map(receipt => receipt.created).sort()).toEqual([false, true]);
+            const replacement = await app.inject({ method: 'GET', url, headers });
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            const artifact = ArtifactHttpReadV1Schema.parse(replacement.json());
+            expect(artifact).toMatchObject({ id, headerVersion: 1, bodyVersion: 1 });
+            for (const receipt of receipts) expect(receipt.header).toBe(artifact.header);
+        });
+    });
 
     it.each(['plain', 'e2ee'] as const)('batch reads selected %s details with the canonical recipient census and refuses foreign rows', async mode => {
         const owner = await db.account.create({ data: { name: 'Maya Rowan', username: 'different-handle', encryptionMode: mode,

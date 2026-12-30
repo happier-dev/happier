@@ -347,7 +347,7 @@ describe('built-in workflow catalog', () => {
   it('offers portable examples through Protocol as unsaved seeds', () => {
     const examples = catalog.getWorkflowStarterExamplesV1();
     expect(examples.map((entry) => entry.key)).toEqual([
-      'ask-once', 'review-pull-request', 'work-through-each-file', 'repair-until-it-passes', 'triage-an-issue', 'morning-digest', 'deploy-on-push',
+      'ask-once', 'review-pull-request', 'work-through-each-file', 'repair-until-it-passes', 'triage-an-issue', 'fix-assigned-issue', 'morning-digest', 'deploy-on-push',
       'notify-when-agent-waits', 'daily-summary-in-session', 'memory-upkeep-in-session', 'install-deps-in-worktree', 'test-after-every-turn',
       'check-for-drift', 'run-a-job-on-a-schedule',
       'backup-verify', 'nightly-backups', 'deployment-move', 'deployment-data-move', 'restore-drill', 'daily-health-digest', 'restart-when-needed',
@@ -371,6 +371,32 @@ describe('built-in workflow catalog', () => {
         expect(catalog.resolveBuiltinWorkflowDefinitionV1(example.key)?.definition).toEqual(example.definition);
       }
     }
+  });
+
+  it('binds only the assigned address into the one Fix handoff', () => {
+    const starter = catalog.getWorkflowStarterExamplesV1().find(example => String(example.key) === 'fix-assigned-issue');
+    expect(starter?.definition.blocks).toHaveLength(1);
+    expect(starter?.eventSeed?.eventRef).toEqual({ pluginId: 'happier.scm.forge.github', localId: 'automation/issue-assigned-v1' });
+    const step = starter?.definition.blocks[0];
+    if (step?.kind !== 'action') throw new Error('Missing Fix Action');
+    expect(step.actionId).toBe('happier.triage/actions/sessions/run-configured-v1');
+    const handoff = step.input.handoff;
+    if (handoff?.kind !== 'text') throw new Error('Missing authored Fix handoff');
+    expect(handoff.input).toEqual([
+      { kind: 'input', name: 'assignedIssue' },
+      { kind: 'input', name: 'assignmentResponder' },
+    ]);
+    const entry = {
+      entryRef: { source: { pluginId: 'happier.scm.github', localId: 'github-forge' }, kindId: 'issue', collisionScope: 'github:77', entryId: '42' },
+      sourceInstanceId: 'github-source',
+    };
+    const agentChoice = { kind: 'configured' };
+    expect(renderWorkflowActionTextV1(handoff.document, 'json', index => [entry, agentChoice][index]))
+      .toEqual({ ok: true, value: {
+        task: 'fix', configuredActionId: 'fix', context: { kind: 'entry', entry },
+        evidence: [{ kind: 'entry', entry }], sessionChoice: { kind: 'new' },
+        agentChoice, delivery: 'send',
+      } });
   });
 
   it.each([

@@ -18,7 +18,7 @@ export type Copy = Readonly<{
     checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
     checkFirstFlakyTestEvidence: ExampleCopy;
     notifyWhenSessionBlocked: ExampleCopy; triageSessionQuestions: ExampleCopy; summarizeArrivedFile: ExampleCopy;
-    repairUntilItPasses: ExampleCopy; triageAnIssue: ExampleCopy; morningDigest: ExampleCopy; deployOnPush: ExampleCopy;
+    repairUntilItPasses: ExampleCopy; triageAnIssue: ExampleCopy; fixAssignedIssue: ExampleCopy; morningDigest: ExampleCopy; deployOnPush: ExampleCopy;
     notifyWhenAgentWaits: ExampleCopy; dailySummaryInSession: ExampleCopy; memoryUpkeepInSession: ExampleCopy;
     installDepsInWorktree: ExampleCopy; testAfterEveryTurn: ExampleCopy; noSessions: string;
     checkForDrift: ExampleCopy; runJobOnSchedule: ExampleCopy;
@@ -86,6 +86,7 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         workThroughEachFile: { title: 'Work through each file', description: 'For each file in a list, one at a time: analyze it, then review the change.' },
         repairUntilItPasses: { title: 'Repair until it passes', description: 'Fix and check, repeating until the check passes or the attempts you allow run out. Then you review the last fix.' },
         triageAnIssue: { title: 'Triage an issue', description: "Classify an issue. If it's a bug, fix it; otherwise draft a reply." },
+        fixAssignedIssue: { title: 'Fix issues given to me', description: 'When an issue is assigned to you, an agent takes it and begins.' },
         morningDigest: { title: 'Morning digest', description: 'Sum up what changed in your project and send it to you. Add a trigger to get it every morning.' },
         deployOnPush: { title: 'Deploy on push or merge', description: 'Configure an authorized repository trigger and a fixed Environment to deploy the event’s exact commit through an Action, without an agent.' },
     } };

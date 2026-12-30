@@ -1,4 +1,5 @@
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { readSpawnSessionRefusalCode, SessionMessageSendResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 import { triageEntryRowKey } from '../projection/listWindow.js';
@@ -33,15 +34,56 @@ async function readConfiguredSourceContext(context: PluginAccountActionContext):
 export function createTriageRunConfiguredActionHandler() {
     return async (value: JsonValue | undefined, context: PluginAccountActionContext): Promise<TriageRunConfiguredActionResultV1> => {
         const input = TriageRunConfiguredActionInputV1Schema.parse(value);
+        const backgroundSend = context.caller?.kind === 'automationRun' && input.handoff.delivery === 'send';
+        const settle = (result: TriageRunConfiguredActionResultV1): TriageRunConfiguredActionResultV1 => {
+            if (backgroundSend) {
+                const { handoff, result: start } = result;
+                if (start && 'deliveryFailure' in start && start.deliveryFailure) {
+                    const { diagnostic, failureCause } = start.deliveryFailure;
+                    // Giving the Take back or putting the empty Session away can fail beside the refusal.
+                    const cleanupCodes = [...('failure' in start && start.failure ? start.failure.codes : []),
+                        ...('cleanupFailure' in start && start.cleanupFailure ? start.cleanupFailure.codes : [])];
+                    throw new PluginError({
+                        code: failureCause?.errorCode ?? diagnostic.codes[0] ?? 'action_outcome_unknown',
+                        ...(failureCause === undefined ? {} : { failureCause }),
+                        ...(cleanupCodes.length > 0 ? { details: { cleanupCodes } } : {}),
+                    });
+                }
+                if (handoff.kind === 'sendResult') {
+                    const parsed = SessionMessageSendResultV1Schema.safeParse(handoff.result);
+                    if (!parsed.success) throw new PluginError({ code: 'action_outcome_unknown' });
+                    const receipt = parsed.data;
+                    if ('code' in receipt) {
+                        const failureCause = 'failureCause' in receipt ? receipt.failureCause : undefined;
+                        const code = failureCause?.errorCode ?? receipt.code;
+                        throw new PluginError({ code, ...(failureCause === undefined ? {} : { failureCause }) });
+                    }
+                    if ('startFailure' in receipt) throw new PluginError({ code: readSpawnSessionRefusalCode(receipt.startFailure) ?? 'action_outcome_unknown' });
+                } else {
+                    switch (handoff.kind) {
+                        case 'unavailable': {
+                            const failureCause = start?.type === 'creationFailed' ? start.failureCause : undefined;
+                            throw new PluginError({ code: failureCause?.errorCode ?? handoff.detail?.cause ?? handoff.detail?.reason ?? handoff.reason,
+                                ...(failureCause === undefined ? {} : { failureCause }) });
+                        }
+                        case 'placement_choice_required': throw new PluginError({ code: handoff.reason });
+                        case 'selectionRequired': throw new PluginError({ code: handoff.kind, details: { fields: [...handoff.fields] } });
+                        case 'uncertain': throw new PluginError({ code: result.failure?.codes[0] ?? 'action_outcome_unknown' });
+                        default: throw new PluginError({ code: handoff.kind });
+                    }
+                }
+            }
+            return TriageRunConfiguredActionResultV1Schema.parse(result);
+        };
+        const finishHandoff = (handoff: TriageSessionHandoffResultV1) => settle({ v: 1, handoff,
+            ...(input.resumeStart === undefined ? {} : { recovery: input.resumeStart }) });
         const host = createTriageConfiguredActionHost(context);
         if (input.handoff.context.kind !== 'entries') {
-            const finish = (handoff: TriageSessionHandoffResultV1) => ({ v: 1 as const, handoff,
-                ...(input.resumeStart === undefined ? {} : { recovery: input.resumeStart }) });
-            if (context.signal.aborted) return finish({ kind: 'cancelled' });
+            if (context.signal.aborted) return finishHandoff({ kind: 'cancelled' });
             if (input.drafts !== undefined || input.reviewChoices !== undefined || input.resumeReview !== undefined || input.singleIntent !== undefined) {
-                return finish({ kind: 'unavailable', reason: 'scopeMismatch' });
+                return finishHandoff({ kind: 'unavailable', reason: 'scopeMismatch' });
             }
-            if (input.taskTake !== undefined && input.handoff.context.kind !== 'entry') return finish({ kind: 'unavailable', reason: 'scopeMismatch' });
+            if (input.taskTake !== undefined && input.handoff.context.kind !== 'entry') return finishHandoff({ kind: 'unavailable', reason: 'scopeMismatch' });
             const seenSelected = new Set<string>();
             const selected = [
                 ...(input.handoff.context.kind === 'entry' ? [input.handoff.context.entry] : []),
@@ -63,11 +105,13 @@ export function createTriageRunConfiguredActionHandler() {
             };
             // Only the canonical Action front door supplies these exact targets.
             const resolved = context.sessionTargetsV1;
-            return TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredHandoffV1(host, input.handoff, {
+            const result = await runTriageConfiguredHandoffV1(host, input.handoff, {
                 entries: readEntries, signal: context.signal, ...(resolved?.targets.length === 1 ? { session: resolved.targets[0] } : {}),
                 ...(input.resumeStart === undefined ? {} : { resumeStart: input.resumeStart }),
                 ...(input.taskTake === undefined ? {} : { taskTake: input.taskTake }),
-            }));
+                ...(backgroundSend ? { backgroundSend: true } : {}),
+            });
+            return settle(result);
         }
         if (input.taskTake !== undefined) return TriageRunConfiguredActionResultV1Schema.parse({
             v: 1, handoff: { kind: 'unavailable', reason: 'scopeMismatch' },

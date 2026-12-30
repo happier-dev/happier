@@ -25070,6 +25070,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         workThroughEachFile: { title: '逐個處理檔案', description: '逐個分析清單中的檔案，然後審查修改。' },
         repairUntilItPasses: { title: '修復直到通過', description: '反覆修復和檢查，直到通過或用完允許的次數。然後由你審查最後的修復。' },
         triageAnIssue: { title: '分類問題', description: '對問題分類。如果是錯誤則修復，否則起草回覆。' },
+        fixAssignedIssue: { title: '修復指派給我的問題', description: '有問題指派給你時，代理會接手並開始處理。' },
         morningDigest: { title: '晨間摘要', description: '彙總專案變更並傳送給你。新增觸發器即可每天早上收到。' },
         deployOnPush: { title: '推送或合併時部署', description: '設定已獲授權的儲存庫觸發器與固定環境，透過動作部署事件的確切提交，無需代理。' },
     } };

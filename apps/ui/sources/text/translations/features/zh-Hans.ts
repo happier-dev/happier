@@ -25049,6 +25049,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         workThroughEachFile: { title: '逐个处理文件', description: '逐个分析列表中的文件，然后审查修改。' },
         repairUntilItPasses: { title: '修复直到通过', description: '反复修复和检查，直到通过或用完允许的次数。然后由你审查最后的修复。' },
         triageAnIssue: { title: '分类问题', description: '对问题分类。如果是错误则修复，否则起草回复。' },
+        fixAssignedIssue: { title: '修复分配给我的问题', description: '有问题分配给你时，智能体会接手并开始处理。' },
         morningDigest: { title: '晨间摘要', description: '汇总项目变更并发送给你。添加触发器即可每天早上收到。' },
         deployOnPush: { title: '推送或合并时部署', description: '配置已获授权的仓库触发器和固定环境，通过操作部署事件的确切提交，无需代理。' },
     } };

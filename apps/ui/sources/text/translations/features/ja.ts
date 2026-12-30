@@ -25109,6 +25109,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         workThroughEachFile: { title: '各ファイルを処理', description: 'リストの各ファイルを1つずつ分析し、変更をレビューします。' },
         repairUntilItPasses: { title: '合格するまで修正', description: 'チェックに合格するか指定回数に達するまで修正と確認を繰り返し、最後の修正をレビューします。' },
         triageAnIssue: { title: '課題を分類', description: '課題を分類します。バグなら修正し、それ以外は返信を作成します。' },
+        fixAssignedIssue: { title: '自分に割り当てられた課題を修正', description: '課題が自分に割り当てられると、エージェントが引き受けて作業を始めます。' },
         morningDigest: { title: '朝のダイジェスト', description: 'プロジェクトの変更をまとめて送ります。毎朝受け取るにはトリガーを追加してください。' },
         deployOnPush: { title: 'プッシュまたはマージ時にデプロイ', description: '承認済みのリポジトリトリガーと固定の環境を設定し、エージェントを使わずアクションでイベントの正確なコミットをデプロイします。' },
     } };

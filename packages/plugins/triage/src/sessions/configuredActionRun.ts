@@ -87,7 +87,7 @@ export async function runTriageConfiguredHandoffV1(
     input: TriageSessionHandoffInputV1,
     options: Readonly<{ entries: HandoffEntries | (() => Promise<HandoffEntries | null>); signal: AbortSignal; session?: ActionSessionAddressV1;
         resumeStart?: TriageConfiguredStartRecoveryV1; mintCreationKey?: () => string;
-        taskTake?: TriageRunConfiguredActionInputV1['taskTake'] }>,
+        taskTake?: TriageRunConfiguredActionInputV1['taskTake']; backgroundSend?: true }>,
 ): Promise<TriageHandoffRunConfiguredActionResultV1> {
     const finish = (
         handoff: TriageSessionHandoffResultV1,
@@ -442,6 +442,7 @@ export async function runTriageConfiguredHandoffV1(
         try {
             if (options.resumeStart?.state.kind === 'single') owner.restore(options.resumeStart.state);
             owner.getSnapshot().start({ ...primary, action, savedAction: configured.action, requestedTask: input.task, resolvedReferences: references,
+                ...(options.backgroundSend ? { backgroundSend: true, finalOpen: 'suppressed' } : {}),
                 ...(forgeEvidence === undefined ? {} : { forgeEvidence }),
                 ...(agent?.status === 'resolved' ? { resolvedAgentTarget: agent.agentTarget } : {}),
                 ...(preferredKey === undefined ? {} : { preferredAgentTargetKey: preferredKey }) });
@@ -456,12 +457,12 @@ export async function runTriageConfiguredHandoffV1(
                 if (recovery === undefined && outcome.phase.kind === 'unavailable') {
                     if (delivery === 'compose' && (outcome.phase.reason === 'newSessionUnsupported' || outcome.phase.reason === 'newSessionUnavailable'))
                         return composerUnavailable(outcome.phase.failure);
-                    if (delivery === 'send' && outcome.phase.reason === 'newSessionUnsupported')
+                    if (delivery === 'send' && outcome.phase.reason === 'newSessionUnsupported' && !options.backgroundSend)
                         return finish({ kind: 'selectionRequired', fields: [preferredKey === undefined ? 'agentChoice' : 'sessionChoice'] });
                 }
                 const failure = outcome.phase.kind === 'unavailable' ? outcome.phase.failure : undefined;
                 return recovery === undefined
-                    ? targetUnavailable('entry_start_unavailable', failure?.codes[0] ?? outcome.phase.kind, recovery, failure)
+                    ? targetUnavailable('entry_start_unavailable', failure?.codes[0] ?? (options.backgroundSend && outcome.phase.kind === 'unavailable' ? outcome.phase.reason : outcome.phase.kind), recovery, failure)
                     : finish({ kind: 'uncertain', phase: 'create', session: null }, recovery, failure);
             }
             const result = outcome.phase.result;
@@ -477,9 +478,13 @@ export async function runTriageConfiguredHandoffV1(
             }
             const refusal = takeRefusal(result);
             if (refusal !== undefined) return refusal;
+            if (options.backgroundSend && 'deliveryFailure' in result && result.deliveryFailure !== undefined) {
+                const failure = result.deliveryFailure.diagnostic;
+                return { ...targetUnavailable('entry_start_refused', failure.codes[0], recovery, failure), result };
+            }
             const session = result.sessionAddress;
             if (session === undefined) return unavailable('sessionUnavailable');
-            if (result.type === 'linkPending' || result.delivery === 'outcomeUnknown') return finish({ kind: 'uncertain',
+            if (result.type === 'linkPending' || (result.delivery === 'outcomeUnknown' && !options.backgroundSend)) return finish({ kind: 'uncertain',
                 phase: result.type === 'linkPending' ? 'link' : 'send', session }, recovery);
             return result.deliveryResult === undefined ? finish({ kind: 'uncertain', phase: 'send', session }, recovery)
                 : finish({ kind: 'sendResult', session, result: result.deliveryResult });

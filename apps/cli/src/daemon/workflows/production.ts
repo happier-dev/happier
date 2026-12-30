@@ -170,7 +170,7 @@ import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from '.
 import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
-import { bindAutomationWorkflowInputs, isWorkflowJsonObject, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
+import { bindAutomationWorkflowInputs, isWorkflowJsonObject, readBoundPluginEventTrigger, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
 import { resolveDeploymentTriggerOccurrence, admitDeploymentTriggerOccurrence } from './deploymentTrigger';
 import { shouldPublishWorkflowSharedConversation, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding, WorkflowInvocationBindingRow } from './workflowScopeBinding';
@@ -2552,19 +2552,6 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
  * this daemon opens the admitted snapshot/evidence, owns root/checkpoint and
  * row sealing, and delegates every leaf effect to the Session executor.
  */
-function readBoundPluginEventTrigger(
-  automationId: string,
-  cause: WorkflowClaimForCoordination['automationCause'],
-  payload: unknown,
-) {
-  if (cause?.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent') return undefined;
-  return readAutomationTriggerDefinitionStoredPayloadV1({
-    binding: { v: 1, automationId, triggerId: cause.triggerId, triggerRevision: cause.triggerRevision,
-      triggerKind: 'pluginEvent', eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId },
-    payload,
-  });
-}
-
 async function readTriggerPublicationAccount(trigger: ReturnType<typeof readBoundPluginEventTrigger>) {
   if (trigger?.kind !== 'available' || !isWorkflowJsonObject(trigger.definition)) return undefined;
   const { readGithubCredentialRef } = await import('@happier-dev/plugins-scm-github/daemon');
@@ -3479,6 +3466,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const occurrenceSeed = WorkflowResolvedInputsV1Schema.parse({ ...resolveAutomationWorkflowOccurrenceSeed({
           automationId: claim.automationId, cause: claim.automationCause, openedEvidence: evidenceContent,
           ...(diffFingerprint === undefined ? {} : { diffFingerprint }),
+          ...(matchedOccurrence ? {
+            matchedPluginEvent: matchedOccurrence,
+            admittedPluginTrigger: openedPluginTrigger,
+            roleOverrides: storedDefinition.data.roleOverrides,
+          } : {}),
         }), ...(deploymentOccurrence.kind === 'available' ? {
           sha: deploymentOccurrence.occurrence.sha, requestKey: deploymentOccurrence.occurrence.requestKey,
         } : {}), ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) });

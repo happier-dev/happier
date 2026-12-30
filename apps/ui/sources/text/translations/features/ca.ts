@@ -25188,6 +25188,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         workThroughEachFile: { title: 'Treballa en cada fitxer', description: 'Per a cada fitxer d’una llista, un a un: analitza’l i revisa el canvi.' },
         repairUntilItPasses: { title: 'Repara fins que passi', description: 'Repara i comprova fins que passi o s’esgotin els intents permesos. Després revises l’última reparació.' },
         triageAnIssue: { title: 'Classifica una incidència', description: 'Classifica una incidència. Si és un error, corregeix-lo; si no, redacta una resposta.' },
+        fixAssignedIssue: { title: 'Resol les incidències que m’assignen', description: 'Quan t’assignen una incidència, un agent l’agafa i comença.' },
         morningDigest: { title: 'Resum del matí', description: 'Resumeix els canvis del projecte i envia-te’ls. Afegeix un activador per rebre’l cada matí.' },
         deployOnPush: { title: 'Desplega amb un push o una fusió', description: 'Configura un activador de repositori autoritzat i un entorn fix per desplegar el commit exacte de l’esdeveniment mitjançant una acció, sense cap agent.' },
     } };

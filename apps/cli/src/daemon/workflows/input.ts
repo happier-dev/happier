@@ -10,8 +10,16 @@ import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } fro
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowSeriesCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
+import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationEventSourceInstanceIdV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
+import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import {
+  ASSIGNED_ISSUE_INPUT_V1, ASSIGNMENT_RESPONDER_INPUT_V1, ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1,
+} from '@happier-dev/protocol/workflows/builtins/examples';
+import type { WorkflowRoleOverridesV1 } from '@happier-dev/protocol/workflows/workflowRoleOverridesV1';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationConversationOccurrenceEvidenceV1Schema, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationRunConversationTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunRecipeSchemaV1';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
@@ -49,6 +57,19 @@ export class WorkflowInputResolutionError extends Error {
   }
 }
 
+export function readBoundPluginEventTrigger(
+  automationId: string,
+  cause: AutomationRunCause | undefined,
+  payload: unknown,
+) {
+  if (cause?.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent') return undefined;
+  return readAutomationTriggerDefinitionStoredPayloadV1({
+    binding: { v: 1, automationId, triggerId: cause.triggerId, triggerRevision: cause.triggerRevision,
+      triggerKind: 'pluginEvent', eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId },
+    payload,
+  });
+}
+
 /**
  * Projects one immutable Automation occurrence into the named-input seed.
  *
@@ -62,6 +83,9 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
   cause: AutomationRunCause;
   openedEvidence: unknown | null;
   diffFingerprint?: string;
+  matchedPluginEvent?: AutomationRunPluginEventTriggerEvidenceV1 | AutomationPluginEventOccurrenceEvidenceV1;
+  admittedPluginTrigger?: ReturnType<typeof readBoundPluginEventTrigger>;
+  roleOverrides?: WorkflowRoleOverridesV1;
 }>): Readonly<Record<string, WorkflowJsonValue>> {
   // Run admission owns this identity; opaque event payloads and trigger constants cannot replace it.
   const admittedEvidence = { automationId: params.automationId,
@@ -97,9 +121,25 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
     evidence = input;
   }
   if (!isWorkflowJsonObject(evidence)) throw new WorkflowInputResolutionError('invalid_input');
+  const event = params.matchedPluginEvent;
+  const trigger = params.admittedPluginTrigger;
+  const sourceInstanceId = event && 'sourceInstanceId' in event ? event.sourceInstanceId
+    : trigger?.kind === 'available' && isWorkflowJsonObject(trigger.definition)
+      ? AutomationEventSourceInstanceIdV1Schema.safeParse(trigger.definition.sourceInstanceId).data
+      : undefined;
+  const assignment = event && sourceInstanceId && readAdmittedAutomationMissedIssueEvidenceV1({
+    pluginId: event.eventRef.pluginId, payload: event.payload, sourceInstanceId,
+  });
+  // Contributed Actions launch their own Sessions and have no native Workflow role binding.
+  const targetKey = assignment
+    ? params.roleOverrides?.find(role => role.roleId === ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1)?.engine?.agentTargetKey
+    : undefined;
+  const projectedEvidence: Readonly<Record<string, WorkflowJsonValue>> = assignment ? { ...evidence, [ASSIGNED_ISSUE_INPUT_V1]: assignment,
+    [ASSIGNMENT_RESPONDER_INPUT_V1]: targetKey === undefined ? { kind: 'configured' } : { kind: 'target', targetKey },
+  } : evidence;
   return params.cause.kind === 'trigger' || params.cause.triggerId !== undefined
-    ? { ...evidence, triggerId: params.cause.triggerId!, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey }
-    : { ...evidence, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
+    ? { ...projectedEvidence, triggerId: params.cause.triggerId!, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey }
+    : { ...projectedEvidence, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
 }
 
 function matchesDeclaredInputType(value: WorkflowJsonValue, valueType: WorkflowDefinitionV1['inputs'][number]['valueType']): boolean {

@@ -1,3 +1,6 @@
+export const TRIAGE_DEFAULT_FIX_ACTION_ID_V1 = 'fix';
+export const TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 = Object.freeze({ pluginId: 'happier.triage', localId: 'sessions/run-configured-v1' });
+
 export const TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 = 'tasks/read-origin-error-v1';
 
 export const TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 = 'internal/tasks/get-v1';

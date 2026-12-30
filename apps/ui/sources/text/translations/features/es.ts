@@ -25110,6 +25110,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         workThroughEachFile: { title: 'Trabajar en cada archivo', description: 'Para cada archivo de una lista, de uno en uno: analizarlo y revisar el cambio.' },
         repairUntilItPasses: { title: 'Reparar hasta que pase', description: 'Reparar y comprobar hasta que pase o se agoten tus intentos. Después revisas la última reparación.' },
         triageAnIssue: { title: 'Clasificar una incidencia', description: 'Clasifica una incidencia. Si es un error, corrígelo; si no, redacta una respuesta.' },
+        fixAssignedIssue: { title: 'Resolver las incidencias que me asignan', description: 'Cuando te asignan una incidencia, un agente la toma y empieza.' },
         morningDigest: { title: 'Resumen de la mañana', description: 'Resume los cambios de tu proyecto y envíatelos. Añade un disparador para recibirlo cada mañana.' },
         deployOnPush: { title: 'Desplegar con un push o una fusión', description: 'Configura un disparador de repositorio autorizado y un entorno fijo para desplegar el commit exacto del evento mediante una acción, sin un agente.' },
     } };

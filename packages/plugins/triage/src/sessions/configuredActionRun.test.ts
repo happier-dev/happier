@@ -1350,7 +1350,7 @@ describe('configured action execution through the shared Session owner', () => {
         }).success).toBe(false);
     });
 
-    it.each(['fresh start', 'committed launch refusal'] as const)('starts a headless configured PR Fix after %s', async (scenario) => {
+    it.each(['fresh start', 'committed launch refusal', 'automatic send refusal'])('starts a headless configured PR Fix after %s', async (scenario) => {
         const fixture = await createTriagePullRequestReviewActionTestkit({
             manualCheckout: { repository: repository.repository },
             caller: { kind: 'automationRun', runId: 'run-fix', automationId: 'workflow-fix', cause: { kind: 'manual' } },
@@ -1362,7 +1362,9 @@ describe('configured action execution through the shared Session owner', () => {
                     retryable: false, agentId: 'pi', sessionId: 'fix-session' }] : []),
                 spawnSuccess({ sessionId: 'fix-session', disposition: scenario === 'fresh start' ? 'created' : 'rejoined' }),
             ],
-            send: [{ status: 'accepted', localId: 'fix-input' }],
+            send: [scenario === 'automatic send refusal'
+                ? { status: 'rejected', code: 'session_input_archived' }
+                : { status: 'accepted', localId: 'fix-input' }],
         });
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: settlement.agentTarget.identity };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
@@ -1395,9 +1397,15 @@ describe('configured action execution through the shared Session owner', () => {
         const selected = { entryRef: request.entryRef, sourceInstanceId: request.instance.instance.sourceInstanceId };
         const input = parseHandoffInput({ v: 1, handoff: {
             task: 'fix', configuredActionId: configured.actionId, context: { kind: 'entry', entry: selected },
-            evidence: [{ kind: 'entry', entry: selected }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
+            evidence: [{ kind: 'entry', entry: selected }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' },
+            delivery: scenario === 'automatic send refusal' ? 'send' : 'configured',
         } });
         const run = createTriageRunConfiguredActionHandler();
+        if (scenario === 'automatic send refusal') {
+            await expect(run(input, context)).rejects.toMatchObject({ code: 'session_input_archived' });
+            expect(invoker.callsFor('session.message.send')).toHaveLength(1);
+            return;
+        }
         let result = await run(input, context);
         if (scenario === 'committed launch refusal') {
             expect(result).toMatchObject({

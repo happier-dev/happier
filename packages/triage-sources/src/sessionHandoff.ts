@@ -6,6 +6,7 @@ import {
   TriageSessionHandoffResultV1Schema,
   type TriageSessionHandoffInputV1,
   TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1,
+  TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
   TriageReadSessionHandoffChoicesInputV1Schema,
   type TriageReadSessionHandoffChoicesInputV1,
   TriageSessionHandoffChoicesV1Schema,
@@ -17,7 +18,7 @@ export type TriageSessionHandoffHostV1 = Readonly<{
   executeAction(ref: PluginContributionRef, input: JsonValue, options?: Readonly<{ signal?: AbortSignal }>): Promise<JsonValue | void>;
 }>;
 
-export const TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 = Object.freeze({ pluginId: 'happier.triage', localId: 'sessions/run-configured-v1' });
+export { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 };
 
 export type TriageSessionHandoffChoicesReadOutcomeV1 =
   | TriageSessionHandoffChoicesV1

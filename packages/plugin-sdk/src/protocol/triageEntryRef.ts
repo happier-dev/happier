@@ -1,5 +1,6 @@
 export {
     TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1,
+    TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
     TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import * as canonical from '@happier-dev/protocol/tasks/entryRefV1';

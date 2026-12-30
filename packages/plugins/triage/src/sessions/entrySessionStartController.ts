@@ -151,6 +151,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     destinationChoice?: 'existingSession';
     launchMode?: 'start' | 'review';
     fixButton?: true;
+    backgroundSend?: true;
     /** The pressed action, whole. Every member of it decides something below. */
     action: TriageActionV1;
     /**
@@ -1201,7 +1202,7 @@ export function createTriageEntrySessionStartController(
                     : { kind: 'saved' as const };
                 const chosenAgentNeedsSetup = request.resolvedAgentTarget !== undefined && request.requestedTask === undefined;
                 const authorDraftForStart = action.target.kind === 'reviewStart'
-                    || (request.fixButton !== true && !composes && (take !== undefined || chosenAgentNeedsSetup));
+                    || (request.fixButton !== true && !request.backgroundSend && !composes && (take !== undefined || chosenAgentNeedsSetup));
                 const compose = async (
                     placementForDraft = executionPlacement, agentForDraft = explicitAgent, takeForDraft = composerTake ?? take,
                 ) => {

@@ -19,6 +19,8 @@ import { ForgeCiFailureSummaryV1Schema } from '../ci/v1/failureSummary.js';
 import { ForgeReleaseNotesContextV1Schema } from '../releases/v1/operations.js';
 import { TriageActionIdV1Schema, TriageActionSubjectV1Schema, TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema } from './identity.js';
 
+export { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/plugin-sdk/protocol';
+
 const closed = { policy: 'closed' } as const;
 const text = defineProtocolString();
 const bool = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
@@ -57,7 +59,6 @@ export const TriageFailureSubjectV1Schema = defineProtocolUnion([
 ]);
 export type TriageFailureSubjectV1 = ReturnType<typeof TriageFailureSubjectV1Schema.parse>;
 
-export const TRIAGE_DEFAULT_FIX_ACTION_ID_V1 = 'fix';
 export const TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 = 'investigate';
 export const TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1 = Object.freeze({
     pluginId: 'happier.triage', localId: 'actions/read-v1',

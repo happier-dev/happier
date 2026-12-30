@@ -25201,6 +25201,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         workThroughEachFile: { title: 'Pracuj nad każdym plikiem', description: 'Każdy plik z listy po kolei: przeanalizuj go, potem sprawdź zmianę.' },
         repairUntilItPasses: { title: 'Naprawiaj do powodzenia', description: 'Naprawiaj i sprawdzaj do powodzenia lub wyczerpania dozwolonych prób. Potem sprawdź ostatnią naprawę.' },
         triageAnIssue: { title: 'Sklasyfikuj zgłoszenie', description: 'Sklasyfikuj zgłoszenie. Napraw błąd lub przygotuj odpowiedź.' },
+        fixAssignedIssue: { title: 'Naprawiaj zgłoszenia przypisane do mnie', description: 'Gdy ktoś przypisze Ci zgłoszenie, agent je przejmuje i zaczyna pracę.' },
         morningDigest: { title: 'Poranne podsumowanie', description: 'Podsumuj zmiany projektu i wyślij je sobie. Dodaj wyzwalacz na każdy poranek.' },
         deployOnPush: { title: 'Wdróż po pushu lub scaleniu', description: 'Skonfiguruj autoryzowany wyzwalacz repozytorium i stałe środowisko, aby wdrożyć dokładny commit zdarzenia za pomocą akcji, bez agenta.' },
     } };

@@ -16,6 +16,13 @@ import { createPluginWebhookEndpointActionsV1 } from "@/app/plugins/webhooks/end
 import { claimPluginWebhookDeliveryV1, renewPluginWebhookDeliveryV1, completePluginWebhookDeliveryV1 } from "@/app/plugins/webhooks/claimStore";
 import { signAccountPqModeConversion } from "@/testkit/accountEncryption";
 
+import { ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1, ASSIGNMENT_FIX_STARTER_KEY_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { bindAutomationWorkflowInputs, readBoundPluginEventTrigger, resolveAutomationWorkflowOccurrenceSeed, resolveWorkflowActionFieldBinding } from '../../../../cli/src/daemon/workflows/input';
+import { PLUGIN_MANIFEST as triageManifest } from '../../../../../packages/plugins/triage/src/manifest';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import {
@@ -110,6 +117,8 @@ import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from 
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationObservationOnlyDefinitionV1Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from "@happier-dev/protocol/deployments/healthCheckV1";
 import {
@@ -4559,9 +4568,18 @@ describe("Automation Event admission", () => {
             definitionEnvelope: triggerDefinitionEnvelope({ eventRef, sourceInstanceId, filter,
                 webhookRoutingSourceInstanceId: sourceInstanceId }),
         } });
-        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
-            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Handle the assignment" }),
-        );
+        const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === ASSIGNMENT_FIX_STARTER_KEY_V1);
+        if (!starter) throw new Error("Missing assignment Workflow");
+        const action = triageManifest.contributes.actions.find(declaration => declaration.id === TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.localId);
+        if (!action) throw new Error("Missing registered Triage Action");
+        const targetKey = buildAgentTargetKeyV2({ kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } });
+        const roleOverrides = [{ roleId: ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1, engine: { agentTargetKey: targetKey } }];
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 1,
+            workflow: { t: "plain", v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" },
+                inlineDefinition: starter.definition, roleOverrides } },
+            triggerEvidence: null,
+        });
         if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
         await db.automation.update({ where: { id: AUTOMATION_ID }, data: { templateCiphertext: recipe.serialized, targetType: null } });
         const admit = async (event: NonNullable<ReturnType<typeof normalize>>) => admitAutomationEventV1({
@@ -4615,7 +4633,45 @@ describe("Automation Event admission", () => {
         if (first?.kind !== "admitted") throw new Error("Expected the assignment to start after a computer was enabled");
         const claim = () => claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
             leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
-        expect((await claim()).run?.id).toBe(first.runId);
+        const { run } = await claim();
+        if (!run) throw new Error("Expected claimed assignment Workflow");
+        expect(run.id).toBe(first.runId);
+        const evidence = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.triggerEvidenceEnvelope ?? "null"));
+        if (evidence.t !== "plain") throw new Error("Expected plain assignment evidence");
+        const cause = decodeAutomationRunCause(run);
+        const event = AutomationPluginEventOccurrenceEvidenceV1Schema.parse(evidence.v);
+        expect(matchesCauseEvidence(cause, event)).toBe(true);
+        const trigger = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.triggerDefinitionEnvelope ?? "null"));
+        if (trigger.t !== "plain") throw new Error("Expected plain admitted trigger");
+        const admittedPluginTrigger = readBoundPluginEventTrigger(run.automationId, cause, trigger.v);
+        expect(admittedPluginTrigger?.kind).toBe("available");
+        const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(run.executionInputEnvelope ?? "null"));
+        if (envelope.t !== "plain") throw new Error("Expected plain Workflow execution input");
+        const stored = AutomationStoredWorkflowDefinitionV2ReadSchema.parse(envelope.v);
+        const definition = stored.inlineDefinition;
+        const fix = definition?.blocks[0];
+        if (!definition || fix?.kind !== "action") throw new Error("Expected an admitted Fix step");
+        const inputs = bindAutomationWorkflowInputs({ definition,
+            evidence: resolveAutomationWorkflowOccurrenceSeed({ automationId: run.automationId, cause,
+                openedEvidence: evidence.v, matchedPluginEvent: event, admittedPluginTrigger,
+                roleOverrides: stored.roleOverrides }),
+        });
+        expect(await resolveWorkflowActionFieldBinding(fix.input.handoff, {
+            inputs,
+            resolveResult: async () => { throw new Error("No earlier step in the assignment Workflow"); },
+            resolveWorkspace: async () => { throw new Error("No earlier workspace in the assignment Workflow"); },
+        }, undefined, readWorkflowActionFieldTextEncodingV1(action.inputSchema, "handoff"))).toEqual({
+            task: "fix", configuredActionId: "fix", sessionChoice: { kind: "new" }, delivery: "send",
+            agentChoice: { kind: "target", targetKey },
+            context: { kind: "entry", entry: { sourceInstanceId, entryRef: {
+                source: { pluginId: eventRef.pluginId, localId: "github-forge" },
+                collisionScope: "github:77", kindId: "issue", entryId: "12",
+            } } },
+            evidence: [{ kind: "entry", entry: { sourceInstanceId, entryRef: {
+                source: { pluginId: eventRef.pluginId, localId: "github-forge" },
+                collisionScope: "github:77", kindId: "issue", entryId: "12",
+            } } }],
+        });
         expect(normalize("unassign", 12, "octocat", "unassigned")).toBeNull();
         const reassigned = assignment("reassign", 12);
         const coalesced = { results: [{ kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true }] };

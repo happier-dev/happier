@@ -436,6 +436,7 @@ export type { TriageFailureSubjectV1, TriageSessionHandoffAuthoredInputV1, Triag
     TriageSessionHandoffAuthoredResultV1, TriageSessionHandoffResultV1 } from './sessionHandoff.js';
 export {
     TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
+    TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
     TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1,
     TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1,
     TriageReadSessionHandoffChoicesInputV1Schema,
