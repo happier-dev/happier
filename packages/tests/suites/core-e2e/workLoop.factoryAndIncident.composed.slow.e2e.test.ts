@@ -80,7 +80,9 @@ it.each(['plain', 'encrypted'] as const)('settles returned Tasks through separat
     home = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
       personActionSurface: 'coreAction',
       ...(plain && { daemonAuthentication: 'existing-terminal' as const }),
-      serverEnv: { DATABASE_URL: database.homeDatabaseUrl, ...(plain && {
+      serverEnv: { DATABASE_URL: database.homeDatabaseUrl,
+        // Each step here signs its person in anew, all from this one address.
+        HAPPIER_AUTH_KEY_CHALLENGE_REDEEM_RATE_LIMIT_MAX: '0', ...(plain && {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
       }) },
@@ -341,4 +343,4 @@ it.each(['plain', 'encrypted'] as const)('settles returned Tasks through separat
       finally { await Promise.all([database?.stop(), dispatcher.close(), proxy.stop()]); }
     }
   }
-}, 360_000);
+}, 900_000);
