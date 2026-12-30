@@ -139,6 +139,13 @@ export type MessagingActionResultById = {
         sessionId: string;
         localId: string;
         persisted: true;
+        deliverables?: undefined | {
+            kind: 'artifact';
+            artifactId: string;
+            bodyVersion: number;
+            title?: string | undefined;
+            sourcePath?: string | undefined;
+        }[];
         filesNotKept?: undefined | {
             path: string;
             code: string;
