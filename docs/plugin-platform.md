@@ -9934,6 +9934,11 @@ The saved View detail can show the read timestamp and the exact saved query
 revision returned by Workbench. The same provenance appears in its Side Chat
 context. The bound read command keeps the launch input in the mounted host.
 
+An Agent that reads a table View gets one page of rows. When more rows exist, the result
+carries `tableRevision` and the statement's `completeness.continuation`. The Agent reads the
+next page with the same Action and `page: { revision, cursor }`, taken from those two values.
+The revision pins the View, so an edit between two pages cannot mix two versions.
+
 `happier.analytics-views/actions/update` is the content owner for view edits. The Action
 returns the Artifact revision and `executableChanged` after the revision-guarded write. Pinning
 a different query revision or changing the ordered parameter values sets that fact.

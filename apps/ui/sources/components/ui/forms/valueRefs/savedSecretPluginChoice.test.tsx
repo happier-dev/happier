@@ -43,10 +43,10 @@ await vi.hoisted(async () => {
 
 // The real store, catalog, host presentation and public plugin component, below the network/platform boundaries.
 const { SavedSecretChoiceList } = await import('@happier-dev/plugin-ui/components');
-const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../../packages/plugin-ui/src/presentationHost/context');
+const { PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
 const { createMountedPluginUiPresentationHost } = await import('@/components/plugins/surfaces/mountedPluginUiPresentationHost');
 const { SavedSecretReferenceChoice } = await import('./SavedSecretPickerModal');
-const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
 const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
 const { Modal } = await import('@/modal');
 const focusedUrl = 'https://picker-focused.test';
@@ -55,6 +55,12 @@ function presentationHost(lifetime: ServerAccountScopeLifetime | null = captureA
     return createMountedPluginUiPresentationHost(undefined, {
         automations: { accountLifetime: lifetime, target: { kind: 'app' }, isCurrent: () => lifetime?.isCurrent() ?? true },
     });
+}
+function HostScope(props: React.PropsWithChildren<{ lifetime?: ServerAccountScopeLifetime | null }>) {
+    const [host] = React.useState(() => presentationHost(props.lifetime));
+    return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(createSurfaceContextFixture())} presentationHost={host}>
+        {props.children}
+    </PluginUiHostPresentationScope>;
 }
 let home: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 
@@ -90,12 +96,10 @@ describe('plugin saved-secret choice', () => {
             const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
             const onSelect = vi.fn();
             const screen = await renderScreen(
-                <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture())}>
-                    <PluginUiPresentationHostProviderInternal host={presentationHost(lifetime)}>
-                        <SavedSecretChoiceList testIDPrefix="open-login" selectedRef={null} onConnect={vi.fn()} />
-                        <SavedSecretChoiceList testIDPrefix="inline-login" selectedRef={null} onSelect={onSelect} />
-                    </PluginUiPresentationHostProviderInternal>
-                </HappierUiEnvironmentProvider>,
+                <HostScope lifetime={lifetime}>
+                    <SavedSecretChoiceList testIDPrefix="open-login" selectedRef={null} onConnect={vi.fn()} />
+                    <SavedSecretChoiceList testIDPrefix="inline-login" selectedRef={null} onSelect={onSelect} />
+                </HostScope>,
             );
             try {
                 await screen.pressByTestIdAsync('open-login-open');
@@ -116,19 +120,19 @@ describe('plugin saved-secret choice', () => {
         const { entry } = await home!.addOwnerResource();
         await refreshSavedSecretCatalog(home!.scope, { includeMaterial: false });
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={presentationHost(null)}>
+            <HostScope lifetime={null}>
                 <SavedSecretChoiceList testIDPrefix="unbound-login" selectedRef={null} onSelect={vi.fn()} />
-            </PluginUiPresentationHostProviderInternal>,
+            </HostScope>,
         );
         expect(screen.findByTestId(`unbound-login:saved:${entry.ref}`)).toBeNull();
     });
 
     it('embeds database secret creation with a connection-string field and the enclosing form’s Cancel', async () => {
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={presentationHost()}>
+            <HostScope>
                 <SavedSecretChoiceList testIDPrefix="database-connect-secret" selectedRef={null} onSelect={vi.fn()}
                     connectionStringLabel="Connection string" />
-            </PluginUiPresentationHostProviderInternal>,
+            </HostScope>,
         );
         await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-value')).not.toBeNull());
         const value = screen.findAllByTestId('saved-secret-create-value').find(node => node.props.secureTextEntry);
@@ -275,9 +279,9 @@ describe('plugin saved-secret choice', () => {
         await refreshSavedSecretCatalog(home!.scope, { includeMaterial: true });
         const onSelect = vi.fn();
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={presentationHost()}>
+            <HostScope>
                 <SavedSecretChoiceList testIDPrefix="author" selectedRef={null} onSelect={onSelect} />
-            </PluginUiPresentationHostProviderInternal>,
+            </HostScope>,
         );
         const rowID = `author:saved:${entry.ref}`;
         await vi.waitFor(() => expect(screen.findAllByTestId(rowID)
@@ -333,9 +337,9 @@ describe('plugin saved-secret choice', () => {
 
         try {
             const screen = await renderScreen(
-                <PluginUiPresentationHostProviderInternal host={presentationHost()}>
+                <HostScope>
                     <DatabaseCredentialFixture />
-                </PluginUiPresentationHostProviderInternal>,
+                </HostScope>,
             );
             await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-value')).not.toBeNull());
             await act(async () => {
@@ -378,9 +382,9 @@ describe('plugin saved-secret choice', () => {
                 onSelect={({ ref }) => setSelectedRef(ref)} />;
         }
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={presentationHost()}>
+            <HostScope>
                 <InlineChoice />
-            </PluginUiPresentationHostProviderInternal>,
+            </HostScope>,
         );
         await screen.pressByTestIdAsync('inline:mode:new');
         await act(async () => {
