@@ -93,6 +93,7 @@ import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
+import { useSessionWorkUsedAction } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { WriteToLeadContext } from './WorkRowEnd';
 import { WorkGoOnLine } from './WorkGoOnLine';
 import { WorkSelectionBar } from './WorkSelectionBar';
@@ -493,6 +494,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
             } }); },
         }]
         : roleMenuActions, [canConfigureReviewer, lifetime, props.sessionId, roleMenuActions, sessionServerId]);
+    const usedAction = useSessionWorkUsedAction({
+        sessionId: props.sessionId, agentId: sessionAgentId, reportIds: sources?.reportIds,
+        recordingPrivacyWithheld: sources?.recordingPrivacyWithheld === true,
+        archivedReports, scope: canConfigureReviewer ? lifetime?.scope ?? null : null,
+    });
     // The lead this Session reports to is the pane's first fact, its "Managed by" row (lab P1w); the
     // header line says what is going on under it.
     const lineage = useSessionLineage(props.sessionId, sessionServerId);
@@ -660,8 +666,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
         </View>
     ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openTriggers, openWide, stepRunId, styles.headerActions]);
     usePaneHeaderSlotContent(React.useMemo(
-        () => ({ line: headerLine, action: headerAction, menuActions }),
-        [headerAction, headerLine, menuActions],
+        () => ({ line: headerLine, action: headerAction, menuActions: usedAction ? [usedAction, ...menuActions] : menuActions }),
+        [headerAction, headerLine, menuActions, usedAction],
     ));
     const stateGroups = React.useMemo(() => listWaitingFirst(crewTree?.groups ?? fullStateGroups), [crewTree, fullStateGroups]);
     const recentCount = stateGroups?.recent.length ?? 0;

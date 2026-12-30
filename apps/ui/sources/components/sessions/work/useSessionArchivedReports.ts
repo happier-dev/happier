@@ -19,6 +19,8 @@ export function useSessionArchivedReports(params: Readonly<{
     enabled: boolean;
 }>): Readonly<{
     loading: boolean;
+    readingMembership: boolean;
+    coverageComplete: boolean;
     identityConflictServerId: string | null;
     failure: SessionListFailure | null;
     retry: () => Promise<SessionListFailure | undefined>;
@@ -48,10 +50,14 @@ export function useSessionArchivedReports(params: Readonly<{
         && state.failureReason !== 'identity_conflict' && state.failureReason !== 'unsupported'
         ? { reason: state.failureReason ?? 'network', code: state.failureCode }
         : null;
+    const loading = active && supported && !settled;
     return {
         failure,
         retry: query.retry,
-        loading: active && supported && !settled,
+        loading,
+        // Earlier pages already supply archive rows while the rest of the membership is still arriving.
+        readingMembership: active && supported && (!settled || state?.phase === 'refreshing' || cursor !== ''),
+        coverageComplete: query.coverageComplete,
         identityConflictServerId: active && state?.failureReason === 'identity_conflict' ? serverId : null,
     };
 }

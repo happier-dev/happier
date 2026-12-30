@@ -8,6 +8,7 @@ import { AgentPickerHelpersNote } from '@/components/sessions/agentPicker/AgentP
 import { Text } from '@/components/ui/text/Text';
 import { SessionWorkSourcesProvider } from '@/components/sessions/work/sessionWorkSources';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
+import { WorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import type { WorkWentOnRow } from '@/components/sessions/stayInCharge/WorkWentOn';
 import { UsageLimitWays } from '@/components/sessions/usageLimitRecovery/UsageLimitWays';
 import { UsageLimitWentOn } from '@/components/sessions/usageLimitRecovery/UsageLimitWentOn';
@@ -26,6 +27,20 @@ const wentOn: readonly WorkWentOnRow[] = [
     { key: 'page', title: 'Page', agentId: 'claude', line: 'Not yet', changed: 'done', wentOn: 'pending' },
     { key: 'checkout', title: 'Checkout', agentId: 'claude', line: 'Not yet', changed: 'pending', wentOn: 'pending' },
 ];
+
+const usedWorkers = [['lead', 'Leading', 'claude'], ['page', 'Page', 'claude'], ['checkout', 'Checkout', 'claude'], ['email', 'Email', 'codex'], ['codes', 'Codes', 'codex'], ['tests', 'Tests', 'codex']]
+    .map(([key, title, agentId]) => ({ key: key!, title: title!, agentId: agentId!, sessionId: key!, accountId: 'me' }));
+const usedRow = (sessionId: string, agentId: string, total: number, viaProvider: boolean): React.ComponentProps<typeof WorkUsed>['rows'][number] => ({
+    id: `${sessionId}-${total}`, observedAtMs: FIXTURE_NOW, sessionId, turnId: null, agentId, modelId: null,
+    machineId: null, projectKey: null, workspaceId: null, source: null,
+    providerAttribution: 'known', providerSource: viaProvider ? 'provider' : 'native',
+    providerConnectionId: viaProvider ? `specimen-${agentId}` : null, connectedAccount: null,
+    cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' },
+    tokens: { total, input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null },
+});
+const usedRows = [usedRow('lead', 'claude', 480_000, true), usedRow('lead', 'claude', 220_000, false), usedRow('page', 'claude', 1_840_000, true),
+    usedRow('checkout', 'claude', 740_000, true), usedRow('checkout', 'claude', 1_300_000, false), usedRow('email', 'codex', 740_000, true),
+    usedRow('codes', 'codex', 1_730_000, true), usedRow('tests', 'codex', 12_000, true)];
 
 /** Dev-only: the moments of staying in charge (Agents at Work lab, story 12), drawn by their real owners over fixture facts. */
 export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>) {
@@ -56,6 +71,9 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
                 wentOn.map((row): WorkWentOnRow => ({ ...row, line: 'At work', changed: 'done', wentOn: 'seen' })),
             ].map((rows, index) => <View key={index} style={styles.scene}>
                 <UsageLimitWentOn rows={rows} account="shop@example.com" onTryAgain={noop} onClose={noop} />
+            </View>) : null}
+            {shows('used') ? [usedRows, []].map((rows, index) => <View key={index} style={styles.scene}>
+                <WorkUsed rows={rows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: 'at_least' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={1} />
             </View>) : null}
         </ScrollView>
     );

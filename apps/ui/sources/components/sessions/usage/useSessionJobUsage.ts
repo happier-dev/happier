@@ -1,0 +1,63 @@
+import * as React from 'react';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
+import {
+    decideWorkSpendingLimitV1, readWorkUsageTotalV1, workSpendingLimitMeasureV1, type WorkSpendingLimitV1,
+} from '@happier-dev/protocol/usage/workSpendingLimitV1';
+
+import { useHomeUsageQueryModel } from '@/components/settings/usage/useHomeUsageQueryModel';
+
+export type SessionJobUsageMember = Readonly<{ sessionId: string; accountId: string; machineId: string | null }>;
+type JobMoneyBasis = Extract<WorkSpendingLimitV1['basis'], 'money_billed' | 'value_at_api_prices'>;
+
+/** Use the admitted job membership and qualify the read to the viewer's own Home and Account. */
+export function useSessionJobUsage({ serverId, accountId, jobId, members, omitsJobMembers = false, limit, moneyBasis = 'money_billed' }: Readonly<{
+    serverId: string;
+    accountId: string;
+    jobId: string;
+    members: readonly SessionJobUsageMember[];
+    omitsJobMembers?: boolean;
+    limit?: WorkSpendingLimitV1;
+    moneyBasis?: JobMoneyBasis;
+}>) {
+    const membership = React.useMemo(() => ({
+        sessionIds: members.filter(member => member.accountId === accountId).map(member => member.sessionId),
+        excluded: members.filter(member => member.accountId !== accountId),
+    }), [accountId, members]);
+    const shownBasis = limit && limit.basis !== 'tokens' ? limit.basis : moneyBasis;
+    const costMode = workSpendingLimitMeasureV1(shownBasis);
+    const offset = limit?.period.kind === 'month' ? limit.period.timeZoneOffsetMinutes : 0;
+    const month = limit?.period.kind === 'month' ? resolveUsageBucketBounds('month', Date.now(), offset) : undefined;
+    const monthStart = month?.bucketStartMs;
+    const monthEnd = month?.bucketEndMs;
+    const query = React.useMemo(() => membership.sessionIds.length > 0 ? normalizeUsageQuery({
+        session: membership.sessionIds,
+        period: monthStart === undefined ? { relative: 'all' } : { startMs: monthStart, endMs: monthEnd },
+        timeZoneOffsetMinutes: offset,
+        costBasis: costMode,
+        // The rows of this one job, read only while a screen shows who used what.
+        includeContributions: true,
+        includeSeries: false,
+        includeComparison: false,
+        includeQuotaHistory: false,
+        includeQuota: false,
+        includeSessionEvidence: false,
+        includeTranscriptEvidence: false,
+        includeWorkEvidence: false,
+    }) : null, [costMode, membership.sessionIds, monthStart, monthEnd, offset]);
+    const model = useHomeUsageQueryModel({ serverId, accountId, query, instanceId: jobId });
+    const accounting = model.slice?.accounting;
+    const omitsJobMembersFromTotals = omitsJobMembers || membership.excluded.length > 0;
+    return {
+        tokens: readWorkUsageTotalV1(accounting, 'tokens', omitsJobMembersFromTotals),
+        money: readWorkUsageTotalV1(accounting, costMode, omitsJobMembersFromTotals),
+        moneyBasis: shownBasis,
+        contributions: accounting?.contributions ?? null,
+        excluded: membership.excluded,
+        decision: limit ? decideWorkSpendingLimitV1(limit, accounting, omitsJobMembersFromTotals) : null,
+        settled: accounting != null || query === null,
+        pending: model.pending,
+        error: model.error?.code ?? model.slice?.sources.find(source => source.source === 'accounting')?.errorCode,
+        refresh: model.refresh,
+    };
+}

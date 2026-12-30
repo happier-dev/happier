@@ -99,6 +99,7 @@ export type SessionWorkSources = Readonly<{
     serverId: string | null;
     operationBinding?: ServerAccountScopeLifetime;
     recordingPrivacyWithheld?: boolean;
+    reportIds?: readonly string[];
     runningWorkCount?: number;
     leadStatus?: WorkStatusPresentation | null;
     workflowActivity: SessionWorkflowActivityState;
@@ -494,10 +495,11 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         managedRuns,
         agentActivity: params.agentActivity,
         recordingPrivacyWithheld,
+        reportIds,
         runningWorkCount: params.runningWorkCount,
         leadStatus,
         projection,
-    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, workflowActivity]);
+    }), [leadStatus, managedRuns, operationBinding, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, reportIds, workflowActivity]);
 }
 
 /**
