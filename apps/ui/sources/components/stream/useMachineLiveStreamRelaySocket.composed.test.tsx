@@ -13,12 +13,9 @@ import {
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
 import { answerDesktopHttpFetch, createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
-import { installSocketIoClientFactoryBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import type { SocketIoClientFactory } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
-// HTTP Account/route discovery is external; the relay uses a real loopback Socket.IO
-// connection through the production pool, shared relay owner and mounted hook.
-const boundary = await installSessionOpsNetworkBoundary();
 const physicalClients: Socket[] = [];
 const protectedAddress = 'https://protected-viewer.example.test';
 const certificate = vi.hoisted(() => ({
@@ -54,8 +51,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     },
 }));
 const protectedDials: string[] = [];
-const { io: dialSocket } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
-installSocketIoClientFactoryBoundary((...args) => {
+const socketFactory: SocketIoClientFactory = (dialSocket, ...args) => {
     const isProtected = typeof args[0] === 'string' && new URL(args[0]).origin === protectedAddress;
     const options = args[1];
     const desktop = isProtected && certificate.desktop;
@@ -78,7 +74,10 @@ installSocketIoClientFactoryBoundary((...args) => {
     }
     physicalClients.push(socket);
     return socket;
-});
+};
+// HTTP Account/route discovery is external; the relay uses a real loopback Socket.IO
+// connection through the production pool, shared relay owner and mounted hook.
+const boundary = await installSessionOpsNetworkBoundary({ socketFactory });
 const { useMachineLiveStreamRelaySocket } = await import('./useMachineLiveStreamRelaySocket');
 const { useMachineLiveStreamId } = await import('./useMachineLiveStreamId');
 const { useSimulatorRelayIngestion } = await import('@/components/devices/simulator/relay/useSimulatorRelayIngestion');

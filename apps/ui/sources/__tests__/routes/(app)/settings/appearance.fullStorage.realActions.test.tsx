@@ -150,7 +150,7 @@ describe('Appearance preferences through Actions with full browser storage', () 
         view.fillStorage();
         await view.set();
         await vi.waitFor(() => expect(view.alert).toHaveBeenCalledWith(
-            t('common.error'), t('common.requestFailed'),
+            t('common.error'), t('errors.networkError'),
         ));
         expect(view.refusedWrites()).toBeGreaterThan(0);
         expect(view.find().props.value).toBe(true);
