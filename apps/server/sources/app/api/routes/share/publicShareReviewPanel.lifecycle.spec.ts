@@ -584,11 +584,15 @@ it.each(["retained", "moderated"] as const)("applies new replies while the edite
       expect([edit()?.selectionStart, edit()?.selectionEnd, edit()?.selectionDirection]).toEqual([2, 6, "backward"]);
     } else {
       expect(panel.querySelector("[data-comment-thread=mine]")).toBeNull();
-      expect(edit()).toBeNull();
+      expect(edit()?.value).toBe("Unsent edit");
+      expect(edit()?.readOnly).toBe(true);
+      expect(document.activeElement).toBe(edit());
       expect(pinIds).toEqual([]);
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.waitFor(() => expect(pinIds).toEqual(["mine"]));
-      expect(edit()).toBeNull();
+      expect(panel.querySelector("[data-comment-thread=mine] textarea")).toBeNull();
+      expect(edit()?.value).toBe("Unsent edit");
+      expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "GET"]);
     }
     expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Unsent comment");
   } finally {
@@ -1045,6 +1049,72 @@ it.each([
     controller.abort();
   }
 });
+
+it.each(["refused edit", "untouched edit"] as const)(
+  "keeps only unsent edits copyable after a comment is withdrawn on %s", async change => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const removed = plainComment("removed", "Original comment", 1);
+    const kept = plainComment("kept", "Surviving comment", 2);
+    let comments = [removed, kept];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_, init) => {
+      if (init?.method === "PATCH") return Response.json({ error: "discussion_not_found" }, { status: 404 });
+      return Response.json({ ...openReview, nextBeforeSeq: null, comments });
+    });
+    const removedThread = () => panel.querySelector<HTMLElement>('[data-comment-thread="removed"]');
+    const keptThread = () => panel.querySelector<HTMLElement>('[data-comment-thread="kept"]');
+    const recovered = () => panel.querySelector<HTMLTextAreaElement>('textarea[data-comment-draft="withdrawn-edit"]');
+    const enter = (area: HTMLTextAreaElement, value: string) => {
+      area.value = value;
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const returnToTab = () => document.dispatchEvent(new Event("visibilitychange"));
+    try {
+      mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+        encrypted: false, storage: null, signal: controller.signal });
+      await vi.waitFor(() => expect(removedThread()).not.toBeNull());
+      const rootDraft = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+      enter(rootDraft, "Independent comment draft");
+      clickButton(keptThread()!, "Reply");
+      enter(keptThread()!.querySelector("textarea")!, "Waiting reply");
+      clickButton(removedThread()!, "Edit");
+      const edit = removedThread()!.querySelector("textarea")!;
+      expect(edit.value).toBe("Original comment");
+      if (change !== "untouched edit") enter(edit, "Unsent edit");
+
+      comments = [kept];
+      if (change === "refused edit") clickButton(removedThread()!, "Save");
+      else returnToTab();
+      await vi.waitFor(() => {
+        expect(removedThread()).toBeNull();
+        if (change !== "untouched edit") expect(recovered()?.value).toBe("Unsent edit");
+      });
+      if (change === "untouched edit") expect(recovered()).toBeNull();
+      else {
+        expect(recovered()!.readOnly).toBe(true);
+        expect(recovered()!.parentElement?.querySelector("[data-primary]")).toBeNull();
+      }
+      expect(rootDraft.value).toBe("Independent comment draft");
+      expect(keptThread()!.querySelector("textarea")?.value).toBe("Waiting reply");
+      expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(
+        change === "refused edit" ? ["GET", "PATCH", "GET"] : ["GET", "GET"],
+      );
+
+      comments = [removed, kept];
+      returnToTab();
+      await vi.waitFor(() => expect(removedThread()).not.toBeNull());
+      expect(removedThread()!.querySelector("textarea")).toBeNull();
+      clickButton(removedThread()!, "Edit");
+      expect(removedThread()!.querySelector("textarea")?.value).toBe("Original comment");
+      if (change !== "untouched edit") {
+        clickButton(recovered()!.parentElement!, "Cancel");
+        expect(recovered()).toBeNull();
+      }
+    } finally {
+      controller.abort();
+    }
+  },
+);
 
 it("keeps a withdrawn reply draft without offering another send to its parent", async () => {
   const panel = document.createElement("aside");

@@ -124,9 +124,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const retry = button('Try again', () => { void refresh(); });
     status.append(statusText);
     const footer = element('div', { 'data-comments-footer': '' });
-    const withdrawnReplies = element('div', { 'aria-live': 'polite' });
+    const withdrawnDrafts = element('div', { 'aria-live': 'polite' });
     const composerSlot = element('div');
-    footer.append(withdrawnReplies, composerSlot);
+    footer.append(withdrawnDrafts, composerSlot);
 
     // The composer stays mounted across list renders so a draft is never lost.
     const composer = element('form', { 'data-comments-composer': '' });
@@ -235,19 +235,22 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         editDrafts.clear();
         if (replying !== null) discardReply(replying);
         replyDrafts.clear();
-        withdrawnReplies.replaceChildren();
+        withdrawnDrafts.replaceChildren();
         deleting = null;
         reacting = null;
     }
-    async function failWrite(failure: PublicShareReviewFailure, replyTarget?: string) {
+    async function failWrite(failure: PublicShareReviewFailure, draftTarget?: string) {
         if (failure !== 'comment_missing' && failure !== 'comments_disabled' && failure !== 'unavailable') {
             fail(failure);
             return;
         }
-        let replyRecovered = false;
-        if (failure === 'comment_missing' && replyTarget !== undefined) {
-            comments = comments.filter(comment => comment.id !== replyTarget);
-            replyRecovered = keepWithdrawnReply(replyTarget);
+        let draftRecovered = false;
+        if (failure === 'comment_missing' && draftTarget !== undefined) {
+            const target = comments.find(comment => comment.id === draftTarget);
+            comments = comments.filter(comment => comment.id !== draftTarget);
+            const editRecovered = keepWithdrawnEdit(draftTarget, target?.opened?.text);
+            const replyRecovered = keepWithdrawnReply(draftTarget);
+            draftRecovered = editRecovered || replyRecovered;
         }
         // The write refusal also covers view-only review and individual missing comments. Its read supersedes any pending refresh.
         const lastReview = review;
@@ -257,7 +260,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (signal.aborted) return;
         if (result.ok) {
             acceptNewest(result.value, lastReview);
-            if (!replyRecovered) notice = FAILURE_COPY[failure];
+            if (!draftRecovered) notice = FAILURE_COPY[failure];
         } else {
             loaded = true;
             if (failure === 'unavailable' && result.failure !== 'comments_disabled') {
@@ -444,9 +447,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         top.append(element('time', { datetime: new Date(comment.createdAt).toISOString() }, ago(comment.createdAt, now)));
         node.append(top);
         const editDraft = editDrafts.get(comment.id);
-        if (editing === comment.id && editDraft) {
+        if (editing === comment.id) {
             const area = element('textarea', { rows: '2', 'data-comment-draft': 'edit', 'aria-label': 'Edit comment' });
-            area.value = editDraft.text;
+            area.value = editDraft?.text ?? comment.opened?.text ?? '';
             onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
             const row = element('div', { 'data-comment-actions': '' });
             if (canPost()) row.append(writeButton('Save', () => {
@@ -455,7 +458,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 const submittedEdit = editDrafts.get(comment.id);
                 void act(async () => {
                     const result = await client.edit(comment, next);
-                    if (!result.ok) { await failWrite(result.failure); return false; }
+                    if (!result.ok) { await failWrite(result.failure, comment.id); return false; }
                     comments = comments.map(entry => entry.id === comment.id ? result.value : entry);
                     if (editDrafts.get(comment.id) === submittedEdit) discardEdit(comment.id);
                     return true;
@@ -506,7 +509,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             }));
             if (comment.mine && comment.opened) {
                 row.append(listButton('Edit', () => {
-                    if (!editDrafts.has(comment.id)) editDrafts.set(comment.id, { text: comment.opened?.text ?? '' });
                     editing = comment.id;
                     render();
                     focusDraft('edit');
@@ -554,15 +556,25 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         client.discardPostDraft(id);
         if (replying === id) replying = null;
     }
+    function keepWithdrawnEdit(id: string, publishedText: string | undefined): boolean {
+        const saved = editDrafts.get(id)?.text;
+        const hadFocus = editing === id && list.contains(document.activeElement)
+            && document.activeElement?.matches('[data-comment-draft="edit"]');
+        discardEdit(id);
+        return saved !== publishedText && showWithdrawnDraft('edit', saved, hadFocus);
+    }
     function keepWithdrawnReply(id: string): boolean {
         const saved = replyDrafts.get(id)?.text;
         const hadFocus = replying === id && list.contains(document.activeElement)
             && document.activeElement?.matches('[data-comment-draft="reply"]');
         discardReply(id);
+        return showWithdrawnDraft('reply', saved, hadFocus);
+    }
+    function showWithdrawnDraft(kind: 'edit' | 'reply', saved: string | undefined, hadFocus: boolean | undefined): boolean {
         if (!saved?.trim()) return false;
         const recovery = element('div');
         const area = element('textarea', {
-            rows: '2', 'data-comment-draft': 'withdrawn-reply', 'aria-label': 'Reply', readonly: '',
+            rows: '2', 'data-comment-draft': `withdrawn-${kind}`, 'aria-label': kind === 'edit' ? 'Edit comment' : 'Reply', readonly: '',
         });
         area.value = saved;
         const actions = element('div', { 'data-comment-actions': '' });
@@ -570,20 +582,21 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         cancel.addEventListener('click', () => recovery.remove(), { once: true, signal });
         actions.append(cancel);
         recovery.append(element('p', { 'data-comments-note': '' }, FAILURE_COPY.comment_missing), area, actions);
-        withdrawnReplies.append(recovery);
+        withdrawnDrafts.append(recovery);
         if (hadFocus) area.focus();
         return true;
     }
-    function discardMissingDrafts(previousPage?: readonly PublicShareGuestComment[]) {
+    function reconcileMissingDrafts(previousPage: readonly PublicShareGuestComment[], complete: boolean) {
         const admitted = new Set(comments.map(comment => comment.id));
         // After narrowing, only known other-guest rows lose draft eligibility on a
         // partial read. Our comments and owner answers may be admitted on an earlier page.
-        const excluded = previousPage && new Set(previousPage
+        const excluded = complete ? null : new Set(previousPage
             .filter(comment => !comment.mine && comment.author === 'guest').map(comment => comment.id));
         const isMissing = (id: string) => !admitted.has(id) && (!excluded || excluded.has(id));
         for (const id of editDrafts.keys()) {
-            if (isMissing(id)) discardEdit(id);
+            if (isMissing(id)) keepWithdrawnEdit(id, previousPage.find(comment => comment.id === id)?.opened?.text);
         }
+        if (editing !== null && isMissing(editing)) discardEdit(editing);
         for (const id of replyDrafts.keys()) {
             if (isMissing(id)) keepWithdrawnReply(id);
         }
@@ -673,9 +686,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             }
             // Paging extends the rows and cursor. Only the newest page replaces the review policy.
             const known = new Set(comments.map(comment => comment.id));
+            const previousPage = comments;
             comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
             nextBeforeSeq = result.value.nextBeforeSeq;
-            if (nextBeforeSeq === null) discardMissingDrafts();
+            if (nextBeforeSeq === null) reconcileMissingDrafts(previousPage, true);
         }
         render();
     }
@@ -699,7 +713,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!admitted.has(deleting ?? '')) deleting = null;
         if (!admitted.has(reacting ?? '')) reacting = null;
         closeReactorList();
-        discardMissingDrafts(previouslyVisible);
+        reconcileMissingDrafts(previouslyVisible, false);
         render();
     }
 
@@ -716,9 +730,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 || JSON.stringify(before) !== JSON.stringify(after)) closeReactorList();
         }
         nextBeforeSeq = newest.nextBeforeSeq;
-        if (nextBeforeSeq === null) discardMissingDrafts();
-        else if (previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {
-            discardMissingDrafts(previouslyVisible);
+        if (nextBeforeSeq === null || previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {
+            reconcileMissingDrafts(previouslyVisible, nextBeforeSeq === null);
         }
         if (visibilityChanged || nextBeforeSeq === null) {
             if (!comments.some(comment => comment.id === selected)) selected = null;
