@@ -1,3 +1,4 @@
+import { canKeepBackgroundRunFromWritingV1 } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import * as React from 'react';
 import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -154,12 +155,14 @@ export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, m
     const chosenAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId: enabled ? machineId : null }).agents;
     const observedAgents = machineId === undefined ? preferredAgents : chosenAgents;
     return React.useMemo(() => {
-        if (!enabled) return { entry: null, availableAgentTargetKeys: [] };
+        if (!enabled) return { entry: null, availableAgentTargetKeys: [], readOnlyAgentTargetKeys: [] };
         const availableAgentTargetKeys = entries.flatMap(({ backendTargetKey }) =>
             isKnownUnavailableDefaultTarget(observedAgents, backendTargetKey) ? [] : [backendTargetKey]);
+        const readOnlyAgentTargetKeys = entries.flatMap(({ backendTargetKey, agentCatalogEntry }) =>
+            canKeepBackgroundRunFromWritingV1(agentCatalogEntry.capabilities) ? [backendTargetKey] : []);
         // Without an explicit preference, wait for the configured rows before choosing.
         if (entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) {
-            return { entry: null, availableAgentTargetKeys };
+            return { entry: null, availableAgentTargetKeys, readOnlyAgentTargetKeys };
         }
         const preferred = resolvePreferredBackendTarget({
             availableBackendTargets: purposeTargets.length > 0 ? purposeTargets : entries.map((entry) => entry.backendTarget),
@@ -170,7 +173,7 @@ export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, m
             ? resolveRunnableDefaultTarget({ entries, target: preferred, observedAgents }) : null;
         const target = observed?.runnable ?? (machineId && observed?.cannotRun ? null : preferred);
         const key = target && resolveBackendTargetKeyV2(target);
-        return { entry: entries.find((entry) => entry.backendTargetKey === key) ?? null, availableAgentTargetKeys };
+        return { entry: entries.find((entry) => entry.backendTargetKey === key) ?? null, availableAgentTargetKeys, readOnlyAgentTargetKeys };
     }, [builtInDefault, enabled, entries, lastUsedAgent, lastUsedBackendTarget, machineId, observedAgents, purposeTargets, ready]);
 }
 

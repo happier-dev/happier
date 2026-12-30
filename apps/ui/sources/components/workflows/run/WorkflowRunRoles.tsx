@@ -87,7 +87,7 @@ export function useWorkflowRunRoleSelections(
         original.ok && current.ok && (!original.selection.engine || !current.selection.engine) && !rolesWithProfiles.has(roleId));
     const originTargetKey = useSessionSelector(originSession?.sessionId ?? '', originSession?.serverId, readOriginAgentTargetKey);
     const engineCatalog = useRoleEngineCatalog(needsDefault ? start?.serverId : null);
-    const { entry, availableAgentTargetKeys } = useRoleEngineDefaults({
+    const { entry, availableAgentTargetKeys, readOnlyAgentTargetKeys } = useRoleEngineDefaults({
         ...engineCatalog, enabled: needsDefault, machineId: start?.machineId,
     });
     const targetKey = originSession ? originTargetKey : entry?.backendTargetKey;
@@ -95,7 +95,8 @@ export function useWorkflowRunRoleSelections(
         const selections = resolved.map(({ roleId, original, current, layers }) => {
             const defaultSelection = targetKey && !rolesWithProfiles.has(roleId)
                 ? resolveRoleSelectionV1({ ...layers, defaultEngine: { agentTargetKey: targetKey },
-                    availableAgentTargetKeys: originSession ? [...availableAgentTargetKeys, targetKey] : availableAgentTargetKeys })
+                    availableAgentTargetKeys: originSession ? [...availableAgentTargetKeys, targetKey] : availableAgentTargetKeys,
+                    readOnlyAgentTargetKeys })
                 : null;
             const defaultEngine = defaultSelection?.ok ? defaultSelection.selection.engine : undefined;
             return { roleId, original, current, defaultEngine };
@@ -108,7 +109,7 @@ export function useWorkflowRunRoleSelections(
         const merged = new Map(overrides.map(override => [override.roleId, override] as const));
         for (const choice of submitted) merged.set(choice.roleId, { ...merged.get(choice.roleId), ...choice });
         return { catalog, selections, startOverrides: [...merged.values()] };
-    }, [availableAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
+    }, [availableAgentTargetKeys, readOnlyAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
 }
 
 /** Mounted only while the chip is open. */

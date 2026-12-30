@@ -150,3 +150,14 @@ export function supportsAgentWorkspaceWriteDenial(
 ): boolean {
   return capabilities?.workspaceWrites === 'deny';
 }
+
+/**
+ * Whether a background Run of this Agent can be kept from changing files. Such a Run uses the Session bridge when the
+ * Agent has a Session runtime. An Agent that declares nothing is let through; the computer decides when it opens.
+ */
+export function canKeepBackgroundRunFromWritingV1(
+  capabilities: Readonly<{ sessions?: Readonly<{ workspaceWrites?: 'deny' }> | null; executionRuns?: Readonly<{ workspaceWrites?: 'deny' }> | null }> | null | undefined,
+): boolean {
+  const run = capabilities?.sessions ?? capabilities?.executionRuns;
+  return !run || supportsAgentWorkspaceWriteDenial(run);
+}

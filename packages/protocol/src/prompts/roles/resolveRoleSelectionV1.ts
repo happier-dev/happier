@@ -20,6 +20,8 @@ export type ResolveRoleSelectionV1Input = Readonly<{
   runOverrides?: readonly RoleOverrideV1[];
   defaultEngine?: RoleEngineV1;
   availableAgentTargetKeys?: readonly string[];
+  /** The available targets that can be kept from changing files, when the host knows it. */
+  readOnlyAgentTargetKeys?: readonly string[];
 }>;
 export type RoleSelectionRefusalV1 = Readonly<{ code: 'role_target_unavailable' | 'role_source_incomplete' | 'target_unavailable';
   roleId: string; agentTargetKey?: string; reason?: 'engine_unavailable'; roleLeftOut?: RoleLeftOutV1 }
@@ -124,7 +126,9 @@ export function resolveRoleDefinitionV1(input: ResolveRoleSelectionV1Input): Res
         : buildBackendTargetKeyV2({ kind: 'backend', backendId: target.backendId });
     };
     const callerFamily = family(defaultEngine.agentTargetKey);
-    const alternative = input.availableAgentTargetKeys?.find((key) => family(key) !== callerFamily);
+    const alternative = input.availableAgentTargetKeys?.find((key) => family(key) !== callerFamily
+      // A Hands-off opinion from an Agent that can't be held to it would refuse the whole start.
+      && (selection.workspaceWrites !== 'deny' || input.readOnlyAgentTargetKeys?.includes(key) !== false));
     if (alternative) defaultEngine = { agentTargetKey: alternative };
   }
   const parsed = ResolvedRoleV1Schema.safeParse({

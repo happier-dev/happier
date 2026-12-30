@@ -4,7 +4,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPlugi
 import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryDescriptors, MachineAgentInventoryUnavailableError, projectMachineAgentsDetectResponse } from '../../capabilities/machineAgentInventory.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { listAgentExecutionTargetsV1 } from '../../agents/executionTargetV1.js';
-import { supportsAgentWorkspaceWriteDenial } from '../../plugins/contributions/agentSessionCapabilities.js';
+import { canKeepBackgroundRunFromWritingV1 } from '../../plugins/contributions/agentSessionCapabilities.js';
 import type { AcpCatalogSnapshotV1 } from '../../acp/catalog/catalogRowsV1.js';
 import { presetNamesAgentProgram, type AiLaunchProfile } from '../../profiles/read.js';
 import type { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
@@ -228,6 +228,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         const definitionIds = machine && Object.values(machine.roster.projection.agentsById)
           .some((agent) => agent.identity && listAgentExecutionTargetsV1(agent.identity).length === 0)
           ? await readDefinitionIds() : [];
+        const readOnlyAgentTargetKeys: string[] = [];
         roleSelection.availableAgentTargetKeys = machine ? Object.entries(machine.roster.projection.agentsById).flatMap(([agentId, agent]) => {
           const item = machine.inventory.items.find((candidate) => candidate.agentId === agentId);
           return agent.identity ? listAgentExecutionTargetsV1(agent.identity, definitionIds).flatMap((executionTarget) => {
@@ -235,9 +236,11 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             const available = executionTarget.definitionId === undefined
               ? item?.installed && item.platform.supported && item.dependencies.every((dependency) => dependency.installed)
               : object(machine.detachedBackends?.[key])?.available === true;
+            if (available && canKeepBackgroundRunFromWritingV1(agent.capabilities)) readOnlyAgentTargetKeys.push(key);
             return available ? [key] : [];
           }) : [];
         }) : [];
+        if (machine) roleSelection.readOnlyAgentTargetKeys = readOnlyAgentTargetKeys;
       }
       return roleSelection;
     };
@@ -398,9 +401,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           const [agentId, agent] = entry;
           if (!selectionAlreadyAdmitted && leaf.kind === 'step' && leaf.executionTarget.kind === 'detached_run'
             && (selection.workspaceWrites === 'deny' || selection.permissionMode === 'read-only')) {
-            // Detached Runs use the Session bridge when the Agent declares a Session runtime.
-            const capabilities = agent.capabilities?.sessions ?? agent.capabilities?.executionRuns;
-            if (capabilities && !supportsAgentWorkspaceWriteDenial(capabilities)) return { code: 'role_policy_unenforceable' };
+            if (!canKeepBackgroundRunFromWritingV1(agent.capabilities)) return { code: 'role_policy_unenforceable' };
           }
           if (leaf.executionTarget.kind === 'session' && agent.capabilities?.sessions?.open.includes('create') !== true) {
             return unavailable('session_creation_unavailable', { agentId });

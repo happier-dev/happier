@@ -803,9 +803,13 @@ describe('exact-machine workflow materialization effects', () => {
         expect(machineId).toBe('run-machine');
         calls.push(method);
         if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
-          protocolVersion: 1, projection: { v: 2, generation: 3, agentsById: { installed: {
-            id: 'installed', identity: { pluginId: 'test.agent', localId: 'agent' }, catalogAgentId: 'installed',
+          protocolVersion: 1, projection: { v: 2, generation: 3, agentsById: { writes: {
+            // Listed first and installed, but nothing keeps it from changing files.
+            id: 'writes', identity: { pluginId: 'writing.agent', localId: 'agent' }, catalogAgentId: 'writes',
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          }, installed: {
+            id: 'installed', identity: { pluginId: 'test.agent', localId: 'agent' }, catalogAgentId: 'installed',
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } },
           }, nativeOnly: {
             id: 'nativeOnly', identity: { pluginId: 'native.agent', localId: 'agent' }, catalogAgentId: 'nativeOnly',
             capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
@@ -814,10 +818,12 @@ describe('exact-machine workflow materialization effects', () => {
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
           } } },
         };
+        const installedCli = { ok: true, data: { installed: true, version: '1', latestVersion: null,
+          update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+          platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } };
         if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
-          'cli.installed': { ok: true, data: { installed: true, version: '1', latestVersion: null,
-            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
-            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+          'cli.writes': installedCli,
+          'cli.installed': installedCli,
           'tool.executionRuns': { ok: true, data: { available: detachedAvailable, features: { detachedScope: true }, backends: { installed: { available: true }, nativeOnly: { available: true } } } },
         } };
         throw new Error('unexpected_machine_method');
