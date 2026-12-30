@@ -293,7 +293,9 @@ function resolveSessionStartupFailureCause(
     const teamRefusal = readTeamCredentialRefusalCodeV1(code);
     if (teamRefusal) return presentSessionTeamCredentialBindingRejection(teamRefusal);
     // Also a reason that has no sentence, or that this reader isn't told.
-    if (code === 'team_credential_provider_binding_unavailable' || code === 'team_credential') return t('session.startFailure.cause.teamCredential');
+    // Nothing refused here: the start had no usable model, for example because the shared one is no longer the Session's.
+    if (code === 'team_credential_provider_binding_unavailable') return t('session.startFailure.cause.teamModelUnavailable');
+    if (code === 'team_credential') return t('session.startFailure.cause.teamCredential');
     const provider = ProviderErrorCodeV1Schema.safeParse(code);
     if (provider.success) {
         // The cause first (its title), then what to do: a one-line reader shows the cause.

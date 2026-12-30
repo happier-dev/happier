@@ -19,6 +19,7 @@ import {
 
 import {
   applySessionAgentTransitionCutover,
+  fetchRestrictedSessionAttachDetail,
   fetchSessionById,
   fetchSessionByIdCompat,
 } from './sessionsHttp';
@@ -53,6 +54,26 @@ describe('sessionControl.sessionsHttp.fetchSessionByIdCompat', () => {
     expect(warn).toHaveBeenCalledWith('[DAEMON RUN] Existing Session attach read failed',
       expect.objectContaining({ sessionDetailValidation }));
     expect(JSON.stringify([result, warn.mock.calls])).not.toContain(privateValue);
+  });
+
+  it('reports an absent Team model only after signed runtime admission', async () => {
+    const session = createSessionRecordFixture({ id: 's1', encryptionMode: 'plain' });
+    const data = { session, accessKey: { machineEnvelope: null } };
+    const admitted = { ...data, restrictedRuntimeAdmission: { v: 1 } };
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce({ status: 200, data })
+      .mockResolvedValueOnce({ status: 200, data: admitted })
+      .mockResolvedValueOnce({ status: 200, data: admitted });
+    const request = { reason: 'manual-recovery' as const, token: 't', sessionId: 's1' };
+    const proof = { 'x-fixture-session-proof': 'signed' };
+
+    const enrolled = await fetchRestrictedSessionAttachDetail(request);
+    expect(enrolled).toMatchObject({ runtimeAdmitted: false });
+    expect(enrolled?.session).not.toHaveProperty('acceptedTeamCredentialBinding');
+    await expect(fetchRestrictedSessionAttachDetail({ ...request, resolveAuthorizationHeaders: () => proof }))
+      .resolves.toMatchObject({ runtimeAdmitted: true, session: { acceptedTeamCredentialBinding: null } });
+    await expect(fetchSessionById({ ...request, sessionDetailProof: proof }))
+      .resolves.toMatchObject({ acceptedTeamCredentialBinding: null });
   });
 
   it('accepts additive detail fields but still rejects a missing required id', async () => {

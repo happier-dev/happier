@@ -279,7 +279,7 @@ import { AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions
 import { readSessionExchangeStatus } from '@/sync/api/session/sessionExchangeApi';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { endSessionStopHold } from './endSessionStopHold';
-import { readAccountSealedSessionStart, renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
+import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
 import { readSessionElsewhere, tellSessionApprovalProfileElsewhere, tellSessionElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { createSessionMessageDelivery, deliverSessionMessageToAccountPending, projectSessionMessageTarget, type SessionMessageDelivery, type SessionMessageComposerSubmission } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
@@ -667,7 +667,7 @@ import {
 } from './defaultRuntimeActionExecutor';
 import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
-import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readAccountSealedSessionStart, readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { projectPickedSessionProviderSecretsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readProviderCatalogInContext } from '@/sync/api/account/apiProviderCatalog';

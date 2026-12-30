@@ -11136,6 +11136,7 @@ const enSession = {
       broker_unavailable: "The machine this Team credential runs through couldn’t be reached for this start. Try again shortly or ask the credential’s owner for help.",
       provider_incompatible_with_agent: "This Agent can’t use the account or Provider chosen for this model. Choose another one, use your own login, or choose an Agent that works with it.",
       teamCredential: 'The shared Team credential refused the request.',
+      teamModelUnavailable: "This session couldn’t start with its model. Choose another one, such as one of the Agent’s own, and send a message.",
       connected_account_not_lendable: 'This sign-in can’t be lent to another person’s Machine. Pick an API key for this start, or start it on your own Machine.',
       connected_account_own_machine_required: 'This subscription can’t be used on someone else’s computer. Use an API key, choose another Agent, or start on your own computer.',
       access_only_expired: 'The sign-in you picked has expired. Reconnect it in Connected Accounts, then start again.',

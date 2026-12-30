@@ -1118,6 +1118,14 @@ export async function readPendingQueueV2ActivationEligibilityFromServer(
     return (await readPendingQueueV2ActivationCandidateFromServer(params)).status;
 }
 
+type PendingQueueStoredMessage = Readonly<{
+    content: SessionMessageContent;
+    createdAt?: number;
+    personMessageAt?: number;
+    startAskedByOwner: boolean;
+    sentWithLimitedAccess: boolean;
+}>;
+
 /** Reads the exact stored message already held by one pending local identity. */
 export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     token: string;
@@ -1126,7 +1134,7 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     activationRequestId?: string;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
-}): Promise<Readonly<{ content: SessionMessageContent; personMessageAt?: number }> | null> {
+}): Promise<PendingQueueStoredMessage | null> {
     const localId = readPendingLocalId(params.localId);
     if (localId === null) throw new Error('Invalid pending local id');
     const serverUrl = resolveServerHttpBaseUrl();
@@ -1150,7 +1158,7 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     if (!data || typeof data !== 'object' || !Array.isArray((data as { pending?: unknown }).pending)) {
         throw new Error('Malformed pending queue response');
     }
-    let found: Readonly<{ content: SessionMessageContent; personMessageAt?: number }> | null = null;
+    let found: PendingQueueStoredMessage | null = null;
     for (const row of (data as { pending: unknown[] }).pending) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
         const record = row as Record<string, unknown>;
@@ -1158,7 +1166,14 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
         if (found !== null) throw new Error('Duplicate pending local id');
         const content = SessionMessageContentSchema.safeParse(record.content);
         if (!content.success) throw new Error('Malformed pending message content');
-        found = { content: content.data, personMessageAt: readPendingPersonMessageAt(record) };
+        const { createdAt } = record;
+        found = {
+            content: content.data,
+            createdAt: typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0 ? createdAt : undefined,
+            personMessageAt: readPendingPersonMessageAt(record),
+            startAskedByOwner: record.startAskedByOwner === true,
+            sentWithLimitedAccess: record.sentWithLimitedAccess === true,
+        };
     }
     return found;
 }

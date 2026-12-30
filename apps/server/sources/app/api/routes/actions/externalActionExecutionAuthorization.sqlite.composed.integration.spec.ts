@@ -6703,6 +6703,22 @@ describe("external Action execution authorization", () => {
                 const beforePick = await signedByMachine('POST', offerPath, offer);
                 expect(beforePick.statusCode, beforePick.body).toBe(403);
                 expect((await signedByMachine('GET', detailPath)).json().session).not.toHaveProperty('acceptedTeamCredentialBinding');
+                const { fetchRestrictedSessionAttachDetail } = await import('../../../../../../cli/src/session/transport/http/sessionsHttp');
+                const { runWithServerHttpBaseUrl } = await import('../../../../../../cli/src/api/client/serverHttpBaseUrl');
+                const { installAxiosFastifyAdapter } = await import('../../../../../../cli/src/testkit/http/axiosAdapter');
+                const origin = 'http://signed-session-detail.test';
+                const restoreAdapter = installAxiosFastifyAdapter({ app, origin });
+                try {
+                    const detail = await runWithServerHttpBaseUrl(origin, () => fetchRestrictedSessionAttachDetail({
+                        token: installedBearer, sessionId, reason: 'manual-recovery',
+                        resolveAuthorizationHeaders: ({ method, path }) => machineHeaders({
+                            authorizationToken: authorization.token, effectActionId: spawnAction, method, path, privateKey: fixture.keyPair.secretKey,
+                        }),
+                    }));
+                    expect(detail).toMatchObject({ runtimeAdmitted: true, session: { id: sessionId, acceptedTeamCredentialBinding: null } });
+                } finally {
+                    restoreAdapter();
+                }
                 expect((await send({ operation: 'pick', teamCredentialBindings: [{ ...pick, slot: { kind: 'provider_model' } }] })).json()).toEqual({ ok: true, grants: [] });
                 const ownDetail = await signedByMachine('GET', detailPath);
                 expect(ownDetail.json(), ownDetail.body).toMatchObject({ session: { id: sessionId, acceptedTeamCredentialBinding: {

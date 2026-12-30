@@ -2565,7 +2565,7 @@ export async function executeSpawnSessionRequest(
                     }
                     if (options.scopedSessionReopen || normalizedExistingSessionId && !options.freshSessionCreation) trackedSession.reopensSession = true;
                     if (scopedSessionRequester) {
-                        trackedSession.scopedSessionRequester = scopedSessionRequester;
+                        trackedSession.scopedSessionRequester = launchOptions.scopedSessionReopen?.requester ?? scopedSessionRequester;
                         trackedSession.followedApprovalProfile = followedApprovalProfile;
                         trackedSession.lentConnectedAccounts = lentConnectedAccounts;
                         if (suppliedProvider) trackedSession.lentProvider = { ...suppliedProvider,

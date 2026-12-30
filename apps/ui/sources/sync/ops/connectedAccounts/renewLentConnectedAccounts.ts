@@ -14,7 +14,7 @@ import { createScopedWorkProofsV1, verifyScopedWorkProofsV1 } from '@happier-dev
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     doesUsageLimitWaitHoldMessagesV1,
@@ -27,7 +27,7 @@ import { isRuntimeIssueMessageMeta } from '@/components/sessions/transcript/even
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createSavedSecretComputerInContext, readSelectedSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
-import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readAccountSealedSessionStart, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionOwnerMetadataProjection } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -44,13 +44,6 @@ import { lendConnectedAccountsInContext } from './lendConnectedAccounts';
 type LentSession = Readonly<{ sessionId: string; encryptionMode?: 'plain' | 'e2ee';
     /** What this person's own device sealed about the Session when it started. */
     start?: SessionOwnerMetadataProjection | null }>;
-
-/** What this person's own device sealed about an encrypted Session: the computer it runs on, the accounts it was lent and the secrets it was sent. */
-export function readAccountSealedSessionStart({ sessionId, start }: LentSession) {
-    if (start?.ownerMetadataEnvelope.t !== 'encrypted' || start.ownerMetadata.sessionId !== sessionId) return null;
-    const named = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: start.ownerMetadata.connectedServices?.connectedServices });
-    return { named: named ?? [], machineId: start.ownerMetadata.workspace?.machineId, sentSecrets: start.ownerMetadata.sentSecrets };
-}
 
 /** The person's Project in the Session's folder as it is now, whole: what they removed since is gone. One that can't be read, or has a secret that can't, stays as it was. */
 async function readProjectNow(account: LazyActionAccountContext, { sessionId, start }: LentSession, machine: Parameters<typeof readStartProjectOnDevice>[1], signal?: AbortSignal) {

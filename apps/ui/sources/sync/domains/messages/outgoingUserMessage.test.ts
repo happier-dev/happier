@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
 
 const initialStorageState = storage.getState();
@@ -58,18 +59,43 @@ describe('outgoing user message projection', () => {
         expect(send('chosen', false)).not.toHaveProperty('modelSelectionV1');
     });
 
-    it.each(['codex', 'claude', 'opencode'])('sends Use CLI settings without a per-message override for %s', async agentId => {
+    it.each(['codex', 'claude', 'opencode'])('sends an explicit Automatic choice only for a stopped Session on a guest computer for %s', async agentId => {
         const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
-        const selection = { agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: null, modelId: 'default' };
-        const raw = buildOutgoingUserTextRecord({
-            text: 'hello', agentId, modelMode: 'default', permissionMode: 'default', settings: {},
-            session: { modelMode: 'default', modelModeUpdatedAt: 20,
-                metadataLayoutVersion: 1, metadata: { v: 1, agentPresentation: { agentId } },
-                ownerMetadataView: null, composerOptionsInput: { modelSelectionIntentV1: { v: 1, updatedAt: 20, selection } } },
+        const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
+        const selection = { agentTargetKey, providerConnectionId: null, modelId: 'default' };
+        const intentV1 = { modelSelectionIntentV1: { v: 1, updatedAt: 20, selection } };
+        const automatic = { v: 2, updatedAt: 20, ref: { source: 'native', agentTargetKey, modelId: 'default' } };
+        const session = { id: 'guest-session', active: false, accessLevel: null,
+            modelMode: 'default', modelModeUpdatedAt: 20, metadataLayoutVersion: 1,
+            metadata: { v: 1, agentPresentation: { agentId } },
+            ownerMetadataView: null, composerOptionsInput: intentV1 };
+        const sealedStart = { kind: 'owner', ownerMetadataEnvelope: { t: 'encrypted' },
+            ownerMetadata: { sessionId: session.id, workspace: { machineId: 'guest-computer' },
+                scopedInstallation: { machineId: 'guest-computer', installationKeyFingerprint: 'installation-fingerprint' } } };
+        const guestSession = { ...session, [SESSION_OWNER_METADATA_PROJECTION]: sealedStart };
+        type Outgoing = Parameters<typeof buildOutgoingUserTextRecord>[0];
+        const send = (values: Partial<Outgoing>) => buildOutgoingUserTextRecord({
+            text: 'hello', agentId, modelMode: 'default', permissionMode: 'default', settings: {}, session: guestSession, ...values,
         });
-        expect(raw.content).toEqual({ type: 'text', text: 'hello' });
-        expect(raw.meta).not.toHaveProperty('modelSelectionV1');
-        expect(raw.meta).not.toHaveProperty('model');
+        expect(send({}).content).toEqual({ type: 'text', text: 'hello' });
+        expect(send({}).meta).toMatchObject({ modelSelectionV1: automatic });
+        expect(send({}).meta).not.toHaveProperty('model');
+        expect(send({ session: { ...guestSession, composerOptionsInput: { modelSelectionIntentV2: automatic } } }).meta)
+            .toMatchObject({ modelSelectionV1: automatic });
+        for (const raw of [
+            send({ session }),
+            send({ session: { ...session, [SESSION_OWNER_METADATA_PROJECTION]: { ...sealedStart, ownerMetadata: { sessionId: session.id } } } }),
+            send({ session: { ...guestSession, active: true } }),
+            send({ session: { ...guestSession, accessLevel: 'edit' } }),
+            send({ session: { ...guestSession, composerOptionsInput: {} } }),
+            send({ allowedModels: [] }),
+            send({ metaOverrides: { modelSelectionV1: null } }),
+        ]) {
+            expect(raw.meta).not.toHaveProperty('modelSelectionV1');
+            expect(raw.meta).not.toHaveProperty('model');
+        }
+        expect(send({ metaOverrides: { model: 'message-model' } }).meta).toHaveProperty('model', 'message-model');
+        expect(send({ metaOverrides: { model: 'message-model' } }).meta).not.toHaveProperty('modelSelectionV1');
     });
     it("carries the person's own Mode and Agent options, and nothing of theirs for a restricted sender", async () => {
         const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');

@@ -1,6 +1,7 @@
 import { type Metadata } from '@happier-dev/session-core/state';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { SessionOwnerMetadataV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -30,6 +31,19 @@ export type SessionOwnerMetadataProjection = Readonly<{
     ownerMetadataEnvelope: unknown;
   }>) => boolean;
 }>;
+
+/** What this person's own device sealed about an encrypted Session: the computer it runs on, the accounts it was lent and the secrets it was sent. */
+export function readAccountSealedSessionStart({ sessionId, start }: Readonly<{
+  sessionId: string;
+  start?: SessionOwnerMetadataProjection | null;
+}>) {
+  if (start?.ownerMetadataEnvelope.t !== 'encrypted' || start.ownerMetadata.sessionId !== sessionId) return null;
+  const named = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: start.ownerMetadata.connectedServices?.connectedServices });
+  const machineId = start.ownerMetadata.workspace?.machineId;
+  const { scopedInstallation, sentSecrets } = start.ownerMetadata;
+  const onGuestComputer = !!machineId && (scopedInstallation?.machineId === machineId || sentSecrets?.machineId === machineId);
+  return { named: named ?? [], machineId, sentSecrets, onGuestComputer };
+}
 
 type SessionOwnerMetadataViewInput = Readonly<{
   metadataLayoutVersion?: number;

@@ -8890,6 +8890,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               broker_unavailable: "啟動工作階段時無法連線至此 Team 憑證執行所經的機器。請稍後再試，或聯絡憑證擁有者尋求協助。",
               provider_incompatible_with_agent: "此代理程式無法使用為該模型選擇的帳號或供應商。請選擇其他帳號或供應商、使用你自己的登入，或選擇支援的代理程式。",
               teamCredential: "共用的 Team 憑證拒絕了該請求。",
+              teamModelUnavailable: "此工作階段無法使用其模型啟動。請選擇其他模型，例如 Agent 自帶的模型，然後傳送訊息。",
               connected_account_not_lendable: "此登入無法借給他人的 Machine 使用。請為本次啟動選擇 API 金鑰，或在你自己的 Machine 上啟動。",
               connected_account_own_machine_required: "此訂閱無法在他人的電腦上使用。請使用 API 金鑰、選擇其他代理程式，或在自己的電腦上啟動。",
               access_only_expired: "你選擇的登入已過期。請在已連結帳戶中重新連結，然後再次啟動。",

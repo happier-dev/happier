@@ -1,4 +1,7 @@
 import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -416,6 +419,10 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'plain', fixture: 'Home detail returns 404', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'exact grant', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'exact grant', machine: 'unsigned Restricted' },
+    { mode: 'plain', fixture: 'stopped Team model', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'stopped Team model', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'Automatic after stopped Team model', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'Automatic after stopped Team model', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'withdrawn selection', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'Team model whose key never came', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'admitted Automation', machine: 'signed Restricted' },
@@ -587,6 +594,9 @@ describe('commitDaemonLaunchSession', () => {
         const homeKey = new Uint8Array(randomBytes(32));
         let serveHomeKey: (() => Promise<void>) | undefined;
         let waitingMessage: unknown;
+        let waitingWithLimitedAccess = false;
+        let waitingAuthorAccountId = accountId;
+        let waitingCreatedAt = 3;
         let waitingTransportError: Error | undefined;
         let recordedBindingReadUnavailable = false;
         let personMessageAt: number | undefined;
@@ -598,6 +608,7 @@ describe('commitDaemonLaunchSession', () => {
         let reopening = false;
         let chooseAutomatic = false;
         const failedStarts: unknown[] = [];
+        let lastFailureDetails: string | undefined;
         const signedBy = (config: Parameters<typeof axios.get>[1], signature: string) => {
           const headers = config?.headers;
           return reopening ? headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'home-signed-spawn' && Boolean(headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER])
@@ -669,7 +680,7 @@ describe('commitDaemonLaunchSession', () => {
               : { metadata: JSON.stringify(metadata), ownerMetadata: { t: 'plain', v: { v: 1 } },
                 agentState: JSON.stringify(agentState) }) });
         }
-        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
           const path = new URL(String(url)).pathname;
           if (path === '/v1/sessions') {
             order.push('birth');
@@ -693,6 +704,9 @@ describe('commitDaemonLaunchSession', () => {
           }
           if (reopening && path === `/v2/sessions/${sessionId}/pending/activation/fail`) {
             failedStarts.push(body);
+            const query: unknown = config?.params;
+            lastFailureDetails = query && typeof query === 'object' && 'failureDetails' in query && typeof query.failureDetails === 'string'
+              ? query.failureDetails : undefined;
             return { status: 200, data: { ok: true, didFail: true } };
           }
           if (path !== `/v1/sessions/${sessionId}/machine-secret-grants`) throw new Error(`Unexpected POST ${path}`);
@@ -735,9 +749,13 @@ describe('commitDaemonLaunchSession', () => {
             const activationRequestId = params && typeof params === 'object' && 'activationRequestId' in params
               ? params.activationRequestId : undefined;
             return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{
-              localId: 'waiting-message', content: waitingMessage,
+              localId: 'waiting-message', content: waitingMessage, messageRole: 'user',
+              authorAccountId: waitingAuthorAccountId,
+              ...(waitingWithLimitedAccess ? { sentWithLimitedAccess: true } : {}),
+              ...(activationRequestId === 'waiting-message' && waitingStartMessageAt !== undefined ? { startAskedByOwner: true } : {}),
               personMessageAt: activationRequestId === 'waiting-message' ? waitingStartMessageAt ?? personMessageAt : personMessageAt,
-              ...(returnedBeforeDispatchAt === undefined ? {} : { createdAt: returnedBeforeDispatchAt,
+              createdAt: returnedBeforeDispatchAt ?? waitingCreatedAt,
+              ...(returnedBeforeDispatchAt === undefined ? {} : {
                 requestedAction: { v: 1, kind: 'enqueue' },
                 deliveryStatus: { status: 'blocked', reason: 'host_retired_before_dispatch' } }),
             }] } };
@@ -913,6 +931,123 @@ describe('commitDaemonLaunchSession', () => {
             expect(providerPrompt).toContain('Write the release notes');
             expect(providerPrompt.indexOf(said)).toBeGreaterThan(providerPrompt.search(/history/iu));
             expect(providerPrompt.endsWith('Go on')).toBe(true);
+            return;
+          }
+          if (fixture === 'stopped Team model' || fixture === 'Automatic after stopped Team model') {
+            if (!result.ok || !bornSession) throw new Error('Expected the committed Session');
+            const agentTargetKey = 'agent:happier.agent.codex/codex';
+            const team = {
+              v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: 'team',
+              resourceId: 'team-model', expectedResourceRevision: 3, deliveryMode: 'brokered' as const,
+              providerModelSelection: { agentTargetKey, modelId: 'team-model' },
+            };
+            const shared: SessionModelSelection = { v: 2, updatedAt: 1, ref: {
+              source: 'team_resource', teamId: team.teamId, resourceId: team.resourceId,
+              expectedResourceRevision: team.expectedResourceRevision, deliveryMode: team.deliveryMode,
+              ...team.providerModelSelection,
+            } };
+            const own: SessionModelSelection = { v: 1, updatedAt: 3, ref: { agentTargetKey, providerConnectionId: null, modelId: 'own-model' } };
+            const automatic: SessionModelSelection = { v: 2, updatedAt: 3, ref: { source: 'native', agentTargetKey, modelId: 'default' } };
+            const requester = readScopedSessionRequester({ token, options: result.session.options });
+            if (!requester) throw new Error('Expected the kept requester');
+            const teamRequester = { ...requester, picks: { ...requester.picks, teamCredentialBindings: [team] } };
+            const trackingKey = legacyPidSessionTrackingKey(12_354);
+            const keep = async (options: SpawnSessionOptions, scopedSessionRequester: typeof requester, explicitlyStopped: boolean) => {
+              const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(options);
+              if (!respawn) throw new Error('Expected the launch to be kept');
+              await writeSessionMarker({ trackingKey, pid: 12_354, processStartTimeMs: 1, happySessionId: sessionId, respawn, scopedSessionRequester });
+              if (explicitlyStopped) {
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(2);
+                try { await keepScopedSessionStoppedByPerson(sessionId); } finally { clock.mockRestore(); }
+              }
+              await removeSessionMarker(trackingKey);
+            };
+            const keepTeam = (explicitlyStopped: boolean) => keep({
+              directory: '/repo', backendTarget: { kind: 'backend', backendId: 'codex' },
+              modelSelection: shared, teamCredentialBindings: [team],
+            }, teamRequester, explicitlyStopped);
+            const message = (selection?: SessionModelSelection) => ({ role: 'user', content: { type: 'text', text: 'go on' },
+              ...(selection ? { meta: withSessionMessageModelSelectionV1(undefined, selection) } : {}) });
+            const seal = (payload: unknown) => sessionDataKey ? { t: 'encrypted',
+              c: encryptStoredSessionPayload({ mode: 'e2ee', ctx: { encryptionKey: sessionDataKey, encryptionVariant: 'dataKey' }, payload }) }
+              : { t: 'plain', v: payload };
+            reopening = true;
+            const target = { homeId, accountId, sessionId, machineId, installationId };
+            await withDaemonReopening({ token, target }, async notice => {
+              const reopen = async (payload: unknown) => {
+                waitingMessage = seal(payload);
+                return notice('waiting-message');
+              };
+              const unavailable = 'team_credential_provider_binding_unavailable';
+              const refuse = async (payload: unknown) => {
+                expect(await reopen(payload)).toMatchObject({ ok: false, result: { errorDetail: { code: unavailable } } });
+                if (!lastFailureDetails) throw new Error('Expected the Home failure report');
+                expect(JSON.parse(lastFailureDetails)).toMatchObject({ runtimeReason: unavailable });
+              };
+              if (fixture === 'Automatic after stopped Team model') {
+                // A withdrawn share after an ordinary exit also needs the pending read, even for plaintext.
+                await keepTeam(false);
+                personMessageAt = waitingCreatedAt;
+                const before = detail.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/pending')).length;
+                expect(await reopen(message(automatic))).toMatchObject({ ok: true, session: { options: { modelSelection: automatic } } });
+                const after = detail.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/pending')).length;
+                expect(after - before).toBe(1);
+                return;
+              }
+              await keepTeam(true);
+              bornSession = { ...bornSession!, acceptedTeamCredentialBinding: team };
+              personMessageAt = 3;
+              expect(await reopen(message(shared))).toMatchObject({ ok: true, session: { options: { modelSelection: shared } } });
+
+              delete bornSession!.acceptedTeamCredentialBinding;
+              await refuse(SESSION_OPEN_REQUEST_V1);
+              await refuse(message());
+              await refuse(message(shared));
+              await refuse(message({ ...own, ref: { ...own.ref, agentTargetKey: 'agent:happier.agent.claude/claude' } }));
+              await refuse(message({ ...own, ref: { ...own.ref, providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway') } }));
+              await refuse(message({ v: 2, updatedAt: 3, ref: { source: 'connected_account', agentTargetKey,
+                endpointTemplateId: 'api', modelId: 'account-model', purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' } } }));
+              personMessageAt = undefined;
+              expect(await reopen(message(own))).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
+              waitingWithLimitedAccess = true;
+              expect(await reopen(message(own))).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
+              waitingWithLimitedAccess = false;
+              await keepTeam(false);
+              await refuse(message(own));
+              waitingWithLimitedAccess = true;
+              await refuse(message(own));
+              waitingWithLimitedAccess = false;
+              const beforeActivation = bornSession!;
+              bornSession = { ...beforeActivation, pendingActivationAuthorization: {
+                status: 'waiting', requestId: 'waiting-message', requestedAt: 5, admittedTarget: target,
+              } };
+              await keepTeam(true);
+              // The Home can mark an owner's explicit start of a message they did not write.
+              waitingAuthorAccountId = 'another-person';
+              waitingStartMessageAt = 5;
+              await refuse(message(own));
+              waitingCreatedAt = 5;
+              await refuse(message(own)); // A different author stays refused even in the same millisecond.
+              waitingStartMessageAt = undefined;
+              waitingAuthorAccountId = accountId;
+              personMessageAt = waitingCreatedAt;
+              const beforeExactRead = detail.mock.calls.length;
+              const reopened = await reopen(message(own));
+              const exactRead = detail.mock.calls.slice(beforeExactRead).find(([url]) => new URL(String(url)).pathname.endsWith('/pending'));
+              expect(exactRead?.[1]?.params).toEqual({ activationRequestId: 'waiting-message' });
+              bornSession = beforeActivation;
+              expect(reopened).toMatchObject({ ok: true, session: { options: { modelSelection: own } } });
+              if (!reopened?.ok) throw new Error('Expected to start on the chosen own model');
+              expect(reopened.session.restrictedTeamModelMaterial).toBeUndefined();
+              expect(reopened.session.options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')).toBeFalsy();
+              const openedRequester = readScopedSessionRequester({ token, options: reopened.session.options });
+              if (!openedRequester) throw new Error('Expected the reopened Session to retain its requester');
+              await keep(reopened.session.options, openedRequester, true);
+              expect(await reopen(message())).toMatchObject({ ok: true, session: { options: { modelSelection: own } } });
+
+              bornSession = { ...bornSession!, acceptedTeamCredentialBinding: team };
+              expect(await reopen(message(shared))).toMatchObject({ ok: true, session: { options: { modelSelection: { ref: shared.ref } } } });
+            });
             return;
           }
           if (fixture === 'exact grant' || connected) {
@@ -1218,7 +1353,7 @@ describe('commitDaemonLaunchSession', () => {
                 if (resumedBrokered?.ok) expect(resumedBrokered.session.restrictedTeamModelMaterial).toBeUndefined();
 
                 // The Home names no shared model any more. Without a choice since, the Session doesn't start on another one by itself.
-                bornSession = { ...bornSession!, acceptedTeamCredentialBinding: null };
+                delete bornSession!.acceptedTeamCredentialBinding;
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({
                   ok: false, result: { errorDetail: { code: 'team_credential_provider_binding_unavailable' } },
                 });

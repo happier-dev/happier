@@ -585,7 +585,7 @@ describe('getPendingMessageVisualState', () => {
         } });
         for (const visual of [fromActivation, fromReturnedInput]) {
             expect(visual.deliveryBlockedPresentation).toMatchObject({
-                message: t('session.startFailure.cause.teamCredential'), chooseModel: true,
+                message: t('session.startFailure.cause.teamModelUnavailable'), chooseModel: true,
             });
             expect(pendingMessageStatesBlockedReason(visual)).toBe(true);
         }

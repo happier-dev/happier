@@ -19,6 +19,7 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
+import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding,
   resolveRetainedTeamProviderBindingRevisionV1,
   type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -214,10 +215,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     };
     const sessionRead = (sessionId: string) => ({ sessionId, binding: authorization.binding, authority, token, signal,
       sessionKeyDigest: requester?.sessionKeyDigest, reportHomeReadFailure: true as const, onRefusal: noteRefusal });
+    const retainedTeamModel = scopedSessionReopen ? readTeamCredentialProviderModelSelection(options) : null;
+    const teamModelNeedsHomeBinding = retainedTeamModel !== null && retainedTeamModel.deliveryMode !== 'vendor-native';
     const attachSession = async (sessionId: string) => {
       const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead(sessionId),
         ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, requestedAt: scopedSessionReopen.requestedAt,
-          localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
+          localPersonStopAt: scopedSessionReopen.localPersonStopAt, readWaitingPersonModel: teamModelNeedsHomeBinding } : {}),
         // Once the Agent has answered here it resumes its own conversation instead.
         ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
       }).catch(unreadRecap);
@@ -237,10 +240,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
 
     let admittedOptions = options;
     let readAcceptedTeamModel = readRecordedTeamModel;
-    if (reopened) {
+    if (scopedSessionReopen && reopened) {
       // Read the model and its binding from the same signed Home snapshot. The stopped marker can still name the prior model.
       const accepted = reopened.snapshot.acceptedTeamCredentialBinding;
-      const retainedTeamModel = readTeamCredentialProviderModelSelection(options);
       const retainedTarget = options.modelSelection?.ref.agentTargetKey ?? retainedTeamModel?.agentTargetKey;
       const unavailable = () => ({ ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') });
       if (accepted?.slot.kind === 'provider_model' && accepted.resourceId !== null && accepted.deliveryMode !== 'vendor-native') {
@@ -255,8 +257,17 @@ export async function commitDaemonLaunchSession(input: Readonly<{
               expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: accepted.deliveryMode,
               agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } },
         };
-      } else if (retainedTeamModel && retainedTeamModel.deliveryMode !== 'vendor-native') {
-        return unavailable();
+      } else if (teamModelNeedsHomeBinding) {
+        const { personModelSelection } = reopened.attach;
+        if (accepted !== null || !personModelSelection || personModelSelection.ref.agentTargetKey !== retainedTeamModel.agentTargetKey
+          || isSessionModelRefSourceBound(personModelSelection.ref)) return unavailable();
+        const { requester: keptRequester } = scopedSessionReopen;
+        const teamCredentialBindings = replaceProviderModelCredentialBinding(options.teamCredentialBindings, null);
+        admittedOptions = { ...options, modelSelection: personModelSelection, teamCredentialBindings,
+          providerBindingMetadataV1: undefined, connectedAccountProviderAdmissionV1: undefined,
+          scopedSessionReopen: { ...scopedSessionReopen, requester: { ...keptRequester,
+            picks: { ...keptRequester.picks, teamCredentialBindings } } },
+        };
       }
       readAcceptedTeamModel = async () => accepted;
     }

@@ -10772,6 +10772,7 @@ localTailscale: {
         broker_unavailable: "セッションの起動時に、この Team の資格情報が経由するマシンに接続できませんでした。少し待ってからもう一度試すか、資格情報の所有者に相談してください。",
         provider_incompatible_with_agent: "このエージェントは、このモデルに選ばれたアカウントまたはプロバイダーを使えません。別のものを選ぶか、自分のログインを使うか、対応しているエージェントを選んでください。",
         teamCredential: "共有された Team の認証情報がリクエストを拒否しました。",
+        teamModelUnavailable: "このセッションは設定されたモデルで開始できませんでした。Agent 自身のモデルなど、別のモデルを選んでメッセージを送信してください。",
         connected_account_not_lendable: "このサインインは他の人の Machine に貸し出せません。この開始には API キーを選ぶか、自分の Machine で開始してください。",
         connected_account_own_machine_required: "このサブスクリプションは他の人のコンピューターでは利用できません。API キーを使うか、別のエージェントを選ぶか、自分のコンピューターで開始してください。",
         access_only_expired: "選んだサインインの有効期限が切れています。接続済みアカウントで再接続してから、もう一度開始してください。",
