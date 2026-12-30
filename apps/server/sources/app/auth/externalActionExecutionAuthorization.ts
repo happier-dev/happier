@@ -83,7 +83,7 @@ import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isHomeKeptRunStartV1, isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1, readPlainForeignApiTokenSessionSnapshotTargetV1, readProtectedForeignApiTokenSessionStatusTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isHomeKeptRunStartV1, isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1, readOwnApiTokenKeylessSessionStatusTargetV1, readPlainForeignApiTokenSessionSnapshotTargetV1, readProtectedForeignApiTokenSessionStatusTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -227,7 +227,7 @@ import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-d
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionLookupByTagsRequestV2Schema, sessionStatusDetailPathV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -1916,6 +1916,8 @@ export type WorkspaceSyncSeedAdmission = Readonly<{
 }>;
 
 export type VerifiedExternalActionExecutionRequest = Readonly<{
+    /** The signed Status effect spends only the exact Session's keyless status projection. */
+    keylessSessionStatusAdmitted?: true;
     reviewFindingsInstallation?: Readonly<{ machineId: string; installationId: string }>;
     /** The verifier matched this Action's own deterministic approval Artifact. */
     approvalArtifactAuthorized?: true;
@@ -7265,6 +7267,13 @@ export async function verifyExternalActionDomainExecutionRequest(
         && sameManagedInput(relay.data.executionAuthorization.binding, verified.binding)
         && isExternalActionAuthorizationBoundToEnvelope(verified.binding, { actionId: verified.effectActionId,
             machineId: relay.data.machineId, envelope: relay.data.envelope });
+    const keylessStatusTarget = readOwnApiTokenKeylessSessionStatusTargetV1(verified.binding);
+    const keylessSessionStatusAdmitted = keylessStatusTarget !== undefined && !isAdmittedRootRelay;
+    if (keylessSessionStatusAdmitted
+        && (!isRequesterOwnMachineRequest(verified) || verified.effectActionId !== verified.binding.actionId
+            || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined
+            || proof.sessionRouteTarget?.sessionId !== keylessStatusTarget.sessionId
+            || proof.path !== sessionStatusDetailPathV1(keylessStatusTarget.sessionId))) return refuse('verification_purpose');
     const plainSnapshotTarget = readPlainForeignApiTokenSessionSnapshotTargetV1(verified.binding);
     const transcriptTarget = verified.binding.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 ? plainSnapshotTarget : undefined;
     const statusTarget = readProtectedForeignApiTokenSessionStatusTargetV1(verified.binding)
@@ -8215,6 +8224,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     const ownedPrivateCredentialPromotionAdmitted = verified.signedChildPurpose.sibling.connectedCredentialPromotion
         && 'grant' in verified.binding && isRequesterOwnMachineRequest(verified);
     const result = { ...publicVerified, ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
+        ...(keylessSessionStatusAdmitted ? { keylessSessionStatusAdmitted: true as const } : {}),
         ...(accountHttpPurpose && typeof accountHttpPurpose === 'object' ? { reviewFindingsInstallation: accountHttpPurpose } : {}),
         ...(verified.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
             && verified.binding.sessionPresetAcquisition?.admission?.delegated === true

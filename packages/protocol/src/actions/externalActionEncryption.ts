@@ -9,6 +9,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
 import { isApiTokenChildGrantWithinOwnersV1, readUnverifiedApiTokenChildStatementV1, verifyApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '../auth/apiTokenChildStatementV1.js';
+import { readApiTokenKeylessSessionStatusTargetV1 } from '../auth/apiTokenGrant.js';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from './actionIds.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
@@ -630,6 +632,8 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   permissionPublicKey: string;
   proofSecretKey: Uint8Array;
   sessionDataKey?: Uint8Array;
+  /** Client custody lookup; verified exact Status without Transcript does not need it. */
+  readExactSessionDataKey?: (sessionId: string) => Promise<Uint8Array>;
   nowMs: number;
 }>): Promise<Readonly<{
   envelope: ExternalActionRequestEnvelopeV2;
@@ -650,6 +654,17 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   // A Session doesn't say which computer runs it, so any of the owner's listed computers can open its request.
   const computers = allowed.computers.filter(entry => target.kind === 'session' || entry.machineId === target.machineId);
   if (computers.length === 0) return null;
+  let keylessStatus = false;
+  if (target.kind === 'session' && binding.actionId === SESSION_STATUS_GET_ACTION_ID_V1) {
+    const child = childStatement === undefined ? undefined
+      : verifyApiTokenChildStatementV1({ statement: childStatement, tokenId: binding.credentialId, parent: allowed });
+    const ended = (expiresAt: string | null) => expiresAt !== null && Date.parse(expiresAt) <= params.nowMs;
+    if (child === null || ended(allowed.expiresAt) || (child && ended(child.expiresAt))) return null;
+    const grant = child ? withApiTokenApprovalSettingsV1(child.grant) : allowed.grant;
+    keylessStatus = readApiTokenKeylessSessionStatusTargetV1({ ...binding, grant }) !== undefined;
+  }
+  const sessionDataKey = keylessStatus ? undefined : params.sessionDataKey
+    ?? (target.kind === 'session' ? await params.readExactSessionDataKey?.(target.sessionId) : undefined);
   const invocationKey = randomBytes(32);
   const invocationKeys = await Promise.all(computers.map(async computer => {
     const sealed = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey: invocationKey, randomBytes,
@@ -663,7 +678,7 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
   return { material, binding, envelope: sealExternalActionRequestV2({ ...params, binding, material, invocationKeys,
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
     limitedApiToken: { binding: params.recipientBinding, ...(childStatement === undefined ? {} : { child: childStatement }), signedAt: new Date(params.nowMs).toISOString(), proofSecretKey: params.proofSecretKey,
-      ...(params.sessionDataKey ? { sessionDataKey: encodeBase64(params.sessionDataKey, 'base64url') } : {}) } }) };
+      ...(sessionDataKey ? { sessionDataKey: encodeBase64(sessionDataKey, 'base64url') } : {}) } }) };
 }
 
 /** Applies the result limit once and seals the outcome in the frame of its authenticated request. */

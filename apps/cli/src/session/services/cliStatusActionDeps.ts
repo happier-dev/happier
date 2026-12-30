@@ -22,6 +22,7 @@ import type { createCliMachineInventoryActionDeps } from '@/session/actions/cliA
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionWorkStateGet' | 'sessionWaitIdle'>;
@@ -65,8 +66,20 @@ export function createCliSessionStatusActionDeps(
         return !id || isSameActionHomeId(id) || await isServerProfileHomeIdentity(projectHomeId, id.trim());
       };
       if (!await sessionHome(serverId) || !await sessionHome(context?.serverId)) return executionRunActionFailure('server_scope_mismatch');
+      const limitedToken = readProvenLimitedApiToken(context?.externalActionExecutionAuthorization);
+      if (limitedToken?.keylessStatusSessionId) {
+        if (limitedToken.keylessStatusSessionId !== sessionId
+          || (context?.expectedSessionAddress && context.expectedSessionAddress.sessionId !== sessionId)) {
+          return executionRunActionFailure('session_not_found');
+        }
+        const { getKeylessSessionStatus } = await import("@/session/services/getSessionStatus");
+        return withProjectHome(() => getKeylessSessionStatus({
+          sessionId, serverUrl: params.serverHttpBaseUrl, signal: operationSignal,
+          resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, SESSION_STATUS_GET_ACTION_ID_V1, request),
+        }));
+      }
       const credentials = params.credentials;
-      const effectActionId = context?.externalActionExecutionAuthorization?.binding.actionId ?? 'session.status.get';
+      const effectActionId = context?.externalActionExecutionAuthorization?.binding.actionId ?? SESSION_STATUS_GET_ACTION_ID_V1;
       // Only the existing admitted host authority may use the ordinary Account
       // transport. Preserve signed/custom credentials and automation ceilings;
       // a different read token must never borrow the content credential to write.
@@ -78,7 +91,7 @@ export function createCliSessionStatusActionDeps(
       const openRequesterSessionHere = (context as RpcActionExecutorContext | undefined)?.openRequesterSessionHere;
       const readProjectFromSessionStart = includeAcceptedWorkspace === true && !live && !readiness;
       const scopedSession = !exactSessionMaterial && (readProjectFromSessionStart || !credentials.encryption)
-        && !readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
+        && !limitedToken
         ? await openRequesterSessionHere?.(sessionId, operationSignal)
         : undefined;
       const read = () => getSessionStatus({

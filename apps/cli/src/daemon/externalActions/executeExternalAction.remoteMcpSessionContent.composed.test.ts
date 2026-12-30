@@ -17,13 +17,14 @@ import { connect as connectSdk } from '@happier-dev/sdk';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { openExternalActionResponseV2, sealLimitedApiTokenRequestV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { REVIEW_GET_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_GET_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openReviewArtifactV1, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
-import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { formatAccountApiTokenCredentialV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { SESSION_DETAIL_EMBED_RECIPIENT_HEADER } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -329,12 +330,15 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   readFilteredPage: (bearer: string, input: object) => Promise<{ statusCode: number; body: string }>;
   /** Calls Home's Action route with a bearer, as an API token caller does. */
   callHome: (bearer: string, actionId: string, input: object) => Promise<string>;
+  readSessionDetailAsBearer: (bearer: string, path: string) => Promise<{ statusCode: number }>;
   readReview: (reviewId: string) => Promise<ReturnType<typeof openReviewArtifactV1>>;
-}>) => Promise<void>, { reviewWorkspace, startsSessions, anonymousSessionKey, reviewAgents }: Readonly<{
+}>) => Promise<void>, { reviewWorkspace, startsSessions, anonymousSessionKey, reviewAgents, onRequest, onStatusProjection }: Readonly<{
   reviewWorkspace?: string;
   reviewAgents?: true;
   startsSessions?: true;
   anonymousSessionKey?: true;
+  onRequest?: (request: { url: string; bearer: boolean; embedRecipient: boolean; method: string }) => void;
+  onStatusProjection?: (dataEncryptionKey: unknown, accessKey: unknown) => void;
 }> = {}) {
   let reviewDaemon: ReturnType<typeof createDaemonControlApp> | undefined;
   const disposeReviewRunHandlers: Array<() => Promise<void>> = [];
@@ -344,6 +348,18 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
   const app = fastify();
+  if (onRequest) app.addHook('onRequest', async (request) => {
+    onRequest({ url: request.url, bearer: request.headers.authorization !== undefined,
+      embedRecipient: request.headers[SESSION_DETAIL_EMBED_RECIPIENT_HEADER] === '1', method: request.method });
+  });
+  if (onStatusProjection) app.addHook('onSend', async (request, reply, payload) => {
+    if (reply.statusCode === 200 && request.url.startsWith('/v2/sessions/')
+      && request.url.endsWith('?projection=status') && typeof payload === 'string') {
+      const body: { session?: { dataEncryptionKey?: unknown }; accessKey?: unknown } = JSON.parse(payload);
+      onStatusProjection(body.session?.dataEncryptionKey, body.accessKey);
+    }
+    return payload;
+  });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
@@ -1091,6 +1107,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       },
       readFilteredPage: (bearer, payload) => app.inject({ method: 'POST', url: '/v2/sessions/query',
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${bearer}` }, payload }),
+      readSessionDetailAsBearer: (bearer, url) => app.inject({ method: 'GET', url,
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${bearer}`,
+          [SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' } }),
       registerComputerKey: async () => {
         const installationXWingPublicKey = Uint8Array.from(Buffer.from(await readInstallationXWingPublicKey(installationRecord), 'base64url'));
         await db.machine.update({ where: { id: machineId }, data: { installationXWingPublicKey,
@@ -1996,6 +2015,48 @@ it('tells a limited token whether its Session runs and when it is idle', async (
     // The token's computer is right, but it never received this Session's key.
     try { await expect.soft(elsewhere.actions.session.status.get({ sessionId }, { target })).rejects.toThrow(); }
     finally { await elsewhere.close(); }
+  });
+}, 90_000);
+
+it('reads exact encrypted Session status without a transcript grant or a Session key', async () => {
+  const reads: Array<{ url: string; bearer: boolean; embedRecipient: boolean; method: string }> = [];
+  const projectionKeyFields: unknown[][] = [];
+  await withRemoteAssistantHome(async ({ permittedSdk, sessionId, mountSessionRunner, addEncryptedSession, readSessionDetailAsBearer }) => {
+    await mountSessionRunner({ acceptInput: true });
+    await db.session.update({ where: { id: sessionId }, data: { latestTurnId: 'turn-1', latestTurnStatus: 'waiting' } });
+    const other = await addEncryptedSession('Other private title', randomBytes(32), true);
+    let bearer = '';
+    const client = await permittedSdk({ grant: { ...API_TOKEN_FULL_GRANT_V1,
+      targets: { sessions: [sessionId], machines: [] },
+      actions: { ids: [SESSION_STATUS_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1], families: [] } },
+      issued: (credential) => { bearer = parseAccountApiTokenCredentialV1(credential)!.bearer; } });
+    try {
+      expect((await readSessionDetailAsBearer(bearer, `/v2/sessions/${sessionId}`)).statusCode).toBe(403);
+      expect((await readSessionDetailAsBearer(bearer, `/v2/sessions/${sessionId}?projection=status`)).statusCode).toBe(403);
+      reads.length = 0;
+      const read = (id: string) => client.actions.session.status.get({ sessionId: id, live: true, readiness: true, includeAcceptedWorkspace: true }, { target: { kind: 'session', sessionId: id } });
+      const running = await read(sessionId);
+      expect(running).toMatchObject({ session: { id: sessionId, active: true, latestTurnId: 'turn-1', latestTurnStatus: 'waiting' } });
+      expect(JSON.stringify(running)).not.toContain(TITLE_CANARY);
+      expect(running.session).not.toHaveProperty('dataEncryptionKey');
+      expect(running).toMatchObject({ agentState: null, pendingRequests: null });
+      expect(running).not.toHaveProperty('readiness');
+      expect(running).not.toHaveProperty('observedControls');
+      expect(running).not.toHaveProperty('connectedServices');
+      expect(running).not.toHaveProperty('acceptedWorkspace');
+      const statusRead = { url: `/v2/sessions/${sessionId}?projection=status`, bearer: false, embedRecipient: false };
+      expect(reads).toEqual([expect.objectContaining(statusRead)]);
+      await db.session.update({ where: { id: sessionId }, data: { active: false } });
+      await expect(read(sessionId)).resolves.toMatchObject({ session: { id: sessionId, active: false } });
+      await expect(read(other)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+      expect(reads).toEqual(Array(2).fill(expect.objectContaining(statusRead)));
+      expect(projectionKeyFields).toEqual([[null, undefined], [null, undefined]]);
+    } finally {
+      await client.close();
+    }
+  }, {
+    onRequest: request => { if (request.url.startsWith('/v2/sessions/')) reads.push(request); },
+    onStatusProjection: (key, accessKey) => { projectionKeyFields.push([key, accessKey]); },
   });
 }, 90_000);
 

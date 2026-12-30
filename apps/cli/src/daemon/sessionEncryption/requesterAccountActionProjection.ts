@@ -205,7 +205,7 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [readRequesterTokenCurrentness]?: () => Promise<RequesterAccountProjectionCurrentness>;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
   [requesterTokenContentAdmitted]?: boolean;
-  [requesterLimitedTokenRecipient]?: Readonly<{ tokenId: string; recipientPublicKey: string }>;
+  [requesterLimitedTokenRecipient]?: Readonly<{ tokenId: string; recipientPublicKey: string; keylessStatusSessionId?: string }>;
 };
 
 const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required', effectAttempted: false } as const;
@@ -646,8 +646,9 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     });
     Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
     if (options?.limitedToken) {
-      const { recipientTokenId: tokenId, recipientPublicKey } = options.limitedToken;
-      const recipient = Object.freeze({ tokenId, recipientPublicKey });
+      const { recipientTokenId: tokenId, recipientPublicKey, keylessSessionStatusTarget } = options.limitedToken;
+      const recipient = Object.freeze({ tokenId, recipientPublicKey,
+        ...(keylessSessionStatusTarget ? { keylessStatusSessionId: keylessSessionStatusTarget.sessionId } : {}) });
       Object.defineProperty(projection, requesterLimitedTokenRecipient, { get: () => live ? recipient : undefined, enumerable: false });
     }
     if (options?.localEmbedComposerEncryption && options.limitedToken?.verifiedChild && options.limitedToken.sessionDataKey

@@ -12,7 +12,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, postgresAccountDisplayProfileJsonSql } from "@/app/account/profile/accountDisplayProfile";
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
-import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SESSION_DETAIL_STATUS_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionStatusByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AdmittedSessionBrowserPolicyV1Schema, SESSION_BROWSER_POLICY_PROJECTION } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 import { readAdmittedSessionBrowserPolicyInTx } from '@/app/session/access/sessionBrowserPolicy';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -1471,32 +1471,6 @@ export async function readSessionDetail(
     if (result.status === 'rejected') throw result.reason;
     return result.value;
 }
-const V2_SESSION_STATUS_PROJECTION = "status" as const;
-const V2SessionStatusRecordSchema = z.strictObject({
-    id: z.string(),
-    seq: z.number(),
-    createdAt: z.number(),
-    updatedAt: z.number(),
-    active: z.boolean(),
-    activeAt: z.number(),
-    archivedAt: z.nullable(z.number()),
-    thinking: z.boolean(),
-    thinkingAt: z.number(),
-    encryptionMode: z.enum(["e2ee", "plain"]),
-    dataEncryptionKey: z.nullable(z.string()),
-    metadataVersion: z.number(),
-    agentStateVersion: z.number(),
-    latestTurnId: z.nullable(z.string()),
-    latestTurnStatus: z.nullable(z.string()),
-    pendingCount: z.number(),
-    pendingBlockedCount: z.number(),
-    pendingVersion: z.number(),
-});
-const V2SessionStatusByIdResponseSchema = z.strictObject({
-    session: V2SessionStatusRecordSchema,
-    accessKey: z.optional(z.strictObject({ machineEnvelope: z.nullable(z.string()) })),
-    restrictedRuntimeAdmission: z.optional(z.strictObject({ v: z.literal(1) })),
-});
 
 type SessionStatusDetailResponse =
     | { status: 200; body: z.infer<typeof V2SessionStatusByIdResponseSchema> }
@@ -1803,7 +1777,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 projection: z.optional(z.union([
                     z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
                     z.literal(SESSION_DETAIL_FINISHED_TURN_PROJECTION),
-                    z.literal(V2_SESSION_STATUS_PROJECTION),
+                    z.literal(SESSION_DETAIL_STATUS_PROJECTION),
                     z.literal(SESSION_BROWSER_POLICY_PROJECTION),
                 ])),
             })),
@@ -1835,7 +1809,7 @@ export function registerSessionListingRoutes(app: Fastify) {
             accessProjectionVersion: request.query?.accessProjectionVersion,
             storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
         };
-        const isStatusProjection = request.query?.projection === V2_SESSION_STATUS_PROJECTION;
+        const isStatusProjection = request.query?.projection === SESSION_DETAIL_STATUS_PROJECTION;
         if (request.query?.projection === SESSION_BROWSER_POLICY_PROJECTION) {
             if (request.authTokenKind === "restricted_machine" || request.restrictedMachineSessionAdmission) {
                 return reply.code(403).send({ error: "credential_scope_denied" });
@@ -1864,7 +1838,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                         storedContentCompatibility: input.storedContentCompatibility,
                         omitDataEncryptionKey: true,
                     }, tx);
-                    if (statusDetail.status !== 200) return statusDetail;
+                    if (statusDetail.status !== 200 || request.externalActionKeylessSessionStatusAdmitted) return statusDetail;
                     return {
                         status: 200,
                         body: {
@@ -1908,6 +1882,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 userId: request.userId,
                 authentication: input.authentication,
                 storedContentCompatibility: input.storedContentCompatibility,
+                omitDataEncryptionKey: request.externalActionKeylessSessionStatusAdmitted,
             });
             if (statusResult.status === 200) {
                 return sendJsonWithHttpEntityTag(request, reply, statusResult.body);

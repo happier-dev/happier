@@ -6,6 +6,8 @@ import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { findSessionStatusPendingRequestIndex, listPendingRequests, projectSessionStatusPendingRequestsV1, readSharedMetadataActionConfirmationState, type PendingRequestFacts } from '@happier-dev/session-core/pending';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionStatusById } from '@/session/transport/http/sessionStatusHttp';
+import { PrimaryTurnStatusV1Schema, projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { projectCliSessionAwarenessFromPresentationV1 } from '@/cli/output/session/sessionAwareness';
 import type { StoredCredentials } from '@/persistence';
 import { summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
@@ -92,6 +94,26 @@ function readChosenModel(metadata: unknown, agentTargetKey: string) {
     if (error instanceof SessionModelSelectionResolutionError) return null;
     throw error;
   }
+}
+
+/** An already admitted exact Status without content custody. No credentials or private readers are available here. */
+export async function getKeylessSessionStatus(params: Pick<
+  Extract<Parameters<typeof fetchSessionStatusById>[0], { keyless: true }>,
+  'sessionId' | 'serverUrl' | 'signal' | 'resolveAuthorizationHeaders'
+>) {
+  const row = await fetchSessionStatusById({ ...params, keyless: true });
+  if (!row) return { ok: false as const, code: 'session_not_found' as const };
+  const latestTurnStatus = PrimaryTurnStatusV1Schema.safeParse(row.latestTurnStatus);
+  return {
+    ok: true as const,
+    session: projectSessionSummaryV1({
+      row: { ...row, latestTurnStatus: latestTurnStatus.success ? latestTurnStatus.data : null },
+      metadata: null,
+      encryption: null,
+    }),
+    agentState: null,
+    pendingRequests: null,
+  } satisfies SessionStatusResult & { ok: true };
 }
 
 export async function getSessionStatus(params: Readonly<{

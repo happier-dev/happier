@@ -409,7 +409,8 @@ sent. A signing key derived from it signs each call: Home, Account, token, Actio
 input, target, request id and time.
 
 The caller seals the call for the computers in the statement. For a Session it adds
-that Session's key. The computer
+that Session's key unless the call is an exact Session Status read and the verified
+token rules don't allow Transcript. The computer
 (`openOwnLimitedTokenRequest` in `apps/cli/src/daemon/sessionEncryption/ownMachineAccountKeys.ts`)
 then checks, in one place:
 
@@ -420,7 +421,10 @@ then checks, in one place:
   the rules the Home reports. If the two differ, the answer asks the person to open
   the token in Happier and save it again;
 - for a call addressed to a Session, the key that came with it is the one the Account
-  itself made for that Session. A call addressed to the computer can name a Session in
+  itself made for that Session. The exact Status exception carries no key, checks the
+  signed request at Home, and returns server-visible state without the title or other
+  private fields. It doesn't fall back to a full Session read or the computer's sign-in.
+  A call addressed to the computer can name a Session in
   its input without that key; it then reaches no content, only Actions such as Stop
   that the statement allows.
 

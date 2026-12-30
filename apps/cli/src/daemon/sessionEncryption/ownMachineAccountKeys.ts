@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelopeV2 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readOwnApiTokenKeylessSessionStatusTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openLimitedApiTokenRequestV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
@@ -274,8 +275,8 @@ export async function admitRotatedAccountContent(
 
 /**
  * A limited API token's call on its owner's computer. The owner's statement and the token's signature travel sealed with
- * the call; the Home can add neither. For a call into a Session the token must also hold that Session's key, the same
- * one the Account made. The call then runs without the Account's keys. Null means the call isn't proven.
+ * the call; the Home can add neither. An exact Session call must prove its key unless the verified grant is for a
+ * content-free Status read. The call then runs without the Account's keys. Null means the call isn't proven.
  */
 export async function openOwnLimitedTokenRequest(input: Readonly<{
   envelope: ExternalActionRequestEnvelopeV2;
@@ -304,6 +305,13 @@ export async function openOwnLimitedTokenRequest(input: Readonly<{
   }
   if (!opened) return null;
   if (target.kind !== 'session') return { ...opened, sessionDataKey: undefined, invocationKey };
+  const keylessSessionStatusTarget = readOwnApiTokenKeylessSessionStatusTargetV1(binding);
+  if (keylessSessionStatusTarget) {
+    if (!opened.sessionDataKey) return { ...opened, invocationKey, keylessSessionStatusTarget };
+    opened.sessionDataKey.fill(0);
+    invocationKey.fill(0);
+    return null;
+  }
   const ownSessionKey = opened.sessionDataKey ? await own.readOwnSessionDataKey?.(target.sessionId, input.signal) : null;
   return ownSessionKey && opened.sessionDataKey && timingSafeEqual(ownSessionKey, opened.sessionDataKey) ? { ...opened, invocationKey } : null;
 }

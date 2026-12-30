@@ -678,6 +678,37 @@ export type V2SessionByIdResponse = z.infer<typeof V2SessionByIdResponseSchema>;
  */
 export const SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION = 'runtime-snapshot';
 export const SESSION_DETAIL_FINISHED_TURN_PROJECTION = 'finished-turn';
+export const SESSION_DETAIL_STATUS_PROJECTION = 'status';
+
+export function sessionStatusDetailPathV1(sessionId: string): string {
+  return `/v2/sessions/${encodeURIComponent(sessionId)}?projection=${SESSION_DETAIL_STATUS_PROJECTION}`;
+}
+
+const V2SessionStatusRecordSchema = lazyZodSchema(() => z.strictObject({
+    id: z.string(),
+    seq: z.number(),
+    createdAt: z.number(),
+    updatedAt: z.number(),
+    active: z.boolean(),
+    activeAt: z.number(),
+    archivedAt: z.nullable(z.number()),
+    thinking: z.boolean(),
+    thinkingAt: z.number(),
+    encryptionMode: z.enum(['e2ee', 'plain']),
+    dataEncryptionKey: z.nullable(z.string()),
+    metadataVersion: z.number(),
+    agentStateVersion: z.number(),
+    latestTurnId: z.nullable(z.string()),
+    latestTurnStatus: z.nullable(z.string()),
+    pendingCount: z.number(),
+    pendingBlockedCount: z.number(),
+    pendingVersion: z.number(),
+}));
+export const V2SessionStatusByIdResponseSchema = lazyZodSchema(() => z.strictObject({
+    session: V2SessionStatusRecordSchema,
+    accessKey: z.optional(z.strictObject({ machineEnvelope: z.nullable(z.string()) })),
+    restrictedRuntimeAdmission: z.optional(z.strictObject({ v: z.literal(1) })),
+}));
 
 export const V2SessionByIdNotFoundSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('Session not found'),

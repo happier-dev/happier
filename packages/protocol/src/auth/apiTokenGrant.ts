@@ -10,7 +10,7 @@ import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
 import { INBOX_GET_ACTION_ID_V1 } from '../actions/appShellActionIdsV1.js';
 import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 } from '../actions/specs/projectWorkersActionIdsV1.js';
@@ -265,6 +265,14 @@ function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQual
 export function isApiTokenGrantActionAllowedV1(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string,
   contributedDefinition?: ReadOnlyActionDefinitionV1 | null, surface?: ActionSurfaceKey): boolean {
   return !isActionWithheldFromApiTokensV1(actionId) && actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition, surface);
+}
+
+/** A verified grant with no Transcript Action can request only content-free Status on an exact Session. */
+export function readApiTokenKeylessSessionStatusTargetV1(input: Readonly<{
+  actionId: string; target: ExternalActionTargetV1; grant: ApiTokenGrantV1;
+}>) {
+  if (input.actionId === SESSION_STATUS_GET_ACTION_ID_V1 && input.target.kind === 'session'
+    && !isApiTokenGrantActionAllowedV1(input.grant, SESSION_TRANSCRIPT_GET_ACTION_ID_V1)) return input.target;
 }
 
 function placementsEqual(a: SessionOrganizationPlacementV1, b: SessionOrganizationPlacementV1): boolean {

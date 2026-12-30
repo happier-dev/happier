@@ -1165,9 +1165,6 @@ function createClient(
             const [actionSpec, { sealLimitedApiTokenRequestV1 }, sessionSpawnAdmission] = await Promise.all([
               ensureActionSpec(), loadExternalActionEncryption(), projectSpawnAdmission(address),
             ]);
-            if (address?.kind === 'session') {
-              sessionDataKey = await requireLimitedTokenSessionKey(address.sessionId, options.signal, allowAfterClose);
-            }
             const sealed = await sealLimitedApiTokenRequestV1({
               binding: { serverIdentityId: encryption.pins.serverIdentityId, accountId: encryption.pins.accountId,
                 credentialId: encryption.pins.tokenId, actionId, requestId: requestId!,
@@ -1175,7 +1172,10 @@ function createClient(
               input: requestInput, ...statement, proofSecretKey,
               projectMachineRuntimeDemand: (candidate, input, candidateTarget) => candidate === actionId
                 ? projectActionSpecMachineRuntimeDemand(actionSpec, input, candidateTarget) : undefined,
-              ...(sessionDataKey ? { sessionDataKey } : {}),
+              ...(address?.kind === 'session' ? { readExactSessionDataKey: async (sessionId: string) => {
+                sessionDataKey = await requireLimitedTokenSessionKey(sessionId, options.signal, allowAfterClose);
+                return sessionDataKey;
+              } } : {}),
               ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
               nowMs: Date.now(),
               randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),

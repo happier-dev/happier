@@ -8,6 +8,7 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
 import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2, type EmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '../machines/identity/machineInstallationDataKeyV1.js';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from './actionIds.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { openExternalActionRequestV2, openExternalActionResponseV2, openLimitedApiTokenRequestV1, prepareExternalActionResponseV2,
   sealExternalActionRequestV2, sealLimitedApiTokenRequestV1 } from './externalActionEncryption.js';
@@ -54,7 +55,7 @@ async function fixture() {
 describe('limited API token request', () => {
   it('opens on each listed computer, with its Session key, and answers under the same key', async () => {
     const f = await fixture();
-    const sealed = (await f.seal())!;
+    const sealed = (await f.seal({}, { readExactSessionDataKey: async () => { throw new Error('an explicitly supplied key must win'); } }))!;
     for (const machineId of ['laptop', 'tower'] as const) {
       const key = (await f.openKey(sealed.envelope, machineId))!;
       expect(f.open(sealed.envelope, key, { computer: { machineId, installationId: `install-${machineId}` } })).toEqual({
@@ -173,6 +174,23 @@ describe('limited API token made by another token', () => {
     expect(await f.call(f.sign())).toEqual({ ...opened, recipientTokenId: makerId, recipientPublicKey: f.statement.recipientPublicKey });
     const recipientPublicKey = f.statement.computers[0]!.installationXWingPublicKey;
     expect(await f.call(f.sign({ recipientPublicKey }))).toEqual({ ...opened, recipientTokenId: childId, recipientPublicKey });
+  });
+
+  it('seals exact Status for an Embed child without attaching its supplied Session key', async () => {
+    const f = await childFixture();
+    const statusBinding = { ...childBinding, actionId: SESSION_STATUS_GET_ACTION_ID_V1 };
+    const statusGrant = { ...childGrant, actions: { families: [], ids: [SESSION_STATUS_GET_ACTION_ID_V1] } };
+    const readStatus = (statement: string) => f.call(statement, {
+      owners: { grant: { ...makerGrant, actions: { families: [], ids: [SESSION_STATUS_GET_ACTION_ID_V1] } } },
+      seal: { binding: statusBinding, input: { sessionId: statusBinding.target.sessionId },
+        sessionDataKey: new Uint8Array(32).fill(54),
+        readExactSessionDataKey: async () => { throw new Error('keyless Status must not resolve a Session key'); } },
+      open: { binding: statusBinding, homeGrant: { ...statusGrant, followsApprovalSettings: true } },
+    });
+    const result = await readStatus(f.sign({ grant: statusGrant }));
+    expect(result).toMatchObject({ verifiedChild: true, request: { input: { sessionId: statusBinding.target.sessionId } } });
+    expect(result).not.toHaveProperty('sessionDataKey');
+    expect(await readStatus(f.sign({ grant: statusGrant }, childProof.secretKey))).toBe('not sealed');
   });
 
   it.each<[string, Partial<ApiTokenChildStatementV1>]>([

@@ -5,6 +5,7 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
 import { isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
+import { readApiTokenKeylessSessionStatusTargetV1 } from '../auth/apiTokenGrant.js';
 
 export function isRetainedSessionTranscriptActionIdV1(actionId: string): actionId is
     typeof EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID | typeof EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID {
@@ -161,6 +162,12 @@ export function readProtectedForeignApiTokenSessionStatusTargetV1(binding: Exter
   if (binding.actionId === SESSION_STATUS_GET_ACTION_ID_V1 && binding.target.kind === 'session'
     && 'credentialId' in binding
     && isOriginalSessionInputAccountActionCustody(binding)) return binding.target;
+}
+
+/** Only this caller's own installation can answer the original sealed Status root without a Session key. */
+export function readOwnApiTokenKeylessSessionStatusTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if ('credentialId' in binding && binding.accountEncryptionMode === 'e2ee' && binding.accountId === binding.custodianAccountId
+    && !binding.homeMcp && isOriginalExternalActionCustody(binding)) return readApiTokenKeylessSessionStatusTargetV1(binding);
 }
 
 /** Select stored reads on a Session named in the token's grant. */

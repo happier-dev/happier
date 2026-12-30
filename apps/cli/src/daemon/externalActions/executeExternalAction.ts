@@ -1310,7 +1310,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       if (kept) keptReviewSession = reconciliation.target;
       kept?.material.dataEncryptionKey.fill(0);
     }
-    target = retainedTranscript ?? admittedControllerSession ?? keptReviewSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
+    // A verified, reconciled keyless Status reads existence and state through the signed Home effect.
+    // Do not reopen this exact Session under the daemon's installed login to check that it exists.
+    target = limitedToken?.keylessSessionStatusTarget ?? retainedTranscript ?? admittedControllerSession
+      ?? keptReviewSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
       actionId: actionId.data,
       actionInput: decodedInput,
       target: reconciliation.target,
