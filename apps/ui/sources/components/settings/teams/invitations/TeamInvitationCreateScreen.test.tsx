@@ -120,6 +120,9 @@ describe('TeamInvitationCreateScreen', () => {
     const terms = { subscriptionId: 'shown-plan', currency: 'usd', monthlyMinor: 2400, dueNowMinor: 1200 };
     it.each([
         { name: 'shows an owner the seat’s price and takes their yes with the invitation', owner: true, team: {}, asks: { approveSeat: true, purchaseShown: JSON.stringify({ ...terms, dueNowMinor: 2400 }) }, priced: true },
+        { name: 'shows the terms for joining later even when a prepaid seat is available today', owner: true,
+            team: { activeMemberCount: 1, nextSeatDueNowMinor: 0, nextSeatBuysSeat: false, nextSeatPurchase: JSON.stringify({ ...terms, dueNowMinor: 0 }) },
+            asks: { approveSeat: true, purchaseShown: JSON.stringify({ ...terms, dueNowMinor: 2400 }) }, priced: true },
         { name: 'lets an admin’s invitation wait for an owner', owner: false, team: {}, asks: {}, priced: false },
         { name: 'takes no yes on a phone, where no price can be shown', owner: true, platform: 'ios' as const, team: {}, asks: {}, priced: false },
         { name: 'takes no yes while the plan is set to end', owner: true, team: { billingActions: {

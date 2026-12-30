@@ -35,9 +35,7 @@ export async function readTeamSeatRemovalNotice(
   if (removed.includes(null)) return null;
   const count = removed.filter((member) => member?.role !== 'guest' && member?.status === 'active').length;
   if (count === 0) return null;
-  const nextBill = seats.nextBillSeatCount === undefined
-    ? null
-    : teamNextBill(seats, getAppFormattingLocale(), teamSeatedCount(seats) - count);
+  const nextBill = teamNextBill(seats, getAppFormattingLocale(), teamSeatedCount(seats) - count);
   return [
     t('teams.members.removal.seatPaidUntil', { count, date: formatPlanDate(Date.parse(endsAt)) }),
     nextBill ? t('teams.members.removal.nextBill', { amount: nextBill }) : null,

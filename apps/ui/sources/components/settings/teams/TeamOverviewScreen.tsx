@@ -35,7 +35,6 @@ import { TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind, teamSharedKindSu
 import type { TeamSectionContext } from './teamSectionContext';
 import { isTeamViewerSuspended, teamRoleLabel, teamViewerStandingLabel } from './teamLabels';
 import type { TeamMembershipV1, TeamSeatsV1, TeamSummaryV1 } from '@happier-dev/protocol/teams';
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -75,7 +74,8 @@ import { readTeamUsageSharing } from '@/sync/ops/teams/teamUsageSharingOperation
 import { renderTeamSeatReviewButton, seatRequestRoleWords, seatRequestSubject } from './plan/TeamSeatReviewSheet';
 import { teamUsageSharingLabel } from './usage/teamSharedUsageModel';
 import { TeamPaymentOverdueRow } from './plan/TeamBillingControls';
-import { shownTeamSeatPrice, teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
+import { readTeamSeatCost } from './plan/TeamSeatReceipt';
+import { teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
 import { useTeamPlanRead } from './plan/useTeamPlanRead';
 
 /** The size of an entity mark at the head of its page. */
@@ -259,12 +259,12 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
   const { address } = props.context;
   if (props.items.length === 0) return null;
   const seats = props.seats;
-  const price = shownTeamSeatPrice(seats);
-  const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getAppFormattingLocale()) : null;
+  const hasSeatRequests = props.items.some((item) => item.kind === 'seat_request');
+  const monthlyIncrease = seats && hasSeatRequests ? readTeamSeatCost(seats, getAppFormattingLocale()).monthlyIncrease : null;
   return (
     <ItemGroup
       title={t('homeGovernance.overviewPage.attention')}
-      description={props.items.some((item) => item.kind === 'seat_request') ? t('teams.billing.attentionDescription') : undefined}
+      description={hasSeatRequests ? t('teams.billing.attentionDescription') : undefined}
     >
       {props.items.map((item) =>
         item.kind === 'seat_request' ? (() => {
@@ -283,7 +283,7 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
                 />
               }
               title={t('teams.billing.attentionTitle', { name: subject.name })}
-              subtitle={t('teams.billing.attentionBody', { role: seatRequestRoleWords(item.requestedRole), price: seatPrice })}
+              subtitle={t('teams.billing.attentionBody', { role: seatRequestRoleWords(item.requestedRole), price: monthlyIncrease })}
               subtitleLines={0}
               mode="info"
               showChevron={false}

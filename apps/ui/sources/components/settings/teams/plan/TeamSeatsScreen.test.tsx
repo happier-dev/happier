@@ -740,9 +740,9 @@ describe('Team seat review sheet', () => {
     await screen.unmount();
   });
 
-  it('approves a queued seat in the sheet and says billing is adding it', async () => {
+  it('approves a queued request into a paid spare without showing a monthly increase', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats() });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ activeMemberCount: 6, nextSeatDueNowMinor: 0, nextSeatBuysSeat: false }) });
     harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-1', status: 'pending_confirmation' } });
     const onDecided = vi.fn();
     const setChrome = vi.fn();
@@ -763,16 +763,20 @@ describe('Team seat review sheet', () => {
     );
     // The sheet hands its footer to the modal chrome; press the chrome's primary as a person would.
     const footer = await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain('$0');
       const chrome = setChrome.mock.calls.at(-1)?.[0] as { footer?: React.ReactElement } | undefined;
       expect(chrome?.footer).toBeTruthy();
       return chrome!.footer!;
     });
+    expect(screen.getTextContent()).toContain('teams.billing.pricePerSeat(price=$24)');
+    expect(screen.getTextContent()).not.toContain('teams.billing.receiptNextBill');
     const name = screen.findByTestId('team-seat-review-name');
     expect(name).not.toBeNull();
     const { darkTheme } = await import('@/theme');
     const nameColor = Color(String(StyleSheet.flatten(name?.props.style).color));
     expect(nameColor.contrast(Color(darkTheme.colors.background.canvas))).toBeGreaterThanOrEqual(4.5);
     const footerScreen = await renderScreen(footer);
+    expect(footerScreen.getTextContent()).toContain('teams.billing.approve(price=)');
     await act(async () => { footerScreen.findByTestId('team-seat-review-confirm')?.props.onPress(); });
 
     await vi.waitFor(() => expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
@@ -785,7 +789,7 @@ describe('Team seat review sheet', () => {
 
   it('keeps the seats and bill the owner agreed to once the Home counts the added seat', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    const before = seats({ nextSeatDueNowMinor: 1200 });
+    const before = seats({ nextSeatDueNowMinor: 1200, nextBillSeatCount: 6 });
     harness.answer(serverId, SEATS_PATH, { body: before });
     harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-1', status: 'confirmed' } });
     const setChrome = vi.fn();
@@ -825,14 +829,16 @@ describe('Team seat review sheet', () => {
   });
 
   it.each([
-    { name: 'buys a seat for the rest of the month', team: { nextSeatDueNowMinor: 1200 }, shows: ['6 → 7', 'teams.billing.aboutAmount(amount=$12)', '$168'], hides: [] as string[], renews: false },
-    { name: 'fills a paid seat for nothing now', team: { paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 0 }, shows: ['$0', '$72'], hides: ['→', '$96'], renews: false },
-    { name: 'says that buying a seat turns renewal on again', team: { nextSeatDueNowMinor: 1200, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$12', '$168'], hides: [], renews: true },
+    { name: 'buys a seat for the rest of the month', team: { nextSeatDueNowMinor: 1200, nextBillSeatCount: 6 }, shows: ['6 → 7', 'teams.billing.aboutAmount(amount=$12)', '$168'], hides: [] as string[], renews: false },
+    { name: 'shows only the seat price when today’s charge and renewal total are unavailable', team: {}, shows: ['teams.billing.pricePerSeat(price=$24)'], hides: ['teams.billing.receiptNextBill', 'planSurface.estimatedBeforeTax'], renews: false },
+    { name: 'fills a paid seat and reverses the scheduled reduction', team: { paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 0, nextSeatBuysSeat: false, nextBillSeatCount: 2 }, shows: ['$0', '$72'], hides: ['→', '$96'], renews: false, increase: '$24' },
+    { name: 'says that buying a seat turns renewal on again', team: { nextSeatDueNowMinor: 1200, nextBillSeatCount: 6, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$12', '$168'], hides: [], renews: true },
     { name: 'promises no renewal for a seat Polar already added to an ending plan', team: { nextSeatDueNowMinor: 0, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$0'], hides: ['→', '$168'], renews: false },
-    { name: 'lets an ending plan end when a paid seat is filled', team: { paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 0, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$0'], hides: ['$72', '$24'], renews: false },
-  ])('$name', async ({ team, shows, hides, renews }) => {
+    { name: 'lets an ending plan end when a paid seat is filled', team: { paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 0, nextBillSeatCount: 3, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$0'], hides: ['$72', '$24'], renews: false },
+  ])('$name', async ({ team, shows, hides, renews, increase }) => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     const { TeamSection } = await import('../TeamSection');
+    const setChrome = vi.fn();
     const screen = await renderScreen(
       <TeamSection serverId={serverId} teamId="team-1" title="Seats">
         {(context) => (
@@ -841,7 +847,7 @@ describe('Team seat review sheet', () => {
             subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
             seats={seats(team)}
             onClose={vi.fn()}
-            setChrome={vi.fn()}
+            setChrome={setChrome}
           />
         )}
       </TeamSection>,
@@ -851,6 +857,11 @@ describe('Team seat review sheet', () => {
     for (const text of shows) expect(copy).toContain(text);
     for (const text of hides) expect(copy).not.toContain(text);
     expect(ids(screen).includes('team-seat-review-renews')).toBe(renews);
+    if (increase) {
+      const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer);
+      expect(footer.getTextContent()).toContain(`teams.billing.approve(price=${increase})`);
+      await footer.unmount();
+    }
     await screen.unmount();
   });
 

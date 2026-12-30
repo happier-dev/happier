@@ -29,11 +29,13 @@ export function teamSeatedCount(seats: TeamSeatsV1): number {
   return seats.activeMemberCount - seats.activeGuestCount;
 }
 
-/** Format the provider’s next bill or the forecast for a proposed membership change. */
+/** Format the next bill, or a proposed change to it, when the billing owner supplies a renewal count. */
 export function teamNextBill(seats: TeamSeatsV1, locale: string, forecastSeats?: number): string | null {
+  const { nextBillSeatCount } = seats;
+  if (nextBillSeatCount === undefined) return null;
   const price = shownTeamSeatPrice(seats);
-  const count = forecastSeats ?? seats.nextBillSeatCount;
-  return price && count !== undefined && !seats.billingActions?.cancellationScheduled
+  const count = forecastSeats ?? nextBillSeatCount;
+  return price && !seats.billingActions?.cancellationScheduled
     ? formatMinorAmount(price.amountMinor * Math.max(1, count), price.currency, locale) : null;
 }
 

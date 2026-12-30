@@ -75,7 +75,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const seatsRead = useTeamPlanRead(context, readTeamSeats, ownsSeats);
     const seatCost = seatsRead.value && seatsRead.value.paidSeats > 0 ? readTeamSeatCost(seatsRead.value, getPreferredLanguage()) : null;
     const purchaseShown = seatsRead.value ? readTeamInvitationSeatPurchaseV1(seatsRead.value) : undefined;
-    const seatPrice = seatCost && purchaseShown ? seatCost.monthlyIncrease : null;
+    const seatPrice = seatCost && purchaseShown ? seatCost.monthlyRate : null;
     const approveSeat = role !== 'guest' && seatPrice !== null;
     const readingSeatPrice = ownsSeats && role !== 'guest' && seatsRead.loading && !seatsRead.value;
     const [submitting, setSubmitting] = React.useState(false);
