@@ -1,4 +1,5 @@
 import { readDaemonStartLimitReachedAt } from '@/daemon/service/readDaemonStartLimitReachedAt';
+import { MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, MachinePoolPressureWatchV1Schema, machinePoolPressurePolicyKeyV1, type MachinePoolPressureWatchV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, type MachineAutomaticRestartReportV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShareMaterial';
 import { hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
@@ -1039,6 +1040,28 @@ export class ApiMachineClient {
         synchronizeIrohMachineEndpointAuthority: (state, hadEndpoint) => this.synchronizeIrohMachineEndpointAuthority(state, hadEndpoint),
     });
     private machineVitalsSampler: DaemonMachineVitalsRoutes['sampler'] | undefined;
+    private readonly fullPoolPressure = new Map<string, MachinePoolPressureWatchV1>();
+    private stopPoolPressureObservation: (() => void) | undefined;
+
+    private forgetFullPoolPressure(key: string) {
+        this.fullPoolPressure.delete(key);
+        if (this.fullPoolPressure.size > 0) return;
+        this.stopPoolPressureObservation?.();
+        this.stopPoolPressureObservation = undefined;
+    }
+
+    private armPoolPressureRecovery(key: string, policy: MachinePoolPressureWatchV1) {
+        this.fullPoolPressure.set(key, policy);
+        this.stopPoolPressureObservation ??= this.machineVitalsSampler?.subscribePlacementRecovery(() => {
+            const socket = this.socket;
+            if (!socket?.connected) return;
+            for (const [fullKey, fullPolicy] of this.fullPoolPressure) {
+                if (this.machineVitalsSampler?.readPlacementCapacity(fullPolicy) !== 'room') continue;
+                this.forgetFullPoolPressure(fullKey);
+                socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...fullPolicy, verdict: 'room' });
+            }
+        });
+    }
     private machineServicesBinding: ReturnType<typeof createApiMachineServicesBinding> | null = null;
     private scheduledObservation: ReturnType<typeof registerDaemonScheduledRpcHandlers> | null = null;
     private machineRebootAction: ReturnType<typeof createMachineRebootAction> | null = null;
@@ -8201,6 +8224,27 @@ export class ApiMachineClient {
             params?.onOwnershipConflict?.(ownershipConflict);
         });
 
+        socket.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (message, ack) => {
+            if (!this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket
+                || typeof ack !== 'function') return;
+            const parsed = MachinePoolPressureWatchV1Schema.safeParse(message);
+            if (!parsed.success) { ack(null); return; }
+            const { reportRoom, ...policy } = parsed.data;
+            const key = machinePoolPressurePolicyKeyV1(policy);
+            const verdict = this.machineVitalsSampler?.readPlacementCapacity(policy);
+            const watching = this.fullPoolPressure.has(key);
+            if (verdict === 'room') {
+                if (reportRoom || watching) {
+                    this.forgetFullPoolPressure(key);
+                    socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...policy, verdict });
+                }
+            } else if (!watching && (verdict === 'full' || reportRoom)) {
+                this.armPoolPressureRecovery(key, policy);
+                if (verdict === 'full') socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...policy, verdict });
+            }
+            ack(verdict === 'full' || verdict === 'room' ? verdict : null);
+        });
+
         socket.on(SOCKET_RPC_EVENTS.REQUEST, async (data: { method: string, params: unknown }, callback: (response: unknown) => void) => {
             const isCurrentTransport = () => (
                 this.isActiveTransportGeneration(transportGeneration)
@@ -8524,6 +8568,9 @@ export class ApiMachineClient {
 
     async shutdown() {
         logger.debug('[API MACHINE] Shutting down');
+        this.stopPoolPressureObservation?.();
+        this.stopPoolPressureObservation = undefined;
+        this.fullPoolPressure.clear();
         await this.retireProjectFiniteExecution();
         this.externalActionIngressOwner = null;
         // Socket reconnects retain this Account scope; process-terminal

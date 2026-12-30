@@ -1,9 +1,11 @@
 import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
+import type { MachinePoolPressureWatchV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
 import type { RestrictedSocketAdmission } from '@/app/api/socket/restrictedSocketAdmission';
 import { getMachineSocketRoom, getUserMachinesSocketRoom } from "@/app/api/socketRooms";
 import { readSocketRoomSnapshot, type SocketRoomDiscoveryServer, type SocketRoomSnapshot } from '@/app/api/socket/socketRoomDiscovery';
+import { readMachinePoolPressureSocket, readMachinePoolPressureTransport, type MachinePoolPressureSocket } from './machinePoolPressurePresence';
 
 export type MachineDaemonPresenceSocketServer = SocketRoomDiscoveryServer;
 export type ReadMachineDaemonPresence = (input: Readonly<{
@@ -73,6 +75,44 @@ export async function getMachineDaemonPresenceInventory(params: Readonly<{
     return readMachineRoomPresence(params, readMachineDaemonSocketIdentity);
 }
 
+/** Observes policy-specific pressure alongside one exact, authorized Machine census. */
+export async function observeMachinePoolPressure(params: Readonly<{
+    io: MachineDaemonPresenceSocketServer;
+    accountId: string;
+    machineIds: readonly string[];
+    policy: MachinePoolPressureWatchV1;
+    onRoom?: (machineId: string) => void;
+}>): Promise<Readonly<{
+    presence: MachineDaemonPresenceInventory;
+    fullMachineIds: ReadonlySet<string>;
+    release: () => void;
+}>> {
+    const transport = readMachinePoolPressureTransport(params.io);
+    const observed = new Map([...new Set(params.machineIds)].flatMap(machineId => transport
+        ? [[machineId, transport.observe({ accountId: params.accountId, machineId }, params.policy, params.onRoom)] as const]
+        : []));
+    const socketsByMachine = new Map<string, Map<string, MachinePoolPressureSocket>>();
+    const presence = await readMachineRoomPresence(params, readMachineDaemonSocketIdentity, (socket, machineId) => {
+        if (!observed.has(machineId)) return;
+        const daemon = readMachinePoolPressureSocket(socket);
+        if (!daemon) return;
+        let selected = socketsByMachine.get(machineId);
+        if (!selected) {
+            selected = new Map();
+            socketsByMachine.set(machineId, selected);
+        }
+        selected.set(daemon.id, daemon);
+    });
+    const fullMachineIds = new Set<string>();
+    await Promise.all([...observed].map(async ([machineId, observation]) => {
+        const sockets = socketsByMachine.get(machineId);
+        if (sockets && await observation.read(sockets)) fullMachineIds.add(machineId);
+    }));
+    return { presence, fullMachineIds, release: () => {
+        for (const observation of observed.values()) observation.release();
+    } };
+}
+
 /** A reviewed Runner open uses the exact verified admission already stored by the Socket. */
 export async function getRunnerMachineRuntimePresence(params: Readonly<{
     io: MachineDaemonPresenceSocketServer;
@@ -92,7 +132,9 @@ async function readMachineRoomPresence(params: Readonly<{
     accountId: string;
     io: MachineDaemonPresenceSocketServer;
     machineIds?: readonly string[];
-}>, readIdentity: (data: unknown) => MachineScopedSocketIdentity | null): Promise<MachineDaemonPresenceInventory> {
+}>, readIdentity: (data: unknown) => MachineScopedSocketIdentity | null,
+    observeSocket?: (socket: SocketRoomSnapshot['sockets'][number], machineId: string) => void,
+): Promise<MachineDaemonPresenceInventory> {
     const queriedMachineIds = params.machineIds === undefined ? undefined : new Set(params.machineIds);
     if (queriedMachineIds?.size === 0) return { state: 'known', machineIds: new Set(), queriedMachineIds };
     let snapshot: SocketRoomSnapshot;
@@ -111,6 +153,7 @@ async function readMachineRoomPresence(params: Readonly<{
         const identity = readIdentity(socket.data);
         if (identity?.accountId === params.accountId && (!queriedMachineIds || queriedMachineIds.has(identity.machineId))) {
             machineIds.add(identity.machineId);
+            observeSocket?.(socket, identity.machineId);
         }
     }
 

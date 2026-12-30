@@ -8,6 +8,7 @@ import { isIrohIngressRequest, IROH_REQUEST_IP } from '@/app/net/requestIngress'
 import { registerUiFocusSocketEvent } from '@/app/api/socket/registerUiFocusSocketEvent';
 import { registerSessionConsumptionSocketEvent, retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
 import { publishSocketRoomJoin, registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
+import { registerMachinePoolPressurePresence } from '@/app/machines/machinePoolPressurePresence';
 import { Fastify } from "./types";
 import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, ClientConnection, eventRouter } from "@/app/events/eventRouter";
 import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, HOME_PUBLIC_ADDRESS_CHANGED_EVENT } from "@/app/events/socketRoomEmitter";
@@ -421,6 +422,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         io,
         config: shouldEnableRedisAdapter ? { enabled: true, instanceId } : { enabled: false },
     });
+    const machinePoolPressurePresence = registerMachinePoolPressurePresence(io, machineOwnershipRegistry.readOwner);
     const tunnelRelayCoordinator = createPeerTcpTunnelRelayCoordinator({
         io,
         config: shouldEnableRedisAdapter
@@ -1440,6 +1442,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         // the observation's existing deadline remains its owner.
         if (connection.connectionType === 'machine-scoped'
             && (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === 'restricted-machine')) {
+            machinePoolPressurePresence.registerDaemon(socket, { accountId: userId, machineId: connection.machineId }, isMachineSocketCurrent);
             if (socket.connected) publishSocketRoomJoin(io, getMachineSocketRoom(userId, connection.machineId));
             try {
                 // The daemon says while connecting since when it is unused; a connection loss is no use of it.

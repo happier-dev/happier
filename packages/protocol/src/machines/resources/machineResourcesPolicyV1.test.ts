@@ -4,6 +4,34 @@ import { MACHINE_RESOURCES_ACTION_SPECS } from '../../actions/specs/machineResou
 import type { MachineMetadataFieldPortV1 } from '../machineMetadataFieldV1.js';
 
 describe('machine resources policy', () => {
+  it('defaults the placement limits and changes one through the existing revision-checked Action', async () => {
+    const { MachineResourcesPolicySetInputV1Schema } = await import('../../actions/specs/machineResources.js');
+    const legacy = { resourcesPolicyV1: { v: 1, guard: { keepAwake: 'off' } } };
+    expect(readMachineResourcesPolicyV1(legacy)).toMatchObject({ status: 'ready', source: 'stored', policy: {
+      capacity: { maximumCpuBusyPercent: 90, minimumFreeMemoryPercent: 10 },
+    } });
+    const input = { machineId: 'machine', expectedRevision: 3, patch: { capacity: { minimumFreeMemoryPercent: 15 } } };
+    expect(MachineResourcesPolicySetInputV1Schema.safeParse(input).success).toBe(true);
+    let metadata: Record<string, unknown> = legacy;
+    let metadataVersion = 3;
+    const port: MachineMetadataFieldPortV1 = {
+      read: async () => ({ status: 'ready', metadata, metadataVersion }),
+      compareAndSwap: async request => {
+        metadata = request.metadata;
+        return { status: 'applied', metadata, metadataVersion: ++metadataVersion };
+      },
+    };
+    const { machineId: _machineId, ...mutation } = input;
+    expect(await mutateMachineResourcesPolicyV1(mutation, port)).toMatchObject({ status: 'applied', revision: 4, policy: {
+      capacity: { maximumCpuBusyPercent: 90, minimumFreeMemoryPercent: 15 }, guard: { keepAwake: 'off' },
+    } });
+    expect(await mutateMachineResourcesPolicyV1({ ...mutation, patch: { capacity: { maximumCpuBusyPercent: 75 } } }, port))
+      .toMatchObject({ status: 'conflict', revision: 4 });
+    expect(readMachineResourcesPolicyV1(metadata)).toMatchObject({ status: 'ready', policy: {
+      capacity: { maximumCpuBusyPercent: 90, minimumFreeMemoryPercent: 15 },
+    } });
+    expect(MachineResourcesPolicyPatchV1Schema.safeParse({ capacity: { maximumCpuBusyPercent: 101 } }).success).toBe(false);
+  });
   it('changes one cleanup period through the reviewed owner and preserves other Agent entries', async () => {
     const metadata = { resourcesPolicyV1: { v: 1, storage: {
       agentSessionCleanup: { codex: { olderThanDays: 90 }, pi: { olderThanDays: 365 } },

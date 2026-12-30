@@ -14,6 +14,7 @@ import { readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessClassesIn
 import { readActiveTeamMembershipsInTx } from '@/app/teams/actorContext';
 import {
     getMachineDaemonPresenceInventory,
+    observeMachinePoolPressure,
     classifyMachineDaemonPresence,
     type MachineDaemonPresenceInventory,
     type MachineDaemonPresenceSocketServer,
@@ -818,11 +819,24 @@ export async function resolveMachinePool(params: Readonly<{
         for (const id of await readMachineIdsMadeForOneRunInTx(tx, [...access.keys()])) access.delete(id);
         return access;
     });
-    const presenceTarget = { accountId: stored.accountId, machineIds: pressAccess ? [...pressAccess.keys()] : computers.map(member => member.machineId) };
-    const inventory: MachineDaemonPresenceInventory = presenceTarget.machineIds.length === 0 ? { state: 'known', machineIds: new Set() }
-        : await ('io' in params ? getMachineDaemonPresenceInventory({ ...presenceTarget, io: params.io }) : params.readMachinePresence(presenceTarget));
     const eligibleComputers = computers.filter(({ machineId, machine }) =>
         pressAccess ? pressAccess.has(machineId) : !readPoolMemberIneligibility(machine));
+    const presenceTarget = {
+        accountId: stored.accountId,
+        machineIds: eligibleComputers.filter(member => !member.deleting).map(member => member.machineId),
+    };
+    const pressure = 'io' in params && !('workspace' in params.input) ? await observeMachinePoolPressure({
+        ...presenceTarget, io: params.io,
+        policy: {
+            poolId,
+            ...(stored.maximumCpuBusyPercent === null ? {} : { maximumCpuBusyPercent: stored.maximumCpuBusyPercent }),
+            ...(stored.minimumFreeMemoryPercent === null ? {} : { minimumFreeMemoryPercent: stored.minimumFreeMemoryPercent }),
+        },
+    }) : undefined;
+    pressure?.release();
+    const inventory: MachineDaemonPresenceInventory = pressure?.presence
+        ?? (presenceTarget.machineIds.length === 0 ? { state: 'known', machineIds: new Set() }
+            : await ('io' in params ? getMachineDaemonPresenceInventory({ ...presenceTarget, io: params.io }) : params.readMachinePresence(presenceTarget)));
     const availableMachineIds = new Set(eligibleComputers.flatMap(member =>
         !member.deleting && classifyMachineDaemonPresence(inventory, member.machineId) === 'connected' ? [member.machineId] : []));
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
@@ -859,7 +873,6 @@ export async function resolveMachinePool(params: Readonly<{
     }
     const localRepositoryMachineIds = locality === undefined ? undefined
         : new Set(locality);
-    const busyMachineIds = params.input.busyMachineIds === undefined ? undefined : new Set(params.input.busyMachineIds);
     const env = presets.length > 0 && !existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
     const home = env ? await loadHomeCompute(env, true).catch((error: unknown) => {
         // Invalid provider settings leave the funded start decision to admission. Own computers remain usable.
@@ -868,7 +881,8 @@ export async function resolveMachinePool(params: Readonly<{
     }) : undefined;
     const homeCompute = home && env ? { env, home } : undefined;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
-        ...placement, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
+        ...placement, repositoryPresentMachineIds: localRepositoryMachineIds,
+        startOrigin: params.input.startOrigin, fullMachineIds: pressure?.fullMachineIds,
         existingOnly, homeCompute,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };

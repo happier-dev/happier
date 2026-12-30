@@ -105,6 +105,21 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
     const presetMember = (presetId: string, extra: object = {}) =>
         ({ presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 2, maximumMachines: 1, ...extra });
 
+    it('keeps the paid-start order for presses and tries lower-tier room before starting a preset automatically', async () => {
+        const presetId = await savePreset();
+        const { poolId } = await savePool([presetMember(presetId),
+            { machineId: ownMachineId, priorityTier: 1, enabled: true }]);
+        online.add(ownMachineId);
+
+        expect(await resolve(poolId)).toMatchObject({ kind: 'start_preset', priorityTier: 0, preset: { homeId, id: presetId } });
+        expect(await resolve(poolId, { startOrigin: 'automatic' }))
+            .toMatchObject({ kind: 'resolved', machineId: ownMachineId, priorityTier: 1 });
+
+        online.delete(ownMachineId);
+        expect(await resolve(poolId, { startOrigin: 'automatic' }))
+            .toMatchObject({ kind: 'start_preset', priorityTier: 0, preset: { homeId, id: presetId } });
+    });
+
     it('keeps a funded preset out of Pool placement until its size is allowed', async () => {
         const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
         const entry = { id: 'fixture', state: 'active', provider };
@@ -301,32 +316,6 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
 
         await runSession(running);
         expect(await resolve(poolId)).toEqual({ kind: 'resolved', poolId, machineId: running.id, priorityTier: 1, overfull: true });
-    });
-
-    it('gives a busy own computer way to an existing lower-tier member with room', async () => {
-        const presetId = await savePreset();
-        const { poolId } = await savePool([{ machineId: ownMachineId, priorityTier: 0, enabled: true },
-            presetMember(presetId, { priorityTier: 1, sessionsPerMachine: 1, maximumMachines: 2 })]);
-        const first = await resolve(poolId);
-        if (first.kind !== 'start_preset') throw new Error('Expected the first computer');
-        const managedId = (await start(poolId, first.preset)).body.machine.id;
-        const computer = await enroll(managedId);
-        online.add(ownMachineId);
-        const hint = { busyMachineIds: [ownMachineId] };
-
-        expect(await resolve(poolId)).toMatchObject({ kind: 'resolved', machineId: ownMachineId });
-        expect(await resolve(poolId, hint)).toMatchObject({ kind: 'resolved', machineId: computer.id, priorityTier: 1 });
-        expect(await resolve(poolId, { busyMachineIds: [ownMachineId, computer.id] })).toMatchObject({ kind: 'resolved', machineId: ownMachineId });
-
-        online.delete(computer.id);
-        await db.managedMachine.update({ where: { id: managedId }, data: { desired: 'stop',
-            observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
-            bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' } } });
-        expect(await resolve(poolId, hint)).toMatchObject({ kind: 'resolved', machineId: computer.id, priorityTier: 1 });
-
-        await runSession(computer);
-        expect(await resolve(poolId, hint)).toMatchObject({ kind: 'resolved', machineId: ownMachineId });
-        expect(await db.managedMachine.count({ where: { machinePoolId: poolId } })).toBe(1);
     });
 
     it('passes over a setup nothing can start now and takes the next one', async () => {

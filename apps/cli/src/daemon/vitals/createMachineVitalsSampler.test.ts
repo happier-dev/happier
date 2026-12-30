@@ -149,6 +149,63 @@ describe('createMachineVitalsSampler', () => {
         }
     });
 
+    it('decides placement from the last two minutes and needs a fresh window after a missing reading', async () => {
+        const minute = 60_000;
+        await writeCounters({ mem: 990 });
+        const reads: number[] = [];
+        const sampler = await setup({}, undefined, ({ sampledAt }) => reads.push(sampledAt));
+        const careful = { maximumCpuBusyPercent: 75, minimumFreeMemoryPercent: 15 };
+        const ordinary = { maximumCpuBusyPercent: 80, minimumFreeMemoryPercent: 15 };
+        const observed: string[] = [];
+        const unsubscribe = sampler.subscribeLive(() => observed.push(sampler.readPlacementCapacity(careful)));
+        async function tick(patch: Partial<CounterFixture>) {
+            await writeCounters(patch);
+            await vi.advanceTimersByTimeAsync(minute);
+            await sampler.start();
+            return sampler.readPlacementCapacity(careful);
+        }
+        try {
+            await sampler.start();
+            expect(sampler.readPlacementCapacity(careful)).toBe('unreported');
+            expect(await tick({ cpuPct: 72, mem: 820 })).toBe('unreported');
+            expect(await tick({ cpuPct: 88, mem: 880 })).toBe('full');
+            expect(sampler.readPlacementCapacity(ordinary)).toBe('room');
+            expect(sampler.readPlacementCapacity({ ...ordinary, maximumCpuBusyPercent: null })).toBe('room');
+            expect(sampler.readPlacementCapacity({ minimumFreeMemoryPercent: 16 })).toBe('full');
+            expect(await tick({ failure: 'reader_failed' })).toBe('unreported');
+            expect(await tick({ cpuPct: 68, mem: 800 })).toBe('unreported');
+            expect(await tick({ cpuPct: 68, mem: 800 })).toBe('room');
+            expect(await tick({ cpuPct: 68, mem: 800 })).toBe('room');
+            expect(observed).toEqual(['unreported', 'unreported', 'full', 'unreported', 'room', 'room']);
+            expect(reads).toEqual(Array.from({ length: 7 }, (_, index) => initialTime + index * minute));
+        } finally {
+            unsubscribe();
+            await sampler.stop();
+        }
+    });
+
+    it('weights the capacity window by elapsed time when a Vitals viewer increases the sample rate', async () => {
+        await writeCounters();
+        const sampler = await setup();
+        try {
+            await sampler.start();
+            await writeCounters({ cpuPct: 72, mem: 820 });
+            await vi.advanceTimersByTimeAsync(60_000);
+            await sampler.start();
+            await writeCounters({ cpuPct: 88, mem: 880 });
+            await vi.advanceTimersByTimeAsync(60_000);
+            await sampler.start();
+            const release = sampler.demand('live');
+            try {
+                await writeCounters({ cpuPct: 100, mem: 800 });
+                await vi.advanceTimersByTimeAsync(2_000);
+                await sampler.start();
+                expect(sampler.readPlacementCapacity({ maximumCpuBusyPercent: 82 })).toBe('room');
+                expect(sampler.readPlacementCapacity({ maximumCpuBusyPercent: 80 })).toBe('full');
+            } finally { release(); }
+        } finally { await sampler.stop(); }
+    });
+
     it.each([
         { view: 'summary' as const, intervalMs: 5_000, samples: 12 },
         { view: 'summary' as const, intervalMs: 60_000, samples: 1 },

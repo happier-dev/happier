@@ -197,6 +197,19 @@ describe('Project Action declaration placement ceiling', () => {
       .toMatchObject({ ok: false, errorCode: 'primary_only' });
   });
 
+  it('rejects a Session capacity wait returned for a finite project worker', async () => {
+    const h = sourceReads({ version: 1, scripts: { check: { execution: 'portable', source: native } } });
+    const result = await resolveProjectActionMachineV1({ actionId: 'projects.script.run',
+      input: { workspace, selection: { kind: 'named', name: 'check' }, choice: pool },
+      context: {}, createRequestKey: () => 'request',
+      executeCanonicalAction: async (actionId, input) => actionId === 'machines.pools.resolve'
+        ? { ok: true, result: { kind: 'waiting_for_capacity', poolId: pool.destination.poolId,
+          blockers: [{ machineId: 'worker', reason: 'machine_busy' }] } }
+        : await h.executeCanonicalAction(actionId, input),
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+  });
+
   it('retains explicitly portable named native execution for exact, pool, default and accepted worker choices', async () => {
     for (const choice of [exact, pool, undefined]) {
       const h = sourceReads({ version: 1, scripts: { check: { execution: 'portable', source: native } } });

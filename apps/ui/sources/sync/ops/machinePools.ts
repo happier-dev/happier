@@ -249,22 +249,25 @@ export async function deleteMachinePool(serverId: string, input: MachinePoolDele
     });
 }
 
+type MachinePoolPressResult = Exclude<MachinePoolResolveResultV1, { kind: 'waiting_for_capacity' }>;
+
 export async function resolveMachinePool(
     serverId: string,
-    input: MachinePoolResolveInputV1,
+    input: MachinePoolResolveInputV1 & { startOrigin?: 'press' },
     options?: Readonly<{
         expectedAccountId: string;
         /** Runs synchronously while the exact Home/Account Action lifetime is still current. */
         onSettled?: (settlement:
-            | Readonly<{ kind: 'result'; result: MachinePoolResolveResultV1 }>
+            | Readonly<{ kind: 'result'; result: MachinePoolPressResult }>
             | Readonly<{ kind: 'error'; error: unknown }>) => void;
     }>,
 ) {
     return await executeMachinePoolAction(
         serverId,
         'machines.pools.resolve',
-        input,
+        'workspace' in input || input.purpose === 'managed-preset' ? input : { ...input, startOrigin: 'press' },
         (result) => {
+            if (result.kind === 'waiting_for_capacity') throw new MachinePoolActionRefusedError(result.kind);
             options?.onSettled?.({ kind: 'result', result });
             return result;
         },

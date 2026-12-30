@@ -3261,19 +3261,21 @@ from 1 to 100. Update omission preserves each limit and `null` clears it. Opt in
 these fields on list, get, create or update with
 `Accept: application/json; happier-pool-load-limits=1`. An opted-in definition
 list includes `loadLimitsSupported: true`, even when empty.
-For a Session start from the App, fresh CPU or free-memory readings above or below
-the respective limit make another computer preferable through the existing Guard
-busy hint. The App sends only computer IDs. Missing, stale or failed readings give
-no load hint. If all computers are busy, the usual placement applies. Keep ready
-still counts those computers. Schedules and Workflows running without the App
-do not use these live limits.
+For a Session start, the Machine evaluates its last two minutes of CPU and
+available memory. Each Pool limit overrides its corresponding Machine limit,
+whose defaults are 90% busy and 10% free. The Home receives only the decision
+and retains a full result for that Pool and its limits until the Machine reports
+room. A missing reading leaves a remembered result in place. A Machine with no
+remembered result remains eligible. Keep ready still counts full Machines.
 
-Resolve accepts `{ poolId, requestKey }`. For a Session it goes tier by tier: an own
-Machine that is available, then a computer started from a preset that has room, then
-a stopped one that can wake, then a new one. Among equals it prefers the repository
-(below), then the fewest active Sessions, or the most with `fill_first`, then a
-deterministic hash of `[requestKey, machineId]`. Own Machines have no Session limit.
-A Session that is placed but not active yet isn't counted.
+Resolve accepts `{ poolId, requestKey, startOrigin }`. Use `startOrigin: 'press'`
+for a person starting work and `startOrigin: 'automatic'` for automatic
+placement. For Sessions, the usual tiers are an available own Machine, an acquired
+Machine with room, a stopped Machine that can wake, and acquisition from a
+preset. Among equals, placement prefers the repository (below), then the fewest
+active Sessions, or the most with `fill_first`, then a deterministic hash of
+`[requestKey, machineId]`. Own Machines have no Session target. The Session
+census counts active Sessions.
 
 Use `purpose: 'workflow'`, `'run'` or `'review'` for a manual start. The
 same placement owner limits the existing candidates to Machines where the
@@ -3293,10 +3295,12 @@ Pool target, the Home asks the same resolver at each admission, for the Automati
 own Account only: an existing computer becomes the Run's Machine, a new one is
 acquired for the Run with `poolId`, and a refusal is recorded as a failed Run with its
 code. On an encrypted Account it never offers a new computer, because nobody is there
-to hand it the Account's keys. When every computer is full and no other may start, Resolve returns the least
-busy one with `overfull: true`; with none running it returns `maximum_reached`, or
-`no_available_machine` with `code: 'preset_limit_reached'` when the preset's own
-limit is what is full.
+to hand it the Account's keys. A press can return the least busy running Machine
+with `overfull: true`. Automatic placement first considers eligible members
+with room and an authorized preset acquisition. When capacity is the obstacle,
+the result is `waiting_for_capacity`, with eligible Machine IDs and a
+`machine_busy` or `session_target_reached` reason for each blocker. Existing
+availability and preset-limit refusals still return their typed reasons.
 
 Success returns the exact
 `machineId` and selected tier. The caller binds the captured Home `serverId` to

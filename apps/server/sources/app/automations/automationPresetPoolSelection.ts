@@ -214,6 +214,8 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
         if (value.kind === 'resolved') return { kind: 'pool_computer', homeId, poolId, machineId: value.machineId };
         if (value.kind === 'unavailable') return unavailable(value.reason === 'maximum_reached' ? 'maximum_reached'
             : value.code ?? 'pool_no_available_machine');
+        // Scheduled Pool resolution uses the ordinary fallback and never waits on placement capacity.
+        if (value.kind !== 'start_preset') return unavailable('pool_no_available_machine');
         const presetId = value.preset.id;
         const controller = await selectController({ homeId, presetId }, requestKey);
         return { kind: 'pool_start', homeId, poolId, presetId, ...(controller ? { controller } : {}) };

@@ -213,8 +213,8 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
         if (!selection.ok) return selection;
         const candidate = MachinePoolResolveResultV1Schema.safeParse(selection.result);
         if (!candidate.success) return failure('invalid_action_output');
-        if (candidate.data.kind === 'start_preset') return failure('invalid_action_output');
-        if (candidate.data.kind !== 'resolved') return workerRefusal(candidate.data.reason);
+        if (candidate.data.kind === 'unavailable') return workerRefusal(candidate.data.reason);
+        if (candidate.data.kind !== 'resolved') return failure('invalid_action_output');
         machineId = candidate.data.machineId;
       } else {
         if (args.homeId && !args.isCandidateOnlineNonManagedMachine?.(destination.machineId)) {
