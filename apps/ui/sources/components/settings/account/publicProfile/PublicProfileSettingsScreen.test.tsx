@@ -12,7 +12,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -84,6 +84,7 @@ async function renderOwnerPage(restricted: boolean, options: {
   if (!home?.token) throw new Error('Expected the Profile Home credential');
   connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a',
     credentials: { token: home.token }, request: harness.request });
+  await settleInitialHomeReadsForTest();
   const ownerRead = PublicProfileOwnerReadV1Schema.parse({ kind: 'ready', context,
     record: options.record ?? { ...unpublishedRecord, restriction: restricted ? restriction : null } });
   let withdrawn = false;
@@ -118,6 +119,8 @@ describe('PublicProfileSettingsScreen', () => {
     const { serverId } = connection;
     expect(screen.getTextContent()).toContain(context.handle);
 
+    // Flush the mounted profile's initial commit before measuring unrelated store writes.
+    await act(async () => {});
     const rendersBefore = renders;
     for (let index = 0; index < 20; index += 1) {
       await act(async () => {
