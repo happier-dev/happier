@@ -183,7 +183,7 @@ describe('Action confirmations', () => {
         });
         expect(await preparePluginActionConfirmation({ isCurrent: () => true, accountScope: { serverId, accountId: 'reviewer' } },
             { action, input: { v: 1, taskId, ownerAccountId, expected } })).toEqual({
-            title: 'Delete Legal check?', message: 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.', confirmLabel: 'Delete the phase', destructive: false, question: true,
+            title: 'Delete Legal check?', message: 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.', confirmLabel: 'Delete the phase', destructive: false, question: true, skipQuestion: false,
         });
         expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
     });
