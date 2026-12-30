@@ -183,7 +183,8 @@ const PLATFORM_ACCOUNT_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({
 });
 type CreatePreparation = Awaited<ReturnType<Actions['prepareCreate']>>;
 type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<CreatePreparation['review']>; createsProject: boolean };
-type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number }>;
+type CopyCompletion = Pick<Extract<Awaited<ReturnType<CreatePreparation['run']>>, { ok: true }>, 'pageFilesKeptFromSource'>;
+type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number } & CopyCompletion>;
 type PlatformLinkInput = Parameters<Actions['link']>[0];
 type PlatformLinkRetry = Readonly<{ saved: SavedEnvironment; input: PlatformLinkInput }>;
 /** A Discard of the Environment the ask's press saved; Try again sends the same request, so a lost answer is not a second one. */
@@ -482,7 +483,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       /** Where a door already chose (a suggested platform); the recommendation owner still decides what is offered. */
       initialTargetKey?: string | null;
       onApprovalRequested: (artifactId: string) => void;
-      onSaved: (environmentId: string, next: Readonly<{ tab?: DeploymentEnvironmentTabV1; projectSourceId: string }>) => void;
+      onSaved: (environmentId: string, next: Readonly<{ tab?: DeploymentEnvironmentTabV1; projectSourceId: string } & CopyCompletion>) => void;
       /** Whether this viewer can link a platform; without it the draft offers machines only. */
       platformAvailable?: boolean;
       /** Optional pre-started platform target declarations shared by the caller (e.g. overlapped with catalog resolution). */
@@ -652,7 +653,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [choosingNative, setChoosingNative] = React.useState<string | null>(null);
     const [copyRestore, setCopyRestore] = React.useState<Readonly<{
       environmentId: string; projectSourceId: string;
-    }> | null>(null);
+    } & CopyCompletion> | null>(null);
     const nativeCopySource = React.useMemo(() => {
       const source = props.copyFrom;
       const link = source?.targetLinks.find(row => row.targetLink.id === source.environment.runtimeTargetLinkId)?.targetLink;
@@ -1052,8 +1053,10 @@ export const DeploymentEnvironmentDraft = React.memo(
         ? composeDocument.trim().length > 0
         : branch !== null && (onPlatform || (railpack ? railpackBuilder !== null && railpackDraft.overrides !== null : composePath.trim().length > 0))));
     const { actions, onSaved, onApprovalRequested } = props;
-    const openSavedEnvironment = (environmentId: string, projectSourceId: string | null | undefined, tab?: DeploymentEnvironmentTabV1) => {
-      if (projectSourceId) onSaved(environmentId, { projectSourceId, ...(tab ? { tab } : {}) });
+    const openSavedEnvironment = (environmentId: string, projectSourceId: string | null | undefined,
+      tab?: DeploymentEnvironmentTabV1, pageFilesKeptFromSource?: CopyCompletion['pageFilesKeptFromSource']) => {
+      if (projectSourceId) onSaved(environmentId, { projectSourceId, ...(tab ? { tab } : {}),
+        ...(pageFilesKeptFromSource ? { pageFilesKeptFromSource } : {}) });
       else checkCreatedEnvironment();
     };
     const recoveryRevision = partial?.revision;
@@ -1371,7 +1374,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           pastedEnvironmentKey.current = null;
           const attachProject = pendingAttachProjectRef.current;
           createdEnvironment = { environmentId: created.environmentId, revision: created.revision,
-            projectSourceId: created.projectSourceId ?? attachProject?.id ?? resolvedPastedSource?.id ?? sourceId ?? undefined };
+            projectSourceId: created.projectSourceId ?? attachProject?.id ?? resolvedPastedSource?.id ?? sourceId ?? undefined,
+            pageFilesKeptFromSource: created.pageFilesKeptFromSource };
           keepSavedDraft(createdEnvironment, created.runtimeTargetLinkId ? { id: created.runtimeTargetLinkId, provider: null } : null);
           continuesCopyRestore = Boolean(created.copyRestores?.length);
           runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
@@ -1396,7 +1400,8 @@ export const DeploymentEnvironmentDraft = React.memo(
         }
         if (continuesCopyRestore) {
           if (createdEnvironment.projectSourceId) {
-            setCopyRestore({ environmentId: createdEnvironment.environmentId, projectSourceId: createdEnvironment.projectSourceId });
+            setCopyRestore({ environmentId: createdEnvironment.environmentId, projectSourceId: createdEnvironment.projectSourceId,
+              pageFilesKeptFromSource: createdEnvironment.pageFilesKeptFromSource });
           } else {
             openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
           }
@@ -1435,7 +1440,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             ...(targetClaim ? { targetClaim } : {}) });
           // Sent before the deploy below; what is left is settled in Variables first.
           if (copiesVariables && !await sendSavedPlatformVariables(actions.setBindings, createdEnvironment, onApprovalRequested)) {
-            openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'variables');
+            openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'variables',
+              createdEnvironment.pageFilesKeptFromSource);
             return;
           }
         }
@@ -1531,7 +1537,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             ...deployHandoff }));
           return;
         }
-        openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
+        openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, undefined,
+          createdEnvironment.pageFilesKeptFromSource);
       } catch (error) {
         if (wizardAbort.signal.aborted) return;
         setHandoff(null);
@@ -1548,7 +1555,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           setFormStep('configure');
         }
         if (outcome.kind === 'approval' && !stepped) {
-          if (createdEnvironment) openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'settings');
+          if (createdEnvironment) openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'settings',
+            createdEnvironment.pageFilesKeptFromSource);
           onApprovalRequested(outcome.artifactId);
         }
         setRefusal(createdEnvironment && outcome.kind === 'refused'
@@ -2078,10 +2086,12 @@ export const DeploymentEnvironmentDraft = React.memo(
 
     if (copyRestore && props.copyFrom && props.lifetime) {
       const source = props.copyFrom;
-      return <DeploymentCopyRestoreContinuation {...copyRestore} name={name.trim() || t('projects.deployments.newEnvironment')} lifetime={props.lifetime} source={source}
+      return <DeploymentCopyRestoreContinuation environmentId={copyRestore.environmentId} projectSourceId={copyRestore.projectSourceId}
+        name={name.trim() || t('projects.deployments.newEnvironment')} lifetime={props.lifetime} source={source}
         onApprovalRequested={props.onApprovalRequested}
         onOpenSource={() => openSavedEnvironment(source.environment.id, source.environment.projectSourceId)}
-        onOpen={() => openSavedEnvironment(copyRestore.environmentId, copyRestore.projectSourceId)} />;
+        onOpen={() => openSavedEnvironment(copyRestore.environmentId, copyRestore.projectSourceId, undefined,
+          copyRestore.pageFilesKeptFromSource)} />;
     }
 
     if (creatingMachine && props.lifetime) return <MachineCreationContinuation

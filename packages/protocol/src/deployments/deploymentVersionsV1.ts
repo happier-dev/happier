@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
 
 const identifier = z.string().min(1);
 // Flag keys and audience group IDs and names fit MySQL's utf8mb4 VARCHAR(191).
@@ -83,6 +84,7 @@ const contentRef = z.object({ artifactId: identifier, headerVersion: revision, b
 export const DeploymentVersionDraftV1Schema = z.object({
     title: z.string().nullable(), sentence: z.string().nullable(),
     choices: z.array(z.object({ id: identifier, name: z.string(), sentence: z.string().nullable() }).strict()),
+    pages: z.array(DeploymentPageVersionDraftV1Schema).optional(),
 }).strict();
 export type DeploymentVersionDraftV1 = z.infer<typeof DeploymentVersionDraftV1Schema>;
 const writeFields = { serverId: identifier, environmentId: identifier, key: storedText, expectedRevision: revision };
@@ -92,8 +94,10 @@ export const DeploymentVersionSaveInputV1Schema = z.object({
     content: contentRef.optional(), draft: DeploymentVersionDraftV1Schema.optional(),
     originDomains: z.array(z.object({ origin, domainId: identifier }).strict()).optional(),
     keepOnPurpose: z.boolean().optional(),
+    pageFiles: z.array(DeploymentPageVersionDraftV1Schema).optional(),
 }).strict().refine(value => !value.content || !value.draft, 'Use either a draft or an Artifact revision')
-    .refine(value => !!(value.serving || value.content || value.draft || value.keepOnPurpose !== undefined), 'Supply published values, a preference or a private draft');
+    .refine(value => !!(value.serving || value.content || value.draft || value.keepOnPurpose !== undefined), 'Supply published values, a preference or a private draft')
+    .refine(value => !value.pageFiles || !!value.serving, 'Page files require a publication');
 export const DeploymentVersionStartInputV1Schema = z.object({
     ...writeFields, shares, ...testTiming, ruleId: identifier.optional(),
 }).strict();

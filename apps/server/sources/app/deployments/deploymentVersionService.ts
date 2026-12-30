@@ -26,10 +26,11 @@ import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import type { Tx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx,
     type DeploymentAuthentication, type DeploymentFailure, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { loadDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { DeploymentPageFileEffect, prepareDeploymentPagePublication, storeDeploymentPageFiles } from './deploymentPagePublication';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentsInTx, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 
@@ -159,12 +160,21 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
     }
 }
 
+export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange) {
+    const pageFiles = new DeploymentPageFileEffect<void>();
+    return pageFiles.run(() => inTx(tx => changeDeploymentVersionInTx(tx, actor, authentication, change, Date.now(), pageFiles),
+        { isolationLevel: deploymentWriteIsolationLevel() }));
+}
+
 export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
-    change: DeploymentVersionChange, nowMs = Date.now()) {
+    change: DeploymentVersionChange, nowMs = Date.now(), fileEffect = new DeploymentPageFileEffect<void>()) {
     const { serverId, environmentId, key, expectedRevision } = change.input;
+    if (change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page')) {
+        await lockDeploymentEnvironmentInTx(tx, environmentId);
+    }
     const loaded = await loadDeploymentEnvironmentInTx(tx, actor, serverId, environmentId, authentication);
     // Keep unavailable Environment details undisclosed to a caller without Source access.
-    if (!loaded.ok || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
+    if (!loaded.ok || loaded.row.deletedAt || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
     const where = { environmentId, key };
     const previous = await tx.deploymentVersion.findUnique({ where: { environmentId_key: where }, select: { id: true, revision: true, serving: true } });
     if ((previous?.revision ?? null) !== expectedRevision) return deploymentFailure('deployment_conflict');
@@ -174,21 +184,26 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     let preparedContent: PreparedVersionContent | undefined;
     if (change.kind === 'save') {
         if (previous?.serving != null && !retained.success) return deploymentFailure('deployment_content_unavailable');
+        let pageFiles: Parameters<typeof storeDeploymentPageFiles>[1] | undefined;
         serving = retained.success ? retained.data : null;
         if (change.input.serving) {
-            // The page publisher qualifies its own immutable file references when it lands.
-            if (change.input.serving.versions.some(version => version.value.kind === 'page')) {
-                return deploymentFailure('deployment_invalid');
-            }
             const updated = changeOrdinaryServing(serving, change.input.serving);
             if ('error' in updated) return updated;
             serving = updated;
             const originFailure = await admitOriginsInTx(tx, actor, loaded.admission.owner, change.input, current?.allowedOrigins ?? []);
             if (originFailure) return originFailure;
+            const publication = await prepareDeploymentPagePublication(change.input, serving);
+            if ('error' in publication) return publication;
+            pageFiles = publication;
         }
         const prepared = await prepareContentInTx(tx, actor, loaded.admission, change.input);
         if (prepared && 'error' in prepared) return prepared;
         preparedContent = prepared;
+        if (pageFiles && (pageFiles.files.length || pageFiles.retained.length)) {
+            const publication = pageFiles;
+            fileEffect.read(JSON.stringify([publication.files.map(file => file.filename), publication.retained]),
+                () => storeDeploymentPageFiles(environmentId, publication));
+        }
     } else {
         if (!retained.success) return deploymentFailure('deployment_content_unavailable');
         const updated = change.kind === 'setAudience'

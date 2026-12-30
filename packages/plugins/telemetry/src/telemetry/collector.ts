@@ -15,6 +15,7 @@ export interface TelemetryCollectorOptions {
     onRetainedStoreReconciled?: (runtime: CaptureRuntime) => Promise<void>;
     analytics?: import('../analytics/types.js').AnalyticsStore;
     onAnalyticsReconciliationFailure?: (error: unknown) => void;
+    readPublicPageFile?: NonNullable<import('@happier-dev/plugin-sdk').DeploymentTelemetryServiceV1['readPublicPageFile']>;
     readAssignments: () => Promise<readonly TelemetryAssignment[]>;
     /** The existing Machine-change transport invokes this once per addressed change. */
     subscribeAssignmentsChanged: (refresh: () => Promise<void>) => () => void;
@@ -115,6 +116,9 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
                 context: { partition: '' },
                 admit: request => admission.admit(request, refreshOnMiss),
                 analytics: analytics && {
+                    readPublicPageFile: options.readPublicPageFile && ((file, signal) =>
+                        appliedAssignments.some(assignment => assignment.environmentId === file.environmentId)
+                            ? options.readPublicPageFile!(file, signal) : Promise.resolve(new Response(null, { status: 404 }))),
                     admit: (request, key) => admission.admitAnalytics(request, key, refreshOnMiss),
                     allowsOrigin: admission.allowsOrigin,
                     recordLoss: runtime.ingest.recordLoss,

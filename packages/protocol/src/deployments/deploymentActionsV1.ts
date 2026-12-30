@@ -580,6 +580,8 @@ export const DeploymentEnvironmentCreateResultV1Schema = lazyZodSchema(() => z.u
     replayed: z.optional(z.boolean()),
     runtimeTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
     copyRestores: z.optional(z.array(DeploymentEnvironmentCopyRestoreV1Schema)),
+    /** A copy succeeded and at least one page still uses its source file address. */
+    pageFilesKeptFromSource: z.optional(z.literal(true)),
     previewDataTargets: z.optional(DeploymentPreviewDataTargetsV1Schema),
     previewCompanionRequired: z.optional(z.literal(true)),
     // Authored companion bindings; the bindings.set writer assigns grant addresses.

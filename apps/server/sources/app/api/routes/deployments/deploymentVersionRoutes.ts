@@ -18,13 +18,17 @@ import {
 import type { Fastify } from '@/app/api/types';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
+import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import {
-    readDeploymentVersionHistoryInTx, explainDeploymentVersionInTx, readDeploymentVersionAudienceChoices, changeDeploymentVersionInTx, DeploymentVersionConflictError, listDeploymentVersionsInTx, type DeploymentVersionChange,
+    readDeploymentVersionHistoryInTx, explainDeploymentVersionInTx, readDeploymentVersionAudienceChoices, changeDeploymentVersion, DeploymentVersionConflictError, listDeploymentVersionsInTx, type DeploymentVersionChange,
 } from '@/app/deployments/deploymentVersionService';
 import { canDeployDeploymentEnvironment, deploymentFailure } from '@/app/deployments/deploymentAdmission';
+import { PrivateStorageUnavailableError } from '@/storage/blob/files';
+import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
+import { DeploymentPageFileWriteError } from '@/app/deployments/deploymentPagePublication';
+import { registerDeploymentPageFileRoutes } from './deploymentPageFileRoutes';
 import { isPrismaUniqueConstraintError } from '@/storage/prisma';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 
 const environmentParams = z.object({ environmentId: z.string() });
 const failures = {
@@ -36,22 +40,31 @@ const failures = {
 type FailureStatus = (result: { ok: false; error: string }) => 200 | keyof typeof failures;
 
 export function registerDeploymentVersionRoutes(app: Fastify, status: FailureStatus) {
+    registerDeploymentPageFileRoutes(app);
     function write<Schema extends z.ZodMiniType>(
         id: DeploymentVersionWriteActionIdV1, body: Schema, change: (input: z.infer<Schema>) => DeploymentVersionChange,
     ) {
         app.post(deploymentVersionWriteHttpPathV1(id), {
             preHandler: app.authenticate, config: { allowAdmittedRemoteMcpAction: id }, attachValidation: true,
-            schema: { params: environmentParams, body, response: { 200: DeploymentVersionWriteResultV1Schema, ...failures } },
+            schema: { params: environmentParams, body, response: { 200: DeploymentVersionWriteResultV1Schema, ...failures,
+                503: z.union([DeploymentActionFailureV1Schema, PrivateBinaryStorageUnavailableResponseV1Schema]),
+            } },
         }, async (request, reply) => {
             if (request.validationError) return reply.code(400).send(deploymentFailure('deployment_invalid'));
             const next = change(request.body as z.infer<Schema>);
             if (next.input.environmentId !== request.params.environmentId) return reply.code(400).send(deploymentFailure('deployment_invalid'));
             const authentication = readTeamOperationAuthenticationFromRequest(request);
             try {
-                const result = await inTx(tx => changeDeploymentVersionInTx(tx, request.userId, authentication, next),
-                    { isolationLevel: deploymentWriteIsolationLevel() });
+                const result = await changeDeploymentVersion(request.userId, authentication, next);
                 return 'error' in result ? reply.code(status(result)).send(result) : reply.code(200).send(result);
             } catch (error) {
+                if (error instanceof PrivateStorageUnavailableError) {
+                    return reply.code(503).send({ error: error.code, reason: error.reason });
+                }
+                if (error instanceof DeploymentPageFileWriteError) {
+                    const failure = deploymentFailure('deployment_content_unavailable');
+                    return reply.code(status(failure)).send(failure);
+                }
                 if (error instanceof DeploymentVersionConflictError || (next.input.expectedRevision === null
                     && isPrismaUniqueConstraintError(error))) return reply.code(409).send(deploymentFailure('deployment_conflict'));
                 throw error;

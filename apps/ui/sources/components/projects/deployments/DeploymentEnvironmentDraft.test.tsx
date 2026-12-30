@@ -1150,7 +1150,8 @@ describe('Environment draft Machine Home', () => {
             expect(transport.invocation.presentUserConfirmation.reviewDigest).toBe('R'.repeat(43));
             if (outcome === 'refused') return { errorCode: 'deployment_conflict' };
             creates++;
-            return { ok: true, environmentId: 'copied-environment', revision: 1 };
+            return { ok: true, environmentId: 'copied-environment', revision: 1,
+              ...(outcome === 'confirmed' ? { pageFilesKeptFromSource: true } : {}) };
           }
           creates++;
           if (outcome === 'adoption') return { kind: 'partial', phase: 'target', errorCode: 'adoption_required',
@@ -1231,7 +1232,8 @@ describe('Environment draft Machine Home', () => {
       if (outcome !== 'partial' && outcome !== 'adoption' && outcome !== 'database-link') {
         // The review was the question: Create copy answers it, and no second one with the Action's raw input follows.
         if (outcome === 'confirmed' || outcome === 'host-variable' || outcome === 'repository') {
-          await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app' }]]));
+          await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app',
+            ...(outcome === 'confirmed' ? { pageFilesKeptFromSource: true } : {}) }]]));
           expect(creates).toBe(1);
           expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
         } else {

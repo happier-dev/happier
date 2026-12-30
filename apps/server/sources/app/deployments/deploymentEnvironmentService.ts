@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { z } from 'zod/mini';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
@@ -36,7 +37,7 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { getDbProviderFromEnv, isPrismaUniqueConstraintError } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import type { Tx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import type { Prisma } from '@prisma/client';
 import { canDeployDeploymentEnvironment, resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, projectDeploymentEnvironmentIssueAccess, canEditDeploymentEnvironmentData,
@@ -55,6 +56,7 @@ import { hasCurrentManagedDataTargetLinkInTx, linkDeploymentTargetForAdmittedEnv
 import { admitDeploymentEnvironmentPrincipalsInTx, createDeploymentEnvironmentPrincipalRows, deploymentEnvironmentPrincipalSelect,
     readDeploymentEnvironmentPrincipals, replaceDeploymentEnvironmentPrincipalsInTx, sameDeploymentEnvironmentPrincipals,
     type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
+import { DeploymentPageFileEffect } from './deploymentPagePublication';
 import { copyDeploymentVersionsInTx } from './deploymentVersionLifecycle';
 import { admitPreviewEnvironmentRelationInTx } from './previewEnvironmentRelation';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
@@ -505,13 +507,25 @@ function environmentCreationIntentDigest(input: DeploymentEnvironmentCreateAdmis
     return deploymentIntentDigest({ ...creationIntent, firstTargetLink: targetIntent });
 }
 
-function parseEnvironmentCreationRepeatValue(value: string) {
+const environmentCreationExtras = z.object({
+    previewDataTargets: z.optional(DeploymentPreviewDataTargetsV1Schema),
+    pageFilesKeptFromSource: z.optional(z.literal(true)),
+});
+
+function parseEnvironmentCreationRepeatValue(value: string): (z.infer<typeof environmentCreationExtras> & {
+    digest: string;
+    environmentId: string;
+}) | null {
     const [digest, environmentId] = value.split(':');
     if (!digest || !environmentId) return null;
     const suffix = value.slice(digest.length + environmentId.length + 2);
     if (!suffix) return { digest, environmentId };
-    try { return { digest, environmentId, previewDataTargets: DeploymentPreviewDataTargetsV1Schema.parse(JSON.parse(suffix)) }; }
-    catch { return null; }
+    try {
+        const extras: unknown = JSON.parse(suffix);
+        return { digest, environmentId, ...(Array.isArray(extras)
+            ? { previewDataTargets: DeploymentPreviewDataTargetsV1Schema.parse(extras) }
+            : environmentCreationExtras.parse(extras)) };
+    } catch { return null; }
 }
 
 /** Resolve the existing acknowledged create intent; current Environment admission remains the caller's responsibility. */
@@ -585,15 +599,25 @@ async function preparePendingDeploymentBindingCapturesInTx(tx: Tx, actorAccountI
     return { ok: true as const, captures: normalizeDeploymentBindingSavedSecretRevisionsV1([...captures.values()]) };
 }
 
+export async function createDeploymentEnvironment(actorAccountId: string, input: DeploymentEnvironmentCreateAdmissionInputV1,
+    authentication: DeploymentAuthentication,
+) {
+    const pageFiles = new DeploymentPageFileEffect<Map<string, string>>();
+    const copyEnvironmentId = randomUUID();
+    return pageFiles.run(() => inTx(tx => createDeploymentEnvironmentInTx(tx, actorAccountId, input, authentication,
+        { pageFiles, copyEnvironmentId }), { isolationLevel: deploymentWriteIsolationLevel() }));
+}
+
 /** Create an independent private-content relationship after destination management and optional copy-source admission. */
 export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentCreateAdmissionInputV1,
     authentication: DeploymentAuthentication = {},
+    pages?: { pageFiles: DeploymentPageFileEffect<Map<string, string>>; copyEnvironmentId: string },
 ) {
     await lockPostgresRepeatKeyInTx(tx, environmentCreationRepeatKey(actorAccountId, input.requestKey));
     const digest = environmentCreationIntentDigest(input);
     const { newProject, projectSourceId, ...rest } = input;
     if (!newProject) return projectSourceId ? createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
-        { ...rest, projectSourceId }, authentication, digest) : deploymentFailure('deployment_invalid');
+        { ...rest, projectSourceId }, authentication, digest, pages) : deploymentFailure('deployment_invalid');
     const projectRequestKey = `projects.sources.create:${actorAccountId}:${newProject.requestKey}`;
     await lockPostgresRepeatKeyInTx(tx, projectRequestKey);
     const now = await readTransactionDatabaseTime(tx);
@@ -609,7 +633,7 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     });
     if (!created.ok) return deploymentFailure(created.error === 'source_conflict' ? 'deployment_conflict' : 'deployment_access_denied');
     const result = await createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
-        { ...rest, projectSourceId: created.source.id }, authentication, digest);
+        { ...rest, projectSourceId: created.source.id }, authentication, digest, pages);
     // The same transaction owns both records. A refused Environment must not leave an orphan Project.
     if (!result.ok) throw new DeploymentEnvironmentCreationError(result);
     if (!projectExisted && !result.replayed) {
@@ -623,6 +647,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         & { projectSourceId: string }) | (Omit<DeploymentHostedEnvironmentCreateInputV1, 'projectSourceId' | 'newProject'>
         & { projectSourceId: string }),
     authentication: DeploymentAuthentication, digest: string,
+    pages: { pageFiles: DeploymentPageFileEffect<Map<string, string>>; copyEnvironmentId: string } | undefined,
 ) {
     const prepared = 'contentArtifactId' in request ? request : undefined;
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { ...request, includeDeletedSource: false }, authentication);
@@ -657,7 +682,8 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         return loaded.ok && !loaded.row.deletedAt ? { ok: true as const, environmentId, replayed: true as const,
             projectSourceId: loaded.row.projectSourceId, revision: loaded.row.revision,
             ...(loaded.row.runtimeTargetLinkId ? { runtimeTargetLinkId: loaded.row.runtimeTargetLinkId } : {}),
-            ...(original.previewDataTargets ? { previewDataTargets: original.previewDataTargets } : {}) }
+            ...(original.previewDataTargets ? { previewDataTargets: original.previewDataTargets } : {}),
+            ...(original.pageFilesKeptFromSource ? { pageFilesKeptFromSource: original.pageFilesKeptFromSource } : {}) }
             : deploymentFailure('deployment_conflict');
     }
     const hostedEnvironmentId = randomUUID();
@@ -715,8 +741,14 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     const pending = input.referencedSavedSecretRevisions ? await preparePendingDeploymentBindingCapturesInTx(tx,
         actorAccountId, source.admission, input.referencedSavedSecretRevisions, [], authentication) : undefined;
     if (pending && !pending.ok) return pending;
+    const flagSourceId = input.purpose === 'preview'
+        ? ('previewTemplateEnvironmentId' in preview.relation ? preview.relation.previewTemplateEnvironmentId : undefined)
+        : copied?.ok && copied.row.projectSourceId === input.projectSourceId
+            && canDeployDeploymentEnvironment(copied.admission, copied.row) ? copied.row.id : undefined;
+    // The destination namespace stays the same if its private-file operation needs to leave the transaction.
+    const environmentId = input.preparedEnvironmentId ?? (flagSourceId ? pages?.copyEnvironmentId : undefined);
     const row = await tx.deploymentEnvironment.create({ data: {
-        ...(input.preparedEnvironmentId === undefined ? {} : { id: input.preparedEnvironmentId }),
+        ...(environmentId === undefined ? {} : { id: environmentId }),
         projectSourceId: input.projectSourceId, createdByAccountId: actorAccountId,
         protection: input.protection, purpose: input.purpose, deployerMode: input.deployerMode,
         ...preview.relation,
@@ -732,11 +764,9 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         }
         throw error;
     });
-    const flagSourceId = row.purpose === 'preview' ? row.previewTemplateEnvironmentId
-        : copied?.ok && copied.row.projectSourceId === row.projectSourceId
-            && canDeployDeploymentEnvironment(copied.admission, copied.row) ? copied.row.id : undefined;
-    if (flagSourceId) await copyDeploymentVersionsInTx(tx, {
+    const pageFilesKeptFromSource = flagSourceId && await copyDeploymentVersionsInTx(tx, {
         sourceEnvironmentId: flagSourceId, environmentId: row.id, actorAccountId, preview: row.purpose === 'preview', now,
+        pageFiles: pages?.pageFiles ?? new DeploymentPageFileEffect<Map<string, string>>(),
     });
     let revision = row.revision;
     let runtimeTargetLinkId: string | undefined;
@@ -768,13 +798,18 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         await updateDeploymentEnvironmentForLinkedTargetsInTx(tx, row.id, row.revision, revision - row.revision, runtimeTargetLinkId);
     }
     if (pending) await publishSavedSecretUsageChangesInTx(tx, pending.captures.map(capture => capture.resourceId));
-    await saveRepeatKey(tx, repeatKey, `${digest}:${row.id}${previewDataTargets.length ? `:${JSON.stringify(previewDataTargets)}` : ''}`, defaultRepeatKeyExpiresAt(now));
+    const extra = pageFilesKeptFromSource ? { pageFilesKeptFromSource: true as const,
+        ...(previewDataTargets.length ? { previewDataTargets } : {}) } : undefined;
+    const repeatExtras = extra ?? (previewDataTargets.length ? previewDataTargets : undefined);
+    await saveRepeatKey(tx, repeatKey, `${digest}:${row.id}${repeatExtras ? `:${JSON.stringify(repeatExtras)}` : ''}`,
+        defaultRepeatKeyExpiresAt(now));
     if (row.controllerMachineId) await publishAutomationAssignmentResidencyChangesInTx(tx, [row.controllerMachineId]);
     await publishDeploymentChangesInTx(tx, source.admission, row.id, revision);
     return { ok: true as const, environmentId: row.id, projectSourceId: row.projectSourceId, revision,
         ...(input.copyFrom ? { replayed: false as const } : {}),
         ...(runtimeTargetLinkId ? { runtimeTargetLinkId } : {}),
-        ...(previewDataTargets.length ? { previewDataTargets } : {}) };
+        ...(previewDataTargets.length ? { previewDataTargets } : {}),
+        ...(pageFilesKeptFromSource ? { pageFilesKeptFromSource: true as const } : {}) };
 }
 
 /** Definition sub-revisions advance only for document/selectors; unrelated edits retain grants. */

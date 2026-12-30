@@ -37,6 +37,7 @@ export default defineConfig({
             "sources/app/deployments/environmentSecretGrantRepository.db.contract.test.ts",
             "sources/app/deployments/deploymentPromotion.sqlite.integration.spec.ts",
             "sources/app/deployments/deploymentPending.sqlite.integration.spec.ts",
+            "sources/app/deployments/deploymentPagePublication.sqlite.integration.spec.ts",
             "sources/app/deployments/deploymentAppEnrollment.sqlite.integration.spec.ts",
             "sources/app/deployments/deploymentTemplateTeamArtifact.integration.spec.ts",
             "sources/app/deployments/environmentSecretLaunchAdmission.sqlite.composed.integration.spec.ts",

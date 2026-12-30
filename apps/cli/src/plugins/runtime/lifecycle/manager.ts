@@ -819,6 +819,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                                 get deployedAppPort() { return telemetry.deployedAppPort; },
                                 readAssignments: telemetry.readAssignments,
                                 subscribeAssignmentsChanged: telemetry.subscribeAssignmentsChanged,
+                                ...(telemetry.readPublicPageFile ? { readPublicPageFile: telemetry.readPublicPageFile } : {}),
                                 ...(telemetry.databaseBindings ? { databaseBindings: telemetry.databaseBindings } : {}),
                                 reportReceiverStartupFailure: telemetry.reportReceiverStartupFailure,
                                 exposeEndpoint: telemetry.exposeEndpoint,

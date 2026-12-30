@@ -50,6 +50,8 @@ export interface DeploymentTelemetryServiceV1 {
     readonly deployedAppPort?: number;
     readAssignments(options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly DeploymentTelemetryAssignmentV1[]>;
     subscribeAssignmentsChanged(refresh: () => Promise<void>): () => void;
+    /** Reads one public page file from the Home bound to this collector. */
+    readPublicPageFile?(file: Readonly<{ environmentId: string; filename: string }>, signal: AbortSignal): Promise<Response>;
     /** Local projection of the collector Account's admitted Environment bindings. */
     databaseBindings?: Readonly<{
         read(environmentId: string, signal: AbortSignal): Promise<readonly Readonly<{

@@ -1,3 +1,4 @@
+import { scheduleDeploymentPageFileCleanupInTx } from './deploymentPagePublication';
 import { planAccountDeploymentArtifactCustodyInTx } from '@/app/artifacts/artifactTeamCustody';
 import { recordHostedAnalyticsEnvironmentErasureInTx, type HostedAnalyticsEnvironmentScope } from './hostedAnalyticsService';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
@@ -630,6 +631,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);
     }
     await forIds(environmentIds, ids => tx.deploymentEnvironment.deleteMany({ where: { id: { in: ids } } }));
+    scheduleDeploymentPageFileCleanupInTx(tx, environmentIds);
     await publishAutomationAssignmentResidencyChangesInTx(tx, retiringEnvironmentControllerIds.map(machineId =>
         ({ machineId, excludingAccountId: accountId })));
     for (const [sourceId, artifactId] of retiringDefaults) {

@@ -1,4 +1,4 @@
-import { deploymentPageAssetUrl, deploymentPageEnvironmentFromAnswer } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
+import { deploymentPageAssetUrl, deploymentPageEnvironmentFromAnswer, deploymentPageFileBase, deploymentPageFileName } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { DeploymentPageEditRevisionV1Schema, type DeploymentPageEditRevisionV1 } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
 import { type AnalyticsVersionContext, type createAnalyticsClient, browserTrackingRefused } from './index.js';
 import { createPageEditLoader, type PageEditResult, type PageEditSelection } from './pageEdits.js';
@@ -17,7 +17,16 @@ export function initBrowserPageVersions(options: {
   client?: Analytics;
 }) {
   const environmentId = deploymentPageEnvironmentFromAnswer(options.endpoint);
-  const assetScope = { homeUrl: options.assetOrigin, environmentId: environmentId ?? '' };
+  const endpoint = new URL(options.endpoint);
+  const publisherPath = endpoint.pathname.split('/v1/deployments/environments/')[0];
+  const homeScope = { homeUrl: endpoint.origin + publisherPath, environmentId: environmentId ?? '' };
+  const assetScope = { homeUrl: options.assetOrigin === endpoint.origin ? homeScope.homeUrl : options.assetOrigin, environmentId: homeScope.environmentId };
+
+  function deliveryAddress(address: string): string {
+    if (!environmentId || assetScope.homeUrl === homeScope.homeUrl) return address;
+    const filename = deploymentPageFileName(address, homeScope);
+    return filename ? new URL(filename, deploymentPageFileBase(assetScope)).href : address;
+  }
   const versions = createDeploymentVersions({ endpoint: options.endpoint });
   const { client } = options;
   let active: AbortController | undefined;
@@ -88,14 +97,23 @@ export function initBrowserPageVersions(options: {
 
       const files = new Map<string, Promise<DeploymentPageEditRevisionV1 | undefined>>();
       async function loadRevision(address: string) {
-        const url = environmentId && deploymentPageAssetUrl(address, assetScope, 'application/json');
+        const url = environmentId && deploymentPageAssetUrl(deliveryAddress(address), assetScope, 'application/json');
         if (!url) return undefined;
         let file = files.get(url);
         if (!file) {
           file = fetch(url, { credentials: 'omit', redirect: 'error', signal: view.signal }).then(async response => {
             if (!response.ok) return undefined;
             const parsed = DeploymentPageEditRevisionV1Schema.safeParse(await response.json());
-            return parsed.success ? parsed.data : undefined;
+            if (!parsed.success) return undefined;
+            const revision = parsed.data;
+            return {
+              ...revision,
+              ...(revision.css ? { css: deliveryAddress(revision.css) } : {}),
+              ...(revision.script ? { script: deliveryAddress(revision.script) } : {}),
+              edits: revision.edits.map(edit => edit.kind === 'image' ? { ...edit, src: deliveryAddress(edit.src) }
+                : edit.kind === 'insert' && edit.part.kind === 'image'
+                  ? { ...edit, part: { ...edit.part, src: deliveryAddress(edit.part.src) } } : edit),
+            };
           });
           files.set(url, file);
         }

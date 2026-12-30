@@ -1,4 +1,5 @@
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { redactDeploymentPageFileRequestPath } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 import { mightContainPublicShareCapabilityPath } from './redactServerLogValue';
 
@@ -11,8 +12,7 @@ import { mightContainPublicShareCapabilityPath } from './redactServerLogValue';
  * Sentry projections. The remaining pathname is then passed through the
  * existing sensitive path-capability redactor
  * (`redactPublicShareCapabilityUrl`) so public-share and browser-Artifact
- * bearer path segments still become `:token`. The method is untouched and the
- * pathname is preserved verbatim.
+ * bearer path segments still become `:token`. Page-file addresses use their route template.
  *
  * This is the single owner for request-URL log redaction; do not split query
  * strings or re-implement capability templating at call sites.
@@ -28,7 +28,7 @@ export function redactHttpRequestUrlForLog(rawUrl: string): string {
     } else if (fragmentIndex !== -1) {
         queryOrFragmentStart = fragmentIndex;
     }
-    const pathname = queryOrFragmentStart === -1 ? rawUrl : rawUrl.slice(0, queryOrFragmentStart);
+    const pathname = redactDeploymentPageFileRequestPath(queryOrFragmentStart === -1 ? rawUrl : rawUrl.slice(0, queryOrFragmentStart));
     return pathname.includes('/') && mightContainPublicShareCapabilityPath(pathname)
         ? redactPublicShareCapabilityUrl(pathname)
         : pathname;

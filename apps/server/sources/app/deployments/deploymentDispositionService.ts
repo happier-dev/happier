@@ -1,5 +1,6 @@
 import { endDeploymentVersionsInTx } from './deploymentVersionLifecycle';
 import { z } from 'zod/mini';
+import { scheduleDeploymentPageFileCleanupInTx } from './deploymentPagePublication';
 import { afterTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -578,6 +579,7 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
             telemetryEventsEnabled: false, analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment,
             revision: { increment: 1 } } });
     if (changed.count !== 1) throw new TransactionReplayRequiredError('deployment-environment-revision-changed');
+    scheduleDeploymentPageFileCleanupInTx(tx, [environment.id]);
     await tx.deploymentVersion.deleteMany({ where: { environmentId: environment.id } });
     await tx.deploymentVersionAudienceGroup.deleteMany({ where: { environmentId: environment.id } });
     await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);

@@ -1,17 +1,33 @@
 import { DeploymentVersionServingV1Schema, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { copyPublishedDeploymentPageFiles, type DeploymentPageFileEffect } from './deploymentPagePublication';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 
 export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
     sourceEnvironmentId: string; environmentId: string; actorAccountId: string; preview: boolean; now: Date;
-}>): Promise<void> {
-    const { sourceEnvironmentId, environmentId, actorAccountId, preview, now } = input;
+    pageFiles: DeploymentPageFileEffect<Map<string, string>>;
+}>): Promise<boolean> {
+    const { sourceEnvironmentId, environmentId, actorAccountId, preview, now, pageFiles } = input;
     const source = await tx.deploymentVersion.findMany({ where: { environmentId: sourceEnvironmentId } });
-    for (const row of source) {
+    const selected = source.flatMap(row => {
         const parsed = DeploymentVersionServingV1Schema.safeParse(row.serving);
-        if (!parsed.success && (preview || row.serving !== null)) continue;
+        if (!parsed.success && (preview || row.serving !== null)) return [];
         const serving = parsed.success ? { ...parsed.data, test: null, allowedOrigins: [],
             ...(preview ? { rules: [], versions: parsed.data.versions.filter(version =>
                 version.id === parsed.data.originalVersionId) } : {}) } : undefined;
+        return [{ row, serving }];
+    });
+    const addresses = [...new Set(selected.flatMap(({ serving }) => serving?.versions.flatMap(({ value }) =>
+        value.kind === 'page' ? [value.address] : []) ?? []))].sort();
+    const copied = addresses.length ? pageFiles.read(JSON.stringify([sourceEnvironmentId, environmentId, addresses]),
+        () => copyPublishedDeploymentPageFiles(sourceEnvironmentId, environmentId, addresses)) : undefined;
+    for (const { row, serving } of selected) {
+        if (serving && copied) {
+            serving.versions = serving.versions.map(version => {
+                if (version.value.kind !== 'page') return version;
+                const address = copied.get(version.value.address);
+                return address ? { ...version, value: { ...version.value, address } } : version;
+            });
+        }
         await tx.deploymentVersion.create({ data: {
             environmentId, key: row.key, serving, createdByAccountId: actorAccountId,
             ...(!preview ? { contentArtifactId: row.contentArtifactId, contentHeaderVersion: row.contentHeaderVersion,
@@ -19,13 +35,15 @@ export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
             ...(serving ? { history: { create: { revision: 1, actorAccountId, createdAt: now, kind: 'created' } } } : {}),
         } });
     }
-    if (preview || !source.length) return;
+    const pageFilesKeptFromSource = (copied?.size ?? 0) < addresses.length;
+    if (preview || !source.length) return pageFilesKeptFromSource;
     const groups = await tx.deploymentVersionAudienceGroup.findMany({
         where: { environmentId: sourceEnvironmentId }, select: { id: true, name: true },
     });
     if (groups.length) await tx.deploymentVersionAudienceGroup.createMany({
         data: groups.map(group => ({ ...group, environmentId })),
     });
+    return pageFilesKeptFromSource;
 }
 
 export function turnOffDeploymentVersionServing(

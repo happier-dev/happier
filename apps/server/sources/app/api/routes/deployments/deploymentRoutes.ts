@@ -30,7 +30,7 @@ import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, DeploymentHostedTelemetry
 import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx,
+import { createDeploymentEnvironment, updateDeploymentEnvironmentInTx,
     setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx, setDeploymentHostedTelemetryInTx,
     DeploymentEnvironmentCreationError, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from '@/app/deployments/deploymentTargetLinkService';
@@ -415,11 +415,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         schema: { body: DeploymentEnvironmentCreateAdmissionInputV1Schema, response: responses(outputs['deployments.environments.create']) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const result = await inTx(tx => createDeploymentEnvironmentInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)), {
-                // PostgreSQL intent locks preserve repeat-key exclusion without a stale Account snapshot.
-                isolationLevel: deploymentWriteIsolationLevel(),
-            }).catch((error: unknown) => {
+        const result = await createDeploymentEnvironment(request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)).catch((error: unknown) => {
                 if (error instanceof DeploymentEnvironmentCreationError) return error.failure;
                 throw error;
             });

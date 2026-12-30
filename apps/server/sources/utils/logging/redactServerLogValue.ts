@@ -1,3 +1,4 @@
+import { redactDeploymentPageFileRequestPath } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 
@@ -101,7 +102,8 @@ export function mightContainPublicShareCapabilityPath(text: string): boolean {
 }
 
 export function redactServerLogText(text: string): string {
-    const withRefreshRedacted = text.includes('hpr1.') ? redactBugReportSensitiveText(text) : text;
+    const withoutPageFiles = redactDeploymentPageFileRequestPath(text);
+    const withRefreshRedacted = withoutPageFiles.includes('hpr1.') ? redactBugReportSensitiveText(withoutPageFiles) : withoutPageFiles;
     return withRefreshRedacted.includes('/') && mightContainPublicShareCapabilityPath(withRefreshRedacted)
         ? redactPublicShareCapabilityUrl(withRefreshRedacted)
         : withRefreshRedacted;
