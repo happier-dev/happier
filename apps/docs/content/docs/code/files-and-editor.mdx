@@ -403,7 +403,8 @@ computer holding the file over HTTPS on your private network (Tailscale). The ed
 can read the file while it is open. Files with macros can't be opened in the
 connected editor.
 
-If you run Collabora in Docker, set these environment variables:
+If you run Collabora in Docker, [give it a proof key](#add-a-proof-key) and set
+these environment variables:
 
 - `aliasgroup1=https://computer.example.ts.net` uses the private HTTPS address
   of the computer holding the file. Leave out the port so Happier can pick one.
@@ -415,6 +416,30 @@ If you run Collabora in Docker, set these environment variables:
 
 If the file changed in the meantime, Happier doesn't overwrite it. It shows your
 version beside the newest one, and you can save yours as a copy.
+
+##### Add a proof key
+
+Collabora signs its requests with a proof key, and Happier only opens files in a
+server that does. The Docker image comes without one. Make it once, next to
+where you start Collabora:
+
+```bash
+mkdir -m 700 collabora-key
+ssh-keygen -t rsa -N "" -m PEM -f collabora-key/proof_key
+chmod 644 collabora-key/proof_key
+```
+
+The folder keeps other people on that server out. The file itself has to be readable
+for Collabora's own user in the container. Add it to your `docker run` command
+and start the container again:
+
+```bash
+-v "$PWD/collabora-key/proof_key:/etc/coolwsd/proof_key:ro"
+```
+
+Keep the folder on that server only. The key stays the same when you replace the
+container. Installed from a package, Collabora makes its own key; if it's missing,
+run `sudo coolconfig generate-proof-key` and restart Collabora.
 
 ### Editing behavior
 
