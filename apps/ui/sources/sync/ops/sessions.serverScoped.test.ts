@@ -734,7 +734,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         expect(resumeRequests()).toEqual([expect.objectContaining({ serverUrl: home.serverUrl, token: home.token, targetId: 'machine-1',
             method: RPC_METHODS.SPAWN_HAPPY_SESSION, payload: { type: 'resume-session', sessionId: 'session-1', directory: '/tmp',
                 backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }, runtimeDescriptorV1,
-                accountSettingsVersionHint: 23,
+                sessionEncryptionMode: 'plain', accountSettingsVersionHint: 23,
                 executionAuthorization: { provenance: 'user_request', requestId: expect.any(String) } } })]);
     });
 
