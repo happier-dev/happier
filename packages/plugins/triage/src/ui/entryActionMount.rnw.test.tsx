@@ -1547,10 +1547,10 @@ describe('the entry action controls on the mounted detail header', () => {
     }, 60_000);
 
     /** The Start split's second half (lab t1 `tasks-start`), behind the row's one ⋯. */
-    function oneClickHarness(options?: Parameters<typeof createHarness>[0]): Harness {
+    function oneClickHarness(options?: Parameters<typeof createHarness>[0], actionId = 'fix'): Harness {
         const harness = createHarness(options);
         harness.setActions([{
-            actionId: 'fix',
+            actionId,
             label: 'Direct fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
@@ -1568,7 +1568,8 @@ describe('the entry action controls on the mounted detail header', () => {
 
     it('shows only the current Send outcome when the outer Action reply is lost', async () => {
         const sendMessage = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'native-receipt' }));
-        const harness = oneClickHarness({ sendMessage, issue: true });
+        // The shipped Fix takes an issue first. A person's own action sends directly, and that Send's reply is lost here.
+        const harness = oneClickHarness({ sendMessage, issue: true }, 'own-fix');
         pickedSession = { serverId: 'server-a', sessionId: 'session-picked' };
         const shell = await mountShell(harness, false, undefined, { loseSecondSendReply: true });
         await openTheRow(shell);
