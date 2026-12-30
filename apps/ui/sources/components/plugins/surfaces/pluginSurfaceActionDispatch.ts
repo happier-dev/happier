@@ -3095,6 +3095,10 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
         ...(pageBinding ? { serverId: pageServerId } : {}),
         ...(pageBinding && !sparesPageMachine
             ? { externalActionTarget: { kind: 'machine' as const, machineId: pageBinding.machineId } } : {}),
+        // The person's own page may name another computer; the Home and that computer decide. A page
+        // that another person supplied stays on theirs: its input alone is judged below, not the address.
+        ...(caller && !foreignPage && hostContext.externalActionTarget?.kind === 'machine' && hostContext.executionRunTargetMachineId !== undefined
+            ? { executionRunTargetMachineId: hostContext.externalActionTarget.machineId } : {}),
         ...(sparesPageMachine && hostContext.executionRunTargetMachineId === pageBinding?.machineId
             ? { executionRunTargetMachineId: undefined } : {}),
         ...(inheritedSessionListAccess === undefined ? {} : { sessionListAccess: inheritedSessionListAccess }),

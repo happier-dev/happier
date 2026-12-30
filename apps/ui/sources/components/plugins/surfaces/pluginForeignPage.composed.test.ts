@@ -30,6 +30,7 @@ import type { PluginSurfaceHostApiHandlers, PluginSurfaceHostApiRequestOptions }
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionTargetV1';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 
 const asked = vi.hoisted(() => ({ questions: [] as string[] }));
@@ -89,16 +90,19 @@ async function openForeignPage(options: Readonly<{ friendAccessClass?: 'full' }>
     const relayEncryption = await Encryption.create(secret);
     const actionTargets: string[] = [];
     const relays = new Map<string, ExternalActionAccountHttpBoundary>();
-    const relayed = ['action.spec.get', 'session.message.send', 'notifications.notify_me'] as const;
+    const relayed = ['action.spec.get', 'session.message.send', 'notifications.notify_me', 'workflow.definition.list'] as const;
     for (const actionId of relayed) {
         const machineId = OWN;
         relays.set(`${machineId}|${actionId}`, await createExternalActionAccountHttpBoundary({ serverUrl: SERVER_URL, serverIdentityId: HOME,
             accountId: ALICE, machineId, actionId, tokenEpoch: 0, installationId: `${machineId}-installation`, encryption: relayEncryption,
-            execute(input) {
+            // This one carries the asking person's sign-ins to the project's computer.
+            ...(actionId === 'workflow.definition.list' ? { requesterInvocation: 'optional' as const } : {}),
+            execute(input: unknown) {
                 if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
                     { surface: 'ui', includeOutputSchema: false }) };
                 ran.push({ machineId, actionId, input });
                 if (actionId === 'notifications.notify_me') return { attemptedChannels: 1, deliveredChannels: 1 };
+                if (actionId === 'workflow.definition.list') return { definitions: [], repoWorkflows: [] };
                 return actionId === 'session.message.send' ? { status: 'accepted', localId: 'sent-by-page' } : {};
             } }));
     }
@@ -189,7 +193,8 @@ async function openForeignPage(options: Readonly<{ friendAccessClass?: 'full' }>
             return { code: 'code' in outcome ? outcome.code : null, questions: [...asked.questions], requests: machineRequests.map(request => request.method) };
         },
         settingsWrites: () => served.httpRequests.filter(request => request.method === 'POST' && request.path === '/v2/account/settings').length,
-        async ask(action: string, input: unknown, pressed: boolean, origin: PluginSurfacePageOrigin | null = { kind: 'machine', machineId: FRIEND }) {
+        async ask(action: string, input: unknown, pressed: boolean, origin: PluginSurfacePageOrigin | null = { kind: 'machine', machineId: FRIEND },
+            chosen?: ExternalActionTargetV1) {
             signedOut.length = 0;
             const settingsBefore = this.settingsWrites();
             machineRequests.length = 0;
@@ -198,10 +203,14 @@ async function openForeignPage(options: Readonly<{ friendAccessClass?: 'full' }>
             const outcome = await dispatchPluginSurfaceAction({ action, input: input as never, actionRequestId: `${action}-${pressed}`,
                 ...(pressed ? { activeMountedUi: true as const } : {}),
                 callerPluginId: pluginId, callerContributionLocalId: 'widget',
-                callerBinding: { pluginId, contributionLocalId: 'widget', occurrenceId: 'bob-widget-occurrence', materializationRef },
+                callerBinding: { pluginId, contributionLocalId: 'widget', occurrenceId: 'bob-widget-occurrence', ...(chosen && origin?.kind === 'account' ? {} : { materializationRef }) },
+                // Installed for the whole Account, or only on that computer.
+                ...(chosen ? { callerSourceCustody: origin?.kind === 'account'
+                    ? { kind: 'account_release' as const, pluginId, version: '1.0.0', archiveDigestSha256: `sha256:${'a'.repeat(64)}` }
+                    : { kind: 'development' as const, registeredRootId: 'bob-root' } } : {}),
                 actionAccountLifetime: account.accountLifetime,
                 contributedAction: { machineId: FRIEND, serverId, accountLifetime: account.accountLifetime },
-                hostAction: { execute: createFrontDoorActionExecute(), context: { serverId, executionRunTargetMachineId: FRIEND } },
+                hostAction: { execute: createFrontDoorActionExecute(), context: { serverId, executionRunTargetMachineId: FRIEND, ...(chosen ? { externalActionTarget: chosen } : {}) } },
                 requestCurrentIntent: async ({ fingerprint }) => { asked.questions.push('contributed action'); return { status: 'approved', fingerprint }; },
                 ...(origin ? { callerPageOrigin: origin } : {}),
             }).catch((error: unknown) => ({ ok: false as const, reason: `threw ${String(error)}` }));
@@ -274,6 +283,21 @@ it('does not limit the App\'s own version of a page that is open on another pers
     expect(result.outcome.ok).toBe(true);
     expect(JSON.stringify(result.outcome)).toContain(SESSION);
 }, 60_000);
+
+it.each([['their own code', { kind: 'account' }, true], ['that computer’s code', { kind: 'machine', machineId: FRIEND }, false]] as const)(
+    'reads the tests of a project on another computer the page names only for a page with %s', async (_whose, origin, reads) => {
+        const page = await openForeignPage();
+        const project = { machineId: OWN, directory: '/home/alice/shop', workspaceRefId: 'shop' };
+        const result = await page.ask('workflow.definition.list', { repositoryOnly: true }, false, origin, { kind: 'machine', machineId: OWN, project });
+        expect(result.outcome, JSON.stringify(result)).toMatchObject(reads ? { ok: true, result: { repoWorkflows: [] } } : { ok: false });
+        expect(result.effects).toEqual(reads ? [`${OWN} ran workflow.definition.list`] : []);
+        if (!reads) {
+            // Input that names only that computer doesn't open the way to the one it is addressed to.
+            await page.ask('search.settings.set', { machineId: FRIEND, settings: { v: 1, enabled: true } }, true, origin, { kind: 'machine', machineId: OWN });
+            expect(machineRequests.filter(({ method }) => method.startsWith(OWN))).toEqual([]);
+            expect(page.ran).toEqual([]);
+        }
+    }, 60_000);
 
 it.each([['daemon', OWN], ['account', undefined]] as const)(
     'refuses the page\'s own %s Action outside the computer it came from', async (target, machineId) => {
