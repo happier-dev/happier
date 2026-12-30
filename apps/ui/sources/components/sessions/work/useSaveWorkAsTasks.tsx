@@ -13,14 +13,14 @@ import { t } from '@/text';
 import type { SessionWorkSources } from './sessionWorkSources';
 import { useLeadAgent } from './useLeadAgent';
 import { WorkTasksSaved, type WorkTasksCounts } from './WorkTasksSaved';
-import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTaskKeysAlreadyOnTasks, type WorkTasksToSave, type WorkTasksToSaveInput } from './workTasksToSave';
+import { useWorkSelection } from './workSelection';
+import { useWorkTasksPress, type WorkTasksPlace, type WorkTasksPress } from './workTasksPress';
+import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTaskKeysAlreadyOnTasks, type WorkTasksToSaveInput } from './workTasksToSave';
+import { useWorkShowPreference, useWorkViewPreference } from './workViewPreference';
 
 type Sources = Pick<SessionWorkSources, 'projection' | 'agentActivity' | 'operationBinding'>;
 type Work = Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'isSideQuestion'>;
-type Offer = WorkTasksToSave & Pick<Work, 'projection'>;
-type Press = Readonly<{
-    number: number; sessionId: string; serverId: string | null; account: ServerAccountScopeLifetime; offer: Offer;
-}>;
+type Offer = WorkTasksPress['offer'];
 
 function countParts(parts: Offer['parts']): WorkTasksCounts {
     const count = (group: Offer['parts'][number]['group']) => parts.filter(part => part.group === group).length;
@@ -29,8 +29,10 @@ function countParts(parts: Offer['parts']): WorkTasksCounts {
 }
 
 /** Saves what stood there at the press, once. A lost reply is checked with exactly that, never with newer work. */
-function SaveWorkOnce(props: Readonly<{ press: Press; finished: React.RefObject<boolean>; onAgain: () => void; onClose: () => void }>) {
-    const { press: { sessionId, serverId, account, offer }, finished } = props;
+function SaveWorkOnce(props: Readonly<{
+    press: WorkTasksPress; finished: React.RefObject<boolean>; onAdded: () => void; onAgain: () => void; onClose: () => void;
+}>) {
+    const { press: { sessionId, serverId, account, offer }, finished, onAdded } = props;
     const router = useRouter();
     const { name: leadName } = useLeadAgent(sessionId, serverId);
     const tasks = React.useMemo(() => offer.parts.map(({ key, title, work }) => ({ id: key, title, ...(work ? { work } : {}) })), [offer]);
@@ -58,6 +60,13 @@ function SaveWorkOnce(props: Readonly<{ press: Press; finished: React.RefObject<
         const parts = offer.parts.filter(({ key }) => added.has(key) && !alreadySaved.has(key));
         return parts.length === 0 ? null : countParts(parts);
     }, [saved, offer]);
+    const added = Boolean(saved) && counts !== null;
+    const told = React.useRef(false);
+    React.useEffect(() => {
+        if (!added || told.current) return;
+        told.current = true;
+        onAdded();
+    }, [added, onAdded]);
     return (
         <WorkTasksSaved counts={counts} leadName={leadName} state={state} onSave={props.onAgain} onCheck={async () => { await check(); }}
             onOpen={openHref ? () => router.push(openHref as never) : undefined}
@@ -66,21 +75,25 @@ function SaveWorkOnce(props: Readonly<{ press: Press; finished: React.RefObject<
 }
 
 /** "Save as tasks" for what this Session's helpers are doing, and the line that says how it went. */
-export function useSaveWorkAsTasks(input: Readonly<{ sessionId: string; serverId: string | null; own: boolean; sources: Sources | null }>): Readonly<{
+export function useSaveWorkAsTasks(input: Readonly<{
+    sessionId: string; serverId: string | null; own: boolean; sources: Sources | null; place: WorkTasksPlace;
+}>): Readonly<{
     /** Null while nothing here is, or could become, a Task. */
     action: ItemAction | null;
+    /** Only in the place where it was pressed. */
     line: React.ReactElement | null;
 }> {
-    const { sessionId, serverId, own, sources } = input;
+    const { sessionId, serverId, own, sources, place } = input;
     const projection = sources?.projection;
     const activityEntries = sources?.agentActivity.entries;
     const activitySubagents = sources?.agentActivity.subagents;
     const readSubagentForEntry = sources?.agentActivity.readSubagentForEntry;
     const binding: ServerAccountScopeLifetime | null | undefined = sources?.operationBinding;
     const account = binding && readServerAccountScopeOwnerLifetime(binding);
-    const [press, setPress] = React.useState<Press | null>(null);
-    // A save that is still running, or whose answer is unknown, is settled before another one begins.
-    const finished = React.useRef(true);
+    const pressed = useWorkTasksPress();
+    const press = pressed?.press ?? null;
+    const setPress = pressed?.setPress;
+    const finished = pressed?.finished;
     // The Activity resolver stays stable while its entry and Run data change.
     const work = React.useMemo<Work | null>(() => own && projection && readSubagentForEntry ? {
         sessionId, projection,
@@ -93,7 +106,7 @@ export function useSaveWorkAsTasks(input: Readonly<{ sessionId: string; serverId
         || work.projection.pieces.some(piece => piece.ref.kind === 'task' && piece.workerKeys.length > 0)), [work]);
 
     const save = React.useCallback(() => {
-        if (!work || !account?.isCurrent()) return;
+        if (!work || !account?.isCurrent() || !setPress || !finished) return;
         const transcript = readStoredSessionTranscriptForAddress(storage.getState(), normalizeSessionAddress(serverId, sessionId));
         const offer = projectWorkTasksToSave({
             ...work, latestWorkerUpdates: transcript?.latestWorkerUpdates, readMessage: id => transcript?.messagesById[id],
@@ -101,22 +114,38 @@ export function useSaveWorkAsTasks(input: Readonly<{ sessionId: string; serverId
         setPress(current => {
             const here = current && current.sessionId === sessionId && current.serverId === serverId && current.account === account;
             if (here && !finished.current) return current;
-            return { number: (current?.number ?? 0) + 1, sessionId, serverId, account, offer: { ...offer, projection: work.projection } };
+            return { number: (current?.number ?? 0) + 1, place, sessionId, serverId, account, offer: { ...offer, projection: work.projection } };
         });
-    }, [account, serverId, sessionId, work]);
+    }, [account, finished, place, serverId, sessionId, setPress, work]);
     const action = React.useMemo<ItemAction | null>(() => !work || !offered || !account ? null : {
         id: 'work.saveAsTasks', icon: 'list-checks', title: t('session.planOutput.saveWorkAsTasks'), subtitle: t('session.planOutput.workGoesOn'),
         inlineTestID: 'session-work-more.work.saveAsTasks',
         onPress: save,
     }, [account, offered, save, work]);
 
-    const close = React.useCallback(() => { finished.current = true; setPress(null); }, []);
+    const settle = React.useCallback(() => { if (finished) finished.current = true; }, [finished]);
+    const close = React.useCallback(() => { settle(); setPress?.(null); }, [setPress, settle]);
+    // The answer goes with the place it was asked in.
+    React.useEffect(() => () => setPress?.(current => {
+        if (current?.place !== place) return current;
+        settle();
+        return null;
+    }), [place, setPress, settle]);
     // The check found nothing saved, so this takes the work as it stands now.
-    const saveAgain = React.useCallback(() => { finished.current = true; save(); }, [save]);
+    const saveAgain = React.useCallback(() => { settle(); save(); }, [save, settle]);
+    // What was added stands on the Board: all of it, with nothing chosen.
+    const [, setView] = useWorkViewPreference(account?.scope ?? null, sessionId, 'board');
+    const [, setShow] = useWorkShowPreference(account?.scope ?? null, sessionId);
+    const { end: endSelecting } = useWorkSelection();
+    const showAdded = React.useCallback(() => {
+        endSelecting();
+        setShow('everything');
+        setView('board');
+    }, [endSelecting, setShow, setView]);
     // Another Session or Account never shows this answer.
-    const shown = work && press && press.sessionId === sessionId && press.serverId === serverId && press.account === account ? press : null;
-    const line = shown
-        ? <SaveWorkOnce key={shown.number} press={shown} finished={finished} onAgain={saveAgain} onClose={close} />
+    const shown = work && press?.place === place && press.sessionId === sessionId && press.serverId === serverId && press.account === account ? press : null;
+    const line = shown && finished
+        ? <SaveWorkOnce key={shown.number} press={shown} finished={finished} onAdded={showAdded} onAgain={saveAgain} onClose={close} />
         : null;
     return { action, line };
 }

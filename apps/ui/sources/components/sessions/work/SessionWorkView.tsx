@@ -513,7 +513,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     });
     const { action: saveWorkAction, line: savedWorkLine } = useSaveWorkAsTasks({
         sessionId: props.sessionId, serverId: sessionServerId,
-        own: ownerMetadata !== null && stepRunId === null, sources: presented ? sources : null,
+        own: ownerMetadata !== null && stepRunId === null, sources: presented ? sources : null, place: 'pane',
     });
     const canConfigureReviewer = ownerMetadata !== null && !stepRunId;
     const { action: pauseJobAction, line: pausedJobLine } = useWorkJobPause(presented && canConfigureReviewer ? sources : null);

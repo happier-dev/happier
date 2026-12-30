@@ -25,6 +25,7 @@ import { t } from '@/text';
 
 import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { projectWork, type WorkProjection, type WorkProjectionInput } from './workProjection';
+import { WorkTasksPressProvider } from './workTasksPress';
 
 const { write, read, list } = vi.hoisted(() => ({ write: vi.fn(), read: vi.fn(), list: vi.fn() }));
 
@@ -98,7 +99,7 @@ function WorkPane({ session, projection, waitingForSaveBinding, own = true }: Re
     const bindings = useServerCredentialAccountScopes([serverId]);
     const operationBinding = serverId ? bindings.get(serverId) : undefined;
     const { action, line } = useSaveWorkAsTasks({
-        sessionId, serverId: serverId ?? null, own, sources: { projection, agentActivity, operationBinding },
+        sessionId, serverId: serverId ?? null, own, sources: { projection, agentActivity, operationBinding }, place: 'pane',
     });
     return <>
         {action ? <Pressable testID={action.inlineTestID} accessibilityLabel={action.title} onPress={action.onPress} /> : null}
@@ -137,7 +138,8 @@ async function setup() {
     list.mockImplementation((_input, accountId, resolvedHome) => listed([], accountId, resolvedHome));
     write.mockImplementation(success);
     const mount = async (initialProjection = work(lead.id), waitingForSaveBinding = false) => {
-        const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} />);
+        const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} />,
+            { wrapper: WorkTasksPressProvider });
         await vi.waitFor(() => expect(screen.findHostByTestId(SAVE)).toBeTruthy());
         return Object.assign(screen, {
             show: (projection: WorkProjection, { session = lead, own = true }: { session?: Session; own?: boolean } = {}) =>

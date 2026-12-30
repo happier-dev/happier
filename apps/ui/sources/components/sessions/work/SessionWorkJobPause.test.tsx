@@ -185,6 +185,12 @@ it('offers the pause over the whole page, says there that it holds, and why it w
     await choose();
     expect(hold).toBeNull();
     expect(screen.getTextContent()).not.toContain('stepIn.newPaused');
+    // As in the pane's menu: saving comes first, and stays without a saved job.
+    await screen.pressByTestIdAsync('session-work-wide-more');
+    const words = screen.getTextContent();
+    expect(words.indexOf('session.planOutput.saveWorkAsTasks')).toBeGreaterThan(-1);
+    expect(words.indexOf('stayInCharge.pauseNew')).toBeGreaterThan(words.indexOf('session.planOutput.saveWorkAsTasks'));
     await screen.update(<Pane saved={false} ledBy="lead" wide />);
-    expect(screen.findByTestId('session-work-wide-more')).toBeNull();
+    expect(screen.findByTestId('work.pauseNew')).toBeNull();
+    expect(screen.findByTestId('work.saveAsTasks')).not.toBeNull();
 });
