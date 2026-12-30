@@ -63,8 +63,6 @@ export const officeActions = {
                 { path: 'operations.[].cells.[].value', title: { key: 'plugins.documentPreviews.office.approvalValue', fallback: 'New value' } },
                 { path: 'operations.[].match', title: { key: 'plugins.documentPreviews.office.approvalReplaces', fallback: 'Replaces' } },
                 { path: 'operations.[].text', title: { key: 'plugins.documentPreviews.office.approvalText', fallback: 'New words' } },
-                { path: 'operations.[].image.path', title: { key: 'plugins.documentPreviews.office.approvalPicture', fallback: 'New picture' } },
-                { path: 'operations.[].description', title: { key: 'plugins.documentPreviews.office.approvalDescription', fallback: 'Picture description' } },
             ],
         },
         hostAccess: [writeAccess, stagedAccess, processAccess],
