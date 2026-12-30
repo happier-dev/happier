@@ -1,3 +1,4 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import type { Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -122,12 +123,12 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
         },
     }) : null;
     const turn = turnRow && isExternalShareableSessionTurnVisible({ row: turnRow, publication })
-        ? parseStoredSessionTurn(turnRow) : null;
+        ? parseStoredSessionTurn(turnRow, isOwner) : null;
     return {
         row: message ? { ...message, turn } : null,
         accessDecision,
         inputDisposition,
-        inputDeliveryIssue,
+        inputDeliveryIssue: projectSessionRuntimeIssueForRecipientV1(inputDeliveryIssue, isOwner),
         accountActor: message ? (await projectSessionMessageAccountActors(tx, [message]))[0] ?? null : null,
     };
 }

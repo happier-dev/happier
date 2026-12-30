@@ -3,6 +3,29 @@ import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from './runti
 // Match the 128-character provider diagnostic code budget at the publication boundary.
 const PUBLIC_PROVIDER_ERROR_CODE = /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/u;
 
+/** Shared readers can identify the service and the interruption without identifying its account. */
+export function projectSessionRuntimeIssueForRecipientV1<T extends SessionRuntimeIssueV1 | null | undefined>(
+  issue: T, isOwner: boolean,
+): T extends SessionRuntimeIssueV1 ? SessionRuntimeIssueV1 : T;
+export function projectSessionRuntimeIssueForRecipientV1(
+  issue: SessionRuntimeIssueV1 | null | undefined, isOwner: boolean,
+): SessionRuntimeIssueV1 | null | undefined {
+  if (isOwner || !issue?.usageLimit) return issue;
+  const {
+    v, resetAtMs, retryAfterMs, quotaScope, recoverability, limitCategory,
+    recoveryDecision, connectedService, action,
+  } = issue.usageLimit;
+  return { ...issue, usageLimit: {
+    v, resetAtMs, retryAfterMs, quotaScope, recoverability,
+    ...(limitCategory === undefined ? {} : { limitCategory }),
+    ...(recoveryDecision === undefined ? {} : { recoveryDecision }),
+    ...(connectedService
+      ? { connectedService: { serviceId: connectedService.serviceId, profileId: null, groupId: null } }
+      : connectedService === null ? { connectedService: null } : {}),
+    ...(action === undefined || action?.kind === 'open_url' ? {} : { action }),
+  } };
+}
+
 /** Clear transport gets recovery facts only; full diagnostics stay in the content channel. */
 export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const { usageLimit, temporaryThrottle, failureCause } = issue;

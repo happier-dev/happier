@@ -1,3 +1,4 @@
+import { projectSessionDiagnosticContentForRecipient, projectSessionNotDeliveredForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
@@ -551,6 +552,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
             return reply.code(404).send({ error: 'Message not found', ...(inputDisposition ? { inputDisposition } : {}) });
         }
 
+        const isOwner = accessDecision.access.level === 'owner';
+        const notDelivered = projectSessionNotDeliveredForRecipient(row.deliveryResolution?.notDelivered, isOwner);
         const messageRole = parseSessionMessageRole(row.messageRole);
         return reply.send({
             message: {
@@ -559,7 +562,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 localId: row.localId,
                 ...(typeof row.sidechainId === "string" && row.sidechainId ? { sidechainId: row.sidechainId } : {}),
                 ...(messageRole ? { messageRole } : {}),
-                content: row.content,
+                content: projectSessionDiagnosticContentForRecipient(row.content, isOwner),
                 accountActor,
                 ...projectSessionInputAdmissionReceipt(row.inputAdmissionReceipt),
                 ...(row.acceptedTurnId ? { acceptedTurnId: row.acceptedTurnId } : {}),
@@ -571,7 +574,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                     return deliveryResolution ? { deliveryResolution } : {};
                 })(),
                 ...(row.deliveryResolution?.reactionWithdrawn === true ? { reactionWithdrawn: true as const } : {}),
-                ...(row.deliveryResolution?.notDelivered ? { notDelivered: row.deliveryResolution.notDelivered } : {}),
+                ...(notDelivered ? { notDelivered } : {}),
                 ...projectSessionFollowWakeBatchDelivery(row),
                 createdAt: row.createdAt.getTime(),
                 updatedAt: row.updatedAt.getTime(),

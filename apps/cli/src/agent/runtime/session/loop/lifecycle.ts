@@ -6,6 +6,8 @@ import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions
 import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -946,6 +948,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             sessionId: params.session.sessionId,
             classification,
             signal,
+            ...(readSessionRuntimeIssueNativeAuthAgentId(issue) ? {
+              createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
+            } : {}),
             ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
             ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
           });

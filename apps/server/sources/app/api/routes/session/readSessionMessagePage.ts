@@ -422,6 +422,7 @@ export async function readSessionMessagePage(input: Readonly<{
                     ? groupStoredMessageReactionFacts(storedReactionFacts) : undefined;
                 return projectSessionMessagePage({
                     sessionId,
+                    isOwner: accessDecision.access.level === 'owner',
                     resultMessages,
                     hasMore,
                     publicationBlocked: false,
@@ -697,7 +698,10 @@ export async function readSessionMessagePage(input: Readonly<{
                 turnSnapshotExhausted,
                 hasInconsistentTurnProjection,
             });
-            const visibleTurns = parseStoredSessionTurns(consistentTurnRows.filter((row) => isExternalShareableSessionTurnVisible({ row, publication })));
+            const visibleTurns = parseStoredSessionTurns(
+                consistentTurnRows.filter((row) => isExternalShareableSessionTurnVisible({ row, publication })),
+                accessDecision.access.level === 'owner',
+            );
             const pageSeqSet = new Set(pageSeqs);
             const referencedUserSeqs = new Set<number>();
             let exactInputWitnessBlockedFromSeq: number | null = null;
@@ -833,7 +837,7 @@ export async function readSessionMessagePage(input: Readonly<{
     if (messageSeq !== undefined && resultMessages.length === 0) {
         return { status: 404, body: { error: SESSION_MESSAGE_NOT_FOUND_ERROR } };
     }
-    const page = projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
+    const page = projectSessionMessagePage({ sessionId, isOwner: accessDecision.access.level === 'owner', resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
         turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, toolOutputParts, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
     if (!externalShareableProjection || page.status !== 200 || isExternalShareableTranscriptWirePayloadWithinLimitV1(page.body)) return page;
     // Its reader refuses a page this large, so read a shorter one, with that page's own witnesses and cursor.

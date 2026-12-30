@@ -620,6 +620,98 @@ describe("sessionRoutes session turns (integration)", () => {
         })).resolves.toBe(1);
     });
 
+    it("keeps the connected account of a failed turn private from a hosted Session's view-only guest", async () => {
+        const owner = await db.account.create({ data: { publicKey: "pk-turn-account-owner", encryptionMode: "plain" } });
+        const guest = await db.account.create({ data: { publicKey: "pk-turn-account-guest", encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            tag: "turn-account-privacy", accountId: owner.id, encryptionMode: "plain",
+            metadata: JSON.stringify({ v: 1 }), metadataLayoutVersion: 1,
+            ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }),
+        } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "account", sessionId: session.id, createdByAccountId: owner.id,
+            accountId: guest.id, accessLevel: "view",
+        } });
+
+        const connectedService = { serviceId: "happier.agent.codex/openai-codex", profileId: "private-profile", groupId: "private-pool", groupExhausted: true } as const;
+        const issue = {
+            v: 1, scope: "primary_session", status: "failed", code: "usage_limit", source: "usage_limit", occurredAt: 200,
+            usageLimit: {
+                v: 1, resetAtMs: 1000, retryAfterMs: null, quotaScope: "account", recoverability: "manual", connectedService, planType: "private-plan", effectiveRemainingPct: 0, utilization: 100,
+                quotaSnapshotRef: { serviceId: connectedService.serviceId, profileId: connectedService.profileId, groupId: connectedService.groupId, fetchedAtMs: 100 },
+                action: { kind: "open_url", url: "https://example.test/account/private-profile" },
+            },
+        } as const;
+        const turn = { v: 1, sessionId: session.id, turnId: "private-account-turn" } as const;
+        await db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: 1, localId: "private-message", messageRole: "agent",
+            content: { t: "plain", v: { role: "agent", content: { type: "event", data: { type: "message", message: "Turn failed" } },
+                meta: { source: "runtime", runtimeIssueV1: issue } } },
+            deliveryResolution: { notDelivered: { reason: "quota_exhausted", runtimeIssueV1: issue } },
+        } });
+        const updates = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
+        try {
+            await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+                const headersFor = (accountId: string) => ({
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                    "x-test-user-id": accountId,
+                });
+                const mutate = async (payload: SessionTurnMutationV1) => {
+                    const response = await app.inject({
+                        method: "POST", url: `/v1/sessions/${session.id}/turns/mutations`,
+                        headers: headersFor(owner.id), payload,
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ success: true, applied: true });
+                };
+                await mutate({ ...turn, action: "begin", mutationId: "begin", observedAt: 100 });
+                await mutate({ ...turn, action: "fail", mutationId: "fail", observedAt: 200, issue });
+                await publishSessionAfterCommit(session.id, "test barrier", async () => {});
+
+                for (const accountId of [owner.id, guest.id]) {
+                    const headers = headersFor(accountId);
+                    const listed = await app.inject({ method: "GET", url: "/v2/sessions?limit=10", headers });
+                    expect(listed.statusCode, listed.body).toBe(200);
+                    const hydrated = await app.inject({ method: "GET", url: `/v2/sessions/${session.id}`, headers });
+                    expect(hydrated.statusCode, hydrated.body).toBe(200);
+                    const turns = await app.inject({ method: "GET", url: `/v1/sessions/${session.id}/turns`, headers });
+                    expect(turns.statusCode, turns.body).toBe(200);
+                    const failedUpdate = updates.mock.calls.map(([update]) => update).find(({ userId, payload }) =>
+                        userId === accountId && payload.body.t === "update-session" && payload.body.latestTurnStatus === "failed",
+                    );
+                    const page = await app.inject({ method: "GET", url: `/v1/sessions/${session.id}/messages`, headers });
+                    expect(page.statusCode, page.body).toBe(200);
+                    const message = page.json().messages.find(({ localId }: { localId: string }) => localId === "private-message");
+                    const issues = {
+                        message: message?.content.v.meta.runtimeIssueV1,
+                        delivery: message?.notDelivered?.runtimeIssueV1,
+                        list: listed.json().sessions.find(({ id }: { id: string }) => id === session.id)?.lastRuntimeIssue,
+                        hydration: hydrated.json().session.lastRuntimeIssue,
+                        turnHistory: turns.json().turns.find(({ turnId }: { turnId: string }) => turnId === turn.turnId)?.lastRuntimeIssue,
+                        socket: failedUpdate?.payload.body.t === "update-session" ? failedUpdate.payload.body.lastRuntimeIssue : undefined,
+                    };
+                    for (const [surface, projected] of Object.entries(issues)) {
+                        expect.soft(projected, surface).toMatchObject({ code: issue.code, usageLimit: { resetAtMs: 1000 } });
+                        if (accountId === owner.id) {
+                            expect.soft(projected, surface).toHaveProperty("usageLimit.connectedService", connectedService);
+                        } else {
+                            expect.soft(projected, surface).toHaveProperty("usageLimit.connectedService", {
+                                serviceId: connectedService.serviceId, profileId: null, groupId: null,
+                            });
+                            expect.soft(projected, surface).not.toHaveProperty("usageLimit.quotaSnapshotRef");
+                            expect.soft(projected, surface).not.toHaveProperty("usageLimit.planType");
+                            expect.soft(projected, surface).not.toHaveProperty("usageLimit.effectiveRemainingPct");
+                            expect.soft(projected, surface).not.toHaveProperty("usageLimit.utilization");
+                            expect.soft(projected, surface).not.toHaveProperty("usageLimit.action");
+                        }
+                    }
+                }
+            });
+        } finally {
+            updates.mockRestore();
+        }
+    });
+
     it("does not let a host turn mutation extend a finite snapshot that a viewer can poll", async () => {
         const owner = await db.account.create({
             data: {

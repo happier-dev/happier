@@ -397,7 +397,7 @@ ORDER BY op."__ord" ASC NULLS LAST`;
             authorAccountId: row.authorAccountId,
         })));
 
-    const pending = pendingRows.map((row, index) => mapPendingMessageRow(row, actors[index] ?? null));
+    const pending = pendingRows.map((row, index) => mapPendingMessageRow(row, actors[index] ?? null, decision.access.level === 'owner'));
     if (!params.includeDiscarded) {
         return { ok: true, pending };
     }

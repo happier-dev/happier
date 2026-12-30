@@ -1,3 +1,4 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -113,7 +114,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
         ? { ...issue, failureCause: { ...cause, providerErrorMessage: native.reason } } : issue;
       const meta = {
         source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,
-        runtimeIssueV1: runtimeIssue,
+        runtimeIssueV1: projectSessionRuntimeIssueForRecipientV1(runtimeIssue, false),
         ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}),
         ...(requestErrorCode === null ? {} : { runtimeIssueRequestErrorCode: requestErrorCode }),
         ...(issue.agentId ? { runtimeIssueProvider: issue.agentId } : {}),

@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { encodeBase64, encrypt } from '@/api/encryption';
@@ -68,6 +69,8 @@ describe('Machine Session controls requested by someone other than the installed
   const resume = vi.fn(async () => true);
   const schedule = vi.fn(async () => undefined);
   const cancel = vi.fn(async () => undefined);
+  const checkRuntimeAuthUsageLimitRecovery = vi.fn(async (_input: { sessionId: string; attemptId: string }): Promise<unknown> => ({ ok: true, status: 'waiting' }));
+  let hasOwnerRecovery: boolean;
   const stageAsRequester = vi.fn(async () => undefined);
   let machine: RpcHandlerManager;
   let mode: 'plain' | 'e2ee';
@@ -85,6 +88,7 @@ describe('Machine Session controls requested by someone other than the installed
 
   beforeEach(() => {
     vi.clearAllMocks();
+    hasOwnerRecovery = false;
     homeReads = [];
     mode = 'plain';
     trackedSessions.clear();
@@ -126,7 +130,19 @@ describe('Machine Session controls requested by someone other than the installed
       const session = visible[token]?.[path.split('/').at(-1)!];
       const content = session && encryptionMode === 'e2ee'
         ? { encryptionMode, metadata: encodeBase64(encrypt(requesterEncryption.secret, 'legacy', JSON.parse(session.metadata))) } : {};
-      return session ? { status: 200, data: { session: { ...session, ...sessions, ...content } } } : { status: 404, data: { error: 'session_not_found' } };
+      const isRecoveryFixture = hasOwnerRecovery && session?.id === editedSessionId;
+      const ownerRecovery = isRecoveryFixture && token === owner.token ? {
+        metadata: JSON.stringify({ ...JSON.parse(session.metadata), sessionUsageLimitRecoveryV1: {
+          ...JSON.parse(armed(waitingSessionId).metadata).sessionUsageLimitRecoveryV1,
+          issueFingerprint: buildUsageLimitIssueFingerprint(sessions.lastRuntimeIssue),
+          runtimeAuthRecoveryAttemptId: 'owner-attempt',
+        } }),
+      } : {};
+      const lastRuntimeIssue = isRecoveryFixture
+        ? projectSessionRuntimeIssueForRecipientV1(sessions.lastRuntimeIssue, token === owner.token)
+        : sessions.lastRuntimeIssue;
+      return session ? { status: 200, data: { session: { ...session, ...sessions, lastRuntimeIssue, ...content, ...ownerRecovery } } }
+        : { status: 404, data: { error: 'session_not_found' } };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
@@ -160,6 +176,7 @@ describe('Machine Session controls requested by someone other than the installed
         withSessionAccountContext: async (sessionId, operation, attribution, signal) =>
           [...trackedSessions.values()].some(session => session.happySessionId === sessionId) ? await custody.withSessionAccountContext(sessionId, operation, attribution, signal)
             : await operation([requesterSessionId, waitingSessionId, finishedSessionId].includes(sessionId) ? sessionAccount : null),
+        checkRuntimeAuthUsageLimitRecovery,
         readInactiveSessionUsageLimitRecovery: (): SessionUsageLimitRecoveryV1 | null => null,
       },
     });
@@ -318,6 +335,26 @@ describe('Machine Session controls requested by someone other than the installed
     )).resolves.toMatchObject({ ok: true, status: 'waiting' });
     expect(stage).toHaveBeenCalledTimes(1);
     expect(stageAsRequester).not.toHaveBeenCalled();
+  });
+
+  it('checks a stopped Session from an Editor using the owner’s recovery attempt', async () => {
+    sessions = { active: false, lastRuntimeIssue: limitedInPool };
+    hasOwnerRecovery = true;
+    checkRuntimeAuthUsageLimitRecovery.mockResolvedValueOnce({
+      ok: true, status: 'waiting',
+      uxDiagnostic: { code: 'provider_account_adoption_mismatch', failurePhase: 'post_switch_verification', source: 'manual_auth_switch',
+        serviceId: 'openai-codex', profileId: 'first', groupId: 'pool', retryable: false, suggestedActions: [] },
+    });
+    const result = await handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW)!(
+      { sessionId: editedSessionId, agentId: 'claude', resumePromptMode: 'off' }, granteeContext(true),
+    );
+    expect(result).toMatchObject({ ok: true, status: 'waiting', sessionId: editedSessionId });
+    expect(result).not.toHaveProperty('uxDiagnostic');
+    expect(checkRuntimeAuthUsageLimitRecovery).toHaveBeenCalledExactlyOnceWith({ sessionId: editedSessionId, attemptId: 'owner-attempt' });
+    expect(homeReads).toEqual(expect.arrayContaining([
+      `${requester.token} /v2/sessions/${editedSessionId}`,
+      `${owner.token} /v2/sessions/${editedSessionId}`,
+    ]));
   });
 
   it.each([['live', true], ['stopped', false]] as const)('moves only the pool of a %s Session\'s own Account', async (_name, active) => {

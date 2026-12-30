@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { encodeBase64 } from '../../crypto/base64.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -1088,6 +1091,33 @@ export function buildAgentEventLocalId(
   }
   const normalizedParts = parts.map(sanitizeAgentEventLocalIdPart).filter((part): part is string => part !== null);
   return [normalizedType, ...normalizedParts].join(':');
+}
+
+export function buildRuntimeAuthRecoveryAttemptId(reportId: `runtime-auth-report:sign-in:${string}`): string;
+export function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string | undefined;
+export function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string | undefined {
+  return reportId ? `runtime-auth-attempt:${reportId.replace(/^runtime-auth-report:/, '')}` : undefined;
+}
+
+export function buildRuntimeAuthRecoveryAttemptTransitionLocalId(input: Readonly<{
+  attemptId: string;
+  transition: string;
+}>): string {
+  const digest = encodeBase64(sha256(utf8ToBytes(input.attemptId)), 'base64url');
+  return buildAgentEventLocalId('connected-service-runtime-auth-recovery', [digest, input.transition]);
+}
+
+/** A sign-in report follows the failed Turn's diagnostic, with no account identity in the key. */
+export function buildRuntimeAuthSignInReportId(diagnosticLocalId: string): `runtime-auth-report:sign-in:${string}` {
+  const digest = encodeBase64(sha256(utf8ToBytes(diagnosticLocalId)), 'base64url');
+  return `runtime-auth-report:sign-in:${digest}`;
+}
+
+export function buildRuntimeAuthSignInRecoveredLocalId(diagnosticLocalId: string): string {
+  return buildRuntimeAuthRecoveryAttemptTransitionLocalId({
+    attemptId: buildRuntimeAuthRecoveryAttemptId(buildRuntimeAuthSignInReportId(diagnosticLocalId)),
+    transition: 'recovered',
+  });
 }
 
 function readAgentEventLocalIdType(value: string | null | undefined): TranscriptRawAgentEventV1['type'] | null {

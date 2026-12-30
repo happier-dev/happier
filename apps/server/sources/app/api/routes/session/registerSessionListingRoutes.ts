@@ -1129,7 +1129,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 const storedTurns = parsePgJsonArray(raw.all_turns).map(hydratePostgresTurnRow);
                 input.turnResults.set(id, {
                     status: 'fulfilled',
-                    value: { status: 200, body: projectSessionTurnsBody(row, storedTurns) },
+                    value: { status: 200, body: projectSessionTurnsBody(row, storedTurns, decision.access.level === 'owner') },
                 });
             } catch (reason) {
                 input.turnResults.set(id, { status: 'rejected', reason });

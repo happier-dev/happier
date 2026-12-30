@@ -1,3 +1,4 @@
+import { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { isDeepStrictEqual } from 'node:util';
 import { waitForChange } from '@/utils/async/waitForChange';
@@ -59,9 +60,7 @@ type RuntimeAuthRecoveryStatus = 'waiting' | 'checking' | 'resumed_awaiting_proo
 type RuntimeAuthRecoveryPhase = 'handler' | 'apply';
 export type RuntimeAuthRecoveryTransition = 'working' | 'scheduled' | 'terminal' | 'recovered';
 
-export function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string | undefined {
-  return reportId ? `runtime-auth-attempt:${reportId.replace(/^runtime-auth-report:/, '')}` : undefined;
-}
+export { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 
 export type RuntimeAuthRecoveryPendingVisibleEvent = Readonly<{
   attemptId: string;

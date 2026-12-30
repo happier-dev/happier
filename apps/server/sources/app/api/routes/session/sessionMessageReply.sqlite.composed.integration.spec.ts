@@ -1820,12 +1820,15 @@ describe('original Session input reply custody', () => {
 
     it('retains actual failed, cancelled and terminal-no-result outcomes without inventing answers', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const sender = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: account.id,
+            accountId: sender.id, accessLevel: 'edit' } });
         let observedAt = Date.now();
         for (const [action, kind] of [['fail', 'failed'], ['cancel', 'cancelled'], ['complete', 'terminal_no_result']] as const) {
             const localId = `terminal-${action}`;
             const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'one exact input' } } };
-            expect(await enqueuePendingMessage({ actorUserId: account.id, sessionId: session.id, localId, content,
+            expect(await enqueuePendingMessage({ actorUserId: sender.id, sessionId: session.id, localId, content,
                 requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' }, authentication })).toMatchObject({ ok: true });
             const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
             const input = await inTx(async tx => {
@@ -1838,14 +1841,36 @@ describe('original Session input reply custody', () => {
             });
             expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { v: 1, sessionId: session.id,
                 turnId: localId, mutationId: randomUUID(), action: 'begin', observedAt: ++observedAt, transcriptAnchors: { userMessageSeqs: [input.seq] } } })).toMatchObject({ ok: true });
+            const failureAt = ++observedAt;
+            const resetAtMs = failureAt + 60_000;
+            const serviceId = 'happier.agents/openai-codex';
+            const profileId = 'private-profile';
+            const groupId = 'private-pool';
             expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { v: 1, sessionId: session.id,
-                turnId: localId, mutationId: randomUUID(), action, observedAt: ++observedAt,
+                turnId: localId, mutationId: randomUUID(), action, observedAt: failureAt,
                 ...(action === 'fail' ? { issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'native_task_failed',
-                    source: 'agent_session_error', occurredAt: observedAt, sanitizedPreview: 'Private native diagnostic' } } : {}) } })).toMatchObject({ ok: true });
+                    source: 'usage_limit', occurredAt: failureAt, sanitizedPreview: 'Private native diagnostic',
+                    usageLimit: {
+                        v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait', planType: null,
+                        connectedService: { serviceId, profileId, groupId },
+                        quotaSnapshotRef: { serviceId, profileId, groupId, fetchedAtMs: failureAt },
+                        action: { kind: 'open_url', url: 'https://owner.example.test/private-profile' },
+                    } } } : {}) } })).toMatchObject({ ok: true });
             const { replyProgress } = await db.sessionMessage.findUniqueOrThrow({ where: { id: input.id } });
             expect(replyProgress).toMatchObject({ acceptedTurnId: localId, outcome: { kind } });
-            // The asker learns why the turn failed, without the asked Session's own words.
-            if (kind === 'failed') expect(replyProgress).toMatchObject({ outcome: { runtimeIssueV1: { code: 'native_task_failed' } } });
+            if (kind === 'failed') {
+                const expected = { kind: 'failed', runtimeIssueV1: { code: 'native_task_failed', usageLimit: { resetAtMs } } };
+                expect(replyProgress).toMatchObject({ outcome: expected });
+                await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+                    const response = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply`,
+                        headers: { 'x-test-user-id': sender.id } });
+                    expect(response.json()).toMatchObject({ status: 'available', progress: { outcome: expected } });
+                    const returned = response.json().progress.outcome.runtimeIssueV1.usageLimit;
+                    expect(returned).not.toHaveProperty('connectedService');
+                    expect(returned).not.toHaveProperty('quotaSnapshotRef');
+                    expect(returned).not.toHaveProperty('action');
+                });
+            }
             expect(JSON.stringify(replyProgress)).not.toContain('Private native diagnostic');
         }
     });

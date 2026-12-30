@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildRuntimeAuthSignInRecoveredLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { Message } from '@happier-dev/session-core/messages';
 import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
@@ -51,20 +52,17 @@ function connectedAccountKey(account: Readonly<{ serviceId: string; profileId?: 
   return JSON.stringify([account.serviceId, account.profileId ?? null, account.groupId ?? null]);
 }
 
-function readConnectedAccountSignInKey(issue: TextRuntimeIssue): string | null {
-  const account = issue?.usageLimit?.connectedService;
-  return account && readSessionRuntimeIssueNativeAuthAgentId(issue) ? connectedAccountKey(account) : null;
-}
-
 /** Two failure rows repeat each other when they say the same thing for the same typed cause. */
 function readRuntimeIssueRepeatKey(
   message: Message | undefined,
   issue: TextRuntimeIssue,
-  signInKey: string | null,
+  isSignIn: boolean,
+  accountKey: string | null,
 ): string | null {
   if (
     message?.kind !== 'agent-text' ||
     message.isThinking === true ||
+    (isSignIn && accountKey === null) ||
     (!issue && !isRuntimeIssueMessageMeta(message.meta))
   )
     return null;
@@ -72,21 +70,33 @@ function readRuntimeIssueRepeatKey(
     issue?.code ?? message.meta?.runtimeIssueCode ?? null,
     issue?.source ?? null,
     message.text,
-    signInKey,
+    accountKey,
   ]);
 }
 
-/** A proved sign-in recovery replaces its connected account's earlier sign-in question. */
-function createRecoveredSignInQuestionReader() {
-  let questions: Map<string, string> | undefined;
-  return (message: Message | undefined, signInKey: string | null): string | undefined => {
-    if (message && signInKey !== null) (questions ??= new Map()).set(signInKey, message.id);
-    if (message?.kind !== 'agent-event' || message.event.type !== 'connected-service-runtime-auth-recovery'
-      || message.event.status !== 'recovered' || message.event.reason !== 'sign_in_recovery_succeeded' || !questions) return;
-    const key = connectedAccountKey(message.event);
-    const question = questions.get(key);
-    questions.delete(key);
-    return question;
+function createRuntimeIssueRowReader() {
+  const questionsByRecoveryId = new Map<string, string>();
+  const questionsByAccount = new Map<string, string>();
+  return (message: Message | undefined): Readonly<{ repeatKey: string | null; recoveredQuestion?: string }> => {
+    if (message?.kind === 'agent-event' && message.event.type === 'connected-service-runtime-auth-recovery'
+      && message.event.status === 'recovered' && message.event.reason === 'sign_in_recovery_succeeded') {
+      const accountKey = message.event.profileId ? connectedAccountKey(message.event) : null;
+      const exact = message.localId ? questionsByRecoveryId.get(message.localId) : undefined;
+      const recoveredQuestion = exact ?? (accountKey ? questionsByAccount.get(accountKey) : undefined);
+      if (message.localId) questionsByRecoveryId.delete(message.localId);
+      if (accountKey) questionsByAccount.delete(accountKey);
+      return { repeatKey: null, recoveredQuestion };
+    }
+
+    const issue = readTextRuntimeIssue(message);
+    const isSignIn = readSessionRuntimeIssueNativeAuthAgentId(issue) !== null;
+    const account = issue?.usageLimit?.connectedService;
+    const accountKey = isSignIn && account?.profileId ? connectedAccountKey(account) : null;
+    if (message && isSignIn) {
+      if (message.localId) questionsByRecoveryId.set(buildRuntimeAuthSignInRecoveredLocalId(message.localId), message.id);
+      if (accountKey) questionsByAccount.set(accountKey, message.id);
+    }
+    return { repeatKey: readRuntimeIssueRepeatKey(message, issue, isSignIn, accountKey) };
   };
 }
 
@@ -109,19 +119,16 @@ function collectHiddenTranscriptRows(
   let previousId: string | null = null;
   let runLength = 0;
   const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
-  const readRecoveredSignInQuestion = createRecoveredSignInQuestionReader();
+  const readRuntimeIssueRow = createRuntimeIssueRowReader();
   for (const messageId of visibleMessageIdsOldestFirst) {
     const message = messagesById[messageId];
     if (isWithdrawnAssistantRow(message) || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
-    const issue = readTextRuntimeIssue(message);
-    const signInKey = readConnectedAccountSignInKey(issue);
-    const recoveredQuestion = readRecoveredSignInQuestion(message, signInKey);
+    const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);
     if (recoveredQuestion !== undefined) (hidden ??= new Set()).add(recoveredQuestion);
     const spokenRepeat = readSpokenTurnRepeat(message);
     if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
-    const key = readRuntimeIssueRepeatKey(message, issue, signInKey);
     if (key !== null && key === previousKey && previousId !== null) {
       (hidden ??= new Set()).add(previousId);
       runLength += 1;
@@ -177,7 +184,7 @@ function resolveTranscriptVisibilityProjection(
   let previousId: string | null = null;
   let runLength = 0;
   const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
-  const readRecoveredSignInQuestion = createRecoveredSignInQuestionReader();
+  const readRuntimeIssueRow = createRuntimeIssueRowReader();
 
   for (let index = 0; index < candidateIds.length; index += 1) {
     const messageId = candidateIds[index]!;
@@ -189,13 +196,10 @@ function resolveTranscriptVisibilityProjection(
     if (isWithdrawnAssistantRow(message) || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
-    const issue = readTextRuntimeIssue(message);
-    const signInKey = readConnectedAccountSignInKey(issue);
-    const recoveredQuestion = readRecoveredSignInQuestion(message, signInKey);
+    const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);
     if (recoveredQuestion !== undefined) (hidden ??= new Set()).add(recoveredQuestion);
     const spokenRepeat = readSpokenTurnRepeat(message);
     if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
-    const key = readRuntimeIssueRepeatKey(message, issue, signInKey);
     if (key !== null && key === previousKey && previousId !== null) {
       (hidden ??= new Set()).add(previousId);
       runLength += 1;

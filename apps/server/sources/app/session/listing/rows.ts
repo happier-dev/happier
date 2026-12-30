@@ -1,3 +1,4 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isSessionTranscriptKeptOutsideHomeV1 } from "@happier-dev/protocol/sessions/external/operationV1";
 import { isServerFeatureEnabledForHome, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import type { Prisma } from "@prisma/client";
@@ -568,7 +569,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
                 latestTurnStatus,
                 latestTurnStatusObservedAt,
                 ...(lifecycleStateReason ? { lifecycleStateReason } : {}),
-                lastRuntimeIssue: parseStoredSessionRuntimeIssue(row.lastRuntimeIssue),
+                lastRuntimeIssue: projectSessionRuntimeIssueForRecipientV1(parseStoredSessionRuntimeIssue(row.lastRuntimeIssue), receivesOwnerMetadata),
                 ...runtimeActivityProjection,
                 thinking,
                 thinkingAt,

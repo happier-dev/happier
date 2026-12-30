@@ -1,8 +1,6 @@
-import { createHash } from 'node:crypto';
-
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { TranscriptRawAgentEventV1Schema, buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { ConnectedServiceUxDiagnosticV1, TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 
 import { isConnectedServiceAuthGroupLimiterFailureKind } from '../../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
@@ -25,13 +23,7 @@ export type ConnectedServiceRuntimeAuthRecoveryProjection = Readonly<{
   terminal?: boolean;
 }>;
 
-export function buildRuntimeAuthRecoveryAttemptTransitionLocalId(input: Readonly<{
-  attemptId: string;
-  transition: string;
-}>): string {
-  const attemptDigest = createHash('sha256').update(input.attemptId).digest('base64url');
-  return buildAgentEventLocalId('connected-service-runtime-auth-recovery', [attemptDigest, input.transition]);
-}
+export { buildRuntimeAuthRecoveryAttemptTransitionLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 
 /** After a used-up allowance the end of a wait is told; without a wait the account change is the news. */
 export function readRuntimeAuthRecoveryTranscriptLine(delivery: Readonly<{

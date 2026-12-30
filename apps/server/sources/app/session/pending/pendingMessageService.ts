@@ -554,13 +554,13 @@ function projectPendingInputAccessFailure(status: Exclude<SessionAccessOperation
         : { ok: false, error: projectPendingSessionAccessError(status) } as const;
 }
 
-async function projectPendingMessageRows(reader: Tx, rows: readonly PendingMessageRowRaw[]): Promise<PendingMessageRow[]> {
+async function projectPendingMessageRows(reader: Tx, rows: readonly PendingMessageRowRaw[], isOwner: boolean): Promise<PendingMessageRow[]> {
     const actors = await projectSessionMessageAccountActors(reader, rows.map((row) => ({
         messageRole: row.messageRole,
         inputAdmissionReceipt: row.inputAdmissionReceipt,
         authorAccountId: row.authorAccountId,
     })));
-    return rows.map((row, index) => mapPendingMessageRow(row, actors[index]));
+    return rows.map((row, index) => mapPendingMessageRow(row, actors[index], isOwner));
 }
 
 /** Only managed wake diagnostics and autonomous check-in roots need more than author profiles. */
@@ -574,16 +574,16 @@ export function needsPendingSessionHydration(rows: readonly PendingMessageRowRaw
 }
 
 async function projectPendingSessionMessageRows(sessionId: string, actorAccountId: string, rows: readonly PendingMessageRowRaw[],
-    authentication: SessionAccessAuthentication): Promise<PendingMessageRow[]> {
+    authentication: SessionAccessAuthentication, isOwner: boolean): Promise<PendingMessageRow[]> {
     if (rows.length === 0) return [];
     if (!needsPendingSessionHydration(rows)) {
         // At most one actor per row. Keep a coherent snapshot for multi-batch profile reads.
-        return inReadSnapshot(tx => projectPendingMessageRows(tx, rows), {
+        return inReadSnapshot(tx => projectPendingMessageRows(tx, rows, isOwner), {
             singleStatementRead: rows.length <= SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE,
         });
     }
     return inReadSnapshot(async tx => {
-        const pending = await projectPendingMessageRows(tx, rows);
+        const pending = await projectPendingMessageRows(tx, rows, isOwner);
         const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows,
             forEmbedVisitor: authentication.sentByEmbedVisitor !== undefined });
         // A shared viewer can inspect Pending without seeing the owning Account's
@@ -792,7 +792,7 @@ export async function listPendingMessages(
                 },
                 select: { ...PENDING_MESSAGE_ROW_SELECT, session: { select: { pendingActivationRequestedAt: true } } },
             });
-            const pending = row ? await inReadSnapshot(tx => projectPendingMessageRows(tx, [row]), { singleStatementRead: true }) : [];
+            const pending = row ? await inReadSnapshot(tx => projectPendingMessageRows(tx, [row], true), { singleStatementRead: true }) : [];
             const [candidate] = pending;
             const requestedAt = row?.session.pendingActivationRequestedAt;
             if (candidate && requestedAt && hasPresentOwnerStartRequest(row?.inputAdmissionReceipt)) {
@@ -839,7 +839,7 @@ export async function listPendingMessages(
                 }
                 return {
                     ok: true,
-                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[]),
+                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[], decision.access.level === 'owner'),
                     targetPendingState,
                 } as const;
             });
@@ -861,6 +861,7 @@ export async function listPendingMessages(
                     actorUserId,
                     rows as PendingMessageRowRaw[],
                     params.authentication,
+                    decision.access.level === 'owner',
                 ),
                 ...version,
             };
@@ -1948,7 +1949,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                                     ?? getActivePrismaRuntime().DbNull },
                         });
                         const state = await applyPendingSessionStateChange({ tx, sessionId });
-                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending]))[0]!, ...state } as const;
+                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!, ...state } as const;
                     }
                 }
                 const existingPlainEqualityEvidence = existing.requestEqualityEvidenceV1 == null
@@ -2055,7 +2056,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 return {
                     ok: true,
                     didWrite: false,
-                    pending: (await projectPendingMessageRows(tx, [pending]))[0]!,
+                    pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!,
                     pendingCount: session.pendingCount ?? 0,
                     pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     pendingVersion: session.pendingVersion ?? 0,
@@ -2463,7 +2464,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             return {
                 ok: true,
                 didWrite: true,
-                pending: (await projectPendingMessageRows(tx, [created]))[0]!,
+                pending: (await projectPendingMessageRows(tx, [created], access.access.level === 'owner'))[0]!,
                 pendingCount,
                 pendingBlockedCount,
                 pendingVersion,

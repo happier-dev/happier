@@ -1,3 +1,6 @@
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -144,6 +147,30 @@ export function isFiniteSessionTranscriptPublicationRecipient(
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function projectSessionDiagnosticContentForRecipient<T>(content: T, isOwner: boolean): T {
+    if (isOwner || !isRecord(content) || content.t !== 'plain' || !isRecord(content.v)) return content;
+    const record = content.v;
+    const meta = record.meta;
+    if (!isRecord(meta) || meta.source !== 'runtime' || !('runtimeIssueV1' in meta)) return content;
+    const { runtimeIssueV1, ...rest } = meta;
+    const issue = SessionRuntimeIssueV1Schema.safeParse(runtimeIssueV1);
+    const projected = issue.success ? projectSessionRuntimeIssueForRecipientV1(issue.data, false) : undefined;
+    return { ...content, v: { ...record, meta: { ...rest, ...(projected ? { runtimeIssueV1: projected } : {}) } } };
+}
+
+export function projectSessionNotDeliveredForRecipient(
+    facts: SessionMessageNotDeliveredV1 | undefined, isOwner: boolean,
+): SessionMessageNotDeliveredV1 | undefined {
+    if (isOwner || !facts?.runtimeIssueV1) return facts;
+    const issue = SessionRuntimeIssueV1Schema.safeParse(facts.runtimeIssueV1);
+    if (!issue.success) {
+        const { runtimeIssueV1: _issue, ...rest } = facts;
+        return rest;
+    }
+    const runtimeIssueV1 = projectSessionRuntimeIssueForRecipientV1(issue.data, false);
+    return runtimeIssueV1 === issue.data ? facts : { ...facts, runtimeIssueV1 };
 }
 
 function hasOnlyKeys(
@@ -875,6 +902,10 @@ export function projectSessionTranscriptPublicationRealtimeProjection(
     session: SessionTranscriptPublicationRecipientProjectionRow,
     recipientAccountId: string,
 ): SessionTranscriptPublicationRecipientDecision<SessionTranscriptPublicationRealtimeProjection> {
+    if (session.accountId !== recipientAccountId && projection.lastRuntimeIssue) {
+        const lastRuntimeIssue = projectSessionRuntimeIssueForRecipientV1(projection.lastRuntimeIssue, false);
+        if (lastRuntimeIssue !== projection.lastRuntimeIssue) projection = { ...projection, lastRuntimeIssue };
+    }
     if (!isFiniteSessionTranscriptPublicationRecipient(session, recipientAccountId)) {
         return publishSessionTranscriptPublicationRecipientValue(projection);
     }

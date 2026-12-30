@@ -1,3 +1,4 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isPendingDeliveryProviderEffectPossibleV1, normalizePendingDeliveryStatusV1, PendingDeliveryFailureV1Schema, type PendingDeliveryFailureV1, type PendingDeliveryRecoveryV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
@@ -123,7 +124,9 @@ export function readPendingMessageActionAndDeliveryStatus(
     return { requestedAction, storedDeliveryStatus, deliveryStatus };
 }
 
-export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null): PendingMessageRow {
+export function mapPendingMessageRow(
+    row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null, isOwner = false,
+): PendingMessageRow {
     const { requestedAction, storedDeliveryStatus, deliveryStatus } = readPendingMessageActionAndDeliveryStatus(row);
     const requestedActionMalformed = requestedAction === undefined;
     const deliveryState = typeof row.deliveryState === "string" && row.deliveryState.length > 0 ? row.deliveryState : null;
@@ -159,7 +162,9 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         deliveryState,
         deliveryBlockedReason,
         recovery: projectPendingDeliveryRecovery(storedDeliveryStatus, row.replyProgress),
-        deliveryStatus,
+        deliveryStatus: 'runtimeIssueV1' in deliveryStatus && deliveryStatus.runtimeIssueV1
+            ? { ...deliveryStatus, runtimeIssueV1: projectSessionRuntimeIssueForRecipientV1(deliveryStatus.runtimeIssueV1, isOwner) }
+            : deliveryStatus,
         position: row.position,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

@@ -1,3 +1,4 @@
+import { projectSessionDiagnosticContentForRecipient, projectSessionNotDeliveredForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { Socket } from 'socket.io';
 import { isSessionListPreviewMessage } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageObservationFactsV1';
@@ -19,6 +20,7 @@ const hintProjectionByDelivery = new WeakMap<object, unknown>();
 const omittedMetadataProjectionByDelivery = new WeakMap<object, unknown>();
 const deltaProjectionByDelivery = new WeakMap<object, unknown>();
 const strippedAppendProjectionByDelivery = new WeakMap<object, unknown>();
+const sharedMessageProjectionByDelivery = new WeakMap<object, unknown>();
 const apiTokenViewerProjectionByDelivery = new WeakMap<object, unknown>();
 const embedVisitorProjectionByDelivery = new WeakMap<object, unknown>();
 const turnWaitingProjectionByDelivery = new WeakMap<object, unknown>();
@@ -162,13 +164,13 @@ export function projectSessionDeliveryForSocket(
     metadataLayoutVersion: number,
 ): unknown | null {
     if (!payload || typeof payload !== 'object') return projectPayloadForSocket(data, payload);
-    const record = payload as Readonly<Record<string, unknown>>;
+    let record = payload as Readonly<Record<string, unknown>>;
     if (isLiveTranscriptSegmentDelivery(eventName, payload)) {
         const event = record.type === 'transcript-stream-segment' ? 'checkpoint' : 'delta';
         return classifySessionEventDelivery({ event, consumption: readSessionSocketConsumption(data, sessionId) }).delivery === 'skip' ? null : payload;
     }
     if (eventName === 'update' && record.body && typeof record.body === 'object') {
-        const body = record.body as Readonly<Record<string, unknown>>;
+        let body = record.body as Readonly<Record<string, unknown>>;
         if (body.t === 'update-session'
             // Recipients still consume completion and Action facts from shared metadata.
             && isSessionOwner
@@ -187,7 +189,19 @@ export function projectSessionDeliveryForSocket(
                 log({ module: 'websocket', level: 'warn', sessionId }, 'Session message delivery discriminant unavailable');
                 return null;
             }
-            const decision = classifySessionEventDelivery({ event: body.t, consumption: readSessionSocketConsumption(data, sessionId) });
+            if (!isSessionOwner && body.delivery === 'full') {
+                record = projectOncePerDelivery(sharedMessageProjectionByDelivery, record, () => {
+                    const message = body.message as SessionMessageV1 | undefined;
+                    if (!message) return record;
+                    const content = projectSessionDiagnosticContentForRecipient(message.content, false);
+                    const notDelivered = projectSessionNotDeliveredForRecipient(message.notDelivered, false);
+                    return content === message.content && notDelivered === message.notDelivered ? record
+                        : { ...record, body: { ...body, message: { ...message, content, ...(notDelivered ? { notDelivered } : {}) } } };
+                }) as typeof record;
+                body = record.body as typeof body;
+                payload = record;
+            }
+            const decision = classifySessionEventDelivery({ event: body.t === 'new-message' ? 'new-message' : 'message-updated', consumption: readSessionSocketConsumption(data, sessionId) });
             if (decision.delivery === 'hint' && body.delivery === 'full'
                 && !(body.t === 'new-message' && consumesSessionLatestMessage(data, sessionId)
                     && isSessionListPreviewMessage(body.message as SessionMessageV1))) {

@@ -1,3 +1,4 @@
+import { projectSessionDiagnosticContentForRecipient, projectSessionNotDeliveredForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionMessagePageActivityV1Schema, type SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { Prisma } from "@prisma/client";
@@ -470,6 +471,7 @@ export type SessionMessagePageResponse = {
 export function projectSessionMessagePage(input: Readonly<{
     sessionId: string;
     resultMessages: readonly SessionMessagePageRow[];
+    isOwner?: boolean;
     hasMore: boolean;
     publicationBlocked?: boolean;
     externalShareableSnapshot?: z.infer<typeof ExternalShareableTranscriptSnapshotV1Schema>;
@@ -520,7 +522,7 @@ export function projectSessionMessagePage(input: Readonly<{
         const entry: z.output<typeof SessionTranscriptMessagePageResponseSchema>["messages"][number] = {
             id: v.id,
             seq: v.seq,
-            content: parsedResultContents[index]!,
+            content: projectSessionDiagnosticContentForRecipient(parsedResultContents[index]!, input.isOwner === true),
             ...projectMessageReactions(reactionFactsByTarget?.get(v.id), parsedResultContents[index]!.t),
             localId: v.localId,
             createdAt: v.createdAt.getTime(),
@@ -550,8 +552,9 @@ export function projectSessionMessagePage(input: Readonly<{
             if (!externalShareableProjection && v.deliveryResolution.reactionWithdrawn === true) {
                 entry.reactionWithdrawn = true;
             }
-            if (!externalShareableProjection && v.deliveryResolution.notDelivered) {
-                entry.notDelivered = v.deliveryResolution.notDelivered;
+            if (!externalShareableProjection) {
+                const notDelivered = projectSessionNotDeliveredForRecipient(v.deliveryResolution.notDelivered, input.isOwner === true);
+                if (notDelivered) entry.notDelivered = notDelivered;
             }
         }
         if (!externalShareableProjection && !sessionListPreviewProjection) {

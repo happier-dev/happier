@@ -1,3 +1,4 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { compareSessionFollowFrontierProgressV1, isSessionFollowFrontierEqualV1, isSessionFollowTurnEqualV1, isSessionFollowConsumptionWithinCurrentV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
@@ -401,7 +402,9 @@ export async function projectSessionFollowSourceForRunnerInTx(
             thinking: hasLiveFacts && source.thinking, thinkingAt: hasLiveFacts ? source.thinkingAt?.getTime() ?? null : null,
             latestTurnStatus: hasLiveFacts ? source.latestTurnStatus : null,
             latestTurnId: hasLiveFacts ? source.latestTurnId : null,
-            lastRuntimeIssue: hasLiveFacts ? parseStoredSessionRuntimeIssue(turn ? turn.lastRuntimeIssueJson : source.lastRuntimeIssue) : null,
+            lastRuntimeIssue: hasLiveFacts ? projectSessionRuntimeIssueForRecipientV1(
+                parseStoredSessionRuntimeIssue(turn ? turn.lastRuntimeIssueJson : source.lastRuntimeIssue), source.accountId === accountId,
+            ) : null,
             latestTurnStatusObservedAt: !hasLiveFacts || source.latestTurnStatusObservedAt === null ? null : Number(source.latestTurnStatusObservedAt),
             latestReadyEventSeq: publication.latestReadyEventSeq ?? null,
             latestReadyEventAt: publication.latestReadyEventAt?.getTime() ?? null,

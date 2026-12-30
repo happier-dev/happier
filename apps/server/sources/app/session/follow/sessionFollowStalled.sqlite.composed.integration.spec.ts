@@ -1583,6 +1583,46 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(acknowledgements).toHaveLength(2);
     });
 
+    it('publishes the reason and reset to a guest reading a followed failure', async () => {
+        const f = await fixture('in_progress', { preset: 'important' });
+        const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.sessionGrant.createMany({ data: [f.source.id, f.destination.id].map(sessionId => ({
+            principalKind: 'account', sessionId, createdByAccountId: f.account.id, accountId: guest.id, accessLevel: 'view',
+        })) });
+        const intake = await f.originals();
+        const turnId = 'followed-failure';
+        await f.appendTurnInput(turnId);
+        await f.recordTerminalTurn(turnId, 'failed', { startSeqInclusive: 2, endSeqInclusive: 2 });
+        const connectedService = { serviceId: 'happier.agents/openai-codex', profileId: 'owner-profile', groupId: 'owner-pool' };
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+            occurredAt: 1, code: 'usage_limit',
+            usageLimit: { v: 1, resetAtMs: 1000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait',
+                connectedService, quotaSnapshotRef: { ...connectedService, fetchedAtMs: 1 }, planType: 'owner-plan', utilization: 100 } };
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId: f.source.id, turnId } },
+            data: { lastRuntimeIssueJson: JSON.stringify(issue) } });
+        const prepared = await intake.prepare('wake');
+        expect(prepared?.workerUpdateEvents).toHaveLength(1);
+        await f.commitWorkerWake(prepared!);
+        const app = await createAuthenticatedTestApp();
+        try {
+            registerSessionMessageRoutes(app);
+            const response = await app.inject({ method: 'GET', url: `/v1/sessions/${f.destination.id}/messages`,
+                headers: { 'x-test-user-id': guest.id } });
+            expect(response.statusCode, response.body).toBe(200);
+            const card = response.json().messages.find((message: { localId: string }) =>
+                message.localId === prepared!.workerUpdateEvents![0]!.localId);
+            expect(card?.content.v.content.data.data).toMatchObject({ type: 'worker-update', update: { runtimeIssueV1: {
+                code: 'usage_limit', usageLimit: {
+                    resetAtMs: 1000, recoverability: 'wait',
+                    connectedService: { serviceId: connectedService.serviceId, profileId: null, groupId: null },
+                },
+            } } });
+            expect(JSON.stringify(card)).not.toMatch(/owner-profile|owner-pool|owner-plan|quotaSnapshotRef|utilization/);
+        } finally {
+            await app.close();
+        }
+    });
+
     it('uses stored Important policy for real completion/failure and withdraws a prepared wake after a policy-only edit', async () => {
         const f = await fixture('in_progress', { preset: 'important' });
         const intake = await f.originals();

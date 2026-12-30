@@ -136,10 +136,11 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
 export function projectSessionTurnsBody(
     session: SessionTranscriptHeader,
     rows: readonly SessionTurnStoredRow[],
+    isOwner: boolean,
     recentCommittedTurns?: number,
 ): Extract<SessionTurnsReadResponse, { status: 200 }>['body'] {
     const turns = parseStoredSessionTurns(recentCommittedTurns === undefined
-        ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows);
+        ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows, isOwner);
     const latestTurnId = session.latestTurnId && turns.some(turn => turn.turnId === session.latestTurnId)
         ? session.latestTurnId : undefined;
     const activeRow = recentCommittedTurns === undefined && latestTurnId && hasSessionTranscriptPublicationLiveFacts(session)
@@ -170,7 +171,7 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
                 continue;
             }
             const rows = bySession.get(sessionId) ?? [];
-            const body = projectSessionTurnsBody(session, rows, recentCommittedTurns);
+            const body = projectSessionTurnsBody(session, rows, decision.access.level === 'owner', recentCommittedTurns);
             if (usageWaitSessionIds?.has(sessionId)) {
                 const stored = new Map(rows.filter(row => row.usageWaitsJson != null).map(row => [row.turnId, row.usageWaitsJson!]));
                 // Only attach evidence for Turns admitted by the normal publication projection.

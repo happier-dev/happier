@@ -1,3 +1,4 @@
+import { projectSessionDiagnosticContentForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { type Fastify } from "../../types";
@@ -529,7 +530,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                     id: v.id,
                     seq: v.seq,
                     ...(messageRole ? { messageRole } : {}),
-                    content: v.content,
+                    content: projectSessionDiagnosticContentForRecipient(v.content, false),
                     localId: v.localId,
                     createdAt: v.createdAt.getTime(),
                     updatedAt: v.updatedAt.getTime()
