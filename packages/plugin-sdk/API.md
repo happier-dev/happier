@@ -2349,6 +2349,7 @@
 | `./database` | `TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1` | value | any |
 | `./database` | `TELEMETRY_FUNNEL_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_FUNNEL_SET_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_METRICS_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_LOCAL_ID_V1` | value | any |
