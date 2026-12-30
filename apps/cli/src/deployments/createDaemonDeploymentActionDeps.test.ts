@@ -1777,7 +1777,7 @@ describe('installed deployment storage and target composition', () => {
             expect(childLookups[0]!.receiptReads).toBeGreaterThan(0);
         } finally { await requester.dispose(); }
     });
-    it.each(['controller build failure', 'controller build success', 'Pages controller build progress', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown retry after Domain failure', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
+    it.each(['controller build failure', 'controller build success', 'Pages controller build progress', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown retry after Domain failure', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable removal conflict after reopening', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
@@ -1795,6 +1795,8 @@ describe('installed deployment storage and target composition', () => {
         const reviewedDomainDelete = reviewedAssignedDomain || assignedDomainChanged;
         const retainedTraffic = scenario === 'promote retained platform' || scenario === 'rollback retained platform';
         const variableScenario = scenario.startsWith('variable ');
+        const variableRemovalConflict = scenario === 'variable removal conflict after reopening';
+        const vercelTestVariables = new Map<string, { id: string; key: string; type: string; target: string[]; value: string; updatedAt: number }>();
         const vercelTelemetryOff = scenario === 'variable Vercel telemetry off';
         const telemetryManagedCleanup = scenario === 'variable telemetry managed header cleanup' || vercelTelemetryOff;
         const vercelTelemetryRefused = scenario === 'variable Vercel telemetry provider refused';
@@ -1820,7 +1822,7 @@ describe('installed deployment storage and target composition', () => {
         const pagesBuildProgress = scenario === 'Pages controller build progress';
         const materializesUploadSource = controllerBuildFailure || pagesBuildProgress || scenario === 'upload source';
         const targetKind = pagesBuildProgress ? 'cloudflare-pages'
-            : workerDestination || materializesUploadSource ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
+            : workerDestination || materializesUploadSource ? 'cloudflare-workers' : vercelTelemetryOn || variableRemovalConflict ? 'vercel' : 'platform';
         const nativeVariableRequests: { method: string | undefined; path: string; body?: unknown }[] = [];
         let nativeVariableSecretReads = 0;
         let telemetryRuntimeLinkReads = 0;
@@ -1981,7 +1983,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
             } }) },
-        }) : telemetryRemoteEndpoint ? await createVercelPluginTestkit({
+        }) : telemetryRemoteEndpoint || variableRemovalConflict ? await createVercelPluginTestkit({
             manifest: vercelDomainPlugin.manifest, module: vercelDomainPlugin,
             services: { secrets: { readSavedSecret: async () => { nativeVariableSecretReads++; return vercelTelemetryOn ? collectorBearer : 'fixture-telemetry-token'; },
                 saveShared: unsupportedSecretMutation, status: unsupportedSecretMutation, get: unsupportedSecretMutation,
@@ -1989,6 +1991,28 @@ describe('installed deployment storage and target composition', () => {
             http: createPluginHttpFixture({ async request(request) {
                 const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
                 nativeVariableRequests.push({ method: request.method, path: new URL(request.url).pathname, body });
+                if (variableRemovalConflict) {
+                    const reply = (result: unknown) => ({ status: 200, headers: {},
+                        body: new TextEncoder().encode(JSON.stringify(result)) });
+                    if (request.method === 'GET') return reply({ envs: [...vercelTestVariables.values()] });
+                    if (request.method === 'POST') {
+                        const created = (Array.isArray(body) ? body : [body]).map(item => {
+                            const previous = vercelTestVariables.get(item.key);
+                            const variable = { ...item, id: 'provider-' + item.key, updatedAt: (previous?.updatedAt ?? 0) + 1 };
+                            vercelTestVariables.set(item.key, variable);
+                            return variable;
+                        });
+                        return reply({ created });
+                    }
+                    if (request.method === 'DELETE') {
+                        const providerId = new URL(request.url).pathname.split('/').at(-1);
+                        for (const [key, value] of vercelTestVariables) {
+                            if (value.id === providerId) vercelTestVariables.delete(key);
+                        }
+                        return reply({});
+                    }
+                    throw new Error('Unexpected Vercel variable request');
+                }
                 if (vercelTelemetryOn && request.method === 'POST') {
                     const items = Array.isArray(body) ? body : [body];
                     for (const item of items) providerOrdering.push('POST-' + item.key);
@@ -2024,15 +2048,17 @@ describe('installed deployment storage and target composition', () => {
                     externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' },
                     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine-a' }) } : {}),
                 actionFormConnectedAccounts: connectedAccounts }, plugins: [{
-            ...(vercelActiveDomainAdd || telemetryRemoteEndpoint || workerDestination ? { instantiateCommittedModule: module => ({ ...module, async activate(api: PluginApi) {
+            ...(vercelActiveDomainAdd || telemetryRemoteEndpoint || workerDestination || variableRemovalConflict ? { instantiateCommittedModule: module => ({ ...module, async activate(api: PluginApi) {
                 if (typeof module.activate !== 'function') throw new Error('Expected fixture daemon activation');
                 await module.activate(api);
                 const kit = nativeDomainKit ?? nativeVariablesKit;
                 if (!kit) throw new Error('Expected the provider Account runtime');
                 // Portable Account activation supplies its own context; the daemon child forwards only operands/cancellation.
-                const actionId = telemetryRemoteEndpoint || workerDestination ? 'variables-sync' : 'domains-add';
+                const actionId = telemetryRemoteEndpoint || workerDestination || variableRemovalConflict ? 'variables-sync' : 'domains-add';
                 const providerActionId = workerDestination ? 'workers-variables-sync' : actionId;
                 api.actions.register(actionId, (input, context) => kit.invokeAction(providerActionId, input, { signal: context.signal }));
+                if (variableRemovalConflict) api.actions.register('variables-read', (input, context) =>
+                    kit.invokeAction('variables-read', input, { signal: context.signal }));
             } }) } : {}),
             manifest: { schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Platform',
                 entrypoints: { daemon: './daemon.mjs' }, hostAccess: { required: [{ id: 'manage', capability: 'connectedAccounts',
@@ -2105,7 +2131,9 @@ describe('installed deployment storage and target composition', () => {
                     catch (error) { backgroundProbe = { errorCode: error.code, error: error.message }; }
                     finally { finishBackground(); }
                 });` : ''}
-                ${roles.filter(role => (!vercelActiveDomainAdd || role !== 'domains.add') && (!(telemetryRemoteEndpoint || workerDestination) || role !== 'variables.sync')).map(role => `api.actions.register('${role === 'uploadDeploy' ? 'upload-deploy' : role === 'logs.build' ? 'build-logs-read' : role === 'logs.runtime' ? 'runtime-logs-read' : role === 'variables.read' ? 'variables-read' : role === 'variables.sync' ? 'variables-sync' : role === 'domains.verify' ? 'domains-verify' : role === 'domains.remove' ? 'domains-remove' : role === 'domains.add' ? 'domains-add' : role}', async (input, context) => {
+                ${roles.filter(role => (!vercelActiveDomainAdd || role !== 'domains.add')
+                    && (!(telemetryRemoteEndpoint || workerDestination || variableRemovalConflict) || role !== 'variables.sync')
+                    && (!variableRemovalConflict || role !== 'variables.read')).map(role => `api.actions.register('${role === 'uploadDeploy' ? 'upload-deploy' : role === 'logs.build' ? 'build-logs-read' : role === 'logs.runtime' ? 'runtime-logs-read' : role === 'variables.read' ? 'variables-read' : role === 'variables.sync' ? 'variables-sync' : role === 'domains.verify' ? 'domains-verify' : role === 'domains.remove' ? 'domains-remove' : role === 'domains.add' ? 'domains-add' : role}', async (input, context) => {
                     ${providerTeardown && (role === 'teardown' || role === 'observe') ? `if (input.providerIdentity.providerResourceId !== 'project' || input.providerIdentity.providerAccountId !== 'provider-account' || input.providerIdentity.providerEnvironment !== 'production' || input.operation !== 'teardown') throw new Error('Wrong exact resource');
                     ${retryAfterDomainFailure && role === 'observe' ? `return { v: 1, state: 'running', observedAtMs: 1 };` : ''}
                     observationCount++; return { v: 1, ${scenario === 'provider teardown Vercel absence' ? "providerDeploymentId: 'dpl_retained'," : ''} state: '${scenario === 'provider teardown ambiguous unverified' ? 'running_unverified' : 'succeeded'}', observedAtMs: 1, ${scenario.startsWith('provider teardown ambiguous') ? '' : 'providerResourceAbsent: true'} };` : ''}
@@ -2210,6 +2238,7 @@ describe('installed deployment storage and target composition', () => {
             expect(runtime.registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
             let environment = createDeploymentEnvironmentDetailV1();
             environment.environment.owner = { kind: 'account', accountId: 'owner' };
+            if (variableRemovalConflict) environment.environment.protection = 'production';
             delete environment.environment.buildMachineId;
             const row = environment.targetLinks[0];
             row.targetLink.source = { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } };
@@ -2366,7 +2395,7 @@ describe('installed deployment storage and target composition', () => {
                 const version = Number(documents.get(id)?.bodyVersion ?? 0) + 1;
                 documents.set(id, { ...documents.get(id), ...mutation, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
                     encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
-                if (rootApproval || reviewedDomainDelete) Object.assign(documents.get(id)!, { dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                if (rootApproval || reviewedDomainDelete || variableRemovalConflict) Object.assign(documents.get(id)!, { dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                     headerVersion: version, bodyVersion: version });
                 return { status: 200, data: { id, success: true, headerVersion: rootApproval || reviewedDomainDelete ? version : 1, bodyVersion: rootApproval || reviewedDomainDelete ? version : 1 } };
             });
@@ -3162,6 +3191,72 @@ describe('installed deployment storage and target composition', () => {
                         { method: 'DELETE', path: '/client/v4/accounts/provider-account/workers/observability/destinations/owned-traces' },
                         { method: 'DELETE', path: '/client/v4/accounts/provider-account/workers/observability/destinations/owned-logs' },
                     ] : [{ method: 'DELETE', path: '/v9/projects/project/env/remote-header', body: undefined }]);
+                    return;
+                }
+                if (variableRemovalConflict) {
+                    const previousHttp = vi.mocked(axios.request).getMockImplementation()!;
+                    vi.mocked(axios.request).mockImplementation(async request => {
+                        if (!new URL(request.url!).pathname.endsWith('/bindings')) return previousHttp(request);
+                        const write = DeploymentBindingsSetStorageInputV1Schema.parse(request.data);
+                        const { targetLinkContent, contentArtifactId, contentHeaderVersion, contentBodyVersion } = write;
+                        expect(write.expectedRevision).toBe(environment.environment.revision);
+                        if (!targetLinkContent) throw new Error('Expected the prepared link content reference');
+                        expect(targetLinkContent.expectedTargetLinkRevision).toBe(row.targetLink.revision);
+                        Object.assign(environment.environment, { contentArtifactId, contentHeaderVersion, contentBodyVersion });
+                        Object.assign(row.targetLink, {
+                            contentArtifactId: targetLinkContent.contentArtifactId,
+                            contentHeaderVersion: targetLinkContent.contentHeaderVersion,
+                            contentBodyVersion: targetLinkContent.contentBodyVersion,
+                        });
+                        row.targetLink.revision++;
+                        environment.environment.revision++;
+                        return { status: 200, data: { ok: true, environmentId: environment.environment.id,
+                            revision: environment.environment.revision } };
+                    });
+                    const input = { serverId: 'home', environmentId: environment.environment.id };
+                    const names = ['RESTORE', 'KEEP', 'REMOVE'];
+                    const set = names.map(name => ({ purpose: 'variable' as const, phase: 'runtime' as const, name,
+                        source: { kind: 'value' as const, value: 'authored' } }));
+                    const save = (patch: { set: typeof set; remove: { purpose: 'variable'; phase: 'runtime'; name: string }[];
+                        providerVariables?: { useOurs: string[]; keepTheirs: string[] } }) =>
+                        executor.execute('deployments.bindings.set', { ...input, expectedRevision: environment.environment.revision, ...patch }, context);
+                    const first = await save({ set, remove: [] });
+                    expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { ok: true, providerVariables: { failures: [], persisted: true } } });
+                    for (const name of ['RESTORE', 'KEEP']) {
+                        const variable = vercelTestVariables.get(name);
+                        if (!variable) throw new Error('Initial Save did not create the variable');
+                        variable.value = 'provider-edit';
+                        variable.updatedAt++;
+                    }
+                    const removed = await save({ set: [], remove: names.map(name => ({ purpose: 'variable', name, phase: 'runtime' })) });
+                    expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true, result: { ok: true, providerVariables: {
+                        failures: [{ key: 'RESTORE', code: 'deployment_conflict' }, { key: 'KEEP', code: 'deployment_conflict' }], persisted: true,
+                    } } });
+                    const reopen = async () => {
+                        const observed = await executor.execute('deployments.observation.get',
+                            { ...input, targetLinkId: row.targetLink.id, variables: true }, context);
+                        const stored = decodePlainArtifactStoredContent(String(documents.get(environment.environment.contentArtifactId)?.body));
+                        if (!isRecord(stored) || typeof stored.body !== 'string') throw new Error('Expected reopened Environment content');
+                        const content = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(stored.body));
+                        return { observed, bindings: content.bindings.filter(binding => binding.purpose === 'variable') };
+                    };
+                    const reopened = await reopen();
+                    expect(reopened.observed, JSON.stringify(reopened.observed)).toMatchObject({ ok: true, result: { ok: true, providerVariables: {
+                        variables: ['RESTORE', 'KEEP'].map(key => ({ key, present: true, owned: true, drift: 'changed' })),
+                    } } });
+                    expect(reopened.bindings).toMatchObject(set.slice(0, 2));
+                    expect(vercelTestVariables.has('REMOVE')).toBe(false);
+
+                    const chosen = await save({ set: [], remove: [], providerVariables: { useOurs: ['RESTORE'], keepTheirs: ['KEEP'] } });
+                    expect(chosen, JSON.stringify(chosen)).toMatchObject({ ok: true, result: { ok: true, providerVariables: { failures: [], persisted: true } } });
+                    const settled = await reopen();
+                    expect(settled.bindings).toMatchObject(set.slice(0, 1));
+                    expect(settled.observed).toMatchObject({ ok: true, result: { ok: true, providerVariables: { variables: [
+                        { key: 'RESTORE', present: true, owned: true, drift: 'current' },
+                        { key: 'KEEP', present: true, owned: false },
+                    ] } } });
+                    expect(vercelTestVariables.get('RESTORE')?.value).toBe('authored');
+                    expect(vercelTestVariables.get('KEEP')?.value).toBe('provider-edit');
                     return;
                 }
                 if (scenario === 'variable metadata') {

@@ -396,15 +396,26 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                         return createHash('sha256').update(bearer).digest('hex');
                     } } : {}) });
                 providerVariables = synchronized.providerVariables;
-                if ('set' in input && providerVariables.failures.length
-                    && readDeploymentManagedHostedPreviewCleanupV1(loaded.environment, platformLink, opened.content)) {
-                    // Keep the previous value for each failed write so the next push retries it.
-                    const failed = new Set(providerVariables.failures.map(failure => failure.key));
-                    candidate.content.bindings = [
-                        ...candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !failed.has(binding.name)),
-                        ...current.content.bindings.filter(binding => binding.purpose === 'variable' && failed.has(binding.name)),
-                    ];
-                    selectedCaptures = captureDeploymentBindingSavedSecretRevisionsV1(candidate.content.bindings);
+                if ('set' in input && providerVariables.failures.length) {
+                    const managedPreview = readDeploymentManagedHostedPreviewCleanupV1(loaded.environment, platformLink, opened.content);
+                    let retainPrevious: Set<string>;
+                    if (managedPreview) {
+                        // Keep the previous value for failed writes so the next preview push retries them.
+                        retainPrevious = new Set(providerVariables.failures.map(failure => failure.key));
+                    } else {
+                        // A conflicted removal needs its authored value so the next edit can resolve it.
+                        const removed = new Set(input.remove.filter(binding => binding.purpose === 'variable').map(binding => binding.name));
+                        const remaining = new Set(candidate.content.bindings.filter(binding => binding.purpose === 'variable').map(binding => binding.name));
+                        retainPrevious = new Set(providerVariables.failures.filter(failure => failure.code === 'deployment_conflict'
+                            && removed.has(failure.key) && !remaining.has(failure.key)).map(failure => failure.key));
+                    }
+                    if (retainPrevious.size > 0) {
+                        candidate.content.bindings = [
+                            ...candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !retainPrevious.has(binding.name)),
+                            ...current.content.bindings.filter(binding => binding.purpose === 'variable' && retainPrevious.has(binding.name)),
+                        ];
+                        selectedCaptures = captureDeploymentBindingSavedSecretRevisionsV1(candidate.content.bindings);
+                    }
                 }
                 telemetrySyncAcknowledgement = synchronized.telemetrySyncAcknowledgement;
                 completeProviderVariables = synchronized.completeProviderVariables;
