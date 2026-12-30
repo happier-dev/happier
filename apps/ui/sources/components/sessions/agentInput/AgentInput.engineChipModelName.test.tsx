@@ -79,6 +79,50 @@ describe('AgentInput engine chip model name', () => {
         })).toBe(label);
     });
 
+    it('uses a retained row before the current catalog has answered', async () => {
+        expect(await chipName({
+            modelOptionsOverrideProbe: { phase: 'loading', namesPending: true, retainedModelName: () => 'GPT-6-Luna' },
+        })).toBe('GPT-6-Luna');
+    });
+
+    it('stays quiet on the Agent while the catalog has not answered and nothing retained names the model', async () => {
+        const name = await chipName({
+            modelOptionsOverrideProbe: { phase: 'loading', namesPending: true, retainedModelName: () => null },
+        });
+        expect(name).not.toBe('gpt-6-luna');
+        expect(name).toBeTruthy();
+    });
+
+    it('shows the typed OpenCode model while waiting for a computer to discover models', async () => {
+        expect(await chipName({
+            agentType: 'opencode',
+            agentPickerOptions: [{ key: 'opencode', title: 'OpenCode', onSelect: () => undefined }],
+            modelMode: 'example/custom-model',
+            modelOptionsOverrideProbe: { phase: 'idle', namesPending: true, retainedModelName: () => null },
+        })).toBe('example/custom-model');
+    });
+
+    it('shows the id only when the settled catalog really does not know the model', async () => {
+        expect(await chipName({
+            modelOptionsOverrideProbe: { phase: 'idle', namesPending: false, retainedModelName: () => null },
+        })).toBe('gpt-6-luna');
+    });
+
+    it('stays quiet on a Provider model while its projection has not answered', async () => {
+        expect(await chipName({ modelPickerPresentation: providerPresentation(false), modelMode: 'openrouter/free' })).not.toBe('openrouter/free');
+    });
+
+    it('names a running Session\'s Provider model before the model list was ever opened', async () => {
+        const presentation = { ...providerPresentation(false), providerProjectionOnDemand: true };
+        expect(await chipName({ modelPickerPresentation: presentation, modelMode: 'openrouter/free' })).toBe('openrouter/free');
+        expect(await chipName({ modelPickerPresentation: { ...presentation,
+            boundProviderModel: { ref: presentation.selected, label: 'Free router' } }, modelMode: 'openrouter/free' })).toBe('Free router');
+    });
+
+    it('shows a Provider model\'s id when its projection failed', async () => {
+        expect(await chipName({ modelPickerPresentation: providerPresentation(true), modelMode: 'openrouter/free' })).toBe('openrouter/free');
+    });
+
     it('names the actually running CLI-default model, without replacing an explicit selection or presenting stale history as running', async () => {
         const runner = { pid: 42, processStartTimeMs: 10 };
         const modelOptionsOverride = [
@@ -143,49 +187,5 @@ describe('AgentInput engine chip model name', () => {
                 }),
             },
         })).toBe(label);
-    });
-
-    it('uses a retained row before the current catalog has answered', async () => {
-        expect(await chipName({
-            modelOptionsOverrideProbe: { phase: 'loading', namesPending: true, retainedModelName: () => 'GPT-6-Luna' },
-        })).toBe('GPT-6-Luna');
-    });
-
-    it('stays quiet on the Agent while the catalog has not answered and nothing retained names the model', async () => {
-        const name = await chipName({
-            modelOptionsOverrideProbe: { phase: 'loading', namesPending: true, retainedModelName: () => null },
-        });
-        expect(name).not.toBe('gpt-6-luna');
-        expect(name).toBeTruthy();
-    });
-
-    it('shows the typed OpenCode model while waiting for a computer to discover models', async () => {
-        expect(await chipName({
-            agentType: 'opencode',
-            agentPickerOptions: [{ key: 'opencode', title: 'OpenCode', onSelect: () => undefined }],
-            modelMode: 'example/custom-model',
-            modelOptionsOverrideProbe: { phase: 'idle', namesPending: true, retainedModelName: () => null },
-        })).toBe('example/custom-model');
-    });
-
-    it('shows the id only when the settled catalog really does not know the model', async () => {
-        expect(await chipName({
-            modelOptionsOverrideProbe: { phase: 'idle', namesPending: false, retainedModelName: () => null },
-        })).toBe('gpt-6-luna');
-    });
-
-    it('stays quiet on a Provider model while its projection has not answered', async () => {
-        expect(await chipName({ modelPickerPresentation: providerPresentation(false), modelMode: 'openrouter/free' })).not.toBe('openrouter/free');
-    });
-
-    it('names a running Session\'s Provider model before the model list was ever opened', async () => {
-        const presentation = { ...providerPresentation(false), providerProjectionOnDemand: true };
-        expect(await chipName({ modelPickerPresentation: presentation, modelMode: 'openrouter/free' })).toBe('openrouter/free');
-        expect(await chipName({ modelPickerPresentation: { ...presentation,
-            boundProviderModel: { ref: presentation.selected, label: 'Free router' } }, modelMode: 'openrouter/free' })).toBe('Free router');
-    });
-
-    it('shows a Provider model\'s id when its projection failed', async () => {
-        expect(await chipName({ modelPickerPresentation: providerPresentation(true), modelMode: 'openrouter/free' })).toBe('openrouter/free');
     });
 });

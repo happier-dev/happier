@@ -53,6 +53,8 @@ In 0.3 development source, the same Agent picker rules apply to the composer, Ne
 
 Native model sections may offer **Use CLI settings**. Use it when you want Happier to omit a native model override and let the Agent CLI decide from its own configuration. Provider-backed selections always identify an exact Provider connection and model.
 
+In unreleased 0.3 development, the composer chip for **Use CLI settings** shows the Agent name until the running Session reports its model. It updates when the Agent reports a different model.
+
 When you choose a specific model, Happier stores its Agent target, exact Provider connection (when using one), and model id. Apply timing depends on the Agent runtime: some apply the change on the next prompt, while others require a restart or fork. Happier never guesses another connection or silently falls back to a native model.
 
 In unreleased 0.3 development, if the Agent refuses a model change before receiving the prompt that triggered it, the Session shows the failure for that prompt. Later queued messages can continue on the current model when no newer model choice is pending, and you can pick another model and resend the failed prompt.
