@@ -92,6 +92,7 @@ export type SessionAccessActionResultById = {
             subject: ActionDtoShape_b72d4ec032684819;
             reason: 'data_key_not_required' | 'invalid_cursor' | 'invalid_request' | 'recipient_changed' | 'recipient_envelope_required' | 'recipient_key_unavailable' | 'session_access_authentication_required' | 'session_access_authentication_unavailable' | 'session_access_external_sharing_disabled' | 'session_access_external_sharing_requires_team_admin' | 'session_access_forbidden' | 'session_access_invalid_recipient_envelope' | 'session_access_owner_grant_invalid' | 'session_access_permission_delegation_forbidden' | 'session_access_permission_delegation_requires_edit' | 'session_access_self_grant_invalid' | 'session_access_session_not_found' | 'session_access_sharing_unavailable' | 'session_access_subject_ineligible' | 'session_access_subject_not_found' | 'session_access_team_policy_required' | 'session_initial_access_creator_mismatch' | 'session_key_not_transferable' | 'session_responsibility_assignee_unavailable' | 'session_transcript_not_shareable' | null;
             canReadSession?: boolean | undefined;
+            canAnswerQuestion?: boolean | undefined;
         }[];
     };
     readonly "session.access.principals.resolve": {

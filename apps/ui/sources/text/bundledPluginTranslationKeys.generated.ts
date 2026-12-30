@@ -5421,6 +5421,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.handoff'
     | 'plugins.documentPreviews.limit'
     | 'plugins.documentPreviews.noChapters'
+    | 'plugins.documentPreviews.office.approvalCell'
+    | 'plugins.documentPreviews.office.approvalDescription'
+    | 'plugins.documentPreviews.office.approvalFile'
+    | 'plugins.documentPreviews.office.approvalPicture'
+    | 'plugins.documentPreviews.office.approvalPlace'
+    | 'plugins.documentPreviews.office.approvalReplaces'
+    | 'plugins.documentPreviews.office.approvalText'
+    | 'plugins.documentPreviews.office.approvalValue'
     | 'plugins.documentPreviews.office.confirmEdit'
     | 'plugins.documentPreviews.office.edit'
     | 'plugins.documentPreviews.office.inspect'
@@ -11874,11 +11882,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.needsNothing'
     | 'plugins.triage.tasks.job.needsYou'
     | 'plugins.triage.tasks.job.newName'
-    | 'plugins.triage.tasks.job.noPhase'
     | 'plugins.triage.tasks.job.noneFound'
     | 'plugins.triage.tasks.job.noneLike'
     | 'plugins.triage.tasks.job.notStarted'
     | 'plugins.triage.tasks.job.nothingFree'
+    | 'plugins.triage.tasks.job.nothingHere'
     | 'plugins.triage.tasks.job.onlyPlace'
     | 'plugins.triage.tasks.job.orderStays'
     | 'plugins.triage.tasks.job.outsidePhases'
@@ -17737,6 +17745,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.handoff",
   "plugins.documentPreviews.limit",
   "plugins.documentPreviews.noChapters",
+  "plugins.documentPreviews.office.approvalCell",
+  "plugins.documentPreviews.office.approvalDescription",
+  "plugins.documentPreviews.office.approvalFile",
+  "plugins.documentPreviews.office.approvalPicture",
+  "plugins.documentPreviews.office.approvalPlace",
+  "plugins.documentPreviews.office.approvalReplaces",
+  "plugins.documentPreviews.office.approvalText",
+  "plugins.documentPreviews.office.approvalValue",
   "plugins.documentPreviews.office.confirmEdit",
   "plugins.documentPreviews.office.edit",
   "plugins.documentPreviews.office.inspect",
@@ -24190,11 +24206,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.needsNothing",
   "plugins.triage.tasks.job.needsYou",
   "plugins.triage.tasks.job.newName",
-  "plugins.triage.tasks.job.noPhase",
   "plugins.triage.tasks.job.noneFound",
   "plugins.triage.tasks.job.noneLike",
   "plugins.triage.tasks.job.notStarted",
   "plugins.triage.tasks.job.nothingFree",
+  "plugins.triage.tasks.job.nothingHere",
   "plugins.triage.tasks.job.onlyPlace",
   "plugins.triage.tasks.job.orderStays",
   "plugins.triage.tasks.job.outsidePhases",

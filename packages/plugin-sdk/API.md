@@ -588,6 +588,7 @@
 | `./actions` | `CopiedStockMediaActionResultById` | type | any |
 | `./actions` | `CrewsActionInputById` | type | any |
 | `./actions` | `CrewsActionResultById` | type | any |
+| `./actions` | `DESIGN_BUILD_SAVE_ACTION_REF_V1` | value | any |
 | `./actions` | `DaemonAdminActionInputById` | type | any |
 | `./actions` | `DaemonAdminActionResultById` | type | any |
 | `./actions` | `DeploymentSuggestionsActionInputById` | type | any |
@@ -1042,6 +1043,7 @@
 | `./actions` | `seedInputByFieldHints` | value | any |
 | `./actions` | `waitForMachineSetupOperationV1` | value | any |
 | `./actions` | `writeInputPath` | value | any |
+| `./actions/design-build-identity` | `DESIGN_BUILD_SAVE_ACTION_REF_V1` | value | any |
 | `./actions/external-action-limits` | `EXTERNAL_ACTION_ACTION_ID_MAX_LENGTH` | value | any |
 | `./actions/external-action-limits` | `EXTERNAL_ACTION_REQUEST_ID_MAX_LENGTH_V1` | value | any |
 | `./actions/external-action-limits` | `EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES` | value | any |
