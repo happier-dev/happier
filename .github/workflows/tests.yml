@@ -2351,6 +2351,15 @@ jobs:
       - name: Install Chromium for plugin UI browser tests
         uses: ./.github/actions/install-ci-chromium
 
+      - name: Install pinned Word test tools
+        shell: bash
+        run: |
+          versions=$(node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e 'const { betterOfficeVersion, betterOfficeAgentsVersion } = await import("./packages/plugins/document-previews/src/office/betterOffice.ts"); console.log(betterOfficeVersion, betterOfficeAgentsVersion);')
+          read -r cli_version agents_version <<< "$versions"
+          tools_dir="$RUNNER_TEMP/word-test-tools"
+          npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund "@betteroffice/cli@$cli_version" "@betteroffice/agents@$agents_version"
+          printf 'HAPPIER_TEST_WORD_CLI=%s\nHAPPIER_TEST_WORD_MCP=%s\n' "$tools_dir/node_modules/.bin/betteroffice" "$tools_dir/node_modules/.bin/betteroffice-mcp" >> "$GITHUB_ENV"
+
       - name: Run every plugin workspace test
         env:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
