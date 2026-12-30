@@ -52,13 +52,12 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
     const viewer = manifest.contributes.openableContentViewers?.find(candidate => candidate.id === 'xlsx-project-file-viewer');
     const ui = manifest.contributes.ui;
     const view = ui?.views?.find(candidate => viewer && 'destination' in viewer && candidate.id === viewer.destination);
-    const renderer = ui?.renderers?.find(candidate => candidate.id === view?.renderer);
-    const source: unknown = renderer?.kind === 'hostedWeb' ? renderer.source : undefined;
-    if (!view || !renderer || typeof source !== 'object' || !source || !('kind' in source) || source.kind !== 'artifact'
-        || !('artifact' in source) || typeof source.artifact !== 'string') {
+    const declared = ui?.renderers?.find(candidate => candidate.id === view?.renderer);
+    const renderer = declared ? PluginUiRendererV2Schema.parse(declared) : undefined;
+    if (!view || renderer?.kind !== 'hostedWeb') {
         throw new Error('Files does not use a built hosted artifact for .xlsx');
     }
-    const artifactId = source.artifact;
+    const artifactId = renderer.source.artifact;
 
     const [before, after] = await Promise.all([workbookEdition('before'), workbookEdition('after')]);
     const change = {
@@ -188,7 +187,7 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
                     controllerKey: Symbol.keyFor(PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY)!,
                     apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                     // Optional for the page; without it nothing can be typed.
-                    methods: [...PluginUiRendererV2Schema.parse(renderer).requiredHostMethods ?? [], 'saveOpenableContent'],
+                    methods: [...renderer.requiredHostMethods ?? [], 'saveOpenableContent'],
                     authorPlugin: { id: manifest.id, version: manifest.version },
                     launchInput: { ...ref, ref, workspaceFile: file },
                     surfaceJson: JSON.stringify(createSurfaceContextFixture({

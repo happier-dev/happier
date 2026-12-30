@@ -4582,10 +4582,10 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(fileHead.read()).toBeNull();
     });
 
-    it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).flatMap(renderer => renderer.kind === 'hostedWeb'
+    it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer)).flatMap(renderer => renderer.kind === 'hostedWeb'
         ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
             view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
-            requiredHostMethods: PluginUiRendererV2Schema.parse(renderer).requiredHostMethods ?? null,
+            requiredHostMethods: renderer.requiredHostMethods ?? null,
         })) : []),
     )('offers the hosted page of $view every host method it requires', ({ kind, requiredHostMethods }) => {
         const viewer = createBoundPluginSurfaceController({
