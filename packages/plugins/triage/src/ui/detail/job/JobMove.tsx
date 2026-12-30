@@ -2,7 +2,7 @@ import * as React from 'react';
 import { FlowSheet, Icon, Item, ModalCardFooterActions, Stack, TaskStatusGlyph } from '@happier-dev/plugin-ui';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
-import { triageJobPhaseTally } from './jobWords.js';
+import { triageJobTaskStatus } from './jobWords.js';
 
 export const TRIAGE_JOB_MOVE_TEST_ID_V1 = 'triage-job-move';
 
@@ -40,7 +40,7 @@ export function TriageJobMoveWindow(props: Readonly<{
       footer={<ModalCardFooterActions cancel={{ onPress: props.onClose, bordered: true }} />}>
       <Stack gap="none">
         {job?.phases.map(phase => phase.task === null ? null : row(phase.task, phase.task.title,
-          <TaskStatusGlyph category={triageJobPhaseTally(phase.pieces, job.complete).status} />))}
+          <TaskStatusGlyph category={triageJobTaskStatus(phase.task)} />))}
         {job === undefined ? null : row(job.root, text('plugins.triage.tasks.job.outsidePhases', 'No phase'), <Stack style={NO_MARK_STYLE}>{null}</Stack>,
           text('plugins.triage.tasks.job.directly', 'Directly in the job'))}
       </Stack>

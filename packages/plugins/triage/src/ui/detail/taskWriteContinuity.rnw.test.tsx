@@ -209,6 +209,59 @@ it('retains an uncertain move target across remounts until a source reread confi
   expect(write.progress).toBeNull();
 });
 
+it('does not confirm marking a job Done when the write was lost before commit and only its child finished', async () => {
+  const entryRef = testkitEntryRef({ kindId: 'task', collisionScope: 'personal', entryId: 'job' });
+  const observation = testkitObservation();
+  const scope = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('surface');
+  const address = { entryRef, sourceInstanceId: observation.sourceInstanceId, expectedVersion: 7 };
+  let write!: ReturnType<typeof useTriageTaskCommit>;
+  let show!: React.Dispatch<React.SetStateAction<boolean>>;
+  let childFinished = false;
+  let jobVersion = 7;
+  const target = { presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' } as const;
+  function Task() {
+    write = useTriageTaskCommit(async () => undefined, address);
+    return <Text value={write.progress ?? 'idle'} />;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'uncertain-move', mountNonce: 'one' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => {
+        const [shown, setShown] = React.useState(true); show = setShown;
+        return shown ? <Task /> : <Text value="closed" />;
+      }), surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope }),
+      handlers: { executeAction: ({ action }) => {
+        if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
+          new AbortController().signal).then(applied => ({ status: applied ? 'applied' : 'unavailable' }));
+        if (action === 'entries/reobserve-v1') {
+          if (!childFinished || observation.outcome.kind !== 'present') return { kind: 'unavailable' };
+          return { kind: 'observed', entryRef, observation: { ...observation,
+            outcome: { ...observation.outcome, snapshot: { ...observation.outcome.snapshot, state: target, version: jobVersion } } } };
+        }
+        expect(action).toBe('tasks/transition-v1');
+        return { kind: 'uncertain' };
+      } },
+    }); mounted.push(fixture);
+  });
+  await act(async () => { await commitTaskWriteForTest(mounted.at(-1)!.context.hostApi, write, 'tasks/transition-v1', { v: 1, ...address, transitionId: 'completed' },
+    { label: 'Done', state: target }); });
+  expect(write.progress).toBe('Done');
+  await act(async () => { show(false); });
+  await act(async () => { show(true); });
+  await act(async () => { await write.checkAgain(); });
+  expect(write.progress).toBe('Done');
+  childFinished = true;
+  await act(async () => { await write.checkAgain(); });
+  expect(write.result?.kind).toBe('uncertain');
+  expect(write.progress).toBe('Done');
+  jobVersion = 8;
+  await act(async () => { await write.checkAgain(); });
+  expect(write.result?.kind).toBe('applied');
+  expect(write.progress).toBeNull();
+});
+
 it.each([false, true])('recovers a lost Accept response from the returned edition, even if merge changed its status (accepted: %s)', async accepted => {
   const entryRef = testkitEntryRef();
   const observation = testkitObservation();

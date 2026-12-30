@@ -83,13 +83,16 @@ const TASK_PLACE_GROUP_ID = 'place';
 export const TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1 = 'triage-task-draft-destination';
 /**
  * The source's workflow as a status menu (lab `tasks-status`): each state led by its category's own glyph, and the
- * task's current state checked. The current state is the transition whose target is where the task already is (its
- * word or its exact state), so choosing it again is not a write.
+ * task's current state checked when it establishes the saved choice. A job may read Done or In progress from
+ * its children, so those choices remain available as explicit writes.
  */
 function taskStatusMenu(transitions: readonly TaskTransition[],
   current: Readonly<{ label: string | null; state?: TriageEntryStateV1 }>, groupLabel: string,
-  action: (transition: TaskTransition) => PluginUiActionBinding<string>, text: ReturnType<typeof usePluginTranslation>) {
-  const currentId = transitions.find(transition => isCurrentTriageTaskTransitionV1(transition, current))?.id ?? null;
+  action: (transition: TaskTransition) => PluginUiActionBinding<string>, text: ReturnType<typeof usePluginTranslation>,
+  mayFollowChildren: boolean) {
+  const mayBeDerived = mayFollowChildren && (current.label === internalTaskStateV1('completed').nativeLabel
+    || current.label === internalTaskStateV1('started').nativeLabel);
+  const currentId = mayBeDerived ? null : transitions.find(transition => isCurrentTriageTaskTransitionV1(transition, current))?.id ?? null;
   return {
     currentId,
     items: transitions.map((transition) => {
@@ -106,7 +109,7 @@ type TaskTransition = Pick<NonNullable<TriageTaskCapabilitiesV1['transitions']>[
   & Partial<Pick<NonNullable<TriageTaskCapabilitiesV1['transitions']>[number], 'state'>>;
 /** Field gathering is shared by row and detail; only the native Action authorizes and writes. */
 function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, address: Readonly<{
-  entryRef: TriageEntryRefV1; sourceInstanceId: string; lastKnownLocator: TriageEntryLocatorV1;
+  entryRef: TriageEntryRefV1; sourceInstanceId: string; lastKnownLocator: TriageEntryLocatorV1; expectedVersion?: number;
 }> | null, disabled: boolean, surface: 'row' | 'page', sourceName?: string) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
@@ -208,7 +211,8 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   const { transitionRead } = write;
   const held = write.result?.kind === 'uncertain' && transitionRead === null;
   const disabled = unavailable || write.busy || write.checking || held;
-  const workflow = useTaskTransitionFields(write, address, disabled, 'row', sourceName);
+  const internal = isInternalTaskReferenceV1(address.entryRef);
+  const workflow = useTaskTransitionFields(write, { ...address, expectedVersion: internal ? task.version : undefined }, disabled, 'row', sourceName);
   const declared = resolveTriageSourceTaskOperationV1(context.targetedContributions, address.entryRef.source, 'transition') !== undefined;
   const transitions = transitionRead?.transitions ?? task.transitions ?? [];
   const dropped = React.useContext(TriageTaskStatusDropEditor);
@@ -221,14 +225,13 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   }, [declared, dropped, selectTransition, transitions]);
   const category = transitionRead === null ? task.category : triageTaskStatusCategoryV1(transitionRead.state);
   if (category === null) return null;
-  const displayCategory = transitionRead === null ? task.displayCategory ?? category : category;
-  if (!declared || (transitions.length === 0 && !held)) return <TaskStatusGlyph category={displayCategory} />;
+  if (!declared || (transitions.length === 0 && !held)) return <TaskStatusGlyph category={category} />;
   const statusLabel = transitionRead === null ? task.statusLabel : transitionRead.state.nativeLabel ?? null;
   const statusWord = statusLabel === null ? text(`plugins.triage.tasks.${category}`, TASK_CATEGORY_WORDS[category])
     : presentTriageStatusWordV1(statusLabel, text);
   const completing = category === 'completed' || category === 'canceled' || transitionRead !== null ? undefined : task.completingTransitionId;
   if (held) return <Popover open={open} onOpenChange={setOpen} trigger={statusWord}
-    triggerTaskStatus={displayCategory} triggerAccessibilityLabel={`${text('plugins.triage.tasks.write.checkAgain', 'Check again')}, ${statusWord}`}>
+    triggerTaskStatus={category} triggerAccessibilityLabel={`${text('plugins.triage.tasks.write.checkAgain', 'Check again')}, ${statusWord}`}>
     <TaskWriteNotice result={write.result} checking={write.checking} onCheckAgain={write.checkAgain} sourceUrl={address.lastKnownLocator.webUrl}
       context={{ sourceName, operation: 'edit', target: write.progress }} />
   </Popover>;
@@ -239,19 +242,20 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   if (workflow.form !== null) return workflow.form;
   if (completing !== undefined && transitions.length === 1) {
     const transition = transitions.find(candidate => candidate.id === completing);
-    return <IconButton icon={<TaskStatusGlyph category={displayCategory} />} disabled={disabled}
+    return <IconButton icon={<TaskStatusGlyph category={category} />} disabled={disabled}
       accessibilityLabel={movingLabel ?? `${text('plugins.triage.tasks.complete', 'Mark as done')}, ${statusWord}`}
       {...(transition === undefined ? { onPress: () => undefined } : (transition.requiredFields?.length ?? 0) > 0
         ? { onPress: () => workflow.select(transition) } : { action: workflow.action<void>(transition) })} />;
   }
   const transitionLabel = text('plugins.triage.tasks.transition', 'Change status');
   const storedStatusLabel = transitionRead === null ? task.storedStatusLabel ?? statusLabel : statusLabel;
-  const menu = taskStatusMenu(transitions, { label: storedStatusLabel, state: transitionRead?.state }, transitionLabel, workflow.action<string>, text);
+  const menu = taskStatusMenu(transitions, { label: storedStatusLabel, state: transitionRead?.state }, transitionLabel, workflow.action<string>, text,
+    internal && task.relations?.children?.total !== 0);
   const statusControlLabel = `${transitionLabel}, ${statusWord}`;
   const statusAccessibilityLabel = transitionRead === null ? statusControlLabel
     : `${statusControlLabel}. ${taskTransitionFieldsUnconfirmed(text)}`;
   return <Menu open={open && !disabled} onOpenChange={(next) => setOpen(next && !disabled)} disabled={disabled}
-    trigger={statusWord} triggerTaskStatus={displayCategory} triggerAccessibilityLabel={movingLabel ?? statusAccessibilityLabel}
+    trigger={statusWord} triggerTaskStatus={category} triggerAccessibilityLabel={movingLabel ?? statusAccessibilityLabel}
     items={menu.items} radioGroups={menu.radioGroups}
     onSelect={(id) => { const transition = transitions.find(candidate => candidate.id === id);
       if (transition !== undefined && id !== menu.currentId) workflow.select(transition); }} />;
@@ -1269,7 +1273,8 @@ export function TriageEditTaskScope(props: Readonly<{
   const editable = values === null ? [] : fields.filter(field => Object.hasOwn(values, field));
   const readFailed = !props.disabled && fields.length > 0 && (values === null || editable.length !== fields.length);
   const workflow = useTaskTransitionFields(write, selected === null ? null : { entryRef: props.row.entryRef,
-    sourceInstanceId: selected.sourceInstanceId, lastKnownLocator: selected.observation.locator },
+    sourceInstanceId: selected.sourceInstanceId, lastKnownLocator: selected.observation.locator,
+    expectedVersion: isInternalTaskReferenceV1(props.row.entryRef) ? snapshot?.version : undefined },
     props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking || statusHeld, 'page', descriptor?.displayName);
   const relationRows = isTask ? props.relationRows : undefined;
   const taskInventory = props.taskInventory;
@@ -1407,14 +1412,15 @@ export function TriageEditTaskScope(props: Readonly<{
     if (current === null) return;
     setEditingDraft({ fields: current, version: write.rebase === null ? props.taskVersion : write.rebase.version });
   };
-  // The chip can show live readiness. Its menu still edits the source's saved state.
+  // The chip can show live readiness. Its menu writes the person’s explicit choice.
   const currentState = transitionRead?.state ?? snapshot.state;
   const currentStatus = currentState.nativeLabel ?? null;
   const currentCategory = triageTaskStatusCategoryV1(currentState);
   const transitionLabel = text('plugins.triage.tasks.transition', 'Change status');
   const transitionTrigger = displayedStatus === undefined ? transitionLabel : presentTriageStatusWordV1(displayedStatus, text);
   const transitionAccessibilityLabel = displayedStatus === undefined ? transitionLabel : `${transitionLabel}, ${transitionTrigger}`;
-  const statusMenu = taskStatusMenu(transitions, { label: currentStatus, state: currentState }, transitionLabel, workflow.action<string>, text);
+  const statusMenu = taskStatusMenu(transitions, { label: currentStatus, state: currentState }, transitionLabel, workflow.action<string>, text,
+    isInternalTaskReferenceV1(props.row.entryRef) && snapshot.relations?.children?.total !== 0);
   const selectStatus = (value: string) => {
     const transition = transitions.find(candidate => candidate.id === value);
     if (transition !== undefined && value !== statusMenu.currentId) workflow.select(transition);

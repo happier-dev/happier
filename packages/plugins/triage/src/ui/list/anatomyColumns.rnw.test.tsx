@@ -87,7 +87,7 @@ describe('Task list status', () => {
         ...base, entryRef, sourceInstanceId,
         outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({
           title, state: entryRef === github ? { presentation: 'active', stage: 'started', nativeLabel: 'Investigating' }
-            : internalTaskStateV1(entryRef === phase ? 'unstarted'
+            : internalTaskStateV1(entryRef === phase ? 'completed'
               : entryRef === returned || entryRef === manuallyLinked ? 'ready_for_review' : 'started'),
           ...(entryRef === phase ? { relations: {
             parent: { ...phase, entryId: 'job' }, children: { total: 1, completed: 1, complete: true as const },

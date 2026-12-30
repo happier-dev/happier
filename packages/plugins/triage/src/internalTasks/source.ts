@@ -204,7 +204,9 @@ function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<st
   const unavailableOwners = new Set(list.unavailableTasks?.map(task => task.ownerAccountId));
   const childrenByParent = new Map<string, { tasks: Task[]; complete: boolean }>(parents.map(task => {
     const owner = ownerOf(task, list);
-    return [taskKey(task.id, owner), { tasks: [], complete: !unavailableOwners.has(owner) }];
+    // Match the coverage shown on the job page for shared groups.
+    const complete = !unavailableOwners.has(owner) && (!task.group || owner === list.scope.accountId);
+    return [taskKey(task.id, owner), { tasks: [], complete }];
   }));
   if (parents.length > 0) for (const task of list.todos) {
     const parentId = task.parentId;
@@ -372,7 +374,7 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
   const relations = prefetchedRelations !== undefined && owner === knownOwner && task.id === input.localRef.entryId
     ? prefetchedRelations
     : await readChildren(owner, task.id);
-  const children = relations === null ? undefined : { tasks: relations.todos, complete: !relations.unavailableTasks?.length };
+  const children = relations === null ? undefined : indexChildren(relations, [task]).get(taskKey(task.id, owner));
   const holder = task.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
     ? task.readiness.taskId : undefined;
   let holderTask: Task | undefined;

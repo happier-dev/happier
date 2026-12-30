@@ -3,7 +3,7 @@ import { PiecePicture, type PiecePictureGroup } from '@happier-dev/plugin-ui/com
 import { useSurfaceContext } from '@happier-dev/plugin-ui';
 import { formatTriageDateTime } from '../../triageIntlCache.js';
 import type { TriageJobModel, TriageJobPhase, TriageJobTask } from './jobModel.js';
-import { triageJobPhaseMarks, triageJobPhaseTally, type TriageJobWords } from './jobWords.js';
+import { triageJobPhaseMarks, triageJobPhaseStatus, type TriageJobWords } from './jobWords.js';
 
 /** A day is a day: the Task's own due date is kept as UTC midnight. */
 const DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long', timeZone: 'UTC' };
@@ -47,12 +47,12 @@ export function TriageJobPicture(props: Readonly<{
   ]), [model]);
   const pieces = React.useMemo(() => new Map(model.pieces.map(piece => [piece.key, piece])), [model]);
   const groups = React.useMemo(() => model.phases.map((phase: TriageJobPhase): PiecePictureGroup => {
-    const { status } = triageJobPhaseTally(phase.pieces, model.complete);
+    const status = triageJobPhaseStatus(phase, model.complete);
     return {
       key: phase.key,
       title: words.phaseTitle(phase),
       summary: phase.task === null && model.phases.length === 1 ? '' : words.phaseSummary(phase),
-      progress: status === 'completed' ? 'done' : status === 'started' ? 'now' : 'later',
+      progress: status === 'completed' || status === 'canceled' ? 'done' : status === 'started' ? 'now' : 'later',
       ...(phase.task?.dueAt === undefined ? {} : { day: {
         title: formatTriageDateTime(locale, 'utc-day-month', DAY, phase.task.dueAt),
         detail: text('plugins.triage.tasks.job.daySet', 'The day set for it'),

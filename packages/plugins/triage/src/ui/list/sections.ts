@@ -24,7 +24,6 @@ import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgent
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
-import { triageJobPhaseStatus } from '../detail/job/jobWords.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
 /**
@@ -90,12 +89,12 @@ export type TriageListItemV1 = Readonly<{
 /** A task row's status and relation facts, read from the source's live snapshot (never stored by Happier). */
 export type TriageListTaskFactsV1 = Readonly<{
   category: ReturnType<typeof triageTaskStatusCategoryV1>;
-  /** A finished phase borrows the Done mark while the workflow keeps its stored category. */
-  displayCategory?: 'completed';
   /** The word shown on the row; null when the source names none. */
   statusLabel: string | null;
   /** When the row shows a derived status, the workflow menu still selects the stored state. */
   storedStatusLabel?: string;
+  /** The selected connection’s edition, used to confirm a status write. */
+  version?: number;
   /** Null is source-confirmed unassigned; omission is unknown. */
   assigneeLabel?: string | null;
   /** The source says the reader is an assignee, so the owner reads as You rather than the reader's own handle. */
@@ -131,6 +130,7 @@ function readTaskFacts(row: TriageListRowV1 | null, declared?: TriageTaskCapabil
   return Object.freeze({
     category: triageTaskStatusCategoryV1(snapshot.state),
     statusLabel: snapshot.state.nativeLabel ?? null,
+    ...(selected?.observation.snapshot.version === undefined ? {} : { version: selected.observation.snapshot.version }),
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
     ...(row?.content?.outcome.viewer.involvement.includes('assignee') === true ? { assignedToViewer: true as const } : {}),
     relations: snapshot.relations ?? null,
@@ -278,19 +278,13 @@ export function planTriageListItemsV1(input: Readonly<{
     if (input.tasks === undefined && !internal) return { row };
     const task = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
     if (!internal || task === null) return { row, task };
-    const children = task.relations?.children;
-    const finishedPhase = task.relations?.parent !== undefined && children?.completed !== undefined
-      && input.tasks?.isGroupTask?.(row.key) === true
-      && triageJobPhaseStatus({ done: children.completed, total: children.total, complete: children.complete === true }) === 'completed';
-    const status = finishedPhase ? 'completed'
-      : task.statusLabel === internalTaskStateV1('started').nativeLabel
-        && input.readStartedTaskGroup?.(row.key, task.readiness) === 'ready_for_review' ? 'ready_for_review' : null;
-    if (status === null || task.statusLabel === null) return { row, task };
-    const statusLabel = internalTaskStateV1(status).nativeLabel;
+    if (input.tasks?.isGroupTask?.(row.key) === true
+      || task.statusLabel !== internalTaskStateV1('started').nativeLabel
+      || input.readStartedTaskGroup?.(row.key, task.readiness) !== 'ready_for_review') return { row, task };
+    const statusLabel = internalTaskStateV1('ready_for_review').nativeLabel;
     return {
       row: Object.freeze({ ...row, lifecycleLabel: presentTriageStatusWordV1(statusLabel, input.display?.text ?? englishText) }),
-      task: Object.freeze({ ...task, statusLabel, storedStatusLabel: task.statusLabel,
-        ...(finishedPhase ? { displayCategory: 'completed' as const } : {}) }),
+      task: Object.freeze({ ...task, statusLabel, storedStatusLabel: task.statusLabel }),
     };
   };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
@@ -305,7 +299,7 @@ export function planTriageListItemsV1(input: Readonly<{
       ...shown,
       group: 'pinned' as const,
       // A pin the window never walked has no facts to file it by.
-      statusGroup: projected === null ? 'everythingElse' : shown.task?.displayCategory ?? statusGroupOf(projected, row.key),
+      statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
       summary: projected?.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
@@ -317,8 +311,7 @@ export function planTriageListItemsV1(input: Readonly<{
     const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
     if (row.pinned) continue;
     const shown = projectTaskRow(row, windowRow);
-    // A finished phase stands under the word it shows.
-    const statusGroup = shown.task?.displayCategory ?? statusGroupOf(windowRow, row.key);
+    const statusGroup = statusGroupOf(windowRow, row.key);
     items.push(Object.freeze({
       key: row.key,
       ...shown,
@@ -424,9 +417,9 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
   if (left === right) return true;
   if (left == null || right == null) return false;
   return left.category === right.category
-    && left.displayCategory === right.displayCategory
     && left.statusLabel === right.statusLabel
     && left.storedStatusLabel === right.storedStatusLabel
+    && left.version === right.version
     && left.assigneeLabel === right.assigneeLabel
     && left.assignedToViewer === right.assignedToViewer
     && samePlainValue(left.readiness, right.readiness)

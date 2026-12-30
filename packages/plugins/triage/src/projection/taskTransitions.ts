@@ -6,12 +6,13 @@ type TaskTransition = NonNullable<TriageTaskCapabilitiesV1['transitions']>[numbe
 
 /** All status controls send the same addressed native transition to the Action. */
 export function buildTriageTaskTransitionV1(
-  address: Pick<TriageTransitionTaskActionInputV1, 'entryRef' | 'sourceInstanceId' | 'lastKnownLocator'>,
+  address: Pick<TriageTransitionTaskActionInputV1, 'entryRef' | 'sourceInstanceId' | 'lastKnownLocator' | 'expectedVersion'>,
   transitionId: string,
   fieldValues?: TriageTransitionTaskActionInputV1['fieldValues'],
 ): TriageTransitionTaskActionInputV1 {
   return { v: 1, entryRef: address.entryRef, sourceInstanceId: address.sourceInstanceId, transitionId,
     ...(address.lastKnownLocator === undefined ? {} : { lastKnownLocator: address.lastKnownLocator }),
+    ...(address.expectedVersion === undefined ? {} : { expectedVersion: address.expectedVersion }),
     ...(fieldValues === undefined ? {} : { fieldValues }) };
 }
 

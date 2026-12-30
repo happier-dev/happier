@@ -204,8 +204,9 @@ function recordPart(part: Pick<DraftPart, 'id' | 'signature' | 'todo'>, version:
     ...(part.todo.parentId === undefined ? {} : { parentId: part.todo.parentId }) };
 }
 
-export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, resources, requireCurrent, validate, mutate }: Readonly<{
+export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, resources, requireCurrent, pressingPerson, validate, mutate }: Readonly<{
   plan: TodoPlan; lookUpOnly: boolean; scope: InternalTaskScope; port: AccountJsonKvCollectionPort;
+  pressingPerson?: string;
   resources: Pick<TaskResourceClientV1, 'list' | 'savePlanBatch'> | null; requireCurrent: () => void;
   validate: (rows: readonly TodoItemV1[], context?: { joined: TodoItemV1 } | { removed: ReadonlySet<string>; missing: readonly string[] }) =>
     Promise<{ reason: string } | ReferenceRefusal | undefined>;
@@ -265,7 +266,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : TodoIndexV1StoredSchema.parse(indexRow.value);
     const rows = initial.parts.map(part => part.todo);
     if (jobTaskId !== undefined) rows.unshift(createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title
-      ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId }, now));
+      ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId, owner: draft.owner ?? pressingPerson }, now));
     const root = rows[0]!;
     const origin = joined?.todo.planOrigin;
     const source = origin?.source ?? draft.source;

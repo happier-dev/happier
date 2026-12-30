@@ -1,5 +1,5 @@
 import { changeTodoAskV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
+  isTodoBlockerFinishedV1, transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
@@ -68,6 +68,11 @@ const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) =
   const { parentId: _parent, ...visibleTodo } = todo;
   return visibleTodo;
 };
+function withReadState<T extends TodoItemV1>(todo: T, projected: ReturnType<Awaited<ReturnType<typeof readTodoReadinessGraphV1>>['state']>): T {
+  if (projected === undefined || todo.state === projected.state) return todo;
+  return { ...todo, state: projected.state, done: isTodoBlockerFinishedV1(projected.state),
+    ...(projected.completedAt === undefined ? {} : { completedAt: projected.completedAt }) };
+}
 const toVersionedJob = ({ todo, resource }: OpenedTaskResourceV1): VersionedTodoV1 => ({ todo, version: resource.version });
 const toGraphRow = ({ resource, todo }: OpenedTaskResourceV1): TaskGraphRow => ({ ownerAccountId: resource.ownerAccountId, todo });
 /** Retain the latest membership change in the same Task envelope and CAS. */
@@ -442,10 +447,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         todos: readonly T[], index: TodoIndexV1, inventory: TaskGraphInventory, partial: boolean, useResources: boolean,
       ) => {
         const matching = todos.filter(todo =>
-          (state === undefined || state === todo.state) && (owner === undefined || owner === readTodoResponsibleAccountIdV1(todo))
+          (owner === undefined || owner === readTodoResponsibleAccountIdV1(todo))
           && (label === undefined || todo.labels?.includes(label)));
         const graphRows = matching.map(todo => ({ todo, ownerAccountId: todo.ownerAccountId ?? args.scope.accountId }));
-        const graph = await readTodoReadinessGraphV1(graphRows, inventory, args.scope.accountId, partial ? graphLoader(true) : undefined);
+        const graph = await readTodoReadinessGraphV1(graphRows, inventory, args.scope.accountId,
+          partial ? graphLoader(useResources) : undefined, true, partial && selection !== undefined);
         const descendants = descendantsOf && graph.descendantsOf(descendantsOf);
         if (descendantsOf && !descendants) return { status: 'unavailable' as const };
         const visibleRows = graphRows.filter(row => (!descendants || descendants.includes(row))
@@ -455,6 +461,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (args.spending && (ready === true || admitStarts !== undefined)) {
           const jobs = new Map<string, TodoItemV1>();
           for (const row of visibleRows) {
+            if (state !== undefined && state !== (graph.state(row)?.state ?? row.todo.state)) continue;
             const ancestors = spendingJobs(row, graph);
             if (ancestors.length > 0 && graph.readiness(row).ready) {
               for (const job of ancestors) jobs.set(job.id, job);
@@ -472,11 +479,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             }
           }
         }
-        const projected = visibleRows.map(row => {
+        const projected = visibleRows.flatMap(row => {
           const changed = row.ownerAccountId === args.scope.accountId ? changedJobs.get(row.todo.id) : undefined;
           const todo = changed ? { ...row.todo, ...projectOwned(changed.todo, changed.version) } : row.todo;
-          return withColors({ ...includeVisibleParent(todo, graph.canReadParent(row)),
-            readiness: graph.readiness(changed ? { ...row, todo: changed.todo } : row) });
+          const presented = withReadState(includeVisibleParent(todo, graph.canReadParent(row)), graph.state(row));
+          if (state !== undefined && state !== presented.state) return [];
+          return [withColors({ ...presented, readiness: graph.readiness(changed ? { ...row, todo: changed.todo } : row) })];
         });
         const displayed = ready === undefined ? projected : projected.filter(todo => todo.readiness.ready === ready);
         const notReadyTasks = ready !== true ? [] : projected.flatMap(todo => todo.readiness.ready ? [] : [{
@@ -537,8 +545,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         rows: todos.map(({ todo }) => ({ ownerAccountId: args.scope.accountId, todo })), unavailable,
       }, false, false), ...(descendantsOf === undefined && unavailable.length ? { unavailableTasks: unavailable.map(address => ({ ...address, error: 'task_content_unavailable' as const, reason: 'task_content_invalid' as const })) } : {}) };
     }
+    const acceptedBy: TodoAcceptanceActorV1 = args.acceptanceAuthor ?? (args.claimant
+      ? { kind: 'session', sessionId: args.claimant.sessionId } : { kind: 'person', accountId: args.scope.accountId });
     const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
       plan, lookUpOnly, scope: args.scope, port: args.port, resources, requireCurrent: args.requireCurrent,
+      pressingPerson: acceptedBy.kind === 'person' ? acceptedBy.accountId : undefined,
       validate: async (rows, context) => {
         const owned = (todo: TodoItemV1) => ({ ownerAccountId: args.scope.accountId, todo });
         const changes = rows.map(owned);
@@ -633,8 +644,6 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return { status: 'refused' as const, reason, ...(outsideClaim === undefined ? {} : { task: { ownerAccountId, taskId } }) };
     };
     const linkedFact = isTodoLinkedMutationV1(transition?.claim) ? transition.claim : null;
-    const acceptedBy: TodoAcceptanceActorV1 = args.acceptanceAuthor ?? (args.claimant
-      ? { kind: 'session', sessionId: args.claimant.sessionId } : { kind: 'person', accountId: args.scope.accountId });
     const completesTask = transition?.state === 'completed' && transition.claim === undefined;
     const completionAcceptance = (todo: TodoItemV1) => completesTask
       ? readTodoCompletionAcceptanceV1({ ...todo, lastReturned: projectTodoLastReturnV1(todo.settledClaim) })
@@ -753,7 +762,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const observeReadiness = async <T extends TodoItemV1>(todo: T, useResources: boolean) => {
       const row = { todo, ownerAccountId };
       const graph = await graphFor(todo, useResources);
-      return { ...includeVisibleParent(todo, graph.canReadParent(row)), readiness: graph.readiness(row) };
+      return { ...withReadState(includeVisibleParent(todo, graph.canReadParent(row)), graph.state(row)), readiness: graph.readiness(row) };
     };
     const applyMutation = async (existing: TodoItemV1, version: number, useResources: boolean) => {
       const now = Date.now();

@@ -77,7 +77,7 @@ function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; l
 export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   const { model, words, around, narrow = false } = props;
   const { text, count } = words;
-  const { done, total } = triageJobPhaseTally(model.pieces, model.complete);
+  const { done, total } = triageJobPhaseTally(model.pieces);
   const head = model.complete
     ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
     : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });

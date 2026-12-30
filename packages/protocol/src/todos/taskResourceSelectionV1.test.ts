@@ -111,6 +111,44 @@ describe('Task resource selected reads', () => {
     }
   });
 
+  it('uses only Tasks admitted to this reader for job state and shares the progress coverage rule', async () => {
+    const job = createTodoItemV1({ id: 'job', title: 'Build', group: true }, 1);
+    const child = createTodoItemV1({ id: 'child', title: 'Visible', parentId: job.id, state: 'completed' }, 1);
+    const privateTask = createTodoItemV1({ id: 'private', title: 'Private', parentId: job.id, state: 'completed' }, 1);
+    const read = async (accountId: string, admitted: typeof job[]) => {
+      const inventoryRequests: string[] = [];
+      const result = await executeInternalTaskAction({
+        actionId: 'tasks.internal.read', input: { ownerAccountId: 'owner', taskId: 'job' },
+        scope: { serverId: 'home', accountId }, createId: () => 'unused', requireCurrent() {},
+        port: {
+          read: async () => ({ value: null, version: 0 }),
+          list: async () => { throw new Error('Use the resource inventory'); },
+          mutate: async () => { throw new Error('A read must not write'); },
+        },
+        resources: {
+          accountId, requireCurrent() {},
+          request: async ({ path }) => {
+            if (path === '/v1/tasks') inventoryRequests.push(path);
+            const resource = (todo: typeof job) => ({ ownerAccountId: 'owner', taskId: todo.id, version: 1,
+              access: accountId === 'owner' ? 'owner' : 'view', encryptionMode: 'plain', encryptedDataKey: null,
+              content: { t: 'plain', v: todo } });
+            return { status: 200, body: path === '/v1/tasks' ? { tasks: admitted.map(resource) } : resource(job) };
+          },
+          crypto: {
+            randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null, openAccount: async () => null,
+            seal: async () => { throw new Error('A read must not seal'); },
+            sealAccount: async () => { throw new Error('A read must not seal'); },
+          },
+        },
+      });
+      expect(inventoryRequests).toEqual(['/v1/tasks']);
+      return result;
+    };
+    expect(await read('owner', [job, child, privateTask])).toMatchObject({ todo: { state: 'completed' } });
+    expect(await read('viewer', [job, child])).toMatchObject({ todo: { state: 'started' } });
+    expect(await read('only-job', [job])).toMatchObject({ todo: { state: 'unstarted' } });
+  });
+
   it('selects exact owner-qualified ids before opening bodies in a 1,000-Task Account', async () => {
     const tasks = Array.from({ length: 1_000 }, (_, index) => ({ ownerAccountId: 'owner', taskId: `task-${index}`,
       content: { t: 'encrypted', c: String(index) }, version: 1, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null }));

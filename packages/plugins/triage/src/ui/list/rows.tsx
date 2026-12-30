@@ -748,7 +748,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
     const environmentOf = (item: TriageListItemV1) =>
       descriptorOf(item)?.scopeUnit?.subject === 'deploymentEnvironment' ? item.row.scopeUnitId ?? null : null;
     const glyph = (item: TriageListItemV1) => {
-      const category = item.task?.displayCategory ?? item.task?.category ?? null;
+      const category = item.task?.category ?? null;
       if (category !== null) return <TaskStatusGlyph category={category} />;
       const mark = readTriageRowMarkV1(
         item.row,

@@ -10,6 +10,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
 import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { createTodoStateReaderV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
@@ -40,14 +41,14 @@ function task(id: string, title: string, fields: Partial<Task> = {}): Task {
 }
 
 /** The Task's own page says yes through its status control; here the same write stands behind one button. */
-function TaskPageYes({ job }: { job: TriageJobRead }) {
+function TaskPageYes({ job, onApplied }: { job: TriageJobRead; onApplied: () => Promise<void> }) {
   const text = usePluginTranslation();
   const [yes, setYes] = React.useState<TriageJobYes | null>(null);
-  const edits = useTriageJobEdits(job.job, sourceInstanceId, async () => undefined);
+  const edits = useTriageJobEdits(job.job, sourceInstanceId, onApplied);
   const piece = job.job?.pieces.find(({ key }) => key === job.key);
   if (job.job === null || piece === undefined) return null;
   const given = readTriageJobYes(text, job.job, piece);
-  return <><TriageTaskYesNotice entryKey={piece.key} job={job.job} yes={yes} lastRead={job.lastRead} sourceInstanceId={sourceInstanceId} onApplied={async () => undefined} />
+  return <><TriageTaskYesNotice entryKey={piece.key} job={job.job} activity={job.activity} yes={yes} lastRead={job.lastRead} sourceInstanceId={sourceInstanceId} onApplied={onApplied} />
     <Button title="Yes on its own page" onPress={() => { void edits.accept(piece).then(() => setYes(given)); }} /></>;
 }
 
@@ -86,7 +87,18 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     parent: { taskId: job.id, title: job.title } } as const;
   const decline = () => new PluginError({ code: 'denied', message: 'The person declined. Nothing changed.',
     diagnostics: [{ severity: 'error', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE }] });
-  const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: items, undoneOrder, completedOrder: [] });
+  const shown = (items: Task[]): Task[] => {
+    const ownerOf = (item: Task) => item.ownerAccountId ?? scope.accountId;
+    const state = createTodoStateReaderV1(todos.map(todo => ({ ownerAccountId: ownerOf(todo), todo })),
+      scope.accountId, new Set(), scope.accountId);
+    return items.map(todo => {
+      const shown = state.display(ownerOf(todo), todo.id);
+      if (shown === undefined || shown.state === todo.state) return todo;
+      return { ...todo, state: shown.state, done: shown.state === 'completed' || shown.state === 'canceled',
+        ...(shown.completedAt === undefined ? {} : { completedAt: shown.completedAt }) };
+    });
+  };
+  const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: shown(items), undoneOrder, completedOrder: [] });
   function sendDeletion(input: unknown) {
     const taskId = (input as { taskId: string }).taskId;
     sends.push(input);
@@ -110,25 +122,26 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     }, {
       accountScope: scope, signal: new AbortController().signal,
       services: { actions: { execute: async (id: string) => id === 'tasks.internal.read'
-        ? { status: 'applied', scope, todo: item } : list(todos.filter(child => child.parentId === item.id)) } },
+        ? { status: 'applied', scope, todo: shown([item])[0] } : list(todos.filter(child => child.parentId === item.id)) } },
     } as unknown as TriageDataActionContext);
     if (source.kind !== 'present') throw new Error('Expected the Task source to read the opened Task');
     return { ref, source };
   }
   const { ref, source } = await observe(open);
   const relations = source.snapshot.relations;
+  const onApplied = async () => {
+    listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]);
+  };
   const surface = defineUiSurface(function Story() {
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} /><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
+    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} onApplied={onApplied} /><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
-      notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={async () => {
-        listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]);
-      }} /></TriageJobNoticeSeat>;
+      notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat>;
   });
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
@@ -191,7 +204,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
           } : taskId === build.id ? expected : {
             children: 0, released: [], revision: 'task-preview', parent: { taskId: job.id, title: job.title },
           };
-          return { status: 'applied', scope, todo, preview };
+          return { status: 'applied', scope, todo: shown([todo])[0], preview };
         }
         // The App answers a declined question with a plain refusal and names the decline in its diagnostics.
         if (cancelDelete) throw decline();
@@ -304,6 +317,29 @@ it('opens a job’s picture and phases, while an ordinary Task keeps its source 
   } finally { await leaf.dispose(); }
 });
 
+it('reads a phase as the Task Actions do, whatever its Tasks alone would say', async () => {
+  const backlog = task('backlog', 'Backlog phase', { group: true, parentId: job.id, state: 'backlog' });
+  const closed = task('closed', 'Closed phase', { group: true, parentId: job.id, state: 'completed', done: true });
+  const ui = await openStory(job, [job, build, backlog, closed,
+    task('canceled', 'Canceled child', { parentId: build.id, state: 'canceled', done: true }),
+    task('finished', 'Finished child', { parentId: backlog.id, state: 'completed', done: true }),
+    task('left', 'Open child', { parentId: closed.id })]);
+  try {
+    await measure('triage-job-picture');
+    const heading = (phase: Task) => section('triage-job-picture').querySelector(`[aria-label^="${phase.title},"]`)?.getAttribute('aria-label');
+    const row = (phase: Task) => section('triage-job-sub-tasks').querySelector(`[aria-label^="${phase.title},"]`)?.getAttribute('aria-label');
+    // Nothing was done in the first, and somebody put the second back on purpose.
+    for (const phase of [build, backlog]) {
+      expect(heading(phase)).toContain('1 of 1');
+      expect(heading(phase)).not.toContain('Done');
+      expect(row(phase)).not.toContain('Every Task in it is done');
+    }
+    // A person closed the third while a Task in it is open: closed is what everybody reads.
+    expect(heading(closed)).toContain('Done');
+    expect(row(closed)).toContain('0 of 1');
+  } finally { await ui.dispose(); }
+});
+
 it('keeps a phase open while its only child is ready for review', async () => {
   const ui = await openStory(build, [job, build, review]);
   try {
@@ -388,6 +424,14 @@ it('says that a phase is done after its last yes, what can start now, and takes 
     await pressLabel('Accept');
     expect(notice()).toContain('“Send one to yourself” can start now.');
   } finally { await same.dispose(); }
+
+  const backlog = { ...build, state: 'backlog' as const };
+  const held = await openStory(backlog, [job, backlog, review]);
+  try {
+    await pressLabel('Accept');
+    expect(notice()).toContain('You accepted “Check the build”');
+    expect(notice()).not.toContain('is done');
+  } finally { await held.dispose(); }
 
   // Somebody who sees only part of the job reads no claim about the whole phase.
   const shared = [job, build, review].map(item => ({ ...item, ownerAccountId: 'owner', access: 'edit' as const }));

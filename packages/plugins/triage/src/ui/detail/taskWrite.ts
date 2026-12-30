@@ -351,8 +351,13 @@ function createTaskWriteOperation() {
         const outcome = result.observation.outcome;
         const accept = transition?.success && transition.data.claim?.kind === 'accept' ? transition.data.claim : undefined;
         const acceptance = accept === undefined ? undefined : readInternalTaskDetailDataV1(result.detailData)?.acceptance;
-        const stateMatches = accept === undefined && transition?.success && intent.state !== undefined && Object.entries(intent.state).every(([field, value]) =>
-          pluginJsonValuesEqual(outcome.snapshot.state[field as keyof TriageEntryStateV1], value));
+        const expectedVersion = transition?.success ? transition.data.expectedVersion : undefined;
+        // A child's change can move a job's displayed status without touching its edition.
+        const editionAdvanced = expectedVersion === undefined
+          || (outcome.snapshot.version !== undefined && outcome.snapshot.version > expectedVersion);
+        const stateMatches = accept === undefined && transition?.success && editionAdvanced && intent.state !== undefined
+          && Object.entries(intent.state).every(([field, value]) =>
+            pluginJsonValuesEqual(outcome.snapshot.state[field as keyof TriageEntryStateV1], value));
         if (stateMatches && (transition.data.fieldValues?.length ?? 0) > 0) {
           // The source confirmed the status. The submitted native field values remain unknown.
           publish({ ...snapshot, rebase: { sourceInstanceId: address.sourceInstanceId, state: outcome.snapshot.state,

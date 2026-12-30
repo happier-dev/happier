@@ -1,24 +1,27 @@
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
 import type { TriageJobPieceActivity } from './useTriageJobActivity.js';
-import { triageJobPhaseTally } from './jobWords.js';
 
 /** A person's yes to work that came back, read as the job stood when they gave it. */
-export type TriageJobYes = Readonly<{ task: TriageJobTask; title: string; phaseKey?: string; waited: ReadonlySet<string>;
+export type TriageJobYes = Readonly<{ task: TriageJobTask; title: string; phaseKey?: string; phaseWasDone: boolean; waited: ReadonlySet<string>;
   /** Its pull request still has to be merged: the yes stands, nothing is done yet, and no write takes the yes back. */
   waitsForMerge: boolean }>;
 
 export function readTriageJobYes(text: PluginTranslate, job: TriageJobModel, task: TriageJobTask): TriageJobYes {
   const phase = job.phases.find(({ pieces }) => pieces.some(piece => piece.key === task.key));
   const waitsForMerge = task.acceptance?.pullRequest === 'open';
-  const last = !waitsForMerge && phase?.task != null && triageJobPhaseTally(
-    phase.pieces.map(piece => piece.key === task.key ? { ...piece, group: 'done' as const } : piece), job.complete).status === 'completed';
   return {
     task, waitsForMerge, ...(phase === undefined ? {} : { phaseKey: phase.key }),
-    title: last ? text('plugins.triage.tasks.job.phaseIsDone', '{phase} is done', { phase: phase!.task!.title })
-      : text('plugins.triage.tasks.job.accepted', 'You accepted “{name}”', { name: task.title }),
+    phaseWasDone: phase?.task?.state === 'completed',
+    title: text('plugins.triage.tasks.job.accepted', 'You accepted “{name}”', { name: task.title }),
     waited: new Set(job.pieces.filter(piece => piece.group === 'waiting').map(piece => piece.key)),
   };
+}
+
+export function triageJobAfterYesTitle(text: PluginTranslate, job: TriageJobModel, yes: TriageJobYes): string {
+  const phase = job.phases.find(({ key }) => key === yes.phaseKey)?.task;
+  return !yes.waitsForMerge && !yes.phaseWasDone && phase?.state === 'completed'
+    ? text('plugins.triage.tasks.job.phaseIsDone', '{phase} is done', { phase: phase.title }) : yes.title;
 }
 
 /** What a yes changes next, once the job was read again: the merge it waits for, or the Task that no longer waits for it. */

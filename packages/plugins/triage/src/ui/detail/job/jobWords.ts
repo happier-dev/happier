@@ -3,7 +3,9 @@ import type { PieceGroup, PiecePictureMark } from '@happier-dev/plugin-ui/compon
 import { usePluginTranslation, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
 import { formatTriageDateTime } from '../../triageIntlCache.js';
 import { useTriagePluralCount, type TriagePluralCountV1 } from '../../pluralCount.js';
-import type { TriageJobModel, TriageJobPhase, TriageJobPiece } from './jobModel.js';
+import { triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
+import { internalTaskStateV1 } from '../../../internalTasks/source.js';
+import type { TriageJobModel, TriageJobPhase, TriageJobPiece, TriageJobTask } from './jobModel.js';
 
 /** Who has a Task, as its rows name them. */
 export type TriageJobDoer = Readonly<{ name: string; you: boolean }>;
@@ -41,32 +43,33 @@ const DONE_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
 const NOW_ORDER = ['ready_for_review', 'working', 'can_start', 'stopped', 'failed', 'needs_you'] as const satisfies readonly PieceGroup[];
 const FINISHED: ReadonlySet<PieceGroup> = new Set(['done', 'canceled']);
 
-/** A complete, nonempty phase is Done once all its Tasks have finished. */
-export function triageJobPhaseStatus(
-  { done, total, complete }: Readonly<{ done: number; total: number; complete: boolean }>,
-  begun = false,
-): 'completed' | 'started' | 'unstarted' {
-  return complete && total > 0 && done === total ? 'completed' : begun || done > 0 ? 'started' : 'unstarted';
-}
-
-export function triageJobPhaseTally(pieces: readonly TriageJobPiece[], complete: boolean): Readonly<{
-  done: number; total: number; status: 'completed' | 'started' | 'unstarted';
-}> {
+export function triageJobPhaseTally(pieces: readonly TriageJobPiece[]): Readonly<{ done: number; total: number; begun: boolean }> {
   let done = 0;
   let begun = false;
   for (const piece of pieces) {
     if (FINISHED.has(piece.group)) done += 1;
     else if (piece.group === 'working' || piece.group === 'ready_for_review') begun = true;
   }
-  const total = pieces.length;
-  return { done, total, status: triageJobPhaseStatus({ done, total, complete }, begun) };
+  return { done, total: pieces.length, begun: begun || done > 0 };
+}
+
+export function triageJobTaskStatus(task: TriageJobTask): TaskStatusCategory {
+  return triageTaskStatusCategoryV1(internalTaskStateV1(task.state)) ?? 'unstarted';
+}
+
+/** The phase's own state, as the list and the Task Actions read it; Tasks outside every phase only have what they are. */
+export function triageJobPhaseStatus({ task, pieces }: Pick<TriageJobPhase, 'task' | 'pieces'>, complete: boolean): TaskStatusCategory {
+  if (task !== null) return triageJobTaskStatus(task);
+  const { done, total, begun } = triageJobPhaseTally(pieces);
+  return complete && total > 0 && done === total ? 'completed' : begun ? 'started' : 'unstarted';
 }
 
 /** A phase as one mark: done, all that is left came back, begun, or not begun. */
-export function triageJobPhaseMark(pieces: readonly TriageJobPiece[], complete: boolean): PieceGroup {
-  const { status } = triageJobPhaseTally(pieces, complete);
+export function triageJobPhaseMark(phase: TriageJobPhase, complete: boolean): PieceGroup {
+  const status = triageJobPhaseStatus(phase, complete);
   if (status === 'completed') return 'done';
-  const left = pieces.filter(piece => !FINISHED.has(piece.group));
+  if (status === 'canceled') return 'canceled';
+  const left = phase.pieces.filter(piece => !FINISHED.has(piece.group));
   if (left.length > 0 && left.every(piece => piece.group === 'ready_for_review')) return 'ready_for_review';
   return status === 'started' ? 'working' : 'can_start';
 }
@@ -130,22 +133,22 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       phaseTitle: phase => phase.task?.title ?? (model.phases.length === 1 ? '' : text('plugins.triage.tasks.job.outsidePhases', 'No phase')),
       phaseSummary: phase => {
         if (!model.complete) return '';
-        const { done, total, status } = triageJobPhaseTally(phase.pieces, model.complete);
+        const { done, total } = triageJobPhaseTally(phase.pieces);
         if (total === 0) return text('plugins.triage.tasks.job.empty', 'Empty');
-        if (status === 'completed') return group.done;
-        if (triageJobPhaseMark(phase.pieces, model.complete) === 'ready_for_review') return group.ready_for_review;
-        return status === 'started' ? share(done, total) : String(total);
+        const mark = triageJobPhaseMark(phase, model.complete);
+        if (mark === 'done' || mark === 'canceled' || mark === 'ready_for_review') return group[mark];
+        return mark === 'working' || done > 0 ? share(done, total) : String(total);
       },
       phaseCount: phase => {
         if (!model.complete) return '';
-        const { done, total } = triageJobPhaseTally(phase.pieces, model.complete);
+        const { done, total } = triageJobPhaseTally(phase.pieces);
         return total === 0 ? text('plugins.triage.tasks.job.empty', 'Empty') : share(done, total);
       },
       now,
       phaseNow: phase => {
-        const { total, status } = triageJobPhaseTally(phase.pieces, model.complete);
+        const { done, total } = triageJobPhaseTally(phase.pieces);
         return !model.complete ? now(phase.pieces) : total === 0 ? text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')
-          : status === 'completed' ? text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done') : now(phase.pieces);
+          : done === total && triageJobPhaseStatus(phase, model.complete) === 'completed' ? text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done') : now(phase.pieces);
       },
       phaseNeed: phase => {
         for (const key of ['ready_for_review', 'failed', 'needs_you'] as const) {

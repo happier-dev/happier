@@ -179,6 +179,75 @@ describe('registered internal Happier task source', () => {
       expect(calls).toEqual([{ id: 'tasks.internal.list', input: {} }, { id: 'tasks.internal.list', input: {} }]);
     }, sortedList);
   });
+  it('counts and filters the job by its projected state after the first page', async () => {
+    const { kit, rows, execute } = await fixture();
+    try {
+      const job = { ...predecessor, id: 'later-job', title: 'Later job', group: true, createdAt: 30 };
+      const child = { ...predecessor, id: 'work', parentId: job.id, state: 'started', createdAt: 31 };
+      rows.set('todo.later-job', { value: job, version: 1 });
+      rows.set('todo.work', { value: child, version: 1 });
+      rows.set('todo.other', { value: { ...predecessor, id: 'other', createdAt: 20, blockedBy: [job.id] }, version: 1 });
+      const sort = { field: 'created', direction: 'asc' };
+      const scan = (page: unknown) => kit.invokeAction('internal/tasks/scan-v1', { v: 1, instance, sort, page })
+        .then(value => TriageScanResultV1Schema.parse(value));
+      const first = await scan({ kind: 'initial', limit: 2 });
+      if (first.kind !== 'page') throw new Error('Expected the first page');
+      expect(first.observations.map(row => row.localRef.entryId)).not.toContain(job.id);
+      const later = await scan({ kind: 'continuation', continuation: first.continuation });
+      if (later.kind !== 'complete') throw new Error('Expected the last page');
+      expect(later.observations.find(row => row.localRef.entryId === job.id)).toMatchObject({
+        snapshot: { state: { stage: 'started', nativeLabel: 'In progress' }, relations: { children: { total: 1, completed: 0 } } },
+      });
+      const observations = [...first.observations, ...later.observations].map(observation => {
+        const qualified = qualifySourceObservation({ source, declaredKindIds: ['task'],
+          sourceInstanceId: instance.instance.sourceInstanceId, observedAtMs: 100, observation });
+        if (qualified.status !== 'qualified') throw new Error('Expected a qualified Task');
+        return qualified.observation;
+      });
+      const window = foldTriageListWindow({
+        observations, lanes: [{ ...instance.instance, health: { kind: 'walkFinished' }, exhausted: true }],
+        configuredSourcesStatus: 'complete', activeSourceInstanceIds: [instance.instance.sourceInstanceId],
+        lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 100,
+      });
+      const items = planTriageListItemsV1({
+        rows: window.rows, pins: [], workflowSubjectOf: () => null,
+        tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false },
+      });
+      const inGroup = (group: 'started' | 'unstarted') => items.filter(item => item.statusGroup === group)
+        .map(item => item.row.entryRef.entryId).sort();
+      const inAction = async (state: 'started' | 'unstarted') => {
+        const result = await execute('tasks.internal.list', { state });
+        if (result.status !== 'ok') throw new Error('Expected filtered Tasks');
+        return result.todos.map(todo => todo.id).sort();
+      };
+      expect(inGroup('started')).toEqual([job.id, child.id]);
+      expect(inGroup('unstarted')).toHaveLength(2);
+      expect(await inAction('started')).toEqual(inGroup('started'));
+      expect(await inAction('unstarted')).toEqual(inGroup('unstarted'));
+      expect(first.observations.find(row => row.localRef.entryId === 'other')).toMatchObject({
+        snapshot: { taskReadiness: { ready: false, reason: 'blocker_not_terminal' } },
+      });
+      expect(await execute('tasks.internal.transition', { taskId: child.id, state: 'completed' }))
+        .toMatchObject({ status: 'applied' });
+      const done = await scan({ kind: 'initial', limit: 10 });
+      expect(done.kind).toBe('complete');
+      if (done.kind !== 'complete') throw new Error('Expected the complete list');
+      expect(done.observations.find(row => row.localRef.entryId === job.id)).toMatchObject({
+        snapshot: { state: { nativeLabel: 'Done' } },
+      });
+      expect(done.observations.find(row => row.localRef.entryId === 'other')).toMatchObject({
+        snapshot: { taskReadiness: { ready: true } },
+      });
+      expect(await execute('tasks.internal.transition', { taskId: child.id, state: 'unstarted' }))
+        .toMatchObject({ status: 'applied' });
+      const reopened = await scan({ kind: 'initial', limit: 10 });
+      if (reopened.kind !== 'complete') throw new Error('Expected the complete list');
+      expect(reopened.observations.find(row => row.localRef.entryId === 'other')).toMatchObject({
+        snapshot: { taskReadiness: { ready: false, reason: 'blocker_not_terminal' } },
+      });
+    } finally { await kit.dispose(); }
+  });
+
   it('binds internal Task continuations to the exact requested sort', async () => {
     await withSource(async (kit) => {
       const first = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
@@ -329,7 +398,7 @@ describe('registered internal Happier task source', () => {
       ]);
     }, list);
   });
-  it('shows readable children of a shared phase when another Task from its owner is waiting for a key', async () => {
+  it.each([true, false])('withholds the full progress count for a shared phase (key pending=%s)', async keyPending => {
     const sharedRef = internalTaskLocalRefV1(predecessor.id, 'other');
     const parent = { ...predecessor, state: 'unstarted', ownerAccountId: 'other', group: true };
     const child = { ...parent, id: 'child', parentId: parent.id, group: undefined };
@@ -345,7 +414,8 @@ describe('registered internal Happier task source', () => {
       expect(scannedParent.snapshot.relations?.children).toEqual(children);
       expect(detail.snapshot.relations?.children).toEqual(children);
     }, { status: 'ok', scope, todos: [parent, child], undoneOrder: [], completedOrder: [],
-      unavailableTasks: [{ ownerAccountId: 'other', taskId: 'key-pending', error: 'task_content_unavailable', reason: 'recipient_key_pending' }] });
+      ...(keyPending ? { unavailableTasks: [{ ownerAccountId: 'other', taskId: 'key-pending',
+        error: 'task_content_unavailable', reason: 'recipient_key_pending' }] } : {}) });
   });
 
   it('keeps an unassigned personal task unclaimed on list and detail even when its creator is known', async () => {

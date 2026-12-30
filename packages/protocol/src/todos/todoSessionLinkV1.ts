@@ -236,67 +236,116 @@ export function isTodoBlockerFinishedV1(state: TodoStateV1 | undefined): boolean
 
 type TodoBlocker = NonNullable<TodoItemV1['blockedBy']>[number];
 
-type TodoReadinessTask = Pick<TodoItemV1, 'id' | 'done' | 'state' | 'parentId' | 'group'>;
+type TodoReadinessTask = Pick<TodoItemV1, 'id' | 'done' | 'state' | 'parentId' | 'group' | 'completedAt'>;
 
-/** One projection per admitted inventory. A phase's own mark never settles its children. */
-export function createTodoBlockerStateReaderV1(
+export function todoGroupFollowsChildrenV1(todo: TodoReadinessTask, state = resolveTodoStateV1(todo)): boolean {
+  return todo.group === true && (state === 'unstarted' || state === 'started');
+}
+
+/** The same coverage the job progress line can disclose. */
+export function hasCompleteTodoMembershipV1(
+  ownerAccountId: string, viewerAccountId: string | undefined, incompleteOwners: ReadonlySet<string>,
+): boolean {
+  return ownerAccountId === viewerAccountId && !incompleteOwners.has(ownerAccountId);
+}
+
+type TodoMembershipTally = {
+  begun: boolean;
+  done: boolean;
+  open: boolean;
+  emptyGroup: boolean;
+  cycle: boolean;
+  completedAt?: number;
+};
+
+type TodoMembershipIndex = {
+  tasks: Map<string, TodoReadinessTask>;
+  children: Map<string, string[]>;
+  tallies: Map<string, TodoMembershipTally>;
+};
+
+/** Display and dependency reads share one fold over authorized Tasks. */
+export function createTodoStateReaderV1(
   tasks: readonly { ownerAccountId: string; todo: TodoReadinessTask }[],
-  completeOwnerAccountId: string | undefined,
+  viewerWithDisplayInventory: string | undefined,
   incompleteOwners: ReadonlySet<string>,
-): (ownerAccountId: string, taskId: string) => TodoStateV1 | undefined {
-  const owners = new Map<string, { tasks: Map<string, TodoReadinessTask>; children: Map<string, string[]> }>();
+  viewerWithBlockerInventory: string | undefined,
+) {
+  const owners = new Map<string, TodoMembershipIndex>();
   for (const { ownerAccountId, todo } of tasks) {
     let owner = owners.get(ownerAccountId);
     if (!owner) {
-      owner = { tasks: new Map(), children: new Map() };
+      owner = { tasks: new Map(), children: new Map(), tallies: new Map() };
       owners.set(ownerAccountId, owner);
     }
     owner.tasks.set(todo.id, todo);
     if (todo.parentId !== undefined) {
-      const children = owner.children.get(todo.parentId);
-      if (children) children.push(todo.id);
-      else owner.children.set(todo.parentId, [todo.id]);
+      const siblings = owner.children.get(todo.parentId) ?? [];
+      siblings.push(todo.id);
+      owner.children.set(todo.parentId, siblings);
     }
   }
-  const resolved = new Map<string, Map<string, TodoStateV1 | undefined>>();
-  return (ownerAccountId, taskId) => {
-    const owner = owners.get(ownerAccountId);
-    const root = owner?.tasks.get(taskId);
-    if (!owner || !root) return undefined;
-    if (!root.group) return resolveTodoStateV1(root);
-    const complete = ownerAccountId === completeOwnerAccountId;
-    if (complete && incompleteOwners.has(ownerAccountId)) return undefined;
-    let states = resolved.get(ownerAccountId);
-    if (!states) {
-      states = new Map();
-      resolved.set(ownerAccountId, states);
-    }
-    const visit = (id: string): TodoStateV1 | undefined => {
-      if (states.has(id)) return states.get(id);
-      const todo = owner.tasks.get(id);
-      if (!todo) return undefined;
-      // Older graphs can contain a membership cycle. Its completion can't be proved.
-      states.set(id, undefined);
-      const children = owner.children.get(id);
-      const ownState = resolveTodoStateV1(todo);
-      const ownOpen = !todo.group && !isTodoBlockerFinishedV1(ownState);
-      let state: TodoStateV1 | undefined = ownOpen || (todo.group && complete && children === undefined) ? 'unstarted' : undefined;
-      if (state === undefined) {
-        let allTerminal = complete;
-        for (const child of children ?? []) {
-          const childState = visit(child);
-          if (childState !== undefined && !isTodoBlockerFinishedV1(childState)) {
-            state = 'unstarted';
-            break;
-          }
-          if (childState === undefined) allTerminal = false;
-        }
-        if (allTerminal) state ??= 'completed';
-      }
-      states.set(id, state);
-      return state;
+
+  const tallyChildren = (owner: TodoMembershipIndex, id: string): TodoMembershipTally => {
+    const known = owner.tallies.get(id);
+    if (known) return known;
+    const children = owner.children.get(id);
+    const tally: TodoMembershipTally = {
+      begun: false, done: false, open: false, emptyGroup: !children && owner.tasks.get(id)?.group === true, cycle: false,
     };
-    return visit(taskId);
+    // A membership cycle cannot establish completion.
+    owner.tallies.set(id, { ...tally, cycle: true });
+    for (const childId of children ?? []) {
+      const child = owner.tasks.get(childId)!;
+      const childState = resolveTodoStateV1(child);
+      // The group's own mark is independent of the work inside it.
+      if (!child.group && childState !== 'canceled') {
+        if (childState === 'completed') {
+          tally.done = true;
+          if (child.completedAt !== undefined) tally.completedAt = Math.max(tally.completedAt ?? child.completedAt, child.completedAt);
+        } else {
+          tally.open = true;
+          if (childState === 'started' || childState === 'ready_for_review') tally.begun = true;
+        }
+      }
+      const nested = tallyChildren(owner, childId);
+      tally.done ||= nested.done;
+      tally.begun ||= nested.begun;
+      tally.open ||= nested.open;
+      tally.emptyGroup ||= nested.emptyGroup;
+      tally.cycle ||= nested.cycle;
+      if (nested.completedAt !== undefined) tally.completedAt = Math.max(tally.completedAt ?? nested.completedAt, nested.completedAt);
+    }
+    owner.tallies.set(id, tally);
+    return tally;
+  };
+
+  return {
+    display(ownerAccountId: string, taskId: string): { state: TodoStateV1; completedAt?: number } | undefined {
+      const owner = owners.get(ownerAccountId);
+      const root = owner?.tasks.get(taskId);
+      if (!owner || !root) return undefined;
+      const state = resolveTodoStateV1(root);
+      if (!todoGroupFollowsChildrenV1(root, state)) return { state, completedAt: root.completedAt };
+
+      const tally = tallyChildren(owner, taskId);
+      if (tally.done && !tally.open && !tally.cycle && hasCompleteTodoMembershipV1(ownerAccountId, viewerWithDisplayInventory, incompleteOwners)) {
+        return { state: 'completed', completedAt: tally.completedAt };
+      }
+      return { state: tally.begun || tally.done ? 'started' : state };
+    },
+    blocker(ownerAccountId: string, taskId: string): TodoStateV1 | undefined {
+      const owner = owners.get(ownerAccountId);
+      const root = owner?.tasks.get(taskId);
+      if (!owner || !root) return undefined;
+      if (!root.group) return resolveTodoStateV1(root);
+
+      const complete = ownerAccountId === viewerWithBlockerInventory;
+      if (complete && incompleteOwners.has(ownerAccountId)) return undefined;
+      const tally = tallyChildren(owner, taskId);
+      if (tally.open || (complete && tally.emptyGroup)) return 'unstarted';
+      return complete && !tally.cycle ? 'completed' : undefined;
+    },
   };
 }
 

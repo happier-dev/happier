@@ -29,7 +29,7 @@ export function TriageJobLead({ model, isPhase }: Readonly<{ model: TriageJobMod
   if (start === null) return null;
   const next = isPhase || start.running !== null || start.disabledReason !== undefined ? null
     : model.phases.find(phase => phase.task !== null && phase.pieces.some(piece => piece.group === 'can_start')
-      && triageJobPhaseTally(phase.pieces, model.complete).status === 'unstarted')?.task;
+      && !triageJobPhaseTally(phase.pieces).begun)?.task;
   return next == null ? <TriageJobStartButton start={start} words={words} />
     : <Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small" singleLine
       title={words.text('plugins.triage.tasks.job.startPhase', 'Start {name}', { name: next.title })}

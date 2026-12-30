@@ -93,6 +93,23 @@ function planHome(options: { ownKey?: Set<string>; rollbackConflict?: boolean } 
 }
 
 describe('Saving work underway', () => {
+  it.each(['person', 'session', 'workflowRun', 'named'] as const)('sets the job Responsible from the save by %s', async who => {
+    const home = planHome();
+    const result = await executeInternalTaskAction({
+      actionId: 'tasks.internal.create', input: { plan: { source, sessionId: 'lead', tasks: plan(who),
+        ...(who === 'named' ? { owner: 'another' } : {}) } },
+      scope, port: home.port, requireCurrent() {}, createId: () => 'unused',
+      ...(who === 'session' ? { acceptanceAuthor: { kind: 'session' as const, sessionId: working.sessionId } } : {}),
+      ...(who === 'workflowRun' || who === 'named'
+        ? { acceptanceAuthor: { kind: 'workflowRun' as const, runId: 'run' } } : {}),
+    });
+    if (result.status !== 'plan_applied' || !result.jobTaskId) throw new Error(JSON.stringify(result));
+    const root = home.todo(result.jobTaskId);
+    expect(root.owner).toBe(who === 'person' ? scope.accountId : who === 'named' ? 'another' : undefined);
+    expect(root).not.toHaveProperty('ask');
+    for (const { taskId } of result.tasks) expect(home.todo(taskId)).not.toHaveProperty('owner');
+  });
+
   it('commits the three real states together and offers only the open part to Ready Automation', async () => {
     const home = planHome();
     const { jobTaskId, tasks } = await home.saved(underway('a'), { source: workSource });

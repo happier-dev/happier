@@ -8,7 +8,7 @@ import { isShortTriageJob, phaseNeighbours, type TriageJobModel, type TriageJobP
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy } from './JobRows.js';
-import { triageJobPhaseMark, triageJobPhaseMarks, triageJobPhaseTally, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
+import { triageJobPhaseMark, triageJobPhaseMarks, triageJobPhaseStatus, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_SUB_TASKS_TEST_ID_V1 = 'triage-job-sub-tasks';
 
@@ -178,11 +178,11 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
   const at = editing?.at ?? null;
   const anatomy = React.useMemo<CollectionAnatomy<TriageJobPhase>>(() => ({
     glyphPicture: TRIAGE_JOB_ROW_MARK,
-    glyph: phase => <PieceMark state={triageJobPhaseMark(phase.pieces, model.complete)} size={TRIAGE_JOB_ROW_MARK_PX} />,
-    wrapItem: (phase, content) => wrapJobRow(at, phase.key, <PieceMark state={triageJobPhaseMark(phase.pieces, model.complete)} size={TRIAGE_JOB_ROW_MARK_PX} />, content),
+    glyph: phase => <PieceMark state={triageJobPhaseMark(phase, model.complete)} size={TRIAGE_JOB_ROW_MARK_PX} />,
+    wrapItem: (phase, content) => wrapJobRow(at, phase.key, <PieceMark state={triageJobPhaseMark(phase, model.complete)} size={TRIAGE_JOB_ROW_MARK_PX} />, content),
     columnTitles: { title: text('plugins.triage.tasks.job.phase', 'Phase') },
     title: words.phaseTitle,
-    titleQuiet: phase => triageJobPhaseTally(phase.pieces, model.complete).status === 'completed',
+    titleQuiet: phase => ['completed', 'canceled'].includes(triageJobPhaseStatus(phase, model.complete)),
     byline: phase => {
       const now = words.phaseNow(phase);
       return now === '' ? null : <Text variant="meta" tone="secondary" value={now} />;

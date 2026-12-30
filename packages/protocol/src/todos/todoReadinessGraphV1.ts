@@ -1,4 +1,4 @@
-import { createTodoBlockerStateReaderV1, isTodoBlockerFinishedV1, resolveTodoReadinessV1, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { createTodoStateReaderV1, hasCompleteTodoMembershipV1, isTodoBlockerFinishedV1, resolveTodoReadinessV1, todoGroupFollowsChildrenV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
 
 export type TaskGraphRow = Readonly<{ ownerAccountId: string; todo: TodoItemV1 }>;
@@ -60,6 +60,7 @@ export async function readTodoReadinessGraphV1(
     membership: () => Promise<TaskGraphInventory | undefined>;
   }>,
   includeHold = true,
+  membershipIsPartial = load !== undefined,
 ) {
   const rows = new Map<string, TaskGraphRow>();
   const unavailable = new Map<string, TaskResourceAddressV1>();
@@ -126,14 +127,20 @@ export async function readTodoReadinessGraphV1(
   }
 
   const groupKeys = new Set([...blockerKeys].filter(key => rows.get(key)?.todo.group));
-  const membership = load && groupKeys.size > 0 ? await load.membership() : undefined;
+  const membership = load && (groupKeys.size > 0
+    || (membershipIsPartial && roots.some(({ todo }) => todoGroupFollowsChildrenV1(todo))))
+    ? await load.membership() : undefined;
   if (membership) {
     rows.clear();
     unavailable.clear();
     add(membership);
   }
-  const readBlockerState = createTodoBlockerStateReaderV1([...rows.values()], !load || membership ? ownerAccountId : undefined,
-    new Set([...unavailable.values()].map(address => address.ownerAccountId)));
+  const viewerWithInventory = !membershipIsPartial || membership ? ownerAccountId : undefined;
+  const viewerWithBlockerInventory = !load || membership ? ownerAccountId : undefined;
+  const incompleteOwners = () => new Set([...unavailable.values()].map(address => address.ownerAccountId));
+  let readState: ReturnType<typeof createTodoStateReaderV1> | undefined;
+  const stateReader = () => readState ??= createTodoStateReaderV1([...rows.values()], viewerWithInventory,
+    incompleteOwners(), viewerWithBlockerInventory);
   const readAncestors = (row: TaskGraphRow) => {
     const ancestors: TodoItemV1[] = [];
     const seen = new Set([row.todo.id]);
@@ -180,8 +187,9 @@ export async function readTodoReadinessGraphV1(
 
   const blockerState = (blocker: NonNullable<TodoItemV1['blockedBy']>[number], rowOwnerAccountId: string) => {
     const address = readTaskBlockerAddressV1(blocker, rowOwnerAccountId);
-    if (!address || (address.ownerAccountId === ownerAccountId && load && !membership && groupKeys.has(buildTaskAddressKeyV1(address)))) return undefined;
-    return readBlockerState(address.ownerAccountId, address.taskId);
+    if (!address || (address.ownerAccountId === ownerAccountId && load && !membership
+      && groupKeys.has(buildTaskAddressKeyV1(address)))) return undefined;
+    return stateReader().blocker(address.ownerAccountId, address.taskId);
   };
 
   return {
@@ -189,14 +197,15 @@ export async function readTodoReadinessGraphV1(
     replace: (row: TaskGraphRow) => {
       add({ rows: [row], unavailable: [] });
       holds.clear();
+      readState = undefined;
     },
+    state: (row: TaskGraphRow) => stateReader().display(row.ownerAccountId, row.todo.id),
     descendantsOf: (root: TaskResourceAddressV1) => {
       if (!rows.get(buildTaskAddressKeyV1(root))?.todo.group) return undefined;
       const ownerRows = [...rows.values()].filter(row => row.ownerAccountId === root.ownerAccountId);
       const descendants = readTodoDescendantIdsV1(root.taskId, indexTodoChildrenV1(ownerRows));
       return {
-        complete: root.ownerAccountId === ownerAccountId
-          && ![...unavailable.values()].some(address => address.ownerAccountId === root.ownerAccountId),
+        complete: hasCompleteTodoMembershipV1(root.ownerAccountId, viewerWithInventory, incompleteOwners()),
         includes: (row: TaskGraphRow) => row.ownerAccountId === root.ownerAccountId
           && !row.todo.group && descendants.has(row.todo.id),
       };

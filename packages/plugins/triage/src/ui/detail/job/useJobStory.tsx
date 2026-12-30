@@ -14,7 +14,7 @@ import { TriageJobQuietRow } from './JobRows.js';
 import { TriageJobTop } from './JobTop.js';
 import type { TriageJobRead } from './useTriageJob.js';
 import { useTriageJobStartHere } from './JobStart.js';
-import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, useTriageJobWords, type TriageJobDoer } from './jobWords.js';
+import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, triageJobTaskStatus, useTriageJobWords, type TriageJobDoer } from './jobWords.js';
 
 export const TRIAGE_JOB_THEN_TEST_ID_V1 = 'triage-job-then';
 
@@ -163,7 +163,7 @@ function JobStory(props: StoryProps & Readonly<{
   const [allFollowers, setAllFollowers] = React.useState(false);
   const piece = model !== null ? undefined : shown.pieces.find(candidate => candidate.key === entryKey);
   const phase = piece === undefined ? undefined : shown.phases.find(candidate => candidate.key === piece.phaseKey);
-  const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces, shown.complete);
+  const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces);
   const inOrder = path.length > 0 && order !== null;
   // What a write said stands under "Then can start" where that is shown, and otherwise at the top.
   const footAbove = model === null && !inOrder ? editing.foot : null;
@@ -213,8 +213,8 @@ function JobStory(props: StoryProps & Readonly<{
 function orderAround(job: TriageJobModel, key: string) {
   const nodes = new Map<string, Readonly<{ task: TriageJobTask; status: TaskStatusCategory; before: readonly string[]; after: readonly string[]; phaseKey?: string; begun: boolean }>>();
   for (const { task, before, after, pieces } of job.phases) {
-    const { status } = triageJobPhaseTally(pieces, job.complete);
-    if (task !== null) nodes.set(task.key, { task, before, after, status, begun: status !== 'unstarted' });
+    if (task !== null) nodes.set(task.key, { task, before, after, status: triageJobTaskStatus(task),
+      begun: triageJobPhaseTally(pieces).begun });
   }
   for (const piece of job.pieces) {
     const { before, after, phaseKey, group } = piece;

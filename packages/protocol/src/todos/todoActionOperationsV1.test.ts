@@ -9,7 +9,7 @@ import { createDeploymentReceiptHeaderV1 } from '../testing/deploymentHeaderFixt
 import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
-import { applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, createTodoBlockerStateReaderV1, createTodoItemV1,
+import { applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, createTodoItemV1, createTodoStateReaderV1,
   hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
 import { getUsageQueryKey } from '../inputs/usageQuery.js';
 import { aggregateUsageContributionCosts, createEmptyUsageTokens } from '../usage/usageAggregation.js';
@@ -551,11 +551,91 @@ describe('Internal Task Action revisions', () => {
     expect(f.rows.get('todo.agents')?.value).toMatchObject({ hold: agents });
   });
 
-  it('uses visible open children as foreign phase evidence and requires owner completeness to settle it', () => {
-    const group = createTodoItemV1({ id: 'phase', title: 'Phase', group: true }, 1);
-    const project = (...children: ReturnType<typeof createTodoItemV1>[]) => createTodoBlockerStateReaderV1(
-      [group, ...children].map(todo => ({ ownerAccountId: 'owner', todo })), 'viewer', new Set(),
-    );
+  it('reads the same job state in the exact Action and filtered list without writing the job', async () => {
+    const { port, rows } = planGraphFixture();
+    const write = (fields: Parameters<typeof createTodoItemV1>[0]) => rows.set(`todo.${fields.id}`, {
+      key: `todo.${fields.id}`, value: createTodoItemV1(fields, 1), version: 1,
+    });
+    write({ id: 'phase', title: 'Build', group: true, parentId: 'job' });
+    write({ id: 'canceled', title: 'Skipped', parentId: 'phase', state: 'canceled' });
+    const run = (actionId: 'tasks.internal.read' | 'tasks.internal.list' | 'tasks.internal.transition', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, port, scope: { serverId: 'home', accountId: 'account' },
+        requireCurrent() {}, createId: () => 'unused', claimant: { sessionId: 'worker' } });
+    const job = (state: 'unstarted' | 'started' | 'backlog') => rows.set('todo.job', {
+      key: 'todo.job', version: 1,
+      value: {
+        ...createTodoItemV1({ id: 'job', title: 'Job', group: true, state, createdBy: 'account' }, 1),
+        planOrigin: { sessionId: 'lead', source: { kind: 'plan_run', id: 'plan' }, digest: 'saved' },
+      },
+    });
+    const read = async (state: string) => {
+      expect(await run('tasks.internal.read', { taskId: 'job' })).toMatchObject({
+        status: 'applied', todo: { id: 'job', state, done: state === 'completed', version: 1, savedLeadSessionId: 'lead' },
+      });
+      expect(await run('tasks.internal.list', { state })).toMatchObject({
+        status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ id: 'job', state })]),
+      });
+      if (state !== 'unstarted') {
+        const open = await run('tasks.internal.list', { state: 'unstarted' });
+        expect(open).toMatchObject({ status: 'ok' });
+        if (open.status === 'ok') expect(open.todos.map(todo => todo.id)).not.toContain('job');
+      }
+    };
+    job('unstarted');
+    await read('unstarted');
+    job('started');
+    await read('started');
+    write({ id: 'work', title: 'Work', parentId: 'phase', state: 'ready_for_review' });
+    job('unstarted');
+    await read('started');
+    const before = structuredClone(rows.get('todo.job'));
+    expect(await run('tasks.internal.transition', { taskId: 'work', state: 'completed' })).toMatchObject({ status: 'applied' });
+    await read('completed');
+    expect(rows.get('todo.job')).toEqual(before);
+    job('started');
+    await read('completed');
+    job('backlog');
+    await read('backlog');
+    job('unstarted');
+    write({ id: 'another', title: 'Finished work', parentId: 'phase', state: 'completed' });
+    await read('completed');
+    expect(await run('tasks.internal.transition', { taskId: 'work', state: 'unstarted' })).toMatchObject({ status: 'applied' });
+    await read('started');
+  });
+
+  it.each([
+    { state: 'completed', childState: 'unstarted', ready: false },
+    { state: 'canceled', childState: 'unstarted', ready: false },
+    { state: 'completed', childState: undefined, ready: false },
+    { state: 'completed', childState: 'canceled', ready: true },
+  ] as const)('shows a phase marked $state with child $childState and keeps its dependency ready=$ready', async ({ state, childState, ready }) => {
+    const { port, rows } = planGraphFixture();
+    const write = (fields: Parameters<typeof createTodoItemV1>[0]) => rows.set(`todo.${fields.id}`, {
+      key: `todo.${fields.id}`, value: createTodoItemV1(fields, 1), version: 1,
+    });
+    write({ id: 'phase', title: 'Phase', group: true, state });
+    if (childState !== undefined) write({ id: 'work', title: 'Work', parentId: 'phase', state: childState });
+    write({ id: 'waiting', title: 'Waiting', blockedBy: ['phase'] });
+    const run = (actionId: 'tasks.internal.read' | 'tasks.internal.list' | 'tasks.internal.transition', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, port, scope: { serverId: 'home', accountId: 'account' },
+        requireCurrent() {}, createId: () => 'unused', claimant: { sessionId: 'worker' } });
+    expect(await run('tasks.internal.read', { taskId: 'phase' })).toMatchObject({ todo: { state } });
+    const readiness = ready ? { ready: true } : { ready: false, reason: 'blocker_not_terminal' };
+    expect(await run('tasks.internal.read', { taskId: 'waiting' })).toMatchObject({ todo: { readiness } });
+    expect(await run('tasks.internal.list', {})).toMatchObject({
+      todos: expect.arrayContaining([expect.objectContaining({ id: 'waiting', readiness })]),
+    });
+    const take = await run('tasks.internal.transition', {
+      taskId: 'waiting', expectedVersion: 1, state: 'started', claim: { kind: 'take' },
+    });
+    expect(take).toMatchObject(ready ? { status: 'applied' } : { status: 'refused', reason: 'task_not_ready' });
+  });
+
+  it('keeps a foreign phase blocker unresolved even when it is marked Done', () => {
+    const group = createTodoItemV1({ id: 'phase', title: 'Phase', group: true, state: 'completed' }, 1);
+    const project = (...children: ReturnType<typeof createTodoItemV1>[]) => createTodoStateReaderV1(
+      [group, ...children].map(todo => ({ ownerAccountId: 'owner', todo })), 'viewer', new Set(), 'viewer',
+    ).blocker;
     const child = createTodoItemV1({ id: 'child', title: 'Child', parentId: 'phase', state: 'ready_for_review' }, 1);
     expect(project(child)('owner', 'phase')).toBe('unstarted');
     expect(project({ ...child, done: true, state: 'completed' })('owner', 'phase')).toBeUndefined();

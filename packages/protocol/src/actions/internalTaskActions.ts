@@ -74,6 +74,8 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   revision: z.optional(z.strictObject({ review: z.string().check(z.minLength(1)), remove: z.array(taskAddress.taskId) })),
   /** A standalone Task to keep as the first part of the new job. */
   joins: z.optional(taskAddress.taskId),
+  /** The person named by the plan for the top-level job. */
+  owner: TodoItemV1Schema.shape.owner,
   /** Names the job that contains the Tasks. */
   title: z.optional(z.string().check(z.minLength(1))),
   /** Saves these Tasks once more beside a job that changed or was deleted. */
