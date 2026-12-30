@@ -223,11 +223,11 @@ it('answers Home input after leaving and resuming a native Claude terminal', asy
   await startTerminal('resumed', ['resume', sessionId]);
   const prompt = 'a Home prompt after native resume';
   await enqueue(prompt);
-  await waitFor(async () => (await readTranscript()).some(row => row.includes('FAKE_CLAUDE_OK')), {
+  await waitFor(async () => (await readTranscript()).some(row => row.includes(fakeClaudeEchoResponseText(prompt))), {
     timeoutMs: 20_000, context: 'Claude answers the queued Home prompt after native resume',
   });
   expect(await readPending()).toEqual([]);
-}, 240_000);
+});
 
 it('answers Home input when another pool is created with the same Claude account', async () => {
   const {
@@ -242,23 +242,20 @@ it('answers Home input when another pool is created with the same Claude account
   await initial.leave();
   await startTerminal('resumed', ['resume', sessionId]);
 
-  const answerCount = async () => (await readTranscript()).filter(row => row.includes('FAKE_CLAUDE_OK')).length;
-  const waitForAnswer = (previousCount: number, prompt: string) => waitFor(async () =>
-    await answerCount() > previousCount, {
+  const waitForAnswer = (prompt: string) => waitFor(async () =>
+    (await readTranscript()).some(row => row.includes(fakeClaudeEchoResponseText(prompt))), {
     timeoutMs: 20_000, intervalMs: 250, context: 'Home receives the Claude answer to: ' + prompt,
   });
   const control = 'a Home prompt before creating another pool';
-  const beforeControl = await answerCount();
   await enqueue(control);
-  await waitForAnswer(beforeControl, control);
+  await waitForAnswer(control);
 
   const ownPool = await readPool();
   const otherPool = await createOtherPool();
   expect(otherPool.activeConnectedAccountId).toBe(ownPool.activeConnectedAccountId);
   const prompt = 'a Home prompt after creating another pool';
-  const beforePrompt = await answerCount();
   await enqueue(prompt);
-  await expect.soft(waitForAnswer(beforePrompt, prompt)).resolves.toBeUndefined();
+  await expect.soft(waitForAnswer(prompt)).resolves.toBeUndefined();
   expect.soft((await readPending())?.map(({ localId, status }) => ({ localId, status }))).toEqual([]);
   expect.soft((await readTranscript()).filter(row =>
     row.includes('"type":"connected-service-account-switch-attempt"')
@@ -267,7 +264,7 @@ it('answers Home input when another pool is created with the same Claude account
     activeConnectedAccountId: ownPool.activeConnectedAccountId,
     generation: ownPool.generation,
   });
-}, 240_000);
+});
 
 it.each([
   { name: 'exhausted credits', prompt: 'test exhausted credits', dated: false },
@@ -284,6 +281,9 @@ it.each([
   initial.terminal.write(warmup + '\r');
   await waitFor(() => initial.hasOutput(fakeClaudeEchoResponseText(warmup)), { timeoutMs: 20_000, context: 'native terminal answers the first prompt' });
   await waitForResumeIdentity();
+  await waitFor(async () => (await readSession()).latestTurnStatus === 'completed', {
+    timeoutMs: 20_000, context: 'Home receives the completed native warmup turn',
+  });
 
   initial.terminal.write(prompt + '\r');
   await waitFor(async () => !!(await readSession()).lastRuntimeIssue, { timeoutMs: 30_000, context: 'the native failure reaches Home' });
@@ -326,7 +326,7 @@ it.each([
 
   if (newTerminalTurn) {
     await waitFor(async () => (await readPoolRecovery())?.status === 'waiting', {
-      timeoutMs: 30_000, context: 'the refused turn still has an armed retry after the terminal leaves',
+      timeoutMs: 30_000, context: 'the refused turn remains pending after the terminal leaves',
     });
     const resumed = await startTerminal('resumed-after-pool-move', ['resume', sessionId]);
     const newPrompt = 'a new message typed after the pool moved';
@@ -353,4 +353,4 @@ it.each([
     expect((await readSession()).latestTurnStatus).toBe('completed');
     expect((await readTranscript()).some(row => row.includes('Continue where you left off'))).toBe(false);
   }
-}, 330_000);
+});

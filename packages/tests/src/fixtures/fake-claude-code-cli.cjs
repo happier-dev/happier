@@ -1953,7 +1953,12 @@ async function runSdkStreamUntilEof() {
     }
 
     const reply = `FAKE_CLAUDE_OK_${turn}`;
-    const replyText = continuityScenario ? `${reply} ${fakeClaudeEchoResponseText(promptText)}` : reply;
+    let replyText = continuityScenario ? `${reply} ${fakeClaudeEchoResponseText(promptText)}` : reply;
+    if (scenario === 'terminal-resume') {
+      // The fixture uses single-line prompts. Happier can prepend context before the message.
+      const input = submittedPrompt.trimEnd().split('\n').at(-1);
+      if (input) replyText = `${reply} ${fakeClaudeEchoResponseText(input)}`;
+    }
     const assistant = createAssistantMessage([{ type: 'text', text: replyText }]);
 
     emitSdk(assistant);
