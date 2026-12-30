@@ -1941,6 +1941,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                 skippedReason: props.run.skippedReason ?? props.run.errorCode,
                                 skippedSummary: props.run.skippedSummary,
                                 observedAgentTurns: props.run.observedAgentTurns,
+                                stepProgress: props.run.stepProgress,
+                                stepProgressCurrentness: props.run.stepProgressCurrentness,
                                 sessionPlacement: props.sessionPlacement,
                                 machineLabel: props.machineName,
                             })}

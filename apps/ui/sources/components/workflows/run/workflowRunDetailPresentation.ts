@@ -1200,8 +1200,13 @@ export function isObservedCompletionTransition(params: Readonly<{
     return params.nextState === 'succeeded';
 }
 
+type QuietSkippedRunFacts = Pick<WorkflowRunSummaryV1, 'skippedSummary' | 'observedAgentTurns' | 'stepProgress' | 'stepProgressCurrentness'>;
+
 /** Use the Run summary to present a quiet outcome before its detail is opened: a skipped Run, or one whose answer never reached its chat. */
-export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'answerUndelivered' | 'skippedReason' | 'errorCode' | 'skippedSummary' | 'observedAgentTurns' | 'where' | 'hasFailedSteps'> | null | undefined, machineLabel?: string | null): string | null {
+export function readQuietWorkflowRunRowSubtitle(
+    summary: (QuietSkippedRunFacts & Pick<WorkflowRunSummaryV1, 'state' | 'answerUndelivered' | 'skippedReason' | 'errorCode' | 'where' | 'hasFailedSteps'>) | null | undefined,
+    machineLabel?: string | null,
+): string | null {
     if (summary?.state === 'succeeded' && summary.hasFailedSteps) return null;
     if (summary?.answerUndelivered) return t('workflows.list.answerUndelivered');
     const skippedReason = summary?.skippedReason ?? summary?.errorCode;
@@ -1212,10 +1217,8 @@ export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummary
 }
 
 /** Shared copy for a quiet outcome. */
-export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
+export function formatQuietSkippedRunRowSubtitle(params: QuietSkippedRunFacts & Readonly<{
     skippedReason?: string | null;
-    skippedSummary?: string | null;
-    observedAgentTurns?: number;
     sessionPlacement?: NonNullable<WorkflowRunSummaryV1['where']>['sessionPlacement'] | null;
     machineLabel?: string | null;
 }>): string {
@@ -1229,7 +1232,11 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
         case 'bot_paused': outcome = t('workflows.problem.botPaused'); break;
         case 'no_matching_tests': outcome = t('workflows.problem.noMatchingTests'); break;
         case 'no_work':
-        default: outcome = params.skippedSummary?.trim() || t('workflows.triggers.row.skippedNothingToDo');
+        default: {
+            const detailsUnavailable = params.stepProgress === null && !params.stepProgressCurrentness;
+            outcome = params.skippedSummary?.trim() || t(detailsUnavailable
+                ? 'tools.workflowActivityView.unavailable' : 'workflows.triggers.row.skippedNothingToDo');
+        }
     }
     if (params.observedAgentTurns !== undefined) {
         outcome = [outcome.replace(/\.\s*$/u, ''),

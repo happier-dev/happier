@@ -10,6 +10,8 @@ import {
 } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 import { buildDiscussionTimelineItems } from '@/components/discussions/discussionTimelineProjection';
+import { readQuietWorkflowRunRowSubtitle } from '@/components/workflows/run/workflowRunDetailPresentation';
+import { t } from '@/text';
 
 import {
     createWorkflowRunsDomain,
@@ -683,16 +685,50 @@ describe('workflow run body store', () => {
             usageSummary: { ...usageSummary } })])).toBe(controlled);
     });
 
-    it.each([0, 3])('retains the opened skipped Run turn count (%i) across activity and History reads', count => {
-        const run = createWorkflowRunSummaryFixture({ id: 'skipped-run', state: 'skipped', revision: 4 });
-        const activity = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
-        expect(activity[run.id]?.summary).not.toHaveProperty('observedAgentTurns');
-        const stepProgressCurrentness = { recordId: 'root', attempt: '0', contentRevision: '4' };
-        const opened = workflowRunRowFromSummary({ ...run, stepProgress: null, stepProgressCurrentness, observedAgentTurns: count });
-        const history = mergeWorkflowRunBodies(activity, [opened]);
-        expect(history[run.id]?.summary?.observedAgentTurns).toBe(count);
-        const refreshed = mergeWorkflowRunBodies(history, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
-        expect(refreshed[run.id]?.summary?.observedAgentTurns).toBe(count);
+    it('shows the saved quiet explanation when History opens after Activity and keeps it through lean updates', () => {
+        const store = createStore<State>()((set, get) => createWorkflowRunsDomain({ set, get }));
+        const run = createWorkflowRunSummaryFixture({ id: 'skipped-run', state: 'skipped', skippedReason: 'no_work', revision: 4 });
+        const opened = createWorkflowRunSummaryFixture({ ...run, stepProgress: null,
+            stepProgressCurrentness: { recordId: 'root', attempt: '0', contentRevision: '4' },
+            observedAgentTurns: 0, skippedSummary: 'No overdue jobs' });
+        const read = (value: typeof run) => store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(value)], null);
+        const historyRow = () => resolveWorkflowRunRows(store.getState().workflowRunsById, [run.id])[0]?.summary;
+        const subtitle = () => readQuietWorkflowRunRowSubtitle(historyRow());
+        const explanation = `No overdue jobs · ${t('workflows.triggerRunFold.observedAgentTurns', { count: 0 })}`;
+
+        read(run);
+        expect(subtitle()).toBe(t('workflows.triggers.row.skippedNothingToDo'));
+        read(opened);
+        expect.soft(subtitle()).toBe(explanation);
+
+        const stateAfterOpen = store.getState();
+        read(structuredClone(opened));
+        read(run);
+        expect.soft(subtitle()).toBe(explanation);
+        expect(store.getState()).toBe(stateAfterOpen);
+
+        read(createWorkflowRunSummaryFixture({ ...run, revision: 5 }));
+        expect(historyRow()?.revision).toBe(5);
+        expect.soft(subtitle()).toBe(explanation);
+        read(createWorkflowRunSummaryFixture({ ...opened, revision: 5 }));
+        expect(subtitle()).toBe(explanation);
+    });
+
+    it('clears the stale quiet explanation when History cannot open its root and restores it when reopened', () => {
+        const run = createWorkflowRunSummaryFixture({ id: 'skipped-run', state: 'skipped', skippedReason: 'no_work', revision: 4 });
+        const opened = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ ...run, stepProgress: null,
+            stepProgressCurrentness: { recordId: 'root', attempt: '0', contentRevision: '4' },
+            observedAgentTurns: 0, skippedSummary: 'No overdue jobs' }));
+        const unavailable = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ ...run, stepProgress: null,
+            stepProgressCurrentness: null }));
+        const history = mergeWorkflowRunBodies({}, [opened]);
+        const lost = mergeWorkflowRunBodies(history, [unavailable]);
+        const lostSummary = lost[run.id]?.summary;
+        expect.soft(lostSummary?.skippedSummary).toBeUndefined();
+        expect(lostSummary?.observedAgentTurns).toBeUndefined();
+        expect.soft(readQuietWorkflowRunRowSubtitle(lostSummary)).toBe(t('tools.workflowActivityView.unavailable'));
+        const reopened = mergeWorkflowRunBodies(lost, [opened]);
+        expect(readQuietWorkflowRunRowSubtitle(reopened[run.id]?.summary)).toBe(readQuietWorkflowRunRowSubtitle(history[run.id]?.summary));
     });
 
     it('orders authored progress by the existing root observation even when parent revision and time do not move', () => {

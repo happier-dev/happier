@@ -83,6 +83,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
     // An event that met an open Run starts none, so it has no Run to name.
     if (reason.success && (entry.runId || reason.data === 'overlap_coalesced')) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
         skippedSummary: run?.skippedSummary, observedAgentTurns: run?.observedAgentTurns,
+        stepProgress: run?.stepProgress, stepProgressCurrentness: run?.stepProgressCurrentness,
         sessionPlacement: run?.where?.sessionPlacement, machineLabel });
 }
 

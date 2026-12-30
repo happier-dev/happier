@@ -799,10 +799,12 @@ function selectCurrentSummaryProjection(
     if (summary.outsideServiceOrigins !== outsideServiceOrigins) {
         summary = { ...summary, outsideServiceOrigins };
     }
-    const { observedAgentTurns } = progressSource;
-    if (summary.observedAgentTurns !== observedAgentTurns) {
-        const { observedAgentTurns: _previousTurns, ...withoutTurns } = summary;
-        summary = observedAgentTurns === undefined ? withoutTurns : { ...withoutTurns, observedAgentTurns };
+    const { observedAgentTurns, skippedSummary } = progressSource;
+    if (summary.observedAgentTurns !== observedAgentTurns || summary.skippedSummary !== skippedSummary) {
+        const { observedAgentTurns: _previousTurns, skippedSummary: _previousSummary, ...rest } = summary;
+        summary = { ...rest,
+            ...(observedAgentTurns === undefined ? {} : { observedAgentTurns }),
+            ...(skippedSummary === undefined ? {} : { skippedSummary }) };
     }
     // Opening private content can recover without advancing the server-owned
     // Run revision. At the same accepted revision an available projection is
