@@ -27,8 +27,9 @@ import {
   WorkflowSelectionBindingV1Schema,
   WorkflowStepSelectionV1Schema,
   WorkflowParticipantBindingV1Schema,
-  WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema,
 } from './workflowV1.js';
+// From its own file: this one is also loaded while './workflowV1.js' is still loading, and gives the schema on.
+import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema } from './workflowExecutionTargetV1.js';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema, WorkflowRunSeedAddressV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 export { WorkflowArtifactRevisionV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { WorkflowInvocationPathV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from './workflowProgressV1.js';

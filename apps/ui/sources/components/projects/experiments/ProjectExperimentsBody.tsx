@@ -46,7 +46,7 @@ export const ProjectExperimentsBody = React.memo(function ProjectExperimentsBody
     return (<>
         <ExperimentsPage onOpen={open} onNew={canStart ? () => setStarting(true) : null}
             entries={runs.status === 'loading' && entries.length === 0 ? null : entries}
-            problem={runs.status === 'failed' ? <WorkflowRunsReadFailure runs={runs} testID="experiments-failed" size="section" /> : undefined}
+            problem={runs.status === 'failed' ? <WorkflowRunsReadFailure runs={runs} testID="experiments-failed" size="pane" /> : undefined}
             onMore={runs.hasMore ? () => { void runs.loadMore(); } : undefined} loadingMore={runs.loadingMore}
             readEntry={accountLifetime === null ? undefined : (entry, draw) => {
                 const run = byId.get(entry.id);

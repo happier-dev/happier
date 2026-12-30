@@ -103,7 +103,7 @@ function isPicked(run: ExperimentRun, attempt: ExperimentAttempt, evaluation: Ev
     if (kept.status === 'kept') return (attempt.revision ?? attempt.readings[0]?.source.revision) === kept.revision;
     if (confirmation?.chosenReadings.length) return confirmation.chosenReadings.some(({ source }) => has(source.invocation));
     if (evaluation?.selectedIndex !== undefined) return attempt.scope.index === evaluation.selectedIndex;
-    return run.mode === 'improve' && run.attempts.findLast((item) => read(evaluationSchema, item.evaluation)?.outcome === 'gain') === attempt;
+    return run.mode === 'improve' && [...run.attempts].reverse().find((item) => read(evaluationSchema, item.evaluation)?.outcome === 'gain') === attempt;
 }
 
 export const readExperimentAttemptId = ({ scope }: ExperimentAttempt) => `${scope.blockId}:${scope.index}`;
@@ -174,7 +174,7 @@ function readEnd(run: ExperimentRun, reached: boolean, better: boolean, paused: 
 
 /** Words and numbers for the page. Which try is best, and why one wasn't kept, was decided by the experiment's evaluator. */
 export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLabels): ExperimentView {
-    const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).findLast((item) => item !== undefined) ?? read(ruleSchema, run.rule);
+    const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).reverse().find((item) => item !== undefined) ?? read(ruleSchema, run.rule);
     const compared = run.mode === 'compare';
     const conditions = rule?.conditions ?? read(comparedRuleSchema, run.rule)?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
     const primary = rule?.goodEnough ?? conditions.find((condition) => condition.kind === 'measure' && !condition.mustStay);
