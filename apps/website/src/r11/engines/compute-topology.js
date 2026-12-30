@@ -264,7 +264,7 @@ export function mountComputeTopology(scope) {
   new IntersectionObserver(
     (es) => {
       clearTimeout(t);
-      if (es.some((e) => e.isIntersecting)) t = setTimeout(cycle, 2000);
+      if (es.some((e) => e.isIntersecting)) t = setTimeout(cycle, 500);
     },
     { threshold: 0.25 },
   ).observe(root);

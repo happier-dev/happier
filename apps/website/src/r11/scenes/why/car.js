@@ -44,6 +44,9 @@ export function mount(host) {
   go.onclick = () => { way = -way; set(go, way > 0 ? 'Everybody back in' : 'Let them out'); if (STILL) { at = way > 0 ? OUT : 0; draw(0, 0); } };
 }
 
+/** The car with nobody and nothing left in it, for the short version. */
+export const carOpen = CAR().replace('class="wy-car__d"', 'class="wy-car__d wy-car__d--open"');
+
 /** The end of the page: the same car, and it has done its work. */
 const SALE = '<g class="wy-sale"><rect x="78" y="100" width="116" height="38" rx="5" fill="#fffaf0" transform="rotate(-3 136 119)"/><text x="136" y="125" text-anchor="middle" transform="rotate(-3 136 119)">For sale</text></g>';
 export const end = `<div class="wy wy-end">${stage(330, GROUND, `${el('wy-car__c', 0, 262, CAR(SALE), 270)}${each(6, (i) => el('wy-end__a', [-560, -400, -250, 300, 450, 620][i], 268 + (i % 2) * 14, agent(AGENTS[[4, 1, 0, 2, 3, 9][i]].id, { up: i === 2 }), 84))}${says('wy-end__b', -250, 128, 'One careful owner.')}`)}</div>`;

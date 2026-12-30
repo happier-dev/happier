@@ -9,7 +9,7 @@ const page = {
     sections: why.sections.map((section: { html?: string }) => ({ ...section, html: section.html && fill(section.html) })),
 };
 
-/** /why: twenty reasons, with live scenes (r11/data/why.js). It exists in English only (routes.tsx). */
+/** /why: the reasons people switch and stay, with live scenes (r11/data/why.js). It exists in English only (routes.tsx). */
 export function WhyPage() {
     return <EditorialFeaturePage slug="why" data={page} />;
 }

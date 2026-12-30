@@ -184,7 +184,7 @@ export function mountSwitch(sec) {
 
   // The self-playing demo: press the next control, then take the step. Any real press stops it; Replay starts it again.
   const NEXT = [() => chip, () => q('[data-sw-opt="codex"]'), () => send, () => back];
-  const WAIT = [2200, 1500, 2000, 3800];
+  const WAIT = [450, 1500, 2000, 3800];
   function tick() {
     clearTimeout(auto); clearTimeout(press);
     if (!autoplay || !visible || reduced() || step >= 4) return;

@@ -30,7 +30,7 @@ export const terminal = {
     const pre = host.querySelector('.wy-term pre'); if (STILL) return; const first = 3; let shown = '', done = false;
     // The first exchange is there already; what is typed after it arrives letter by letter, once.
     timeline({ el: host.querySelector('.wy-term'), frame(t) {
-      if (done) return; let left = Math.max(0, t - 0.6) * 58, out = TERM.slice(0, first).map((l) => line(l)).join('');
+      if (done) return; let left = Math.max(0, t - 0.1) * 58, out = TERM.slice(0, first).map((l) => line(l)).join('');
       for (const l of TERM.slice(first)) { if (left <= 0) break; out += line(l, Math.floor(left)); left -= l[1].length + 26; }
       done = left > 0; if (out !== shown) { shown = out; pre.innerHTML = out + (done ? '' : '<span class="cur"></span>'); }
     } });
@@ -57,7 +57,7 @@ export const actions = {
   mount(host) {
     const root = host.querySelector('.wy-same'), canvas = root.querySelector('canvas'), rows = [...root.querySelectorAll('li')], one = root.querySelector('.wy-same__1'), to = root.querySelector('.wy-same__2');
     timeline({ el: root, frame(t) {
-      const i = STILL ? -1 : Math.floor(t / 3) % rows.length, f = (t / 3) % 1; rows.forEach((r, n) => r.toggleAttribute('data-on', n === i)); if (innerWidth < 1080) return;
+      const i = STILL ? -1 : Math.floor(t / 1.8) % rows.length, f = (t / 1.8) % 1; rows.forEach((r, n) => r.toggleAttribute('data-on', n === i)); if (innerWidth < 1080) return;
       const { c, at } = sheet(canvas), look = colours(), O = at(one), T = at(to);
       rows.forEach((r, n) => { const R = at(r); dotLine(c, [R.r + 4, R.cy], [O.l - 4, O.cy], { ...look, phase: n === i && f < 0.5 ? f / 0.5 : null }); }); dotLine(c, [O.r + 4, O.cy], [T.l - 8, O.cy], { ...look, phase: i >= 0 && f >= 0.5 && f < 0.85 ? (f - 0.5) / 0.35 : null });
     } });
@@ -65,7 +65,7 @@ export const actions = {
 };
 
 /* ── One setup, every machine ── */
-const SETUP = [['Add an MCP server, once', 2.6], ['Every machine has it', 2.2], ['A session on MacBook Pro starts a subagent on Mac Studio', 3], ['The subagent reports back', 2.6]];
+const SETUP = [['Add an MCP server, once', 1.3], ['Every machine has it', 1.6], ['A session on MacBook Pro starts a subagent on Mac Studio', 2.4], ['The subagent reports back', 2]];
 const MACHINES = [['MacBook Pro', '<rect x="8" y="8" width="32" height="22" rx="3"/><path d="M3 36h42"/>'], ['Mac Studio', '<rect x="10" y="14" width="28" height="20" rx="5"/><path d="M16 27h7M30 27h2"/>'], ['Cloud VM', '<path d="M15 35a9 9 0 0 1-1-18 11 11 0 0 1 21-1 9.500 9.500 0 0 1-1 19z"/>']];
 export const setup = {
   html: `<div class="wy-two"><div class="wy-net"><canvas class="wy-net__l" aria-hidden="true"></canvas><div class="wy-net__a"><canvas width="144" height="144" aria-hidden="true"></canvas><b>Your account</b><span>${SETUP[0][0]}</span></div><ul>${MACHINES.map(([name, d]) => `<li><svg viewBox="0 0 48 44" width="52" height="48" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg><b>${name}</b></li>`).join('')}</ul></div>
@@ -83,7 +83,7 @@ export const setup = {
 };
 
 /* ── A session that changes accounts before the limit ── */
-const ACCOUNTS = [['Personal', 62, 1.6, '2h 10m'], ['Work', 41, 1.5, '38m'], ['On-call', 12, 1.1, '4d 0h']], NEAR = 90;
+const ACCOUNTS = [['Personal', 82, 1.9, '2h 10m'], ['Work', 41, 1.5, '38m'], ['On-call', 12, 1.1, '4d 0h']], NEAR = 90;
 export const quota = {
   html: `<div class="wy-two"><div class="wy-bars"><p class="wy-bars__s">Your session is on Personal.</p><ul>${ACCOUNTS.map(([name, v, , reset], i) => `<li${i ? '' : ' data-active'} style="--v:${v}%"><div><b>${name}</b><em>Your session</em><time>resets in ${reset}</time></div><i></i><span>${v}% used</span></li>`).join('')}</ul><p class="wy-bars__n">Pool policy set to <b>Expiring first</b>: sessions rotate cleanly before hitting a rate limit.</p></div>
     ${pic({ real: 'accounts.hero', crop: [620, 536, 1640, 908], alt: 'An account pool: how much is left across it, and three accounts, each with its own usage bars.' })}</div>`,

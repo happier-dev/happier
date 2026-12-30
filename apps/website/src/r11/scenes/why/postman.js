@@ -1,0 +1,31 @@
+// The postman who knows the street: which dog wants a biscuit, whose bell is broken, where the parcel goes. One name he has never seen, so he asks you, once.
+// A Bot is like that: it has one job, remembers your answers and asks when it doesn't know.
+import { STILL, clamp, ease, set, timeline } from '../scene.js';
+import { each, guy, says, show, stage } from './parts.js';
+
+const G = 318, GAP = 440, C = ['#c9764f', '#5d8f5a', '#8d6bd1', '#d99a3a'], ROOF = ['#7d4030', '#35583a', '#57408c', '#8f5f1e'];
+const DOG = '<g class="wy-dog"><path d="M-34 0v-20q0-18 18-18h26l14-18q22-4 22 16l-14 8v32H20v-14h-34V0z" fill="#8a5a34"/><path d="M22-56l-8-16 18 6z" fill="#6b4331"/><circle cx="32" cy="-44" r="2.800" fill="#17161a"/><path class="wy-dog__t" d="M-34-26q-16-6-14-24" fill="none" stroke="#8a5a34" stroke-width="7" stroke-linecap="round"/></g>';
+const EXTRA = [DOG, '<g transform="translate(-6 -110)"><rect x="-9" y="-12" width="18" height="24" rx="4" fill="#fffaf0"/><circle r="5" fill="#8b8175"/><path d="M-13-16L13 16" stroke="#e2513f" stroke-width="4" stroke-linecap="round"/></g>', '<g><path d="M-30-36h52l-9 36h-34z" fill="#c9764f"/><circle cx="-16" cy="-56" r="13" fill="#e2513f"/><circle cx="6" cy="-62" r="13" fill="#f0c24b"/><path d="M-16-44v10M6-50v16" stroke="#3f6b4f" stroke-width="5"/><g class="wy-parcel"><path d="M18-30h40V0H18z" fill="#dcb27c"/><path d="M38-30V0M18-16h40" stroke="#e2513f" stroke-width="4"/></g></g>', '<g transform="translate(6 -84)"><rect x="-34" y="-14" width="68" height="24" rx="4" fill="#fffaf0"/><text y="3" text-anchor="middle" class="wy-nm">Quillfeather</text></g>'];
+const house = (i) => { const k = ((i % 4) + 4) % 4; return `<g transform="translate(${i * GAP} ${G})"><path d="M-150-190h260V0h-260z" fill="${C[k]}"/><path d="M-172-186L-20-268 132-186z" fill="${ROOF[k]}"/><path d="M-126-150h62v56h-62z" fill="#fffaf0"/><path d="M-119-143h48v42h-48z" class="wy-pw"/><path d="M-16-120h62V0h-62z" fill="#fffaf0"/><path d="M-9-113h48V0H-9z" fill="${ROOF[k]}"/><circle cx="31" cy="-52" r="4" fill="#f0c24b"/><path d="M-3-68h36v9H-3z" fill="#f0c24b"/><g class="wy-xt wy-xt--${k}" transform="translate(98 0)">${EXTRA[k]}</g><path d="M150 0v-46M190 0v-46M230 0v-46M270 0v-46M130-34h170" stroke="#fffaf0" stroke-width="7" opacity=".8"/></g>`; };
+const BOT = `<div class="wy-e wy-post" style="--x:0px;--y:${G + 34}px;--w:118px"><img class="t-dark" src="/r11/assets/bots/crab-dark.png" alt="" width="112" height="112"><img class="t-light" src="/r11/assets/bots/crab-light.png" alt="" width="112" height="112"><svg viewBox="0 0 104 104"><path d="M26 22q0-18 26-18t26 18z" fill="#33548c"/><path d="M20 20h64q6 0 6 6H14q0-6 6-6z" fill="#23222a"/><circle cx="52" cy="13" r="5" fill="#f0c24b"/><path d="M16 50q34 34 60 18" fill="none" stroke="#6b4331" stroke-width="5"/><path d="M66 60h32v26H66z" fill="#8a5a34"/><path d="M66 60h32v11H66z" fill="#6b4331"/><path d="M74 56h20v8H74z" fill="#fffaf0"/></svg></div>`;
+const SAY = ['A biscuit for the dog.', 'The bell is broken. Knock, knock.', 'Behind the flowerpot.', 'Quillfeather? Who is that?'];
+const LINES = ['It knows the dog.', 'You told it about the bell in March.', 'And where the parcel goes when nobody is in.', 'This name is new. It asks you, once.'], ANSWER = ['Top floor.', 'Leave it with Ana.'];
+
+export const html = `<div class="wy wy-round">${stage(400, `<path d="M-1200 ${G + 14}h2400v100h-2400z" class="wy-g"/><path d="M-1200 ${G}h2400v16h-2400z" fill="#d9cdb8"/><g class="wy-street">${each(10, (i) => house(i - 4))}</g>`, `${BOT}<div class="wy-e wy-round__y" style="--x:150px;--y:${G + 44}px;--w:84px">${guy('maya')}</div>${says('wy-round__b', 0, G - 104, SAY[3])}${says('wy-round__c', 150, G - 140, 'Top floor.')}`)}
+  <div class="wy-keys" role="group" aria-label="Your answer about the new name">${ANSWER.map((a) => `<button type="button">${a.slice(0, -1)}</button>`).join('')}</div><p class="wy-say" aria-live="polite">${LINES[3]}</p></div>`;
+const WALK = 0.75, STAY = 1.55, STOP = WALK + STAY;
+export function mount(host) {
+  const root = host.querySelector('.wy-round'), street = root.querySelector('.wy-street'), bot = root.querySelector('.wy-post'), you = root.querySelector('.wy-round__y'), b = root.querySelector('.wy-round__b'), c = root.querySelector('.wy-round__c'), line = root.querySelector('.wy-say'), keys = [...root.querySelectorAll('.wy-keys button')], dogs = [...root.querySelectorAll('.wy-dog')], parcels = [...root.querySelectorAll('.wy-parcel')];
+  // `s` is the house it stands at; the walk to it comes first. It waits at the new name until you answer, or answers itself after a while with the first one.
+  let s = STILL ? 3 : 2, u = STILL ? STOP : WALK * 0.4, knows = -1, told = 0;
+  const say = (i) => { knows = i; told = 2.2; if (STILL) frame(0, 0); };
+  const frame = (t, dt) => {
+    const k = s % 4, asks = k === 3 && knows < 0; u += dt; told = Math.max(0, told - dt); if (asks && u > STOP + 3.4) say(0); if (!STILL && !asks && !told && u > STOP) { s++; u = 0; if (s % 4 === 0 && s > 7) knows = -1; }
+    const m = ease(clamp(u / WALK)), at = s - 1 + m, walking = m > 0.01 && m < 0.99; street.setAttribute('transform', `translate(${(-(((at % 4) + 4) % 4) * GAP - 20).toFixed(1)} 0)`);
+    bot.style.transform = `translate(0, ${(G + 34 - (walking ? Math.abs(Math.sin(t * 11)) * 11 : Math.abs(Math.sin(t * 3)) * 3)).toFixed(1)}px) translate(-50%, -100%) rotate(${(walking ? Math.sin(t * 11) * 5 : 0).toFixed(1)}deg)`;
+    dogs.forEach((d) => d.setAttribute('transform', k === 0 && !walking ? `translate(0 ${(-Math.abs(Math.sin(t * 7)) * 17).toFixed(1)})` : '')); parcels.forEach((p) => { p.style.opacity = k === 2 && u > WALK + 0.35 ? 1 : 0; });
+    set(b, k < 3 ? SAY[k] : knows < 0 ? SAY[3] : told ? 'I’ll remember.' : `Quillfeather: ${ANSWER[knows][0].toLowerCase()}${ANSWER[knows].slice(1)}`); show(b, u > WALK * 0.8 ? 1 : 0); show(you, asks || told ? clamp((u - WALK) * 4) : 0); show(c, told ? 1 : 0); if (knows >= 0) set(c, ANSWER[knows]);
+    set(line, k < 3 ? LINES[k] : knows < 0 ? LINES[3] : told ? 'From now on it knows.' : 'It doesn’t ask you twice.'); keys.forEach((x, i) => { x.disabled = !asks; x.setAttribute('aria-pressed', String(i === knows)); });
+  };
+  keys.forEach((x, i) => { x.onclick = () => say(i); }); timeline({ el: root, frame });
+}
