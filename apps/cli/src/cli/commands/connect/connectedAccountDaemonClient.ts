@@ -78,12 +78,13 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
     credential: hasStoredSessionCredentialProvenance(params.credentials) ? 'terminal' : 'api_token', surface: 'cli',
   });
   const serverHttpBaseUrl = params.serverHttpBaseUrl;
+  const home = { serverId: params.serverId, serverApiUrl: serverHttpBaseUrl };
   const lifetime = new AbortController();
   let savedSecretOperationContext: SavedSecretOperationContextV1 | undefined;
   let registry: Promise<Awaited<ReturnType<typeof resolveAccountExecutionRuntime>>['registry']> | undefined;
   const readRegistry = () => {
     lifetime.signal.throwIfAborted();
-    registry ??= runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+    registry ??= runWithServerHttpBaseUrl(home, async () => {
       const [
         { ensureCliActionPolicySettings },
         { resolveAccountExecutionRuntime },
@@ -121,10 +122,10 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
       const host = owner.connectedAccountAuthenticationHost;
       if (!host) throw createActionExecuteFailureError({ ok: false, errorCode: 'connected_account_service_unavailable', error: 'connected_account_service_unavailable' });
       const executorOptions = { credentials: params.credentials, savedSecretOperationContext,
-        serverId: params.serverId, serverApiUrl: serverHttpBaseUrl,
+        ...home,
         ...(params.onApprovalRequested ? { onApprovalRequested: params.onApprovalRequested } : {}),
         ...(machineId ? { machineId } : {}) };
-      const nativeExecutor = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCliActionExecutorFromCredentials({
+      const nativeExecutor = runWithServerHttpBaseUrl(home, () => createCliActionExecutorFromCredentials({
         ...executorOptions, connectedAccountAuthenticationHost: host }));
       const executeHostedAction = async (id: ActionId, operands: unknown, context: ActionExecutorContext | undefined,
         selectedHost: typeof host) => {
@@ -147,7 +148,7 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
           ? executeHostedAction(id, operands, context, host) : nativeExecutor.execute(id, operands, context);
       } };
     }
-    return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => executor!.execute(actionId, input, { surface: 'cli',
+    return await runWithServerHttpBaseUrl(home, () => executor!.execute(actionId, input, { surface: 'cli',
       authority,
       actionCaller: { kind: 'host' }, actionRequestId: randomUUID(),
       ...(signal && actionId !== CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.cancel ? { signal } : {}) }));
@@ -165,7 +166,7 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
     async listAccounts(services) {
       lifetime.signal.throwIfAborted();
       if (services.length === 0) return [];
-      const listed = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => listQualifiedConnectedAccountsV4({
+      const listed = await runWithServerHttpBaseUrl(home, () => listQualifiedConnectedAccountsV4({
         token: params.credentials.token,
         services,
         ...(params.signal ? { signal: params.signal } : {}),
@@ -175,7 +176,7 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
     async readAccountLabels() {
       try {
         await readRegistry();
-        return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        return await runWithServerHttpBaseUrl(home, async () => {
           const { loadConnectedAccountLabels } = await import('@/settings/connected/connectedAccountNames');
           return await loadConnectedAccountLabels({ credentials: params.credentials, serverHttpBaseUrl,
             operationContext: savedSecretOperationContext, ...(params.signal ? { signal: params.signal } : {}) });
