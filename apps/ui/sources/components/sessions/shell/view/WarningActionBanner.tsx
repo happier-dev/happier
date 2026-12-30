@@ -153,6 +153,8 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                 columnGap: theme.space.s4,
                 rowGap: theme.space.s6,
                 justifyContent: 'flex-end',
+                // Below the copy the buttons stand apart from its last line.
+                marginTop: inlineActions ? 0 : theme.space.s6,
                 maxWidth: inlineActions ? availableWidth / 2 : '100%',
                 width: inlineActions ? undefined : '100%',
             }}
