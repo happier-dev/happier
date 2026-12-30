@@ -221,6 +221,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             });
             const issue: SessionSecretGrantRequestV1 = { operation: "set", ...target, grants: [grant] };
             const { result: issued, summary } = await captureSqlTelemetry(() => send(issue));
+            if (!summary) throw new Error("Expected SQL telemetry for Session resource publication");
             console.info("Session start resource publication SQL", { placement, requests: 1, statements: summary.sqlCount });
             expect(issued.statusCode, issued.body).toBe(200);
             expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant] });
@@ -672,6 +673,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect(baseline.result.json()).toEqual({ ok: false, error: "machine_unavailable" });
             const picked = await captureSqlTelemetry(() => publish(requester, [second], true));
             expect(picked.result.json(), picked.result.body).toEqual({ ok: true, grants: [second] });
+            if (!baseline.summary || !picked.summary) throw new Error("Expected SQL telemetry for both connected account requests");
             console.info("Session connected account pick SQL", { before: baseline.summary.sqlCount, after: picked.summary.sqlCount });
             expect((await publish(custodian, [second], true)).json()).toEqual({ ok: false, error: "session_unavailable" });
             expect((await publish(requester, [{ ...second, installationId: "other-installation" }], true)).json())
