@@ -229,17 +229,18 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const needSites = plugins?.seo === 'available' && scheduleSitesRequested;
   const [sitesRead, reloadSites] = useSocialRead(hostApi, needSites ? readSeoSites : null);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
-  const [homeDeliveryRequested, setHomeDeliveryRequested] = useState(false);
+  const [scheduleProjectsRequested, setScheduleProjectsRequested] = useState(false);
   const projectServerId = accountScope?.serverId;
   const readProjects = useCallback(async (host: PluginUiHostApi, signal: AbortSignal) => {
     if (!projectServerId) return EMPTY_PROJECTS;
-    const { items } = await host.executeAction('projects.list', { serverId: projectServerId }, { signal });
-    return items.flatMap(({ machineId, rootPath, workspaceAddress }) => machineId === undefined ? [] : [{
+    const { items, coverage, truncated } = await host.executeAction('projects.list', { serverId: projectServerId }, { signal });
+    const projects = items.flatMap(({ machineId, rootPath, workspaceAddress }) => machineId === undefined ? [] : [{
       machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId,
     }]);
+    return projects.length > 0 || (coverage === 'complete' && !truncated) ? projects : null;
   }, [projectServerId]);
-  const [projectRead, reloadProjects] = useSocialRead(hostApi, scheduleSitesRequested && homeDeliveryRequested && projectServerId ? readProjects : null);
-  const cloudProjects = projectRead?.status === 'fulfilled' ? projectRead.value
+  const [projectRead, reloadProjects] = useSocialRead(hostApi, scheduleProjectsRequested && projectServerId ? readProjects : null);
+  const accountProjects = projectRead?.status === 'fulfilled' ? projectRead.value
     : projectRead?.status === 'rejected' ? null : undefined;
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
@@ -255,7 +256,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }
     return projectSocialPublished({ posts, accounts, analytics, replies: inbox.items });
   }, [accounts, analytics, inbox.items, inbox.needsHistory, inbox.publications, rows]);
-  const projects = useMemo(() => scheduleProjects(rows), [rows]);
+  const projects = useMemo(() => scheduleProjects(rows, accountProjects ?? EMPTY_PROJECTS), [rows, accountProjects]);
   function rescheduleGroup(row: HistoryRow) {
     const automationId = row.automation?.automationId;
     if (!automationId) return [row];
@@ -524,9 +525,12 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           return true;
         }} />;
     }}
-    onComposerClose={() => setScheduleSitesRequested(false)}
+    onComposerClose={() => {
+      setScheduleSitesRequested(false);
+      setScheduleProjectsRequested(false);
+    }}
     scheduleProjects={projects}
-    {...(cloudProjects === undefined ? {} : { cloudProjects })}
+    {...(accountProjects === undefined ? {} : { accountProjects })}
     {...(sitesRead?.status === 'fulfilled' ? { cloudSites } : {})}
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
@@ -551,7 +555,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       nextSlot: readNextSlot,
       requestScheduledSites: () => setScheduleSitesRequested(true),
       addSite: () => hostApi.openSurface(GROWTH_SURFACE, { view: 'addSite' }),
-      requestHomeDelivery: () => setHomeDeliveryRequested(true),
+      requestScheduleProjects: () => setScheduleProjectsRequested(true),
       prepareMedia,
       previewImage: async (target, signal) => {
         const result = await hostApi.executeAction(socialRef(SOCIAL_ACTIONS.mediaPreview), target, { signal });

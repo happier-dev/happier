@@ -2489,13 +2489,55 @@ describe('Growth → Social → New post', () => {
     expect([...row!.querySelectorAll('[role="button"],button')].map(button => button.textContent)).toEqual(view ? [view] : []);
   });
 
+  it('schedules the first Machine post from the saved Account Project', async () => {
+    const project = { machineId: 'machine-1', directory: '/work/first-post', workspaceRefId: 'checkout' };
+    const workspaceAddress = { serverId: 'home', workspaceId: project.workspaceRefId,
+      machineId: project.machineId, rootPath: project.directory };
+    const item = {
+      ...workspaceAddress, workspaceAddress, projectKey: { serverId: 'home', id: 'checkout' },
+      project: { serverId: 'home', projectKey: 'checkout' }, hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+    };
+    const pending = Promise.withResolvers<{ coverage: 'complete'; truncated: false; items: [typeof item] }>();
+    const list = vi.fn(() => pending.promise);
+    const openSideChat = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
+    const schedule = vi.fn(() => ({ targets: [{ account: accountFor('x'),
+      outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-1' } }] }));
+    const page = await liveComposer(['x'], () => null, { openSideChat }, {
+      'projects.list': list,
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain',
+      accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
+
+    expect(list).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    expect(list).toHaveBeenCalledExactlyOnceWith({ serverId: 'home' });
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { pending.resolve({ coverage: 'complete', truncated: false, items: [item] }); });
+    expect(byTestId('social.compose.project.select')?.getAttribute('aria-label')).toBe('Send from: /work/first-post');
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      project, scheduledAt: expect.any(Number), targets: [{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }] }],
+    }));
+    expect(openSideChat).not.toHaveBeenCalled();
+    expect(byTestId('social.posted')?.textContent).toContain('Scheduled 1 post.');
+  });
+
   it('hands scheduling to a Session and stays open without claiming the post is scheduled', async () => {
     const sends: string[] = [];
     const openSideChat = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
     const schedule = vi.fn();
     const page = await liveComposer(['x'], id => { sends.push(id); return { status: 'published' }; }, {
       openSideChat,
-    }, { [SOCIAL_ACTIONS.schedule]: schedule });
+    }, {
+      'projects.list': () => ({ coverage: 'complete', truncated: false, items: [] }),
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain',
+      accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await page.press(await buttonNamed(page, 'Schedule 1 post'));
     expect(sends).toEqual([]);

@@ -132,7 +132,7 @@ export type SocialPostsPageProps = Readonly<{
   drafts?: readonly SocialDraftEntry[];
   /** Projects the composer can schedule from; absent, scheduling goes to a Session. */
   scheduleProjects?: readonly SocialScheduleProject[];
-  cloudProjects?: SocialComposerProps['cloudProjects'];
+  accountProjects?: SocialComposerProps['accountProjects'];
   cloudSites?: SocialComposerProps['sites'];
 }>;
 
@@ -1191,7 +1191,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
           {...composing}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
-          {...(props.cloudProjects === undefined ? {} : { cloudProjects: props.cloudProjects })}
+          {...(props.accountProjects === undefined ? {} : { accountProjects: props.accountProjects })}
           {...(props.cloudSites ? { sites: props.cloudSites } : {})}
         />
       </Screen>

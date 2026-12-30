@@ -122,7 +122,7 @@ export type SocialComposerIntents = Readonly<{
   /** Open Happier SEO's Growth page on its Add a site form. */
   addSite?: () => void;
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], ...slot: Parameters<ReadSocialSlot>) => Promise<number | null>;
-  requestHomeDelivery?: () => void;
+  requestScheduleProjects?: () => void;
   addProject?: () => Promise<void>;
   reloadProjects?: () => void;
   /** Open Happier Design to make this post's image; its Send to Social returns to this draft with the image attached. */
@@ -186,8 +186,8 @@ export type SocialComposerProps = Readonly<{
   slot?: SocialDraftSlot;
   /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
   projects?: readonly SocialScheduleProject[];
-  /** Omitted while loading, null if the Home refused the read. */
-  cloudProjects?: readonly SocialScheduleProject[] | null;
+  /** Saved Account Projects. Omitted while loading, null when their availability is unknown. */
+  accountProjects?: readonly SocialScheduleProject[] | null;
   sites?: readonly Readonly<{ id: string; displayName: string }>[];
 }>;
 
@@ -397,7 +397,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
   const projects = (when === 'schedule' && sendFrom === 'cloud' && props.intents.addProject
-    ? props.cloudProjects : props.projects) ?? [];
+    ? props.accountProjects : props.projects) ?? [];
   const [siteId, setSiteId] = useState<string | null>(null);
   const [trackingAsked, setTrackingAsked] = useState(false);
   const [trackedPreview, setTrackedPreview] = useState<Readonly<{ input: string; value: PublishComposeInput }> | null>(null);
@@ -523,6 +523,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     return accountKey(account.accountId, account.service.localId, account.service.pluginId) === targetKey(preview.account);
   })?.parts;
 
+  function chooseSchedule() {
+    setWhen('schedule');
+    props.intents.requestScheduledSites?.();
+    props.intents.requestScheduleProjects?.();
+  }
+
   async function prepareTracking() {
     if (!trackingInput || !props.intents.previewLinks) return;
     if (tracked) return tracked;
@@ -563,7 +569,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         [key]: { text: current[scope][key]?.text ?? '', title: current[scope][key]?.title ?? '', [field]: value },
       },
     }));
+  const waitingForProject = when === 'schedule' && !project
+    && props.intents.addProject !== undefined && props.accountProjects == null;
   const ready =
+    !waitingForProject &&
     targetsHaveContent &&
     over.length === 0 &&
     !missingRequirement &&
@@ -1005,10 +1014,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 size="small"
                 disabled={busy}
                 onPress={() => {
-                  setWhen('schedule');
-                  props.intents.requestScheduledSites?.();
+                  chooseSchedule();
                   setSendFrom('cloud');
-                  props.intents.requestHomeDelivery?.();
                 }}
               />
             </Row>
@@ -1071,8 +1078,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               value={when}
               disabled={busy}
               onChange={(value) => {
-                if (value === 'schedule') props.intents.requestScheduledSites?.();
-                if (value === 'now' || value === 'schedule') setWhen(value);
+                if (value === 'schedule') chooseSchedule();
+                if (value === 'now') setWhen(value);
               }}
               testID="social.compose.when"
             />
@@ -1090,10 +1097,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   { value: 'cloud', label: t('plugins.social.compose.delivery.cloud', 'From Home (Cloud)' ) }]}
                 value={sendFrom}
                 disabled={busy}
-                onChange={value => { if (value === 'machine' || value === 'cloud') {
-                  setSendFrom(value);
-                  if (value === 'cloud') props.intents.requestHomeDelivery?.();
-                } }}
+                onChange={value => { if (value === 'machine' || value === 'cloud') setSendFrom(value); }}
                 testID="social.compose.delivery"
               />
             ) : null}
@@ -1188,20 +1192,20 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     : t('plugins.social.compose.project.description', 'That project\u2019s Machine sends the post, so it needs to be online at that time.')}
                 />
               </Stack>
-            ) : homeDelivery && props.intents.addProject ? (
-              props.cloudProjects === undefined
+            ) : waitingForProject ? (
+              props.accountProjects === undefined
                 ? <LoadingState layout="line" title={t('plugins.social.compose.project.loading', 'Reading Projects')} />
-                : props.cloudProjects === null
-                  ? <ErrorState layout="line" title={t('plugins.social.compose.project.readFailed', 'Projects could not be loaded')}
-                      {...(props.intents.reloadProjects ? { onRetry: props.intents.reloadProjects } : {})} />
-                  : <Stack gap="xsmall" align="flex-start">
-                      <Button title={t('plugins.social.compose.project.add', 'Add a project')} variant="secondary" size="small"
-                        disabled={busy}
-                        onPress={async () => {
-                          await autosave.flush();
-                          await props.intents.addProject?.();
-                        }} />
-                    </Stack>
+                : <ErrorState layout="line" title={t('plugins.social.compose.project.readFailed', 'Projects could not be loaded')}
+                    {...(props.intents.reloadProjects ? { onRetry: props.intents.reloadProjects } : {})} />
+            ) : homeDelivery && props.intents.addProject ? (
+              <Stack gap="xsmall" align="flex-start">
+                <Button title={t('plugins.social.compose.project.add', 'Add a project')} variant="secondary" size="small"
+                  disabled={busy}
+                  onPress={async () => {
+                    await autosave.flush();
+                    await props.intents.addProject?.();
+                  }} />
+              </Stack>
             ) : null}
           </Stack>
         </Stack>

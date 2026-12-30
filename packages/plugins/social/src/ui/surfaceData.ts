@@ -478,14 +478,20 @@ export function automationProject(automation: Automation | null | undefined): So
     ...(project.workspaceRefId === undefined ? {} : { workspaceRefId: project.workspaceRefId }) };
 }
 
-/** The projects the queue already schedules from, most recently used first, each once. */
-export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialScheduleProject[] {
+/** Most recently used Projects first, with current saved addresses where available. */
+export function scheduleProjects(
+  rows: readonly HistoryRow[],
+  accountProjects: readonly SocialScheduleProject[] = [],
+): readonly SocialScheduleProject[] {
+  const keyOf = (project: SocialScheduleProject) => JSON.stringify([project.machineId, project.directory]);
   const seen = new Map<string, SocialScheduleProject>();
   for (const row of [...rows].sort((left, right) => right.scheduledAt - left.scheduledAt)) {
     const project = automationProject(row.automation);
-    const key = project && JSON.stringify([project.machineId, project.directory]);
-    if (project && key && !seen.has(key)) seen.set(key, project);
+    if (!project) continue;
+    const key = keyOf(project);
+    if (!seen.has(key)) seen.set(key, project);
   }
+  for (const project of accountProjects) seen.set(keyOf(project), project);
   return [...seen.values()];
 }
 
