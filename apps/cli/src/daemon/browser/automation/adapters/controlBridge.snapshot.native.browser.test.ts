@@ -992,9 +992,10 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
             const routed = { ...view, viewId: 'route' };
             expect(await open('route', routed.viewId)).toMatchObject({ status: 'dispatched' });
             const routes = createBrowserAutomationRoutes({ service });
-            const workflow = { authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'fixture' } } as const;
+            const workflow = { authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'fixture',
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } as const;
             const clickRoute = {
-                v: 1, ...routed, automationRequestId: 'route-click', actionKind: 'click', payload: { locator: '#push' },
+                v: 1 as const, ...routed, automationRequestId: 'route-click', actionKind: 'click', payload: { locator: '#push' },
                 navigationGeneration: 0, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'fixture' }, timeoutMs: 5_000,
             };
             const changed = Promise.withResolvers<void>();

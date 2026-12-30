@@ -22,6 +22,7 @@ type SidecarCdpControlTransport = Readonly<{
         method: string;
         params?: Record<string, unknown>;
     }>): Promise<unknown>;
+    subscribeCdpEvents?(listener: BrowserSidecarCdpEventSubscriber): () => void;
 }>;
 
 type SidecarViewLifecycleEvent = Readonly<{
@@ -177,8 +178,8 @@ describe('browser sidecar CDP control adapter', () => {
         try {
             await adapter.dispatchCommand(open);
             let settled = false;
-            const reload = adapter.dispatchCommand({ browserSessionId: open.browserSessionId, viewId: open.viewId,
-                kind: 'reload', commandId: 'reload' }).then(result => { settled = true; return result; });
+            const reload = Promise.resolve(adapter.dispatchCommand({ browserSessionId: open.browserSessionId, viewId: open.viewId,
+                kind: 'reload', commandId: 'reload' })).then(result => { settled = true; return result; });
             send('Page.navigatedWithinDocument', { frameId: 'main', url: `${url}#within` });
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(settled).toBe(false);
