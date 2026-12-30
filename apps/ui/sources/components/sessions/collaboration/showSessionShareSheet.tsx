@@ -102,14 +102,14 @@ function SessionShareAccountContent(props: CustomModalInjectedProps & SessionSha
     }, [props.focusTarget]);
     const [openRowRequest] = React.useState(() => props.focusTarget === 'publicLink' ? { key: 'public-link' } : undefined);
     const expiredLink = link.publicShare !== null && !isStoredContentPublicShareActiveV1(link.publicShare, Date.now());
-    const publicLink = link.enabled && (link.canManage ? externalAvailability.sharingPresentation.shareable : snapshot.session !== null) ? {
+    const publicLink: React.ComponentProps<typeof SessionAccessEditor>['publicLink'] = link.enabled && (link.canManage ? externalAvailability.sharingPresentation.shareable : snapshot.session !== null) ? {
         stateLabel: !link.canManage ? t('common.unavailable')
             : expiredLink ? t('approvals.status.expired') : link.publicShare !== null ? t('common.on')
                 : link.hasLoaded ? t('common.off') : t('common.loading'),
         ...(link.canManage && expiredLink ? { tabDetail: t('approvals.status.expired') } : {}),
-        renderContent: () => <View ref={publicLinkAnchor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
+        renderContent: context => <View ref={publicLinkAnchor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
             <SessionPublicLinkSection link={link} hasSession={snapshot.session !== null}
-                shareable={externalAvailability.sharingPresentation.shareable} presentation="inline" />
+                shareable={externalAvailability.sharingPresentation.shareable} presentation="inline" publishCommit={context.publishCommit} />
         </View>,
     } : undefined;
     const sharingAvailability = <SessionExternalSharingAvailabilitySection snapshot={snapshot}

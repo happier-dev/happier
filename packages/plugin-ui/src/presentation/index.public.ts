@@ -1678,6 +1678,7 @@ export {
 } from './sharing/ShareGrantRow.js';
 export {
   HappierShareSheet,
+  HappierShareSummary,
   HappierShareHelp,
   type HappierShareSheetProps,
   type HappierShareSheetButtonProps,

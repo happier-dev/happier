@@ -280,7 +280,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             stateLabel: publicLinkState,
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => <DocumentPublicLinkSection
                     key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
-                    link={publicLink} idPrefix={context.idPrefix} kind={anonymousKind} updatePreview={updatePreview}
+                    link={publicLink} idPrefix={context.idPrefix} publishCommit={context.publishCommit} kind={anonymousKind} updatePreview={updatePreview}
                     destination={cloud ? linkDestination : undefined}
                     onConnectCloud={workPreview && suggestCloudLinks && !cloud ? connectCloud : undefined} workVersion={workPreview ? props.revision?.bodyVersion : undefined} />,
         } } : {}),

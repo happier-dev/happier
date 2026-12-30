@@ -115,6 +115,17 @@ export type ShareSheetActions<TLevel extends ShareAccessLevel = ShareAccessLevel
 
 export type ShareLevelPresentation = Readonly<{ label: string; help?: string }>;
 
+/** The step a tab is on, drawn as the sheet's primary with Cancel beside it. */
+export type ShareSheetCommit = Readonly<{
+    label: string;
+    testID: string;
+    /** What is true until it is pressed ("Nothing is shared yet."). */
+    note?: string;
+    disabled?: boolean;
+    loading?: boolean;
+    onPress(): void;
+}>;
+
 /** Rendering context the sheet hands to an adapter's own sections. */
 export type ShareSheetSectionContext = Readonly<{
     /** Prefix for every testID this sheet renders (empty for the default host). */
@@ -127,6 +138,11 @@ export type ShareSheetSectionContext = Readonly<{
      * with them so one search adds everyone.
      */
     revealSuggestions?: boolean;
+    /**
+     * A full sheet's Link tab hands its one commit (Create public link) to the sheet's footer, or withdraws it with
+     * null. Absent, the pane draws its own button.
+     */
+    publishCommit?: (commit: ShareSheetCommit | null) => void;
     onExpand(key: string): void;
 }>;
 

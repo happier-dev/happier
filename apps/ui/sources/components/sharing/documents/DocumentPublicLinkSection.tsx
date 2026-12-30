@@ -10,9 +10,11 @@ const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
 const FROZEN_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierShareSummary } from '@happier-dev/plugin-ui/presentation';
 import { SessionPublicLinkCard } from '@/components/sessions/collaboration/SessionPublicLinkSection';
-import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ShareSheetButton, useSharePresentationHost } from '@/components/sharing/sharePresentationHost';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -29,7 +31,7 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { Item } from '@/components/ui/lists/Item';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { SegmentedValueSelect } from '@/components/ui/navigation/SegmentedTabBar';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -48,7 +50,7 @@ const styles = StyleSheet.create(theme => ({
     audit: { marginTop: theme.space.s8, gap: theme.space.s8 },
     comments: { marginTop: theme.space.s16, gap: theme.space.s16 },
     visit: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
-    fact: { ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
+    previewAction: { flexDirection: 'row' },
 }));
 
 /** Presentation only: bearer custody survives this row collapsing in the sheet's controller. */
@@ -60,6 +62,8 @@ type DocumentPublicLinkSectionProps = Readonly<{
     onConnectCloud?: () => void;
     /** The Work's current version, to say how far it has moved on since the link's preview froze. */
     workVersion?: number;
+    /** The sheet's footer takes the first link's Create. */
+    publishCommit?: React.ComponentProps<typeof SessionPublicLinkCard>['publishCommit'];
 }>;
 
 export function DocumentPublicLinkSection(props: DocumentPublicLinkSectionProps): React.ReactElement {
@@ -206,7 +210,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             presentation="inline"
             configurationScope={link.configurationScope}
             publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null} urlLabel={words.label}
-            description={words.description}
+            description={`${words.description} ${t('shareSheet.publicLink.frozenUntilUpdate')}`} publishCommit={props.publishCommit}
             grantsLabel={words.grants}
             loading={link.loading} loaded={link.loaded && workflowContentReady} failed={link.error} readFailure={link.issue}
             presentFailure={link.presentFailure} readOnly={link.readOnly}
@@ -223,22 +227,21 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                     kind="warning" title={disclosure.environment} /> : null}
                 {disclosure?.fixedValues ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-fixed-values`} size="line"
                     kind="warning" title={disclosure.fixedValues} /> : null}
-                {link.publication && (shownVersion !== undefined || frozen) ? <View testID={`${idPrefix}document-share-public-link-frozen`}>
-                    <Text style={styles.fact}>{shownVersion === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
-                        : t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: frozenWhen })}</Text>
-                    {newerVersions > 0 ? <Text style={styles.fact}>{t('shareSheet.publicLink.newerVersions', { count: newerVersions })}</Text> : null}
-                </View> : null}
-                {link.publication ? <Text testID={`${idPrefix}document-share-public-link-served`} style={styles.fact}>
-                    {t('shareSheet.publicLink.servedBy', { name: servedBy })}
-                </Text> : null}
-                {link.publication && link.readPreview ? <PublishedDesignLinkPreview
-                    key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])}
-                    link={link} read={link.readPreview} idPrefix={idPrefix} /> : null}
-                {link.publication && canTurnPreviewNetworkOff
-                    ? <Text testID={`${idPrefix}document-share-public-link-unsplash`}>
-                        {t('shareSheet.publicLink.unsplashGuestSummary')}
-                    </Text> : null}
             </>}
+            freshness={!link.publication || !workflowContentReady ? undefined : shownVersion !== undefined || frozen ? {
+                testID: `${idPrefix}document-share-public-link-frozen`,
+                title: shownVersion === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
+                    : t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: frozenWhen }),
+                ...(newerVersions > 0 ? { behind: true, detail: t('shareSheet.publicLink.newerVersions', { count: newerVersions }) } : {}),
+            } : undefined}
+            guestView={link.publication ? <PublishedLinkGuestView
+                key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])} link={link} idPrefix={idPrefix}
+                facts={[
+                    { text: t('shareSheet.publicLink.servedBy', { name: servedBy }), testID: `${idPrefix}document-share-public-link-served`,
+                        icon: <GuestFactIcon name={link.cloudHosted ? 'cloud' : 'house'} /> },
+                    ...(canTurnPreviewNetworkOff ? [{ text: t('shareSheet.publicLink.unsplashGuestSummary'),
+                        testID: `${idPrefix}document-share-public-link-unsplash`, icon: <GuestFactIcon name="image" /> }] : []),
+                ]} /> : undefined}
             publishedSettings={link.publication && workflowContentReady ? <View style={styles.comments}>
                 <PublicLinkCommentControls idPrefix={`${idPrefix}document-share-public-link`} settings={link.publication}
                     disabled={link.readOnly || comments?.kind === 'busy'} onChange={change => { void changeComments(change); }} />
@@ -248,20 +251,18 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                         title={t('shareSheet.publicLink.comments.changeFailed')} reason={commentsIssue.message}
                         diagnosticCode={commentsIssue.code} diagnosticDetail={commentsIssue.diagnosticDetail} /> : null}
             </View> : undefined}
-            updatePreview={props.updatePreview ? {
+            updatePreview={link.refreshWorkflow && workflowContentReady ? {
+                testID: `${idPrefix}document-share-public-link-refresh-workflow`,
+                pending: previewPending, canTurnNetworkOff: false, run: () => { void refreshWorkflow(); },
+            } : props.updatePreview ? {
                 testID: `${idPrefix}document-share-public-link-update-preview`,
                 pending: previewPending,
                 canTurnNetworkOff: canTurnPreviewNetworkOff,
                 run: networkOff => { void updatePreview(networkOff ? 'embedded' : link.unsplashPhotoDelivery ?? 'embedded'); },
             } : undefined}
-            linkControl={<>
-                {link.refreshWorkflow && link.publication && workflowContentReady && !link.readOnly ? <ToolbarButton
-                    testID={`${idPrefix}document-share-public-link-refresh-workflow`} label={t('common.update')}
-                    disabled={previewPending} busy={previewPending} onPress={refreshWorkflow} /> : null}
-                {!link.cloudHosted ? <ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}
-                    label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
-                    onPress={() => { void readAudit(); }} /> : null}
-            </>} />
+            linkControl={!link.cloudHosted ? <TextLinkButton testID={`${idPrefix}document-share-public-link-audit`}
+                label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading}
+                onPress={() => { void readAudit(); }} /> : null} />
         {link.publication && (audit.failed || audit.rows) ? <View style={styles.audit}>
             {audit.failed ? <SurfaceStateCard size="line" kind="error" title={auditIssue?.message ?? t('session.collaboration.pane.linkLoadFailed')}
                 diagnosticCode={auditIssue?.code} diagnosticDetail={auditIssue?.diagnosticDetail}
@@ -272,6 +273,22 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             </Text>)}
         </View> : null}
     </View>;
+}
+
+function GuestFactIcon({ name }: Readonly<{ name: 'cloud' | 'house' | 'image' }>) {
+    const { theme } = useUnistyles();
+    return <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+}
+
+/** What the people who open the link get. The frozen copy itself is read only when its owner asks to see it. */
+function PublishedLinkGuestView({ link, idPrefix, facts }: Readonly<{
+    link: ReturnType<typeof useDocumentPublicLinkController>;
+    idPrefix: string;
+    facts: React.ComponentProps<typeof HappierShareSummary>['facts'];
+}>) {
+    const host = useSharePresentationHost();
+    return <HappierShareSummary host={host} inset title={t('shareSheet.publicLink.whatGuestsSee')} facts={facts}
+        action={link.readPreview ? <PublishedDesignLinkPreview link={link} read={link.readPreview} idPrefix={idPrefix} /> : undefined} />;
 }
 
 function PublishedDesignLinkPreview({ link, read, idPrefix }: Readonly<{
@@ -302,10 +319,10 @@ function PublishedDesignLinkPreview({ link, read, idPrefix }: Readonly<{
 
     const issue = state?.kind === 'failed' ? link.presentFailure(state.error) : null;
     return <View style={styles.audit}>
-        <ToolbarButton testID={`${idPrefix}document-share-public-link-open-preview`}
-            label={t(state?.kind === 'ready' ? 'common.close' : 'shareSheet.publicLink.whatGuestsSee')}
-            busy={state?.kind === 'loading'} disabled={state?.kind === 'loading'}
-            onPress={() => { if (state?.kind === 'ready') setState(null); else void open(); }} />
+        <View style={styles.previewAction}><ShareSheetButton testID={`${idPrefix}document-share-public-link-open-preview`} emphasis="secondary"
+            label={t(state?.kind === 'ready' ? 'common.close' : 'common.preview')}
+            loading={state?.kind === 'loading'} disabled={state?.kind === 'loading'}
+            onPress={() => { if (state?.kind === 'ready') setState(null); else void open(); }} /></View>
         {issue ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-preview-failed`} size="line"
             kind="error" title={issue.message} diagnosticCode={issue.code} diagnosticDetail={issue.diagnosticDetail} /> : null}
         {state?.kind === 'ready' ? <ArtifactReadOnlyPreview {...state.value}>

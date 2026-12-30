@@ -25,8 +25,9 @@ import { useSharePresentationHost, useShareGrantRowPresentation, ShareSheetButto
 const styles = StyleSheet.create(theme => ({
     helpLine: { color: theme.colors.text.secondary },
     description: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16 },
-    // The tabs sit under the sheet's title on the rows' edge, one step above the add field.
-    tabs: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s8 },
+    // The tabs belong to the sheet's head: a hairline parts them from the pane under them.
+    tabs: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12,
+        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.subtle },
     // The navigation row under both panes, parted from them by the sheet's hairline.
     navigationRow: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },

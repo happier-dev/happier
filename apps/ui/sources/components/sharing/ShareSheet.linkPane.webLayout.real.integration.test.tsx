@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import type { ShareSheetSectionContext } from '@happier-dev/plugin-ui/components';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 
 const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
@@ -47,14 +48,14 @@ function DesignShare({ onClose }: { onClose: () => void }) {
         publishToStore: { label: t('capabilities.store.community.publish.destinationFile'),
             description: t('capabilities.store.community.publish.destinationFileHint'), onOpen: noop },
         publicLink: { placement: 'tab' as const, stateLabel: t('common.off'), tabDetail: t('common.off'),
-            renderContent: (context: { idPrefix: string }) => <DocumentPublicLinkSection link={link} idPrefix={context.idPrefix} kind="design_preview.v1" /> } };
+            renderContent: (context: ShareSheetSectionContext) => <DocumentPublicLinkSection link={link} idPrefix={context.idPrefix} publishCommit={context.publishCommit} kind="design_preview.v1" /> } };
     return <ShareSheet host={SHARE_SHEET_HOST} adapter={adapter} presentation="full" onRequestClose={onClose} testID="document-share-editor"
         model={{ revision: 0, editable: true, stale: false, owner: null, grants: [], directory: { query: '', sections: [] } }}
         actions={{ setQuery: noop, retryDirectory: noop, loadMore: noop, addPrincipal: noop, retryMutation: noop, setAccessLevel: noop,
             requestRemove: noop, confirmRemove: noop, cancelRemove: noop, explain: noop }} />;
 }
 
-/** The Link tab opens on its action: only Done stays put, the Store row scrolls with what it follows. */
+/** The Link tab opens on its action: Create stands in the footer with Cancel, under the Store row, and nothing covers it. */
 it.each([{ width: 390, height: 844 }, { width: 1440, height: 900 }])('shows Create link the first time the Link tab opens at $width', async viewport => {
     Object.assign(windowSize, viewport);
     const options = { viewport, settle: (replay: () => Promise<void>) => act(replay) };
@@ -70,13 +71,16 @@ it.each([{ width: 390, height: 844 }, { width: 1440, height: 900 }])('shows Crea
         await act(async () => document.querySelector<HTMLElement>('[data-testid="document-share-public-link"]')!.click());
         const layout = await measureWebLayout(document.body, options);
         const create = layout.rect('session-public-link-options-create');
-        const done = layout.rect('document-share-done');
+        const row = layout.rect('document-share-publish-to-store');
+        const cancel = layout.rect('document-share-done');
         expect(create.height).toBeGreaterThan(0);
-        expect(create.bottom, 'Create link is whole inside the scrolled pane').toBeLessThanOrEqual(layout.rect('document-share-pane:link').bottom);
-        expect(layout.rect('document-share-pane:link').bottom, 'which ends above Done').toBeLessThanOrEqual(done.top);
         expect(create.receivesPointer).toBe(true);
+        expect(layout.rects.get('session-public-link-options-create'), 'Create is there once').toHaveLength(1);
+        expect(layout.rect('document-share-pane:link').bottom, 'the options end above the row').toBeLessThanOrEqual(row.top);
+        expect(row.bottom, 'which ends above the footer').toBeLessThanOrEqual(create.top);
+        expect(cancel.right, 'with Cancel beside Create').toBeLessThanOrEqual(create.left);
+        expect(create.right, 'inside the window').toBeLessThanOrEqual(viewport.width);
         expect(layout.rects.get('document-share-publish-to-store'), 'the row is there once').toHaveLength(1);
-        expect(layout.rect('document-share-publish-to-store').top, 'and follows the pane').toBeGreaterThanOrEqual(create.bottom);
     } finally {
         await act(async () => root.unmount());
         host.remove();
