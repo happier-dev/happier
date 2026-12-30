@@ -281,8 +281,8 @@ export function InlineQuestionSet(props: React.PropsWithChildren<Readonly<{
     );
 }
 
-function QuestionSendFrame({ chrome, testID, children }: React.PropsWithChildren<Readonly<{ chrome: QuestionSendGroupChrome; testID?: string }>>) {
-    if (chrome === 'inline') return <View testID={testID} style={styles.inlineFrame}>{children}</View>;
+function QuestionSendFrame({ chrome, testID, onLayout, children }: React.PropsWithChildren<Readonly<{ chrome: QuestionSendGroupChrome; testID?: string; onLayout?: () => void }>>) {
+    if (chrome === 'inline') return <View testID={testID} onLayout={onLayout} style={styles.inlineFrame}>{children}</View>;
     return (
         <View testID={testID} style={styles.frame}>
             <SurfaceCard tone="muted" padding="none">{children}</SurfaceCard>
@@ -336,12 +336,24 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
 /** What one Send did: a heading that says how many landed, then each answer's outcome (lab W3 sent/stale). */
 function QuestionSendResults({ group, chrome, onResults }: Readonly<{ group: ReadyQuestionGroup; chrome: QuestionSendGroupChrome; onResults?: (allSent: boolean) => void }>) {
     const { theme } = useUnistyles();
-    const { results } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
-    React.useLayoutEffect(() => { if (results.length > 0) onResults?.(results.every(({ result }) => result === 'sent')); }, [onResults, results]);
+    const { results, sendingCount } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const allSent = results.every(({ result }) => result === 'sent');
+    // Told once the whole Send ended. On a phone the outcomes, and the forms above them, get their place only after this
+    // update, so that layout tells it again.
+    const settled = results.length > 0 && sendingCount === 0;
+    const revealOnLayout = React.useRef(false);
+    React.useLayoutEffect(() => {
+        revealOnLayout.current = settled;
+        if (settled) onResults?.(allSent);
+    }, [allSent, onResults, results, settled]);
     if (results.length === 0) return null;
     const sent = results.filter(({ result }) => result === 'sent').length;
     return (
-        <QuestionSendFrame chrome={chrome} testID="question-group-results">
+        <QuestionSendFrame chrome={chrome} testID="question-group-results" onLayout={() => {
+            // Later layouts leave the person's own scroll alone.
+            if (revealOnLayout.current) onResults?.(allSent);
+            revealOnLayout.current = false;
+        }}>
             {sent > 0 || chrome === 'card' ? (
                 <View style={styles.resultsHead}>
                     <Icon name="paper-plane-tilt" size={14} color={theme.colors.text.secondary} />

@@ -194,6 +194,32 @@ describe('QuestionSendGroup', () => {
     expect(screen.findByTestId('question-group-send')).toBeNull();
   });
 
+  it('tells the tray about an outcome again once it has its place, and leaves later layouts alone', async () => {
+    const failing = { id: 'q1', label: 'Choose a destination', send: async () => ({ failure: 'Home unavailable' }) };
+    const onResults = vi.fn();
+    function Tray() {
+      const group = useInlineQuestionSendGroup(true);
+      if (!group) return null;
+      return (
+        <>
+          <InlineQuestionSet group={group} single={false} onResults={onResults}>
+            <ReadyQuestionEntry question={failing} ready />
+          </InlineQuestionSet>
+          <QuestionSendBar group={group} chrome="inline" />
+        </>
+      );
+    }
+    const screen = await renderScreen(<Tray />);
+    await screen.pressByTestIdAsync('question-group-send');
+    // A phone lays the new row out after the update: a scroll before that ends above it.
+    const layOut = () => act(async () => { screen.findByTestId('question-group-results')?.props.onLayout?.(); });
+    onResults.mockClear();
+    await layOut();
+    expect(onResults.mock.calls).toEqual([[false]]);
+    await layOut();
+    expect(onResults).toHaveBeenCalledOnce();
+  });
+
   it('keeps only the readiness count when the inline tray sent no answers', async () => {
     const first = { id: 'q1', label: 'Choose a destination', send: async () => ({ failure: 'Home unavailable' }) };
     const second = question('q2');
