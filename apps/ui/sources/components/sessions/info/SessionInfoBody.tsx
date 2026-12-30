@@ -14,6 +14,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
@@ -172,13 +173,6 @@ import {
 } from './sessionInfoSectionSummaries';
 
 export type SessionInfoPresentation = 'pane' | 'route';
-
-/** A host's presentation is fixed for its lifetime, so the wrapper never changes type under mounted rows. */
-function SessionInfoSections(props: Readonly<{ presentation: SessionInfoPresentation; children?: React.ReactNode }>) {
-  return props.presentation === 'pane'
-    ? <SidePaneInspectorSections>{props.children}</SidePaneInspectorSections>
-    : <>{props.children}</>;
-}
 
 /**
  * The Session's Info, as one body for both hosts (P2 U2): the right-rail Info panel on desktop and
@@ -1153,9 +1147,9 @@ function SessionInfoContent({
   return (
     <SessionInfoSectionSummaryProvider value={sectionSummaries.host}>
     <ItemList style={{ paddingTop: 0 }}>
-      {/* In the side pane an inspector (lab csinfo I2): flat sections, small type, 36px rows. On its own
-          page (phones, direct links) a configuration page on sheets (phone-system-1109 p5-info). */}
-      <SessionInfoSections presentation={presentation}>
+      {/* One inspector in the side pane and on a phone's page: flat sections, small type, no lines between rows
+          (labs csinfo I2 and presets-crews-final infoCrew). */}
+      <SidePaneBodyProvider><SidePaneInspectorSections>
       <SessionInfoIdentity
         presentation={presentation}
         session={session}
@@ -1555,7 +1549,7 @@ function SessionInfoContent({
           </View>
         </ItemGroup>
       ) : null}
-      </SessionInfoSections>
+      </SidePaneInspectorSections></SidePaneBodyProvider>
     </ItemList>
     </SessionInfoSectionSummaryProvider>
   );
