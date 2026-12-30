@@ -1155,7 +1155,7 @@ describe('SessionView (data ready gating)', () => {
         }));
     });
 
-    it('serializes direct contributed Actions and sends through the Session composer reservation', async () => {
+    it('holds a new Send during a direct Action and releases the composer once a Send is queued', async () => {
         const { Modal } = await import('@/modal');
         const projectedAction = PluginProjectedActionV2Schema.parse({
             id: 'refresh-context', pluginId: 'acme.compose', occurrenceId: 'compose-generation-7',
@@ -1289,7 +1289,7 @@ describe('SessionView (data ready gating)', () => {
             });
         };
 
-        let openingWhileSendIsReserved: Promise<PluginContributedActionOpenOutcome> | null = null;
+        let openingWhileSendIsQueued: Promise<PluginContributedActionOpenOutcome> | null = null;
         try {
             const actionOpening = Promise.resolve(agentInputProps.onContributedActionSuggestionSelect(action));
             await vi.waitFor(() => {
@@ -1312,34 +1312,21 @@ describe('SessionView (data ready gating)', () => {
             await vi.waitFor(() => {
                 expect(outboundDispatchCount).toBe(2);
             });
-            expect((agentInputPropsSpy.mock.lastCall?.[0] as typeof agentInputProps).isSending).toBe(true);
-
-            openingWhileSendIsReserved = Promise.resolve(
-                agentInputProps.onContributedActionSuggestionSelect(action),
-            );
-            await expect(openingWhileSendIsReserved).resolves.toEqual({
-                kind: 'unavailable',
-                reason: 'submission_in_flight',
-            });
-            expect(machinePluginStructuredMessageActionExecuteMock).toHaveBeenCalledOnce();
-
-            secondSend.resolve();
-            await vi.waitFor(() => {
-                expect((agentInputPropsSpy.mock.lastCall?.[0] as typeof agentInputProps).isSending).toBe(false);
-            });
-
-            const actionRetry = Promise.resolve(agentInputProps.onContributedActionSuggestionSelect(action));
+            // The queue now owns delivery, so a held transport response no longer reserves the composer.
+            openingWhileSendIsQueued = Promise.resolve(agentInputProps.onContributedActionSuggestionSelect(action));
             await vi.waitFor(() => {
                 expect(machinePluginStructuredMessageActionExecuteMock).toHaveBeenCalledTimes(2);
             });
             secondActionDispatch.resolve(successfulActionDispatch);
-            await expect(actionRetry).resolves.toMatchObject({ kind: 'direct', outcome: { ok: true } });
+            await expect(openingWhileSendIsQueued).resolves.toMatchObject({ kind: 'direct', outcome: { ok: true } });
+            secondSend.resolve();
+            expect(outboundDispatchCount).toBe(2);
         } finally {
             firstActionDispatch.resolve(successfulActionDispatch);
             secondSend.resolve();
             secondActionDispatch.resolve(successfulActionDispatch);
-            if (openingWhileSendIsReserved) {
-                await openingWhileSendIsReserved.catch(() => {});
+            if (openingWhileSendIsQueued) {
+                await openingWhileSendIsQueued.catch(() => {});
             }
         }
     });
