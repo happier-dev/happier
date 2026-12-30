@@ -40,7 +40,8 @@ export async function deleteExistingSessionDraft(params: Readonly<{ scope: Serve
     if (!draft) return;
     const composer = createExistingSessionComposerDocumentOwner({ scope, ref: address });
     const { document } = composer.read();
-    const attachmentKey = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...scope, sessionId }));
+    const attachmentScope = resolveSessionAttachmentDraftScope({ ...scope, sessionId });
+    const attachmentKey = sessionAttachmentDraftKey(attachmentScope);
     const releaseAttachments = retainAttachmentDraftsForKey(attachmentKey);
     try {
         const filesLoaded = await loadAttachmentDraftsForKey(attachmentKey).then(() => true, (error: unknown) => {
@@ -65,30 +66,38 @@ export async function deleteExistingSessionDraft(params: Readonly<{ scope: Serve
             message: error instanceof HappyError ? error.message : t('errors.unknownError'),
             ...(error instanceof HappyError ? { code: error.code } : {}),
         });
-        if (restorable) {
-            publishPresentationNotice({ key, severity: 'info', message: t('sessionDrafts.delete.deleted'), undo: {
-                label: t('common.undo'),
-                run: () => {
-                    if (appendMessageToComposer(composer, document).status !== 'applied') {
-                        showFailure(key);
-                        return;
-                    }
-                    if (picked.length > 0) {
-                        fireAndForget(preserveAttachmentDraftsForKey(attachmentKey, picked), {
-                            tag: 'sessionDraft.undoPickedFiles', onError: error => showFailure(key, error),
-                        });
-                    }
-                },
-            } });
-        }
-        if (picked.length > 0) {
+        const restoreDocument = () => {
+            if (appendMessageToComposer(composer, document).status !== 'applied') showFailure(key);
+        };
+        // Queue removal before exposing Undo, so the attachment owner's next write restores the files.
+        const cleanupFiles = async () => {
+            if (picked.length === 0) return;
             try {
                 settleAttachmentDraftsForKey(attachmentKey, picked);
                 await flushAttachmentDraftsForKey(attachmentKey);
             } catch (error) {
                 showFailure(`${key}:file-cleanup`, error);
             }
+        };
+        const cleaning = cleanupFiles();
+        if (restorable) {
+            publishPresentationNotice({ key, severity: 'info', message: t('sessionDrafts.delete.deleted'), undo: {
+                label: t('common.undo'),
+                run: () => {
+                    if (picked.length === 0) {
+                        restoreDocument();
+                        return;
+                    }
+                    // The original composer may have closed and released its attachment entry.
+                    const restoreKey = sessionAttachmentDraftKey(attachmentScope);
+                    // The words come back after the files, and also when the files could not be saved.
+                    fireAndForget(preserveAttachmentDraftsForKey(restoreKey, picked).finally(restoreDocument), {
+                        tag: 'sessionDraft.undoPickedFiles', onError: error => showFailure(key, error),
+                    });
+                },
+            } });
         }
+        await cleaning;
     } finally {
         releaseAttachments();
     }
