@@ -6,7 +6,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -107,10 +107,11 @@ function ProcessConfirmDialog(props: DialogProps) {
         </Text>
       ))}
       {content.facts.length > 0 ? (
-        // Facts about the one thing being killed (lab r3 `tab-killtree`): plain label/value rows on the dialog's column.
-        // The body owns its inset, so the rows stand on the paragraphs' edge and end on the buttons'.
+        // Facts about the one thing being killed (lab r3 `tab-killtree`): label and value parted by hairlines. The
+        // body owns its inset, so the rows stand on the paragraphs' edge and end on the buttons'.
         <ListPresentationProvider value="page" pageInsets="contained">
-        <ItemGroup header="none" surface="none" rows="facts">
+        <ItemGroupDefaultSurfaceProvider value="flat">
+        <ItemGroup header="none" rows="facts">
           {content.facts.map((fact) => (
             <Item
               key={fact.label}
@@ -123,6 +124,7 @@ function ProcessConfirmDialog(props: DialogProps) {
             />
           ))}
         </ItemGroup>
+        </ItemGroupDefaultSurfaceProvider>
         </ListPresentationProvider>
       ) : null}
       {evidence ? (

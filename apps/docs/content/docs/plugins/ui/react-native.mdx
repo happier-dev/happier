@@ -2180,7 +2180,9 @@ value in `accessibilityLabel`. A quiet word that leads the title on its line (a
 request's method before its route, "GET /invoices/:id") goes in `titleLead`;
 both the list and the table draw it in the title's face and secondary ink. When a title is a record's name that should stay on one
 line (a file name such as `checkout-bug-repro.mov`), set `titleTruncates: true`
-instead: the list keeps it in the body face and ends it in an ellipsis. A row's
+instead: the list keeps it in the body face and ends it in an ellipsis. While the
+rows are a last-known answer (their computer stopped answering), set
+`titleQuiet: true` so the names go quiet with their figures. A row's
 `⋯` (from `useRowActions`) waits for the pointer, focus or a long press; for a
 short list of records people act on where they stand (a few files), pass
 `rowActionsAtRest` on the Collection so every row shows its `⋯` at rest. Pass the narrowings in force as `search.tokens`

@@ -35,6 +35,7 @@ function buildMenu(
     entry: Omit<MenuEntry, 'destructive' | 'disabled'>,
   ): MenuEntry => ({
     ...entry,
+    category: 'danger',
     destructive: true,
     disabled: blocked !== null,
     ...(blocked ? { subtitle: blocked } : {}),
@@ -166,7 +167,7 @@ function buildMenu(
 }
 
 /**
- * The row's ⋯ menu (lab `rp` KF): items by what the row is, destructive ones last in rose. Resting on a
+ * The row's ⋯ menu (lab `rp` KF): items by what the row is, destructive ones last in rose, under a hairline. Resting on a
  * Stop previews its effect on the memory meter (the ghost) before anything happens; choosing it closes
  * the menu at once.
  */
@@ -218,6 +219,7 @@ const ProcessRowMenu = React.memo(function ProcessRowMenu(
       open={open}
       onOpenChange={onOpenChange}
       items={entries}
+      separateCategories
       onSelect={onSelect}
       wrapItem={wrapItem}
       matchTriggerWidth={false}

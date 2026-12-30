@@ -638,7 +638,7 @@ export function useProcessesCollectionAnatomy(
       <ProcessFigure
         testID={`machine-processes-memory-${item.key}`}
         text={formatProcessMemory(item.memoryBytes, item.kind === 'owner' ? item.owner.ceiling : undefined)}
-        strong={figureStrong(item, input.cpuCapacityCores)}
+        strong={input.rowCpu?.held !== true && figureStrong(item, input.cpuCapacityCores)}
       />
     );
     const historyOf = (item: ProcessesItem) =>
@@ -693,6 +693,8 @@ export function useProcessesCollectionAnatomy(
     return {
       glyph: (item) => <ProcessGlyph item={item} input={input} />,
       title,
+      // A held answer is quiet as a whole, like the meters above it (lab r3b `tab-reconnecting`).
+      titleQuiet: input.rowCpu?.held === true,
       ...(input.compact && input.singleLine
         ? {
             titleSuffix: (item: ProcessesItem) => (

@@ -710,12 +710,23 @@ export function useProcessesController(
           ],
           facts: [
             {
-              label: t('machineProcesses.kill.facts.frees'),
+              label: t('machineProcesses.kill.facts.using'),
               value: t('machineProcesses.kill.usingValue', {
                 memory: formatProcessMemory(item.memoryBytes),
                 cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
               }),
             },
+            ...(root
+              ? [
+                  {
+                    label: t('machineProcesses.kill.facts.running'),
+                    value: t('machineProcesses.kill.runningSince', {
+                      time: formatAsOfTime(root.startedAtMs),
+                      duration: durationSince(root.startedAtMs),
+                    }),
+                  },
+                ]
+              : []),
             ...(canResumeOwnSessionTree(item)
               ? [
                   {

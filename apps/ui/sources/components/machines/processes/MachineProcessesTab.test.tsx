@@ -1577,7 +1577,13 @@ describe('MachineProcessesTab', () => {
     await act(async () => { screen.pressByTestId('machine-processes-kill-tree-cancel'); });
     await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree-alternative')).not.toBeNull()); });
-    expect(textOf(screen.findByTestId('machine-processes-kill-tree'))).toContain(t('machineProcesses.kill.treeBody'));
+    const session = textOf(screen.findByTestId('machine-processes-kill-tree'));
+    expect(session).toContain(t('machineProcesses.kill.treeBody'));
+    // What it uses and since when, before what is gentler (lab r3 `tab-killtree`).
+    const facts = ['using', 'running', 'gentler'] as const;
+    const places = facts.map(fact => session.indexOf(t(`machineProcesses.kill.facts.${fact}`)));
+    expect(places.every(place => place >= 0)).toBe(true);
+    expect(places).toEqual([...places].sort((a, b) => a - b));
   });
 
   it("doesn't tell the owner of a computer that a guest's Session resumes on their own next message", async () => {

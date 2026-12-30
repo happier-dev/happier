@@ -44,7 +44,8 @@ export function SessionResourcesSpecimen(props: Readonly<{ scene: string; paneWi
       title: t('machineProcesses.kill.treeTitle', { name: 'Card payment retries', count: 8 }),
       paragraphs: [t('machineProcesses.kill.treeBody')],
       facts: [
-        { label: t('machineProcesses.kill.facts.frees'), value: t('machineProcesses.kill.usingValue', { memory: '3.17 GiB', cpu: '14' }) },
+        { label: t('machineProcesses.kill.facts.using'), value: t('machineProcesses.kill.usingValue', { memory: '3.17 GiB', cpu: '14' }) },
+        { label: t('machineProcesses.kill.facts.running'), value: t('machineProcesses.kill.runningSince', { time: '10:31', duration: '11m' }) },
         { label: t('machineProcesses.kill.facts.gentler'), value: t('machineProcesses.kill.treeGentler') },
       ],
       alternative: t('machineProcesses.kill.stopInstead'),

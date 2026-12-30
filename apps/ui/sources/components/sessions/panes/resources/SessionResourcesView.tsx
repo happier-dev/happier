@@ -419,8 +419,11 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                               disabled={!actionsLive} testID="session-resources-kill-tree"
                               onPress={() => controller.killTree(sessionOwner)} /> : null}
                           </View>
-                          <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"
-                            onPress={openInProcesses} testID="session-resources-open-processes" />
+                          {/* Its own box, so the words stand on the buttons' centre line. */}
+                          <View>
+                            <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"
+                              onPress={openInProcesses} testID="session-resources-open-processes" />
+                          </View>
                         </View>
                       </>
                     )}

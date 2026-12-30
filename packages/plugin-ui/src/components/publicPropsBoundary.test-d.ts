@@ -62,7 +62,7 @@ type _AuthorCollectionKeysAreCurated = Assert<IsEqual<keyof CollectionProps<unkn
   | 'columns' | 'onColumnsFit' | 'hideListColumnHeader'
 >>;
 type _AuthorCollectionAnatomyKeysAreCurated = Assert<IsEqual<keyof CollectionAnatomy<unknown>,
-  | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphPicture' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleSuffix' | 'titleSuffixOnTitleLine' | 'titleControls' | 'titleControlsOnTitleLine' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
+  | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphPicture' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleQuiet' | 'titleSuffix' | 'titleSuffixOnTitleLine' | 'titleControls' | 'titleControlsOnTitleLine' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
   | 'titlePending' | 'reason' | 'listFact' | 'listDetail' | 'signal'
   | 'agent' | 'age' | 'titleMeta' | 'titleMetaAlign' | 'titleMetaCaption'
   | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'descriptionLines' | 'action' | 'actionContentEndInset' | 'accessibilityLabel' | 'accessibilityHint'

@@ -87,8 +87,14 @@ export function readSessionResourceFigures(resources: SessionAboutResourcesReadi
     return {
         cpu: { text: cpuValue, qualifier: cpuQualifier, unavailableReason: !resources.held && warming ? cpuValue : undefined },
         memory: { text: memoryValue, qualifier: memoryQualifier },
-        detail: total ? [cpuValue, cpuQualifier, memoryValue, memoryQualifier].filter(Boolean).join(' · ') : '—',
+        // About's one value (lab r3b `info-states`): a rate needs two readings and a current answer, so until then the row
+        // says "Measuring…", and a held or partial answer says its memory and what that memory is.
+        detail: !total ? '—' : warming && !resources.held ? cpuValue
+            : memoryQualifier ? `${memoryValue} · ${memoryQualifier}`
+            : [cpu?.state === 'known' && !resources.held ? `${cpuValue} ${t('machineProcesses.columns.cpu')}` : cpuValue, cpuQualifier, memoryValue].filter(Boolean).join(' · '),
         reason,
+        /** The reason only counts what a shown figure leaves out: the Resources tab says it, one press from About. */
+        reasonIsOnTab: missingCount > 0 && reason === t('session.rightPanel.resources.notMeasured', { count: missingCount }),
     };
 }
 
@@ -103,5 +109,5 @@ export function SessionAboutResourcesItem({ resources, machineName, sessionActiv
         && !resources.failure && !resources.refused;
     const detail = firstReadingPending ? t('session.rightPanel.resources.measuring') : figures.detail;
     return <Item testID="session-info-resources" title={t('session.rightPanel.tabs.resources')}
-        {...(noFigure ? {} : { detail })} subtitle={figures.reason} onPress={onPress} />;
+        {...(noFigure ? {} : { detail })} subtitle={figures.reasonIsOnTab ? undefined : figures.reason} onPress={onPress} />;
 }
