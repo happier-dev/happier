@@ -173,18 +173,21 @@ it('offers the pause over the whole page, says there that it holds, and why it w
     await act(async () => { screen.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 0 } } }); });
     const choose = async () => {
         await screen.pressByTestIdAsync('session-work-wide-more');
+        const sent = edits().length;
         await screen.pressByTestIdAsync('work.pauseNew');
+        // The menu closes first; the choice runs after that.
+        await vi.waitFor(() => expect(edits()).toHaveLength(sent + 1));
     };
     expect(screen.getTextContent()).not.toContain('stepIn.newPaused');
     await choose();
     expect(edits()).toEqual([edit({})]);
-    expect(screen.getTextContent()).toContain('stepIn.newPaused');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('stepIn.newPaused'));
     execute.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_version_conflict' } });
     await choose();
-    expect(screen.getTextContent()).toContain('session.planOutput.saveConflict');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.planOutput.saveConflict'));
     await choose();
     expect(hold).toBeNull();
-    expect(screen.getTextContent()).not.toContain('stepIn.newPaused');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('stepIn.newPaused'));
     // As in the pane's menu: saving comes first, and stays without a saved job.
     await screen.pressByTestIdAsync('session-work-wide-more');
     const words = screen.getTextContent();
