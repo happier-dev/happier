@@ -2,12 +2,12 @@
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import * as React from 'react';
 import { act } from 'react';
-import type { View as NativeViewInstance, ViewProps } from 'react-native';
+import type { ScaledSize, View as NativeViewInstance, ViewProps } from 'react-native';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { normalizePluginUiDestinationBindingV1, PluginUiReadComposerResultV1Schema, type PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
@@ -50,7 +50,7 @@ import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { createPluginDetailsDestinationTab, PluginDetailsDestinationLaunchScope, usePluginDetailsDestinationLaunchStaging } from './pluginDetailsDestination';
 
-const viewport = vi.hoisted(() => ({ width: 800, measure: false, listeners: new Set<() => void>() }));
+const viewport = vi.hoisted(() => ({ width: 800, measure: false, listeners: new Set<(event: { window: ScaledSize; screen: ScaledSize }) => void>() }));
 installSessionDetailsPanelNonRnModuleMocks();
 vi.mock('@react-navigation/native', async () => await vi.importActual('@react-navigation/native'));
 // The native-screens SDK is the platform boundary. Keep the actual tab router,
@@ -254,7 +254,19 @@ function createDetailsRenderInput(): DetailsSurfaceRenderInputV1 {
 }
 
 describe('Session plugin File responsive presentation', () => {
-    it('opens the default plugin through the Session File owner and preserves its methods across layouts', async () => {
+    it.each([
+        { extension: '.cast', contentClass: 'text' },
+        { extension: '.xlsx', contentClass: 'binary' },
+        { extension: '.pptx', contentClass: 'binary' },
+    ] as const)('presents the hosted $extension viewer and preserves its Session methods across layouts', async ({ extension, contentClass }) => {
+        const path = `demo-v2${extension}`;
+        const office = contentClass === 'binary';
+        if (office) {
+            const { storage } = await import('@/sync/domains/state/storage');
+            const session = storage.getState().sessions['session-1'];
+            if (!session) throw new Error('Expected the seeded Session');
+            storage.getState().applySessions([{ ...session, active: true, activeAt: Date.now() }]);
+        }
         viewport.width = 1280;
         viewport.measure = true;
         const fixture = createDetailsTabProjection();
@@ -266,10 +278,10 @@ describe('Session plugin File responsive presentation', () => {
             renderer: { kind: 'hostedHtml' as const, contributionId: 'workspace-file-renderer',
                 requiredHostMethods: ['statOpenableContent', 'readOpenableContent'],
                 source: artifactHtmlBundleFromBodyV1('<p>Session File viewer</p>') } };
-        const viewer = { id: 'openableContentViewer:com.example.viewer:cast-session', pluginId: placement.pluginId,
-            contributionKind: 'openableContentViewer' as const, descriptorId: 'cast-session',
-            identity: { pluginId: placement.pluginId, localId: 'cast-session' },
-            viewer: { contentClasses: ['text' as const], extensions: ['.cast'], defaultForExtensions: true },
+        const viewer = { id: 'openableContentViewer:com.example.viewer:file-session', pluginId: placement.pluginId,
+            contributionKind: 'openableContentViewer' as const, descriptorId: 'file-session',
+            identity: { pluginId: placement.pluginId, localId: 'file-session' },
+            viewer: { contentClasses: [contentClass], extensions: [extension], defaultForExtensions: true },
             destination: { pluginId: placement.pluginId, localId: 'workspace-file' },
             occurrenceId: placement.occurrenceId, hostOrigin: placement.hostOrigin };
         const { hostOrigin: placementOrigin, ...wirePlacement } = placement;
@@ -303,7 +315,8 @@ describe('Session plugin File responsive presentation', () => {
         const update = async (layout: string) => {
             viewport.width = layout === 'phone' ? 390 : 1280;
             await act(async () => {
-                for (const listener of [...viewport.listeners]) listener();
+                const dimensions = { width: viewport.width, height: 900, scale: 1, fontScale: 1 };
+                for (const listener of viewport.listeners) listener({ window: dimensions, screen: dimensions });
                 root.render(React.createElement(InjectedAuthProvider, { credentials: runtime.credentials, children: React.createElement(AppPaneModalProvider, null, React.createElement(ThemeProvider, { value: DefaultTheme, children: React.createElement(SessionCockpitChromeRegistryProvider, null,
                     React.createElement(SessionViewerDestinationScope, { sessionId: 'session-1', serverId: runtime.serverId },
                     React.createElement(MainAppTabStateProvider, null, React.createElement(CurrentUiContextProvider, null,
@@ -321,7 +334,7 @@ describe('Session plugin File responsive presentation', () => {
                 currentSubscription!.getSnapshot().dispatch({ type: 'setMainHidden',
                     scopeId: createSessionPaneScopeId('session-1', runtime.serverId), hidden: true });
                 readPane().openRight({ tabId: 'files', present: false });
-                readPane().openDetailsTab(createWorkspaceFileDetailsTab('demo-v2.cast'));
+                readPane().openDetailsTab(createWorkspaceFileDetailsTab(path));
             });
             await vi.waitFor(async () => {
                 await act(async () => {});
@@ -333,6 +346,51 @@ describe('Session plugin File responsive presentation', () => {
                 expect(readPane().scopeState?.details.tabs[0]?.kind, container.textContent ?? '').toBe('pluginDetailsDestination');
                 expect(container.querySelectorAll('[data-testid="file-details-header.root"]').length, layout).toBeGreaterThan(0);
                 expect(container.querySelector('iframe'), layout).not.toBeNull();
+                if (office && layout === 'phone') {
+                    const { createComposerPresentationHostHandlers } =
+                        await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+                    const scope = runtime.accountScope;
+                    if (!scope) throw new Error('Expected the addressed Home Account');
+                    const ref = { kind: 'session', sessionId: 'session-1' } as const;
+                    const handlers = createComposerPresentationHostHandlers({
+                        scope,
+                        mountedComposer: ref,
+                        owner: { identity: { pluginId: placement.pluginId, localId: 'workspace-file' },
+                            occurrenceId: placement.occurrenceId, surfaceInstanceKey: 'phone-file' },
+                    });
+                    const surface = {
+                        pluginId: placement.pluginId, contributionId: 'workspace-file',
+                        surfaceId: 'phone-file', placement: 'sessionPane', platform: 'web',
+                        channel: 'internal', resourceScope: [], diagnostics: [],
+                    } satisfies PluginUiHostApiRequestEnvelopeV1['surface'];
+                    const read = () => handlers.readComposer!({
+                        version: 1, requestId: 'read', surface, method: 'readComposer', payload: { ref },
+                    });
+                    try {
+                        await vi.waitFor(() => expect(read()).toMatchObject({ status: 'ready', snapshot: { ref } }));
+                        const reply = PluginUiReadComposerResultV1Schema.parse(read());
+                        if (reply.status !== 'ready') throw new Error('Expected the docked composer to be available');
+                        const text = `See ${path}`;
+                        await act(async () => {
+                            await expect(handlers.applyComposer!({
+                                version: 1, requestId: 'apply', surface, method: 'applyComposer',
+                                payload: { ref, transaction: {
+                                    expectedRevision: reply.snapshot.revision,
+                                    operations: [{ kind: 'text.set', text }],
+                                } },
+                            })).resolves.toMatchObject({ status: 'applied' });
+                        });
+                        expect(read()).toMatchObject({ status: 'ready', snapshot: { text } });
+                        const dock = container.querySelector('[data-testid="phone-office-composer"]');
+                        expect(dock).not.toBeNull();
+                        const chatScene = dock?.querySelector('[data-testid="session-cockpit-scene:chat"]');
+                        expect(chatScene).not.toBeNull();
+                        expect(chatScene?.closest('[inert]')).toBeNull();
+                    } finally {
+                        handlers.dispose();
+                    }
+                }
+                if (office) continue;
                 const tabKey = readPane().scopeState!.details.tabs[0]!.key;
                 const retained = readPane().scopeState!.details.tabState[tabKey] as
                     { fileViewerLaunch?: { binding?: BoundPluginSurfaceBinding } } | undefined;
@@ -347,7 +405,7 @@ describe('Session plugin File responsive presentation', () => {
                     status: 'ready', content: { kind: 'utf8', text: recording },
                 });
             }
-            await act(async () => readPane().openDetailsTab(createWorkspaceFileDetailsTab('demo-v2.cast')));
+            await act(async () => readPane().openDetailsTab(createWorkspaceFileDetailsTab(path)));
             await vi.waitFor(async () => {
                 await act(async () => {});
                 expect(readPane().scopeState?.details.tabs[0]?.kind, container.textContent ?? '').toBe('pluginDetailsDestination');
@@ -414,7 +472,8 @@ describe('Session plugin File responsive presentation', () => {
             for (const layout of ['desktop-1280', 'phone-390', 'desktop-return']) {
                 flushSync(() => {
                     viewport.width = layout === 'phone-390' ? 390 : 1280;
-                    for (const listener of [...viewport.listeners]) listener();
+                    const dimensions = { width: viewport.width, height: 900, scale: 1, fontScale: 1 };
+                    for (const listener of viewport.listeners) listener({ window: dimensions, screen: dimensions });
                 });
                 await update(layout);
                 expect(runtime.pane.scopeState?.details.tabs[0]?.kind, layout).toBe('pluginDetailsDestination');

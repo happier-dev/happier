@@ -65,6 +65,7 @@ import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessio
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { PhoneAskSheetProvider, usePhoneAskSheet, usePhoneAskSheetState } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
 import { PhoneAskSheetFrame } from '@/components/sessions/composer/phoneAsk/PhoneAskSheetFrame';
+import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { createSessionCockpitTabNavigator, SESSION_COCKPIT_TAB_SCREEN_OPTIONS } from './sessionCockpitTabs';
 import { SessionCockpitNavigationTree } from './SessionCockpitNavigationTree';
 
@@ -505,24 +506,25 @@ const SessionCockpitSceneActivityBoundary = React.memo((props: Readonly<{
     surface: SessionMobileSurface;
     panelLabel?: string;
 }>) => {
-    // Chat raised as the Ask sheet over another scene is live there: its composer takes the caret and the taps.
     const askRaised = usePhoneAskSheet()?.phase === 'open' && props.surface === 'chat';
+    const composerDocked = usePhoneComposerDock();
     const isFocused = useIsFocused() || askRaised;
+    const isPresented = isFocused || composerDocked;
     const isWeb = Platform.OS === 'web';
 
     return (
         <WebInertView
             testID={`session-cockpit-scene:${props.surface}`}
-            {...(isWeb && !askRaised ? resolveHappierTabPanelAccessibility({ accessibilityLabel: props.panelLabel }) : undefined)}
+            {...(isWeb && !askRaised && !composerDocked ? resolveHappierTabPanelAccessibility({ accessibilityLabel: props.panelLabel }) : undefined)}
             style={styles.scene}
             collapsable={false}
-            inert={isWeb && !isFocused ? true : undefined}
-            aria-hidden={isWeb && !isFocused ? true : undefined}
-            accessibilityElementsHidden={isWeb ? undefined : !isFocused}
-            importantForAccessibility={isWeb ? undefined : (isFocused ? 'auto' : 'no-hide-descendants')}
-            pointerEvents={isFocused ? 'auto' : 'none'}
+            inert={isWeb && !isPresented ? true : undefined}
+            aria-hidden={isWeb && !isPresented ? true : undefined}
+            accessibilityElementsHidden={isWeb ? undefined : !isPresented}
+            importantForAccessibility={isWeb ? undefined : (isPresented ? 'auto' : 'no-hide-descendants')}
+            pointerEvents={isPresented ? 'auto' : 'none'}
         >
-            <PluginSurfaceFocusEligibilityProvider active={isFocused}>
+            <PluginSurfaceFocusEligibilityProvider active={isFocused} presentationActive={isPresented}>
                 {props.children}
             </PluginSurfaceFocusEligibilityProvider>
         </WebInertView>
