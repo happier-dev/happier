@@ -144,7 +144,6 @@ export const caCrews = {
     stopAllWithMember: ({ name, count }) => `Això atura ${name} i ${count === 1 ? 'l’agent que treballa' : `els ${count} agents que treballen`} sota seu. Més tard pots continuar les seves sessions.`,
     stopAllOthers: ({ count }) => `Això atura ${count} agents. Més tard pots continuar les seves sessions.`,
     stopAllKeeps: ({ names }) => `No pots aturar aquests, així que continuen: ${names}`,
-    stopFailed: 'Alguns agents continuen treballant',
     showAllCrews: ({ count }) => `Mostra’ls tots (${count})`,
     session: 'Sessió',
     subagent: 'Subagent',

@@ -77,6 +77,7 @@ import { projectSessionCrewTree } from './projectSessionCrewTree';
 import type { CrewRowAccountMissing } from './SessionCrewRowAccount';
 import { SessionCrewTree, type CrewMemberList, type CrewRowPlace, type CrewTreeRun } from './SessionCrewTree';
 import { SessionCrewLine } from './SessionCrewLine';
+import { SessionCrewStopAll } from './SessionCrewStopAll';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
 import { SessionApprovalReviewerRow } from './roles/SessionApprovalReviewerRow';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -893,7 +894,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkPlanRow sessionId={props.sessionId} serverId={sessionServerId} />
                         <SessionWorkStepsRow sessionId={props.sessionId} serverId={sessionServerId} />
                     </WorkFlatSheet>
-                    {fullStateGroups ? <WorkGoOnLine groups={fullStateGroups} /> : null}
+                    {fullStateGroups ? <WorkGoOnLine groups={crewTree?.groups ?? fullStateGroups} besideCrew={crewTree !== null} /> : null}
                     {crewTree && fullStateGroups && roles && session && sessionServerId ? (
                         <SessionCrewTree
                             key={sessionServerId + ':' + props.sessionId}
@@ -986,6 +987,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 // Workflow runs are still arriving and nothing else is shown: Working keeps
                                 // its place instead of claiming nothing is going.
                                 loading={section.key === 'working' && holdWorkingPlace}
+                                action={section.key === 'working' && crewTree === null && fullStateGroups && session && sessionServerId
+                                    ? <SessionCrewStopAll sessionId={props.sessionId} serverId={sessionServerId} groups={fullStateGroups} inner={NO_CREW_ROWS} leadsCrew
+                                        title={sessionNameInCrew(session, roles, sessionServerId)} /> : undefined}
                                 titleTailStartByKey={titleTailStartByKey}
                                 roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId) ? liveRoster : stableRoster}
                             />
@@ -1166,6 +1170,8 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
     loadArchivedRowContent?: boolean;
     titleTailStartByKey: ReadonlyMap<string, number>;
     roster: WorkRoster;
+    /** One operation on everyone in it, beside its heading. */
+    action?: React.ReactNode;
     disclosure?: Readonly<{ expanded: boolean; showAll: () => void }>;
 }>) {
     const workTheme = useWorkTheme();
@@ -1191,6 +1197,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
             count={items.length}
             countMode={section.countMode}
             loading={props.loading}
+            action={props.action}
         >
             {props.loadArchivedRowContent ? <ArchivedWorkRowDemand items={visibleItems} serverId={roster.serverId} /> : null}
             {segments.map((segment) => (
@@ -1251,6 +1258,7 @@ function readSourceCrew(source: SessionCrewSourceV1) {
 }
 
 const EMPTY_ITEMS: readonly WorkItem[] = Object.freeze([]);
+const NO_CREW_ROWS: React.ComponentProps<typeof SessionCrewStopAll>['inner'] = Object.freeze([]);
 const EMPTY_SUBAGENTS: readonly SessionSubagent[] = Object.freeze([]);
 const EMPTY_LINE: ReturnType<typeof describeWorkPaneLine> = [];
 const EMPTY_ROWS: ReturnType<typeof readSessionAgentActivityRows> = Object.freeze([]);

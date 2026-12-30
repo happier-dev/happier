@@ -12,21 +12,28 @@ import { t } from '@/text';
 import { projectSessionCrewTree } from './projectSessionCrewTree';
 import { SessionCrewTree } from './SessionCrewTree';
 import type { WorkItem } from './workProjection';
+import { WorkStopsProvider } from './workStops';
 
-const boundary = vi.hoisted(() => ({ stop: vi.fn(), confirm: vi.fn(), alert: vi.fn() }));
+const boundary = vi.hoisted(() => ({ stop: vi.fn(), goOn: vi.fn(), confirm: vi.fn() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
-    spies: { confirm: boundary.confirm, alert: boundary.alert } }).module);
+    spies: { confirm: boundary.confirm } }).module);
 // The call that leaves for the Home. Which Sessions are asked, and what their answers become, stay real.
-vi.mock('@/components/sessions/actions/sessionActionExecution', () => ({ executeSessionLifecycleAction: boundary.stop }));
+vi.mock('@/components/sessions/actions/sessionActionExecution', () => ({ executeSessionLifecycleAction: boundary.stop, executeSessionAction: boundary.goOn }));
 
 type Bucket = 'working' | 'needsYou' | 'recent';
+const address = { serverId: 'home', expectedAccountId: 'person' } as const;
+const binding = { scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true } as React.ComponentProps<typeof WorkStopsProvider>['binding'];
 type Agent = Readonly<{ id: string; bucket: Bucket; parent?: string; run?: true; session?: Partial<Session> }>;
 
 const item = ({ id, bucket, parent, run }: Agent): WorkItem => ({
     key: id, kind: run ? 'background_run' : 'session', parentKey: parent ?? null, title: `Session ${id}`, agentId: null, level: 0, facts: [], progress: null,
     status: { state: bucket, bucket: bucket === 'needsYou' ? 'needs_you' : bucket === 'working' ? 'working' : 'finished', tone: 'neutral', attentionType: null, word: bucket },
+    ...(run ? {} : {
+        changeAddress: { leadSessionId: 'lead', expectedAccountId: 'person', target: { serverId: 'home', sessionId: id } },
+        stopAddress: { leadSessionId: 'lead', target: { key: id, kind: 'session' as const, sessionId: id, ...address } },
+    }),
     open: run ? { kind: 'agent_activity', entryId: id, subagentId: null, runId: id } : { kind: 'session', sessionId: id },
 });
 
@@ -34,9 +41,12 @@ const initial = storage.getState();
 beforeEach(() => {
     boundary.stop.mockReset().mockResolvedValue({ success: true });
     boundary.confirm.mockReset().mockResolvedValue(true);
-    boundary.alert.mockReset();
+    boundary.goOn.mockReset().mockResolvedValue({ success: true });
 });
 afterEach(() => { storage.setState(initial, true); standardCleanup(); });
+
+const STOPPED: WorkItem['status'] = { state: 'stopped', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Stopped' };
+const WORKING: WorkItem['status'] = { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' };
 
 async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {}, branchRowId?: string) {
     const sessions = [{ id: 'lead', session: lead }, ...agents.filter(agent => !agent.run)];
@@ -44,16 +54,32 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
         [id, createSessionFixture({ id, serverId: 'home', active: true, ...session })])) });
     const rows: SessionCrewRowV1[] = agents.filter(agent => !agent.parent)
         .map(({ id }) => ({ rowId: `row-${id}`, as: 'session', label: id[0]!.toUpperCase() + id.slice(1), job: 'Do the work' }));
-    const of = (bucket: Bucket) => agents.filter(agent => agent.bucket === bucket).map(item);
-    const groups = { needsYou: of('needsYou'), working: of('working'), recent: of('recent'), archived: [] };
-    const tree = projectSessionCrewTree({ rows, groups, rowIdByItemKey: new Map(rows.map(row => [row.rowId.slice(4), row.rowId])) });
-    const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead
-        roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows, ...(branchRowId ? { branchRowId } : {}) } })}
-        onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
-    return { screen, control: () => screen.findHostByTestId('session-crew-stop-all'),
+    const panel = (ended: readonly string[] = []) => {
+        const shown = (agent: Agent): WorkItem => ended.includes(agent.id) ? { ...item({ ...agent, bucket: 'recent' }), status: STOPPED } : item(agent);
+        const items = agents.map(shown);
+        const of = (bucket: Bucket) => items.filter((_, index) => (ended.includes(agents[index]!.id) ? 'recent' : agents[index]!.bucket) === bucket);
+        const groups = { needsYou: of('needsYou'), working: of('working'), recent: of('recent'), archived: [] };
+        const tree = projectSessionCrewTree({ rows, groups, rowIdByItemKey: new Map(rows.map(row => [row.rowId.slice(4), row.rowId])) });
+        const leadStatus = ended.includes('lead') ? STOPPED : WORKING;
+        return <WorkStopsProvider sessionId="lead" binding={binding} rows={new Map(items.map(row => [row.key, row]))} leadStatus={leadStatus}>
+            <SessionCrewTree inner={tree.roots} groups={groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead leadStatus={leadStatus}
+                roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows, ...(branchRowId ? { branchRowId } : {}) } })}
+                onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />
+        </WorkStopsProvider>;
+    };
+    const screen = await renderScreen(panel());
+    /** What the owners report once those agents ended and all others work. */
+    const end = async (ended: readonly string[]) => {
+        await act(async () => { storage.setState(state => ({ sessions: Object.fromEntries(Object.entries(state.sessions).map(([id, value]) =>
+            [id, ended.includes(id) ? { ...value, active: false, latestTurnStatus: 'cancelled' as const }
+                : value.active ? value : { ...value, active: true, latestTurnStatus: 'in_progress' as const }])) })); });
+        await screen.update(panel(ended));
+    };
+    return { screen, end, control: () => screen.findHostByTestId('session-crew-stop-all'),
         press: () => act(async () => { screen.pressByTestId('session-crew-stop-all'); }) };
 }
 const stopped = () => boundary.stop.mock.calls.map(([action, id, options]) => [action, id, options]);
+const RESUMABLE: Partial<Session> = { metadata: { path: '/work', host: 'runner', flavor: 'claude', claudeSessionId: 'native' } };
 const guest = { access: createSessionFixture({ accessLevel: 'edit' }).access };
 
 it('stops the lead and every member that works, each once, after one confirmation', async () => {
@@ -61,8 +87,7 @@ it('stops the lead and every member that works, each once, after one confirmatio
     expect(crew.screen.getTextContent()).toContain(t('crews.stopAll', { count: 3 }));
     await crew.press();
     expect(boundary.confirm).toHaveBeenCalledWith(t('crews.stopAll', { count: 3 }), t('crews.stopAllWithLead', { count: 2 }), expect.objectContaining({ destructive: true }));
-    expect(stopped()).toEqual(['lead', 'builder', 'writer'].map(id => ['session.stop', id, { serverId: 'home' }]));
-    expect(boundary.alert).not.toHaveBeenCalled();
+    expect(stopped()).toEqual(['lead', 'builder', 'writer'].map(id => ['session.stop', id, { ...address }]));
 });
 
 it('does not call a member the lead in its own list', async () => {
@@ -115,10 +140,44 @@ it('offers a guest only what they may stop, and says who goes on', async () => {
     expect(stopped().map(([, id]) => id)).toEqual(['writer', 'scout']);
 });
 
-it('names the one that could not be stopped, and why', async () => {
+it('names the one that could not be stopped, and why, in its own row', async () => {
     boundary.stop.mockImplementation(async (_action: string, id: string) => id === 'writer' ? { success: false, message: 'The computer refused.' } : { success: true });
     const crew = await renderCrew([{ id: 'builder', bucket: 'working' }, { id: 'writer', bucket: 'working' }]);
     await crew.press();
+    await crew.end(['lead', 'builder']);
     expect(boundary.stop).toHaveBeenCalledTimes(3);
-    expect(boundary.alert).toHaveBeenCalledWith(t('crews.stopFailed'), 'Writer: The computer refused.');
+    expect(crew.screen.getTextContent()).toContain('The computer refused.');
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.tryAgain', { name: 'Writer' }));
+});
+
+it('goes on with everyone from the heading once all stand still', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }], RESUMABLE);
+    await crew.press();
+    await crew.end(['lead', 'builder', 'writer']);
+    expect(crew.control()).toBeNull();
+    expect(crew.screen.findHostByTestId('session-crew-standstill')).not.toBeNull();
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.goOnAll'));
+    // A row's own way on would say the same a second time.
+    expect(crew.screen.findHostByTestId('session-crew-go-on:builder')).toBeNull();
+    await crew.screen.pressByTestIdAsync('session-crew-go-on');
+    expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead', 'writer']);
+});
+
+it('keeps asking for the one that never answered, and goes on with the others', async () => {
+    boundary.stop.mockImplementation(async (_action: string, id: string) => {
+        if (id === 'writer') throw new Error('connection lost');
+        return { success: true };
+    });
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }], RESUMABLE);
+    await crew.press();
+    await crew.end(['lead', 'builder']);
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.goOnOthers'));
+    await crew.screen.pressByTestIdAsync('session-crew-go-on');
+    expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead']);
+    boundary.stop.mockClear();
+    await crew.screen.pressByTestIdAsync('session-work-stop-again:writer');
+    expect(stopped().map(([, id]) => id)).toEqual(['writer']);
+    // It had ended although its answer was lost, so it can go on like any stopped helper.
+    await crew.end(['writer']);
+    expect(crew.screen.findHostByTestId('session-crew-go-on:writer')).not.toBeNull();
 });

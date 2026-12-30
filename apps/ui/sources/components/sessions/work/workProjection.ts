@@ -173,6 +173,8 @@ export type WorkItem = Readonly<{
     agentId: string | null;
     /** Quiet secondary facts in reading order (what it is doing, "reports to …", "7 of 12"; a machine only when it differs from the lead's). */
     facts: readonly string[];
+    /** Of `facts`, the computer it runs on, when that is not the lead's. */
+    place?: string;
     /** The one fact that says what a waiting Session waits for ("Waits for your answer"). */
     asks?: string;
     /** Observations for Timeline, independent of present-day reporting and last activity. */
@@ -478,6 +480,7 @@ function projectReportSessions(
                 agentId: source.agentId,
                 facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
                 ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
+                ...(source.facts[0] ? { place: source.facts[0] } : {}),
                 timelineStartedAtMs: source.createdAt,
                 atMs: source.atMs ?? null,
                 ...(status.failedOutcome ? { outcomeAtMs: source.statusFacts.latestWorkerUpdate?.createdAt } : {}),

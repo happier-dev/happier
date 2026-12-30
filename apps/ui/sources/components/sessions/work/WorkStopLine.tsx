@@ -26,8 +26,11 @@ export function useWorkStopView(item: WorkItem | undefined): WorkStopView | null
     return item ? readWorkStopView(item, records.get(item.key)) : null;
 }
 
-/** Under a row whose Stop was refused or never answered: what that means, and the one way to ask again. */
-export function WorkStopLine(props: Readonly<{ item: WorkItem; name?: string; view: WorkStopView | null; inset?: boolean }>) {
+/**
+ * Under a row whose Stop was refused or never answered: what that means, and the one way to ask again. A picture the
+ * row has of its own (`children`) stands between the two.
+ */
+export function WorkStopLine(props: React.PropsWithChildren<Readonly<{ item: WorkItem; name?: string; view: WorkStopView | null; inset?: boolean }>>) {
     const { retry, retryable } = useWorkStops();
     const { item, view } = props;
     if (view?.kind !== 'no_answer' && view?.kind !== 'refused') return null;
@@ -35,6 +38,7 @@ export function WorkStopLine(props: Readonly<{ item: WorkItem; name?: string; vi
     return (
         <View testID={`session-work-stop-outcome:${item.key}`} style={[styles.line, props.inset === false ? null : styles.inset]}>
             {reason ? <Text variant="meta" style={styles.reason}>{reason}</Text> : null}
+            {props.children}
             {retryable([item.key]).length > 0 ? (
                 <RoundButton testID={`session-work-stop-again:${item.key}`} size="small" display="secondary"
                     title={t('stepIn.tryAgain', { name: props.name ?? item.title })}

@@ -148,7 +148,6 @@ export const enCrews = {
     stopAllWithMember: ({ name, count }: { name: string; count: number }) => `This stops ${name} and ${count === 1 ? '1 other agent' : `${count} other agents`}. You can resume their sessions later.`,
     stopAllOthers: ({ count }: { count: number }) => `This stops ${count} agents. You can resume their sessions later.`,
     stopAllKeeps: ({ names }: { names: string }) => `You can’t stop these, so they keep going: ${names}`,
-    stopFailed: 'Some agents are still working',
     session: 'Session',
     subagent: 'Subagent',
     notSavedYet: 'Not saved yet',

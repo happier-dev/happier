@@ -5,30 +5,26 @@ import { HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { WorkStateGroups } from './workProjection';
-import { useWorkStops } from './workStops';
+import { describeGoOnFailure, useWorkStops } from './workStops';
 
 /**
  * After a Stop: when it was, that nothing made is lost, and the one way to go on with those that ended. A helper whose
- * Stop was refused or never answered keeps its own Try again in its row and is not part of this.
+ * Stop was refused or never answered keeps its own Try again in its row and is not part of this. A Crew says it in its
+ * own heading and rows (`besideCrew`), so only helpers outside it are named here.
  */
-export function WorkGoOnLine(props: Readonly<{ groups: WorkStateGroups }>) {
-    const { records, stoppedHelpers, goOnOutcomes, goOn, retryable } = useWorkStops();
+export function WorkGoOnLine(props: Readonly<{ groups: WorkStateGroups; besideCrew?: boolean }>) {
+    const { records, stoppedHelpers: all, goOnOutcomes, goOn, retryable, standstill } = useWorkStops();
+    const outsideCrew = props.besideCrew
+        ? new Set([...props.groups.needsYou, ...props.groups.working, ...props.groups.recent].map(item => item.key)) : null;
+    const stoppedHelpers = outsideCrew ? all.filter(({ key }) => outsideCrew.has(key) && !standstill?.keys.has(key)) : all;
     if (stoppedHelpers.length === 0) return null;
     const keys = stoppedHelpers.map(helper => helper.key);
-    const reasons = new Set(keys.flatMap(key => {
-        const outcome = goOnOutcomes.get(key);
-        if (outcome?.status === 'unconfirmed') return [t('stepIn.noAnswer')];
-        return outcome?.status === 'refused' ? [resolveActionExecutionErrorMessage(
-            { code: outcome.code, message: outcome.reason, failureCause: outcome.failureCause },
-            outcome.reason && outcome.reason !== outcome.code ? outcome.reason : t('session.resumeFailed'),
-        )] : [];
-    }));
+    const reasons = new Set(keys.flatMap(key => describeGoOnFailure(goOnOutcomes.get(key)) ?? []));
     const only = keys.length === 1
         ? [...props.groups.recent, ...props.groups.working, ...props.groups.needsYou].find(item => item.key === keys[0]) : undefined;
     const label = retryable([...records.keys()]).length > 0 ? t('stepIn.goOnOthers')

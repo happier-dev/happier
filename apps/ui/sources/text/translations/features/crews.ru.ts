@@ -144,7 +144,6 @@ export const ruCrews = {
     stopAllWithMember: ({ name, count }) => `Это остановит ${name} и агентов, которые работают под его началом (${count}). Их сеансы можно продолжить позже.`,
     stopAllOthers: ({ count }) => `Это остановит агентов (${count}). Их сеансы можно продолжить позже.`,
     stopAllKeeps: ({ names }) => `Этих вы остановить не можете, они продолжат работу: ${names}`,
-    stopFailed: 'Некоторые агенты ещё работают',
     showAllCrews: ({ count }) => `Показать все (${count})`,
     session: 'Сеанс',
     subagent: 'Субагент',

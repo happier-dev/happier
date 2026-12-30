@@ -33,7 +33,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
     const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
     const storage = create<Domain>()((set, get) => ({
-        ...createWorkflowRunsDomain<Domain>({ set, get }), localSettings: localSettingsDefaults, settings: settingsDefaults,
+        ...createWorkflowRunsDomain<Domain>({ set, get }), localSettings: localSettingsDefaults, settings: settingsDefaults, sessions: {}, sessionListRowsByServerId: {},
     }));
     return { storage, useStorage: storage, getStorage: () => storage };
 });

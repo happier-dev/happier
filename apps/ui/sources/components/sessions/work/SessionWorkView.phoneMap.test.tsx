@@ -486,11 +486,13 @@ describe('phone Work List → Map', () => {
             await pressTestInstanceAsync(row()!);
             expect(activity()).toBeNull();
             // The lead says its own state, not its member's.
-            const leadWord = () => screen.findAll(node => node.props.titleQualifier === 'crews.lead' && node.props.rightElement)[0]?.props.rightElement.props.word;
+            const leadSign = () => screen.findAll(node => node.props.titleQualifier === 'crews.lead' && node.props.rightElement)[0]?.props.rightElement.props.status;
             expect(sources?.leadStatus?.bucket).not.toBe('working');
+            expect(leadSign()).toEqual(sources?.leadStatus);
             await act(async () => storage.setState({ sessions: { ...storage.getState().sessions, lead: { ...lead, ...workingTurn() } } }));
             expect(sources?.leadStatus?.bucket).toBe('working');
-            expect(leadWord()).toBe(sources?.leadStatus?.word);
+            // One that works needs no sign: its helpers under it show that.
+            expect(leadSign()).toBeUndefined();
         } finally {
             await screen.unmount();
             storage.setState(initial, true);

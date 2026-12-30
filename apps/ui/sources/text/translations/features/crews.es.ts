@@ -144,7 +144,6 @@ export const esCrews = {
     stopAllWithMember: ({ name, count }) => `Esto detiene a ${name} y ${count === 1 ? 'al agente que trabaja' : `a los ${count} agentes que trabajan`} bajo su dirección. Puedes continuar sus sesiones más tarde.`,
     stopAllOthers: ({ count }) => `Esto detiene a ${count} agentes. Puedes continuar sus sesiones más tarde.`,
     stopAllKeeps: ({ names }) => `No puedes detener a estos, así que siguen: ${names}`,
-    stopFailed: 'Algunos agentes siguen trabajando',
     showAllCrews: ({ count }) => `Mostrar los ${count}`,
     session: 'Sesión',
     subagent: 'Subagente',

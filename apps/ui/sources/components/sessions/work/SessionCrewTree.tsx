@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionCrewRowTitleV1, type SessionCrewRosterV1, type SessionCrewRowV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -20,8 +20,11 @@ import type { SessionAgentActivityRow } from '@/components/sessions/agents/prese
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Text } from '@/components/ui/text/Text';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { useProjectCrewReferences, type CrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
@@ -38,18 +41,22 @@ import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkf
 import { isWorkflowTriggerSetAttachedToSession } from '@/sync/domains/workflows/workflowTriggerSession';
 import { t } from '@/text';
 import { sessionCrewName } from '@/utils/sessions/sessionCrewNames';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinList } from '@/utils/text/joinList';
 
 import { SessionCrewRowAccount, type CrewRowAccountMissing } from './SessionCrewRowAccount';
 import { useSessionCrewSourcePresentation } from './SessionCrewSetupRow';
-import { SessionCrewStopAll } from './SessionCrewStopAll';
+import { SessionCrewStandstillLine, SessionCrewStopAll } from './SessionCrewStopAll';
 import { useSessionCrewRowStart } from './useSessionCrewRowStart';
 import type { SessionCrewTreeRow, SessionCrewTreeStart } from './projectSessionCrewTree';
+import { useSessionWorkSources } from './sessionWorkSources';
 import type { WorkItem, WorkStateGroups } from './workProjection';
 import { WorkRowEnd } from './WorkRowEnd';
+import { WorkRowPieces } from './WorkRowPieces';
 import { useOptionalWorkSelection } from './workSelection';
 import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStopLine';
 import { WorkFlatSheet, WorkSection } from './WorkSection';
+import { describeGoOnFailure, useWorkStops, type WorkStopView } from './workStops';
 
 /** Where a row sits in the tree: its depth and the elbow guide `Item` draws in its indent (UI SYSTEM 15:38 ruling). */
 type TreePlace = Readonly<{ depth: number; continues: readonly boolean[]; last: boolean }>;
@@ -79,6 +86,50 @@ const LEAD_PLACE: TreePlace = { depth: 0, continues: [], last: true };
 function StatusWord({ word, tone }: Readonly<{ word: string; tone: WorkItem['status']['tone'] }>) {
     const theme = useWorkTheme();
     return word ? <HappierWorkStatusWord tone={tone} numberOfLines={1} theme={theme} host={WORK_HOST}>{word}</HappierWorkStatusWord> : null;
+}
+
+/** Working states a word tells better than the ring: nothing moves in them. */
+const HELD_STATES: ReadonlySet<string> = new Set(['waiting', 'queued', 'stopping', 'starting']);
+
+/**
+ * How a row of the Crew stands, at one look: the ring while it works, a check once it is done, a square when it was
+ * stopped. What needs the person, went wrong or waits says so in its word.
+ */
+function CrewRowSign({ status, settled, testID }: Readonly<{ status: WorkItem['status']; settled?: boolean; testID: string }>) {
+    const { theme } = useUnistyles();
+    const icon = status.tone !== 'neutral' ? null
+        : status.state === 'stopped' || status.state === 'cancelled' ? { name: 'stop' as const, color: theme.colors.text.secondary }
+            : settled || status.bucket === 'finished' ? { name: 'check-circle' as const, color: theme.colors.state.success.foreground } : null;
+    if (icon) return <Icon testID={testID} name={icon.name} size={ICON_SIZE.xs} color={icon.color} accessibilityLabel={status.word} />;
+    if (status.tone === 'neutral' && status.bucket === 'working' && !HELD_STATES.has(status.state)) {
+        return <View testID={testID} accessible accessibilityLabel={status.word}><WorkStatusRowMark status={status} testIDSuffix={testID} /></View>;
+    }
+    return <StatusWord word={status.word} tone={status.tone} />;
+}
+
+/** What it does now, in place of its job. A stopped one does nothing. */
+function readCrewRowLine(item: WorkItem, job: string | undefined): string | undefined {
+    if (item.status.state === 'stopped') return undefined;
+    if (item.steps) return t('stepIn.step', item.steps);
+    return joinHappierFacts(...item.facts.filter(fact => fact !== item.place)) || job || undefined;
+}
+
+/** Under a row: its pieces, and what its Stop left to do. */
+function CrewRowBelow({ item, name, stopView }: Readonly<{ item: WorkItem; name: string; stopView: WorkStopView | null }>) {
+    const { goOn, goOnOutcomes, standstill, stoppedHelpers } = useWorkStops();
+    const pieces = <WorkRowPieces itemKey={item.key} inset={false} still={item.status.state === 'stopped' || stopView?.kind === 'no_answer'} />;
+    if (stopView?.kind === 'no_answer' || stopView?.kind === 'refused') {
+        return <WorkStopLine item={item} name={name} view={stopView} inset={false}>{pieces}</WorkStopLine>;
+    }
+    // While everything stands still the heading goes on with everyone.
+    const goesOnAlone = standstill?.standsStill !== true && stoppedHelpers.some(helper => helper.key === item.key);
+    const failure = goesOnAlone ? describeGoOnFailure(goOnOutcomes.get(item.key)) : null;
+    return <View style={styles.below}>
+        {pieces}
+        {failure ? <Text variant="meta" style={styles.failure}>{failure}</Text> : null}
+        {goesOnAlone ? <RoundButton testID={`session-crew-go-on:${item.key}`} size="small" display="secondary" title={t('stepIn.goOn', { name })}
+            onPress={() => fireAndForget(goOn([item.key]), { tag: 'SessionCrewTree.goOn' })} /> : null}
+    </View>;
 }
 
 /** A Subagent the open Session runs, as its roster holds it: what it does now and what its gestures do. */
@@ -178,6 +229,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
         // Lab agentsPanel:a draws a Crew's heading alone, and Info says which Crew it is; any other list says where it comes from.
         <WorkSection testID="session-crew-tree" title={listTitle} count={crew ? 0 : provenance ?? 0}
             action={<SessionCrewStopAll sessionId={props.sessionId} serverId={props.serverId} title={props.title} leadsCrew={leadsCrew} inner={props.inner} groups={props.groups} />}>
+            <SessionCrewStandstillLine />
             <WorkFlatSheet>
             <ExpandableItem
                 testID="session-crew-lead"
@@ -189,8 +241,10 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
                         titleQualifierWhole
                         treeHasChildren={expanded && started.length > 0}
                         icon={<AgentMarkGlyph agentId={props.leadAgentId ?? null} size={MARK_SIZE} />}
-                        subtitle={props.roles.startedCrewRow?.job || undefined} density="compact"
-                        rightElement={props.leadStatus ? <StatusWord word={props.leadStatus.word} tone={props.leadStatus.tone} /> : undefined} />
+                        subtitle={props.leadStatus?.state === 'stopped' ? undefined : props.roles.startedCrewRow?.job || undefined} density="compact"
+                        // Its chat stands beside this list and shows that it works.
+                        rightElement={props.leadStatus && (props.leadStatus.bucket !== 'working' || props.leadStatus.tone !== 'neutral')
+                            ? <CrewRowSign testID="session-crew-lead-sign" status={props.leadStatus} /> : undefined} />
                 )}
             >
                 {expanded ? started.map((branch, index) => (
@@ -312,21 +366,27 @@ function CrewStart(props: CrewBranchControls & Readonly<{
     const pending = children.filter(child => !started.includes(child));
     const run = item.open.kind === 'agent_activity' ? props.readRun(item) : null;
     const stopView = useWorkStopView(item);
+    const { standstill, stoppedHelpers } = useWorkStops();
+    const pieceCount = useSessionWorkSources()?.projection.piecesByWorkerKey.get(item.key)?.length ?? 0;
+    const hasBelow = pieceCount > 1 || stopView?.kind === 'no_answer' || stopView?.kind === 'refused'
+        || (standstill?.standsStill !== true && stoppedHelpers.some(helper => helper.key === item.key));
     const header = {
-        title, titleStyle: styles.name, subtitle: job || undefined, density: 'compact' as const,
+        title, titleStyle: styles.name, subtitle: readCrewRowLine(item, job), density: 'compact' as const,
         icon: <AgentMarkGlyph agentId={item.agentId ?? (run ? resolveSessionAgentActivityPresentation({ ...run.row, sessionAgentId: props.leadAgentId }).agentId : null)} size={MARK_SIZE} />,
         // "Builder › 2": what this row started, seen without opening it (lab agentsPanel:a), and the Automations on it.
-        titleMeta: joinHappierFacts(started.length > 0 ? t('crews.childCount', { count: started.length }) : undefined,
+        titleMeta: joinHappierFacts(item.place ? t('stepIn.onComputer', { name: item.place }) : undefined,
+            started.length > 0 ? t('crews.childCount', { count: started.length }) : undefined,
             item.open.kind === 'session' && item.status.state !== 'archived' ? automationFact(props.automationCount(item.open.sessionId)) : undefined) || undefined,
         ...treeRowProps(props.place),
-        ...(stopView?.kind === 'no_answer' || stopView?.kind === 'refused' ? {
-            bottomElement: <WorkStopLine item={item} name={title} view={stopView} inset={false} />,
+        ...(hasBelow ? {
+            bottomElement: <CrewRowBelow item={item} name={title} stopView={stopView} />,
             bottomElementInset: 'text' as const, bottomElementOutsidePressable: true,
         } : {}),
     };
     const selection = useOptionalWorkSelection();
     const selecting = selection?.selecting === true;
-    const status = <StatusWord {...(stopView ? describeWorkStopState(stopView) : item.status)} />;
+    const status = stopView ? <StatusWord {...describeWorkStopState(stopView)} />
+        : <CrewRowSign testID={`session-crew-sign:${item.key}`} status={item.status} settled={item.settled} />;
     const end = <WorkRowEnd item={item} name={title} onOpen={() => props.onOpenItem(item)} />;
     if (selecting && item.status.state !== 'archived') {
         return <Item {...header} testID={`session-crew-select:${item.key}`} selected={selection.keys.has(item.key)}
@@ -457,4 +517,6 @@ const styles = StyleSheet.create(theme => ({
     // Beside facts a label steps back; here the label is the member, and the sentence about who has not started is not.
     name: { color: theme.colors.text.primary },
     end: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    below: { alignItems: 'flex-start', gap: theme.space.s8 },
+    failure: { color: theme.colors.text.secondary },
 }));

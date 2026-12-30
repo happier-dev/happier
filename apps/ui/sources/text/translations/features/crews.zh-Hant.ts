@@ -144,7 +144,6 @@ export const zhHantCrews = {
     stopAllWithMember: ({ name, count }) => `這會停止 ${name} 及其下正在工作的 ${count} 個代理程式。你可以稍後繼續這些工作階段。`,
     stopAllOthers: ({ count }) => `這會停止 ${count} 個代理程式。你可以稍後繼續這些工作階段。`,
     stopAllKeeps: ({ names }) => `你無法停止以下成員，它們會繼續工作：${names}`,
-    stopFailed: '部分代理程式仍在工作',
     showAllCrews: ({ count }) => `顯示全部 ${count} 個`,
     session: '工作階段',
     subagent: '子代理程式',

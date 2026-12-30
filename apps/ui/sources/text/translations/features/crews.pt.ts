@@ -144,7 +144,6 @@ export const ptCrews = {
     stopAllWithMember: ({ name, count }) => `Isso para ${name} e ${count === 1 ? 'o agente que trabalha' : `os ${count} agentes que trabalham`} sob sua liderança. Você pode continuar as sessões mais tarde.`,
     stopAllOthers: ({ count }) => `Isso para ${count} agentes. Você pode continuar as sessões mais tarde.`,
     stopAllKeeps: ({ names }) => `Você não pode parar estes, então eles continuam: ${names}`,
-    stopFailed: 'Alguns agentes ainda estão trabalhando',
     showAllCrews: ({ count }) => `Mostrar as ${count}`,
     session: 'Sessão',
     subagent: 'Subagente',

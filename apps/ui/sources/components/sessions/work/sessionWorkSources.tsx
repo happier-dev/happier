@@ -137,7 +137,7 @@ export function SessionWorkSourcesProvider(props: Readonly<{ value: SessionWorkS
     return (
         <SessionWorkSourcesContext.Provider value={props.value}>
             <SessionWorkPresentationContext.Provider value={presentationRef}>
-                <WorkStopsProvider sessionId={props.value?.sessionId} binding={props.value?.operationBinding} rows={rows}>
+                <WorkStopsProvider sessionId={props.value?.sessionId} binding={props.value?.operationBinding} rows={rows} leadStatus={props.value?.leadStatus}>
                     <PresentedSessionTaskItemsContext.Provider value={props.value?.taskItems ?? null}>
                         <WorkSelectionProvider rowKeys={rowKeys}>{props.children}</WorkSelectionProvider>
                     </PresentedSessionTaskItemsContext.Provider>

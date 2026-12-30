@@ -144,7 +144,6 @@ export const deCrews = {
     stopAllWithMember: ({ name, count }) => `Das stoppt ${name} und ${count === 1 ? 'den Agenten' : `die ${count} Agenten`} darunter. Du kannst ihre Sessions später fortsetzen.`,
     stopAllOthers: ({ count }) => `Das stoppt ${count} Agenten. Du kannst ihre Sessions später fortsetzen.`,
     stopAllKeeps: ({ names }) => `Diese kannst du nicht stoppen, sie arbeiten weiter: ${names}`,
-    stopFailed: 'Einige Agenten arbeiten noch',
     showAllCrews: ({ count }) => `Alle ${count} anzeigen`,
     session: 'Session',
     subagent: 'Subagent',

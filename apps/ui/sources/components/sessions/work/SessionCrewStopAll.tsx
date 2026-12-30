@@ -1,20 +1,25 @@
 import * as React from 'react';
 import { readSessionCrewRowTitleV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
-import { executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
-import { executeSessionBulkAction, SESSION_BULK_ACTION_IDS } from '@/components/sessions/actions/sessionBulkActionExecution';
 import { selectSessionViewShellSessionForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { SessionCrewTreeRow } from './projectSessionCrewTree';
 import type { WorkItem, WorkStateGroups } from './workProjection';
+import { useWorkStops } from './workStops';
 
 /**
  * What goes on under the lead: the Sessions that work or wait for someone, with every Session between them and the
@@ -45,8 +50,8 @@ function readNameInTree(branches: readonly SessionCrewTreeRow[], item: WorkItem)
 }
 
 /**
- * "Stop all 3 agents" beside the Crew's heading: the lead and everyone who works under it, through the same stop as
- * several selected Sessions. Offered while it stops more than one agent; only what this person may stop is counted.
+ * "Stop all 3 agents" beside the Crew's heading: the lead and everyone who works under it. Offered while it stops more
+ * than one agent; only what this person may stop is counted. Once everything stands still, "Go on" stands in its place.
  */
 export function SessionCrewStopAll(props: Readonly<{
     sessionId: string;
@@ -58,6 +63,7 @@ export function SessionCrewStopAll(props: Readonly<{
     groups: WorkStateGroups;
 }>) {
     const { serverId, sessionId, groups } = props;
+    const { goOn, standstill, stopAll, stoppingAll } = useWorkStops();
     const { sessions, runCount } = React.useMemo(() => readWorkUnderLead(groups), [groups]);
     const ids = React.useMemo(() => [sessionId, ...sessions.flatMap(item => item.open.kind === 'session' ? [item.open.sessionId] : [])],
         [sessionId, sessions]);
@@ -67,14 +73,14 @@ export function SessionCrewStopAll(props: Readonly<{
         return createSessionActionTarget({ session, serverId }).canStop ? 'stop' : 'keep';
     }).join(' '), { sessions: ids }).split(' ');
     // Its words stay while it stops, although the count falls with each Session that ends.
-    const [stopping, setStopping] = React.useState<string | null>(null);
+    const [asked, setAsked] = React.useState('');
 
     const targets = ids.filter((_, index) => states[index] === 'stop');
     const keeps = ids.filter((_, index) => states[index] === 'keep');
     const withLead = states[0] === 'stop';
     // The lead's Subagents run in its Session and end with it.
     const count = targets.length + (withLead ? runCount : 0);
-    const label = stopping ?? t(keeps.length > 0 ? 'crews.stopSome' : 'crews.stopAll', { count });
+    const label = stoppingAll ? asked : t(keeps.length > 0 ? 'crews.stopSome' : 'crews.stopAll', { count });
 
     const stop = useEventCallback(async () => {
         const names = new Map(ids.map((id, index) => {
@@ -88,24 +94,39 @@ export function SessionCrewStopAll(props: Readonly<{
             ...(keeps.length > 0 ? [t('crews.stopAllKeeps', { names: joinList(keeps.map(id => names.get(id)!)) })] : []),
         ].join('\n\n');
         if (!await Modal.confirm(label, message, { confirmText: t('localServices.actions.stopConfirmCta'), destructive: true })) return;
-        setStopping(label);
-        try {
-            const result = await executeSessionBulkAction({
-                action: { id: SESSION_BULK_ACTION_IDS.stop },
-                targets: targets.map(id => ({ key: id, sessionId: id, serverId, active: true, canStop: true })),
-                context: {
-                    stopSession: target => executeSessionLifecycleAction('session.stop', target.sessionId, { serverId }),
-                    stopErrorMessage: t('sessionInfo.failedToStopSession'),
-                },
-            });
-            if (result.failed.length > 0) Modal.alert(t('crews.stopFailed'),
-                result.failed.map(entry => `${names.get(entry.target.sessionId)}: ${entry.reason}`).join('\n'));
-        } finally {
-            setStopping(null);
-        }
+        setAsked(label);
+        stopAll(sessions.flatMap(item => item.open.kind === 'session' && targets.includes(item.open.sessionId) ? [item.key] : []));
     });
 
-    if (stopping === null && count < 2) return null;
-    return <TextLinkButton testID="session-crew-stop-all" label={label} disabled={stopping !== null}
+    if (standstill?.standsStill) {
+        const keys = standstill.waiting.map(({ key }) => key);
+        return keys.length === 0 ? null : <TextLinkButton testID="session-crew-go-on"
+            label={t(standstill.silent.length > 0 ? 'stepIn.goOnOthers' : 'stepIn.goOnAll')}
+            onPress={() => fireAndForget(goOn(keys), { tag: 'SessionCrewStopAll.goOn' })} />;
+    }
+    if (!stoppingAll && count < 2) return null;
+    return <TextLinkButton testID="session-crew-stop-all" label={label} disabled={stoppingAll}
         onPress={() => fireAndForget(stop(), { tag: 'SessionCrewStopAll' })} />;
 }
+
+/** Under the heading while everything stands still: since when, that nothing made is lost, and why a Go on failed. */
+export function SessionCrewStandstillLine() {
+    const { theme } = useUnistyles();
+    const { standstill } = useWorkStops();
+    if (!standstill?.standsStill) return null;
+    return <View testID="session-crew-standstill" accessible style={styles.line}>
+        <View style={styles.icon}><Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /></View>
+        <Text variant="body" style={styles.words}>
+            {[t('stepIn.stoppedByYou', { time: formatAsOfTime(standstill.stoppedAtMs) }), ...standstill.failures].join(' ')}
+        </Text>
+    </View>;
+}
+
+const styles = StyleSheet.create(theme => ({
+    line: {
+        flexDirection: 'row', gap: theme.space.s8, paddingBottom: theme.space.s10,
+        paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx, borderBottomWidth: 1, borderBottomColor: theme.colors.border.subtle,
+    },
+    icon: { width: ICON_SIZE.sm, height: 20, alignItems: 'center', justifyContent: 'center' },
+    words: { flex: 1, color: theme.colors.text.primary },
+}));

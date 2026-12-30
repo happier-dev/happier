@@ -144,7 +144,6 @@ export const jaCrews = {
     stopAllWithMember: ({ name, count }) => `${name} と、その下で作業中の ${count} 件のエージェントを停止します。セッションは後で再開できます。`,
     stopAllOthers: ({ count }) => `${count} 件のエージェントを停止します。セッションは後で再開できます。`,
     stopAllKeeps: ({ names }) => `次のエージェントは停止できないため、作業を続けます：${names}`,
-    stopFailed: 'まだ作業中のエージェントがあります',
     showAllCrews: ({ count }) => `${count} 件をすべて表示`,
     session: 'セッション',
     subagent: 'サブエージェント',

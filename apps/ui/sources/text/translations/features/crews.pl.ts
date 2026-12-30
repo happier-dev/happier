@@ -144,7 +144,6 @@ export const plCrews = {
     stopAllWithMember: ({ name, count }) => `Zatrzyma to agenta ${name} i agentów pracujących pod nim (${count}). Ich sesje możesz kontynuować później.`,
     stopAllOthers: ({ count }) => `Zatrzyma to agentów (${count}). Ich sesje możesz kontynuować później.`,
     stopAllKeeps: ({ names }) => `Tych nie możesz zatrzymać, więc pracują dalej: ${names}`,
-    stopFailed: 'Niektórzy agenci nadal pracują',
     showAllCrews: ({ count }) => `Pokaż wszystkie (${count})`,
     session: 'Sesja',
     subagent: 'Podagent',
