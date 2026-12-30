@@ -45,9 +45,6 @@ export function useReviewTryIt(input: Readonly<{
     return steps.length === 0 ? [] : [{ rowId: row.rowId, title: row.finding.title, decision: row.decisionEditable === false ? null : row.decision,
       decidable: row.decidable, steps }];
   }), finding => finding.rowId), [commentById, rows, testers]);
-  const needsPerson = React.useMemo(() => {
-    const counts = countTryIt(projectTryItExpectations(testers));
-    return counts.failed + counts.could_not_do;
-  }, [testers]);
-  return { testers, findings, needsPerson };
+  const counts = React.useMemo(() => testers.length === 0 ? null : countTryIt(projectTryItExpectations(testers)), [testers]);
+  return { testers, findings, counts, needsPerson: counts ? counts.failed + counts.could_not_do : 0 };
 }

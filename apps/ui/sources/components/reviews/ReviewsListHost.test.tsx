@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { Icon } from '@/components/ui/icons/Icon';
-import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Dimensions, Platform, StyleSheet } from 'react-native';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -473,8 +472,8 @@ describe('/reviews live host', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:header')).not.toBeNull());
             expect(inRegion('test:page', 'review-detail:header')).toBe(true);
             expect(textIn(region('test:page'))).toContain('Exact latest');
-            expect(region('test:page').findAllByType(PageHeaderMarkIcon).map(mark => mark.props.name))
-                .toContain('git-pull-request');
+            // The subject's mark leads the header's facts line.
+            expect(screen.findHostByTestId('review-detail:header')?.findAllByType(Icon).map(icon => icon.props.name)).toContain('git-pull-request');
             for (const [id, glyph] of [['latest', 'git-pull-request'], ['older', 'chat-circle'], ['branch', 'git-branch'], ['commit', 'git-commit']]) {
                 const row = screen.findHostByTestId(`reviews:column:row:${id}`);
                 expect(row?.findAllByType(Icon).map(icon => icon.props.name)).toContain(glyph);

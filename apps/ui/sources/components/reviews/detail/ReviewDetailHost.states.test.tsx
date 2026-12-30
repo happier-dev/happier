@@ -356,14 +356,6 @@ it.each([true, false])('offers Start again on a first round that never got a Run
   } finally { await screen.unmount(); }
 });
 
-it('says how long ago the Review started in full words', async () => {
-  const screen = await renderReview({ reviewId: 'started-ago', state: 'completed', comments: [],
-    round: { startedAt: Date.now() - 5 * 60_000 - 5_000, finishedAt: Date.now() } });
-  try {
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Started 5 minutes ago'));
-  } finally { await screen.unmount(); }
-});
-
 it('names a finding it cannot show by its place and says why, with its own words and the way to see it', async () => {
   const detailless = buildReviewCommentFixture({
     id: 'detailless-root',

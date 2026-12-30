@@ -7,7 +7,7 @@ import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding'
 import type { ReviewArtifactV1, ReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { ReviewRoundRuns } from '@/components/reviews/detail/ReviewDetailHost';
-import { reviewerProgressFacts, reviewRoundReviewerRowCount } from '@/components/reviews/reviewRoundReviewers';
+import { reviewerProgressFacts, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerRowCount } from '@/components/reviews/reviewRoundReviewers';
 import { ReviewChangesUnavailable } from '@/components/reviews/ReviewChangesHost';
 import { ReviewCommentReadControls } from '@/components/reviews/ReviewCommentReadControls';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
@@ -22,6 +22,7 @@ import {
 import { projectReviewImproveGlance, reviewImproveLeftWork, type ReviewImproveState } from '@/components/reviews/detail/reviewImprove';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FindingSuggestionReasons } from '@/components/reviews/detail/FindingSuggestionReasons';
+import { reviewHeadFacts } from '@/components/reviews/detail/reviewGlance';
 import { ReviewFindingsList } from '@/components/reviews/detail/ReviewFindingsList';
 import { reviewFindingFacts, type ReviewFindingCheckerVerdict } from '@/components/reviews/detail/reviewFindingFacts';
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
@@ -369,10 +370,32 @@ const limitWaysOn = (unread: boolean): readonly ReviewWayOn[] => [
   { id: 'leave', testID: 'leave', icon: 'check', title: t('reviewImprove.leaveOpen', { count: 2 }), line: t('reviewImprove.leaveOpenLine'), onPress: () => undefined },
 ];
 
+/** The head's states: what waits, everything decided and sent, nothing found, a round at work, a Document. */
+const HEAD_SCENES = ['head-undecided', 'head-decided', 'head-empty', 'head-running', 'head-document'] as const;
+const headRound = (state: ReviewDetailRound['state'], people: 'waiting' | 'submitted', found: number): ReviewDetailRound => {
+  const [, , asked] = roundOf(1, people, true).groups;
+  // The rows' own words, as `projectRound` says them: numbers once the round's findings are read, else the outcome.
+  const count = found > 0 ? t('reviewWalkthrough.detail.findingsCount', { count: found }) : null;
+  const step = (number: number, agentId: 'codex' | 'claude', label: string, outcome: 'completed' | 'running', counted: string | null = null, detail: string | null = null): ReviewDetailRound['groups'][number] => ({
+    id: `step:${number}`, title: number === 1 ? t('reviewWalkthrough.detail.stepReviews', { step: number })
+      : counted === null ? t('reviewWalkthrough.detail.stepReviewers', { step: number, count: 1 }) : t('reviewWalkthrough.detail.stepDoubleChecks', { step: number }), status: outcome === 'running' ? 'running' : 'done', detail,
+    participants: [{ id: agentId, label, mark: agentMark(agentId), state: counted ?? reviewRoundReviewerOutcomeLabel(outcome) }],
+  });
+  return { ordinal: 1, state, groups: [
+    step(1, 'codex', 'Codex', 'completed', count, count),
+    step(2, 'claude', 'Claude', state === 'running' ? 'running' : 'completed',
+      found > 0 ? t('reviewWalkthrough.detail.reviewerVerified', { verified: found, total: found }) : null),
+    { ...asked!, participants: asked!.participants.filter(item => item.id === 'you') },
+  ] };
+};
+
 export function ReviewDetailSpecimen(
   props: Readonly<{ scene: string | null }>,
 ) {
   const scene = props.scene ?? 'findings';
+  const head = HEAD_SCENES.find(item => item === scene);
+  // The route's phone bar names the page, as on the Review's own page.
+  const phone = useDeviceType() === 'phone';
   const checked = scene === 'checked';
   const commentReadFailed = scene === 'comparison-comments-failed';
   const commentPageFailed = scene === 'comparison-comments-more';
@@ -386,19 +409,20 @@ export function ReviewDetailSpecimen(
     Readonly<Record<string, ReviewFindingDecision | 'undecided'>>
   >(() =>
     Object.fromEntries(
-      FIXTURES.map((fixture) => [fixture.finding.id, fixture.decision]),
+      FIXTURES.map((fixture) => [fixture.finding.id, head ? head === 'head-decided' ? fixture.finding.severity === 'blocker' ? 'accept' : 'reject' : 'undecided' : fixture.decision]),
     ),
   );
   const [submitOpen, setSubmitOpen] = React.useState(scene === 'submit');
   const selectionStore = useListMultiSelectionController({ scopeKey: `review-specimen:${scene}`, rows: 'collection' });
   const rounds = React.useMemo(
     () =>
-      IMPROVE_SCENES[scene]
+      head ? [headRound(head === 'head-running' ? 'running' : 'completed', head === 'head-decided' ? 'submitted' : 'waiting', head === 'head-empty' || head === 'head-running' ? 0 : 3)]
+        : IMPROVE_SCENES[scene]
         ? (improveKeepsRounds(scene) ? [1, 2, 3, 4] : [1, 2]).map(round => ({ ...roundOf(round, 'waiting'), groups: roundOf(round, 'waiting').groups.slice(0, 1) }))
         : scene === 'round2'
         ? [roundOf(1, 'submitted'), roundOf(2, 'waiting', true)]
         : [roundOf(1, scene === 'newround' || scene === 'newround-saved' ? 'submitted' : 'waiting')],
-    [scene],
+    [head, scene],
   );
   const [selectedRound, setSelectedRound] = React.useState(
     rounds.at(-1)!.ordinal,
@@ -510,7 +534,7 @@ export function ReviewDetailSpecimen(
   if (scene === 'failed')
     return <ReviewDetailState kind="failed" onRetry={() => undefined} />;
 
-  const rows = FIXTURES.map((fixture, index) => ({
+  const rows = (head === 'head-empty' || head === 'head-running' ? [] : head ? FIXTURES.slice(0, 3) : FIXTURES).map((fixture, index) => ({
     rowId: fixture.finding.id,
     severity: fixture.finding.severity,
     decision: decisions[fixture.finding.id] ?? 'undecided',
@@ -523,21 +547,24 @@ export function ReviewDetailSpecimen(
     FIXTURES.map((fixture) => [fixture.finding.id, fixture] as const),
   );
   const improve = IMPROVE_SCENES[scene];
-  const waiting = scene !== 'newround' && !improve && !submitOpen;
+  const waiting = scene !== 'newround' && !improve && !submitOpen && head !== 'head-decided' && head !== 'head-running';
+  const blockers = rows.filter(row => row.severity === 'blocker' && row.decision === 'undecided').length;
+  const verifiedFacts = reviewHeadFacts({ doubleCheck: rows.length > 0 ? { verified: head ? rows.length : 4, total: rows.length } : null, appCheck: null });
   return (
+    <NavigationTitleChromeProvider showsTitle={phone}><Stack.Screen options={{ headerShown: phone }} />
     <ReviewDetailView
-      title="Fix settings modal remount"
+      title={head === 'head-document' ? 'Checkout notes' : 'Fix settings modal remount'}
+      subjectIcon={head === 'head-document' ? 'file-text' : 'git-pull-request'}
       meta={[
-        { key: 'subject', text: 'This session', icon: 'chat' },
-        { key: 'changes', text: '9 files, +118 −21' },
-        { key: 'commit', text: '4f2a91c', mono: true },
+        { key: 'subject', text: head === 'head-document' ? 'Document' : t('reviewWalkthrough.collection.subjectPullRequest') },
+        ...(head === 'head-document' ? [] : [{ key: 'commit', text: '4f2a91c', mono: true }]),
         {
           key: 'round',
-          text: `${t('reviewWalkthrough.detail.round', { round: rounds.at(-1)!.ordinal })} · 3 steps`,
+          text: `${t('reviewWalkthrough.detail.round', { round: rounds.at(-1)!.ordinal })} · ${t('reviewWalkthrough.detail.roundSteps', { count: 2 })}`,
         },
       ]}
       primaryAction={
-        improve === 'working' ? { title: t('common.stop'), icon: 'stop', presentation: 'secondary', onPress: () => undefined }
+        improve === 'working' || head === 'head-running' ? { title: head ? t('workflows.transcriptCard.stopReviewing') : t('common.stop'), icon: 'stop', presentation: 'secondary', onPress: () => undefined }
         : improve === 'limit' ? null
         : waiting
           ? {
@@ -567,7 +594,7 @@ export function ReviewDetailSpecimen(
         </View>
         </> : null}
       glance={improve ? projectReviewImproveGlance(improve, { worker: 'Claude', roundOrdinal: rounds.at(-1)!.ordinal, openCount: scene === 'improve-left' ? 0 : improve === 'limit' ? 2 : pending + accepted, unfinishedNames: ['CodeRabbit'] })
-        : scene === 'running' ? {
+        : scene === 'running' || head === 'head-running' ? {
         sentence: t('reviewWalkthrough.detail.glanceRunning'),
         tone: 'quiet',
         live: true,
@@ -576,10 +603,10 @@ export function ReviewDetailSpecimen(
           { name: 'DeepSec', progress: { kind: 'scan', index: 1, total: 4 } },
         ]),
       } : {
-        sentence: '2 blockers found',
-        tone: 'attention',
-        // Plan C: the counts live on the filter chips; the facts line carries verification only.
-        facts: ['Verified 4 of 6 by the double-check'],
+        sentence: rows.length === 0 ? t('reviewWalkthrough.detail.glanceNoFindings') : pending === 0 ? t('reviewWalkthrough.detail.glanceAllDecided')
+          : blockers > 0 ? t('reviewWalkthrough.detail.glanceBlockersFound', { count: blockers }) : t('reviewWalkthrough.detail.glanceToDecide', { count: pending }),
+        tone: pending > 0 ? 'attention' : 'quiet',
+        facts: verifiedFacts,
       }}
       quality={QUALITY_SCENES[scene] ?? null}
       qualityUnavailableReason={scene === 'quality-partial' ? 'partial' : null}
@@ -587,7 +614,7 @@ export function ReviewDetailSpecimen(
       notice={
         scene === 'improve-unread' ? <SurfaceStateCard kind="warning" size="line" title={t('reviewImprove.handOverWaits')}
           action={{ label: t('common.retry'), onPress: () => undefined }} />
-        : scene === 'round2' || improve ? null : (
+        : scene === 'round2' || improve || head ? null : (
           <SurfaceStateCard
             kind="warning"
             size="line"
@@ -614,9 +641,10 @@ export function ReviewDetailSpecimen(
         ) : null
       }
       tabs={[
-        { id: 'findings', count: rows.length },
-        { id: 'changes', count: 9 },
-        { id: 'runs', count: reviewRoundReviewerRowCount(SPECIMEN_RUNS_ROUND) },
+        { id: 'findings', count: head && head !== 'head-empty' && head !== 'head-running' ? 3 : null },
+        { id: 'changes', count: head ? null : 9 },
+        ...(head === 'head-document' ? [] : [{ id: 'walkthrough' as const }]),
+        { id: 'runs', count: head ? 2 : reviewRoundReviewerRowCount(SPECIMEN_RUNS_ROUND) },
         { id: 'activity' },
       ]}
       activeTab={tab}
@@ -709,6 +737,7 @@ export function ReviewDetailSpecimen(
         <View style={styles.placeholder} />
       )}
     </ReviewDetailView>
+    </NavigationTitleChromeProvider>
   );
 }
 

@@ -409,8 +409,7 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
   try {
     await vi.waitFor(() => expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(stepTwo));
     expect(screen.findByType(ReviewDetailView).props.rounds[1].groups[0].participants[0].tone).toBe('failed');
-    // The header stands beside the round's number, so it says when that round started, not the Review.
-    expect(screen.findByType(ReviewDetailView).props.meta).toContainEqual({ key: 'started', startedAt: second.startedAt });
+    expect(screen.findByType(ReviewDetailView).props.meta).toContainEqual({ key: 'round', text: t('reviewWalkthrough.detail.round', { round: 2 }) });
     expect(screen.findHostByTestId('review-detail:partial')).toBeNull();
     // Its model can't be found, so the same reviewer again would stop again.
     expect(textOf('review-detail:partial:retry')).toContain(t('reviewWalkthrough.detail.chooseAnotherModel'));

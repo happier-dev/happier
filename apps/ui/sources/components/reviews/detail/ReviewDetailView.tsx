@@ -23,7 +23,6 @@ import {
   PageHeaderMenu,
   type PageHeaderMenuAction,
 } from '@/components/ui/layout/PageHeaderEntityParts';
-import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -38,14 +37,14 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
+import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
 import { Text } from '@/components/ui/text/Text';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 
-export type ReviewDetailTabId = 'findings' | 'qa' | 'changes' | 'runs' | 'activity';
+export type ReviewDetailTabId = 'findings' | 'qa' | 'changes' | 'walkthrough' | 'runs' | 'activity';
 
 /** Someone or something that reviewed a round: an agent, an engine, a session or a person. */
 export type ReviewDetailParticipant = Readonly<{
@@ -95,14 +94,11 @@ export type ReviewDetailTab = Readonly<{
   count?: number | null;
 }>;
 
-/** When the Review started; the header says its age ("Started 5 minutes ago") and keeps it current. */
-export type ReviewStartedFact = Readonly<{ key: string; startedAt: number }>;
-
 export type ReviewDetailViewProps = Readonly<{
   title: string;
   subjectIcon?: IconName;
-  /** The header's facts: what was reviewed, the round, when it started. */
-  meta: readonly (PageHeaderMetaFact | ReviewStartedFact)[];
+  /** The header's facts: what was reviewed, at which commit, the round and its steps. */
+  meta: readonly PageHeaderMetaFact[];
   /** The one primary for this view (Submit review when it is asked of you, else New round once settled). */
   primaryAction?: PageHeaderPrimaryAction | null;
   /** Selection updates only the header that presents its accepted count. */
@@ -138,7 +134,7 @@ export type ReviewDetailViewProps = Readonly<{
   submit?: React.ReactNode;
   /** The open draft of who is asked: it stands in the round's People group, in place of who is listed there. */
   editor?: React.ReactNode;
-  /** The Changes tab retains its comparison and controls after its first visit. */
+  /** The comparison the Changes and Walkthrough tabs both show; it keeps its place and controls after the first visit. */
   changes?: React.ReactNode;
   tabs: readonly ReviewDetailTab[];
   /** What belongs to the open tab, at the end of the tabs' line. */
@@ -156,6 +152,7 @@ const TAB_LABEL_KEYS = {
   findings: 'reviewWalkthrough.detail.tabFindings',
   qa: 'reviewWalkthrough.detail.tabQa',
   changes: 'reviewWalkthrough.detail.tabChanges',
+  walkthrough: 'scmComparison.view.walkthrough',
   runs: 'reviewWalkthrough.detail.tabRuns',
   activity: 'reviewWalkthrough.detail.tabActivity',
 } as const satisfies Record<ReviewDetailTabId, string>;
@@ -187,6 +184,7 @@ export function ReviewDetailView(
     props.rounds.find((item) => item.ordinal === props.selectedRound) ??
     props.rounds.at(-1) ??
     null;
+  const showsChanges = props.activeTab === 'changes' || props.activeTab === 'walkthrough';
   // Partial rounds show coverage even when no reviewer scored, with the retry beside it.
   const qualityReviewers = props.qualityReviewers ?? props.quality?.reviewers ?? NO_QUALITY_REVIEWERS;
   const showsQuality = Boolean(props.quality) || props.qualityUnavailableReason === 'partial';
@@ -221,12 +219,12 @@ export function ReviewDetailView(
           <ReviewDetailTabsLine tabs={tabs} activeTab={props.activeTab} onSelectTab={props.onSelectTab} trailing={props.tabsTrailing} />
           {/* Changes owns an inner code/index scroller. Its viewport is this physical page's viewport,
               never the wrapped code's content height; the page's heading can still scroll above it. */}
-          <RetainedPanelSurface isActive={props.activeTab === 'changes'} mode="content" hiddenMode="activity">
+          <RetainedPanelSurface isActive={showsChanges} mode="content" hiddenMode="activity">
             <ChangesViewport pageLayout={changesLayout}>
-              {props.changes ?? (props.activeTab === 'changes' ? props.children : null)}
+              {props.changes ?? (showsChanges ? props.children : null)}
             </ChangesViewport>
           </RetainedPanelSurface>
-          {props.activeTab !== 'changes' ? <View testID={`review-detail:panel:${props.activeTab}`}>
+          {!showsChanges ? <View testID={`review-detail:panel:${props.activeTab}`}>
             {props.children}
           </View> : null}
         </>
@@ -274,17 +272,13 @@ function ReviewDetailHeader(props: Readonly<{
   const selectedHeader = props.selection?.present(selected);
   const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
   const menu = selectedHeader?.menu ?? props.menu;
-  // The clock wakes this header alone, at the label's next change.
-  const startedAt = props.meta.find((fact): fact is ReviewStartedFact => 'startedAt' in fact)?.startedAt;
-  const age = useRelativeTime(startedAt ?? 0);
-  const meta = props.meta.map(fact => 'startedAt' in fact
-    ? { key: fact.key, text: t('reviewWalkthrough.detail.startedAt', { time: age }) } : fact);
-  return <PageHeader title={props.title} meta={meta} reserveNarrowMetaLines={2}
-    leading={props.subjectIcon ? <PageHeaderMarkIcon name={props.subjectIcon} /> : undefined} markSpan="title"
+  // The subject's glyph leads the facts line (lab 10-4), so a phone's bar can name the Review.
+  const meta = props.subjectIcon && props.meta[0] ? [{ ...props.meta[0], icon: props.subjectIcon }, ...props.meta.slice(1)] : props.meta;
+  return <><RouteBarTitle title={props.title} /><PageHeader title={props.title} meta={meta} reserveNarrowMetaLines={2}
     pagePrimaryAction={props.submitting ? undefined : primaryAction
       ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
     menu={menu.length > 0 ? <PageHeaderMenu testID="review-detail:more" actions={menu} /> : undefined}
-    testID="review-detail:header" />;
+    testID="review-detail:header" /></>;
 }
 
 /** The page tabs on their hairline: the loaded page and its loading state draw the same line. */
@@ -310,7 +304,7 @@ function ReviewDetailTabsLine(props: Readonly<{
   );
 }
 
-const LOADING_TAB_IDS = ['findings', 'changes', 'runs', 'activity'] as const satisfies readonly ReviewDetailTabId[];
+const LOADING_TAB_IDS = ['findings', 'changes', 'walkthrough', 'runs', 'activity'] as const satisfies readonly ReviewDetailTabId[];
 const ignoreTab = () => {};
 
 /** One verdict sentence, then its facts on one quiet line (lab glance; no stat strip). */

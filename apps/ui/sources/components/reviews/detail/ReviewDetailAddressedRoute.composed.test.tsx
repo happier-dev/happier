@@ -43,7 +43,8 @@ import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/r
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { ModalProvider, useVisibleModalKind } from '@/modal';
+import { PageHeaderActionButton } from '@/components/ui/layout/PageHeader';
+import { Modal, ModalProvider, useVisibleModalKind } from '@/modal';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -330,6 +331,124 @@ it.each([
         quota?.mockRestore();
         await screen.unmount();
         storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});
+
+const fixPrimary = 'review-detail:implement-primary';
+const fixNewSession = 'transcript-send-to-session-option-new-session';
+
+async function openFixReview(options: Readonly<{ roundCount?: number }> = {}) {
+    const id = 'fix-button-review';
+    const home = await addReviewHome(id, 'fix-button-owner', 'Review the work', true, Promise.resolve(),
+        undefined, undefined, undefined, false, { roundCount: options.roundCount });
+    const scope = { serverId: home.serverId, accountId: home.accountId };
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: 1 };
+    homes.answer(home.serverId, 'GET /v1/features', { body: features });
+    homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        const machineId = 'fix-computer';
+        const target = installSessionActionFixture({ homes, storage, serverId: home.serverId, session: {
+            id: 'fix-session', ownerAccountId: home.accountId, encryptionMode: 'plain', active: false,
+            metadata: { path: '/repo', host: 'tester.local', homeDir: '/home/alice', machineId, flavor: 'codex' },
+        } });
+        const computer = createMachineFixture({ id: machineId, active: false, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineInventoryForTest(scope, [computer]);
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: home.accountId, machine: computer });
+        homes.answer(home.serverId, `GET /v1/machines/${machineId}`, { body: { machine } });
+        homes.answer(home.serverId, 'GET /v1/machines', { body: [machine] });
+        homes.answer(home.serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
+        const finding = (name: string, fingerprint: string, roundOrdinal: number) => buildReviewCommentFixture({
+            id: name, reviewId: id, accountId: home.accountId, roundOrdinal, findingIdentity: fingerprint.repeat(64),
+            workspace: { machineId, path: '/repo' }, reviewTriageStatus: 'accept', body: `Investigate ${name}.`,
+            finding: { id: name, title: name, summary: `Investigate ${name}.`, severity: 'high', category: 'correctness', filePath: `src/${name}.ts` },
+        });
+        const first = finding('first-finding', 'a', 1);
+        const second = finding('second-finding', 'b', options.roundCount ?? 1);
+        homes.answer(home.serverId, 'GET /v1/reviews/comments', {
+            body: { items: [first, second].map(storePlainReviewCommentFixture), cursor: null },
+        });
+        const pendingPath = `/v2/sessions/${target.id}/pending`;
+        homes.answer(home.serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+        homes.answer(home.serverId, `POST ${pendingPath}`, { select: input => ({
+            body: { pending: { localId: Reflect.get(input as object, 'localId') }, didWrite: true,
+                requestedAction: Reflect.get(input as object, 'requestedAction') },
+        }) });
+        navigator.params = { id, serverId: home.serverId };
+        navigator.push.mockClear();
+        const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        return { screen, scope, id, first, second, machineId, target, pendingPath, close: async () => {
+            await screen.unmount();
+            await connection.dispose();
+        } };
+    } catch (error) {
+        await connection.dispose();
+        throw error;
+    }
+}
+
+it.each(['existing Session', 'plain New Session'] as const)('sends only the findings offered in the open old round to %s', async destination => {
+    const page = await openFixReview({ roundCount: 2 });
+    const { screen } = page;
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:round:1')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-detail:round:1');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('runPage.review.implementFixes', { count: 1 })));
+        await act(async () => screen.pressByTestId(fixPrimary));
+        const targetId = destination === 'existing Session' ? `transcript-send-to-session-option-${page.target.id}` : fixNewSession;
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(targetId)).not.toBeNull());
+        await screen.pressByTestIdAsync(targetId);
+
+        let input: string | undefined;
+        if (destination === 'existing Session') {
+            const posts = () => homes.requestsFor(page.pendingPath).filter(request => request.method === 'POST');
+            await waitForHomeGovernance(() => expect(posts()).toHaveLength(1));
+            input = JSON.stringify(posts()[0]?.input);
+        } else {
+            const newSessionNavigation = () => navigator.push.mock.calls.find(([target]) => target.pathname === '/new')?.[0];
+            await waitForHomeGovernance(() => expect(newSessionNavigation()?.params.draftId).toBeDefined());
+            const draftId = newSessionNavigation()?.params.draftId;
+            const draft = readNewSessionDraftFromRepository({ scope: page.scope, draftId });
+            input = JSON.stringify(draft?.composerAttachmentSeeds);
+        }
+        expect(input).toContain(page.first.body);
+        expect(input).not.toContain(page.second.body);
+    } finally {
+        await page.close();
+    }
+});
+
+it('opens one Fix picker for two presses and releases it on dismissal', async () => {
+    const page = await openFixReview();
+    const { screen } = page;
+    const show = vi.spyOn(Modal, 'show');
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixPrimary)).not.toBeNull());
+        const fix = () => screen.findAllByType(PageHeaderActionButton).find(button => button.props.action.testID === fixPrimary)?.props.action;
+        const pressFix = fix()?.onPress;
+        if (!pressFix) throw new Error('Expected the mounted Fix action');
+        await act(async () => {
+            void pressFix();
+            void pressFix();
+        });
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).not.toBeNull());
+        expect(show).toHaveBeenCalledTimes(1);
+        expect(fix()?.loading).toBe(true);
+        await act(async () => show.mock.calls[0]?.[0].onRequestClose?.());
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).toBeNull());
+        expect(fix()?.loading).toBe(false);
+        await act(async () => screen.pressByTestId(fixPrimary));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).not.toBeNull());
+        expect(show).toHaveBeenCalledTimes(2);
+    } finally {
+        show.mockRestore();
+        await page.close();
     }
 });
 

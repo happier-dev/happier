@@ -45,6 +45,8 @@ export type WorkspaceScmReviewBodyProps = Readonly<{
     comparison: SessionScmReviewComparison | null;
     view: SessionScmReviewView;
     views?: readonly SessionScmReviewView[];
+    /** False where the host draws the views as its own tabs. */
+    viewSwitch?: boolean;
     scopeLabel: string;
     scopeDetail?: string | null;
     scopeOptions: readonly FilesComparisonScopeOption[];
@@ -200,8 +202,8 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         const countShown = (fileCount: number | null) => (fileCount === 0 ? null : fileCount);
         const renderLeading = (fileCount: number | null) => <>
             {props.hostSwitch ? <View style={HOST_SWITCH_STYLE}>{props.hostSwitch}</View> : null}
-            <ScmComparisonViewSwitch view={props.view} views={views} onSelect={props.onSelectView} commitsCount={props.commitsCount}
-                divided={!hosted} />
+            {props.viewSwitch === false ? null : <ScmComparisonViewSwitch view={props.view} views={views} onSelect={props.onSelectView} commitsCount={props.commitsCount}
+                divided={!hosted} />}
             {hosted ? null : <ScmComparisonScopePicker options={props.scopeOptions} current={props.comparison} currentLabel={props.scopeLabel}
                 currentEvidenceSessionId={props.evidenceSessionId}
                 fileCount={countShown(fileCount)} onSelect={props.onSelectComparison} onLoadMoreEvidenceSessions={props.onLoadMoreEvidenceSessions} />}
@@ -295,7 +297,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
             renderIndexAccessory: props.explain && reading ? (path) => <WalkthroughFileStops reading={reading} path={path} /> : null,
         };
         return { chrome, renderBar, renderStateBar };
-    }, [stacked, hosted, rail, views, reading, readingHeader, stopCount, readInWalkthrough, props.hostSwitch, props.view, props.onSelectView,
+    }, [stacked, hosted, rail, views, props.viewSwitch, reading, readingHeader, stopCount, readInWalkthrough, props.hostSwitch, props.view, props.onSelectView,
         props.commitsCount, props.scopeOptions, props.comparison, props.scopeLabel, props.evidenceSessionId,
         props.onSelectComparison, props.onLoadMoreEvidenceSessions, props.fileCount, props.onStartReview, props.proposeCommits, props.onProposeCommits,
         props.reviewDisabled, props.reviewDisabledReason, props.barMenuSection, props.barActions, props.barPanel,

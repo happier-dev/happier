@@ -326,7 +326,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const dismissHomeUnreachable = React.useCallback(() => setError(current =>
         typeof current === 'object' && missedHome(current) ? null : current), []);
     const [isApplying, setIsApplying] = React.useState(false);
-    const sendingReview = React.useRef(false);
+    const implementationInteraction = React.useRef(false);
     const [pendingApply, setPendingApply] = React.useState<(Readonly<{
         accountLifetime: ServerAccountScopeLifetime; sessionId: string;
     }> & ({ kind: 'outbox'; localIds: readonly string[] }
@@ -838,9 +838,21 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     }, [accountLifetime, followUpExecution.executeForCaller, followUpExecution.executeValue, followUpExecution.getSignal,
         followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, openStartedSession, prepareDraft, recordFailure, retryFirstTurn, reviewId]);
 
+    const chooseDestination = React.useCallback(async <T>(open: () => Promise<T>): Promise<T | null> => {
+        if (isApplying || implementationInteraction.current) return null;
+        implementationInteraction.current = true;
+        setIsApplying(true);
+        try {
+            return await open();
+        } finally {
+            implementationInteraction.current = false;
+            setIsApplying(false);
+        }
+    }, [isApplying]);
+
     const send = React.useCallback(async ({ text, rowIds, destination, preview }: SendReviewApply): Promise<boolean> => {
-        if (isApplying || sendingReview.current) return false;
-        sendingReview.current = true;
+        if (isApplying || implementationInteraction.current) return false;
+        implementationInteraction.current = true;
         try {
             const selection = implementationSelection(rowIds);
             const draft = preparedDraft.current;
@@ -854,7 +866,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (destination.kind === 'session') return await implementFixes(destination.sessionId, rowIds, { text, commentIds });
             return await sendInNewSession(text, rowIds, commentIds, previewed);
         } finally {
-            sendingReview.current = false;
+            implementationInteraction.current = false;
         }
     }, [accountLifetime, implementationSelection, implementFixes, isApplying, requestedCommentIds, reviewId, sendInNewSession]);
 
@@ -1108,6 +1120,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         implement: {
             count: acceptedCount,
             eligible: eligibleForImplementation,
+            chooseDestination,
             run: () => { fireAndForget(implementFixes(sessionId), { tag: 'useReviewFindingsModel.implementFixes' }); },
             runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
             retryInSession: pendingApply && pendingApply.accountLifetime === accountLifetime

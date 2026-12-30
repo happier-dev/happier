@@ -2184,19 +2184,18 @@ describe('Artifact composed view reads', () => {
         await setup('document', undefined, false, request => request.path === '/v1/reviews/get'
             ? testCase.total === null ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
                 : Response.json({ review: { reviewId, projectSourceId: null, workflowId: null,
-                    subjectKind: 'repository', sourceKind: 'direct', state: testCase.state, currentRoundOrdinal: 2,
+                    subjectKind: 'repository', sourceKind: 'direct', state: testCase.state, currentRoundOrdinal: 1,
                     startedAt: 1, finishedAt: testCase.state === 'running' ? null : 2, createdAt: 1, updatedAt: 2,
                     counts: { total: testCase.total, needsDecision: testCase.needsDecision } },
-                    human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [], needsYou: {
-                        reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: testCase.needsDecision > 0,
+                    human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
+                        reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: testCase.needsDecision > 0,
                         requestedVerdict: false, pendingDecisions: testCase.needsDecision > 0, canSubmitVerdict: false } } }) : undefined);
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         const row: DecryptedArtifact = { id: reviewId, sourceServerId: scope.serverId, title: 'Counted Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId, title: 'Counted Review' },
             body: JSON.stringify({ v: 1, rounds: [
-                { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['first'], runs: [] },
-                { ordinal: 2, state: testCase.state, startedAt: 3, finishedAt: testCase.state === 'running' ? null : 4,
+                { ordinal: 1, state: testCase.state, startedAt: 1, finishedAt: testCase.state === 'running' ? null : 2,
                     reviewerIds: ['second'], runs: [], summary: 'Stored round summary' },
             ] }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };

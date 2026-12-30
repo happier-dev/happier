@@ -5,9 +5,26 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { projectHappierReviewGlance } from '@happier-dev/plugin-ui/components';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { t } from '@/text';
+import { reviewStateLabel } from '../list/reviewStateLabel';
 import { REVIEW_CREW_WORDS, reviewRoundCrew, type ReviewRoundCrew } from '../reviewRoundReviewers';
-import { countBlockedTryIt } from '../tryIt/tryItReport';
+import { countBlockedTryIt, type countTryIt } from '../tryIt/tryItReport';
 import type { ReviewDetailGlance } from './ReviewDetailView';
+
+/**
+ * The Review page's one facts line (lab 10-4 "Verified 3 of 3 by the double-check"): what the checks found, each said
+ * only when its owner recorded it. Nothing known leaves the line to the round's own summary.
+ */
+export function reviewHeadFacts(known: Readonly<{ doubleCheck: Readonly<{ verified: number; total: number }> | null;
+  appCheck: ReturnType<typeof countTryIt> | null }>): readonly string[] {
+  const { doubleCheck, appCheck } = known;
+  return [
+    ...(doubleCheck ? [t('reviewWalkthrough.detail.doubleCheckVerified', doubleCheck)] : []),
+    ...(appCheck && appCheck.total > 0 ? [t('reviewWalkthrough.detail.appCheckFact', { failed: appCheck.failed,
+      blocked: appCheck.could_not_do, notRun: appCheck.not_run, passed: appCheck.passed })] : []),
+  ];
+}
+
+export type ReviewRoundCounts = Readonly<{ total: number; needsDecision: number; blockersToDecide: number }>;
 
 /**
  * The verdict sentence from the Review owner's counts; running and failed rounds say so instead. On the Review page
@@ -15,7 +32,13 @@ import type { ReviewDetailGlance } from './ReviewDetailView';
  * Fixed findings close the sentence ("2 findings to decide · 1 fixed", lab `detail-fixed`).
  */
 export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | undefined, review: ReviewListItemV1 | null,
-  options?: Readonly<{ /** Who works on the round, for a host that names the Review without its round. */ crew?: ReviewRoundCrew; countsOnChips?: boolean; fixedCount?: number; needsYou?: ReviewNeedsYouV1; workflowFailureCode?: string | null;
+  options?: Readonly<{ /** Who works on the round, for a host that names the Review without its round. */ crew?: ReviewRoundCrew; countsOnChips?: boolean;
+    /** The Review page speaks about its opened round alone, and gives that round's own counts; null while it can't know
+     *  them all, when the sentence says no number. Undecided blockers come first (lab 10-4 "2 blockers found"). */
+    roundCounts?: ReviewRoundCounts | null;
+    /** `reviewHeadFacts`: when there are any, they stand in the place of the round's own summary. */
+    headFacts?: readonly string[];
+    fixedCount?: number; needsYou?: ReviewNeedsYouV1; workflowFailureCode?: string | null;
     /** The failed round's one recorded cause in words, from its reviewers' settled reasons: the verdict's one fact. */
     failureReason?: string | null; workflowTranscript?: boolean;
     /** A running round's reviewers so far, from the opened round's runs ("1 of 2 reviewers done"). */
@@ -27,8 +50,25 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
   const progress = options?.reviewersDone && options.reviewersDone.total > 1 ? options.reviewersDone : null;
   if (round?.state === 'running' && options?.waiting) return { sentence: options.waiting, tone: 'attention', facts: [] };
   const crew = options?.crew ?? (round ? reviewRoundCrew(round) : 'reviewers');
+  const roundCounts = options?.roundCounts;
+  const counts = roundCounts ?? review?.counts;
+  const toDecide = (count: number) => roundCounts === null ? t('reviewWalkthrough.detail.glanceSomeToDecide')
+    : roundCounts?.blockersToDecide ? t('reviewWalkthrough.detail.glanceBlockersFound', { count: roundCounts.blockersToDecide })
+      : t('reviewWalkthrough.detail.glanceToDecide', { count });
+  // A check nobody could do found nothing because it never ran: that is not "Nothing to fix".
   const blocked = countBlockedTryIt(round?.reviewerOutcomes ?? []);
-  const glance = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou } : null, {
+  const checksBlocked = blocked > 0 ? t('reviewWalkthrough.detail.glanceChecksBlocked', { count: blocked }) : null;
+  const noFindings = checksBlocked ?? t('reviewWalkthrough.detail.glanceNoFindings');
+  const partialNoFindings = checksBlocked ?? t('reviewWalkthrough.detail.glancePartialNoFindings');
+  // The Review's findings may all be decided in other rounds, so an unread round only says how it ended.
+  const allDecided = roundCounts === null && round ? reviewStateLabel(round.state) : t('reviewWalkthrough.detail.glanceAllDecided');
+  // Submit review and the People row already ask the page's reader for the verdict; its sentence says where the findings stand.
+  const requestedFromYou = roundCounts === undefined || !counts || !round || round.state === 'running' || round.reviewerIds.length === 0
+    ? t('reviewWalkthrough.detail.requestedFromYou')
+    : counts.needsDecision > 0 ? toDecide(counts.needsDecision)
+      : counts.total > 0 ? allDecided : round.state === 'partial' ? partialNoFindings : noFindings;
+  const projected = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou,
+    ...(roundCounts === undefined || !round || !counts ? {} : { state: round.state, counts }) } : null, {
     running: progress ? t(REVIEW_CREW_WORDS.runningProgress[crew], progress) : t(REVIEW_CREW_WORDS.running[crew]),
     // The sentence says what happened to the review; its one cause follows on the facts line (J5 N2, lab detail-failed).
     // The run's bare code can't say whose sign-in or model it was, so a reviewer's own recorded cause leads it.
@@ -38,15 +78,13 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
         : t('reviewWalkthrough.detail.glanceFailed')
     ),
     failedCause: options?.failureReason ?? null,
-    requestedFromYou: t('reviewWalkthrough.detail.requestedFromYou'),
+    requestedFromYou,
     waitingForRequiredPerson: t('reviewWalkthrough.detail.glanceWaitingForRequired'),
-    // A check nobody could do found nothing because it never ran: that is not "Nothing to fix".
-    noFindings: blocked > 0 ? t('reviewWalkthrough.detail.glanceChecksBlocked', { count: blocked }) : t('reviewWalkthrough.detail.glanceNoFindings'),
-    partialNoFindings: blocked > 0 ? t('reviewWalkthrough.detail.glanceChecksBlocked', { count: blocked })
-      : t('reviewWalkthrough.detail.glancePartialNoFindings'), allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),
-    toDecide: count => t('reviewWalkthrough.detail.glanceToDecide', { count }),
+    noFindings, partialNoFindings, allDecided, toDecide,
     ...(options?.countsOnChips ? {} : { findingsCount: (count: number) => t('reviewWalkthrough.detail.findingsCount', { count }) }),
   });
+  const glance = projected && options?.headFacts?.length && (round?.state === 'completed' || round?.state === 'partial')
+    ? { ...projected, facts: options.headFacts } : projected;
   if (glance?.live && options?.progress?.length) return { ...glance, facts: options.progress };
   const fixed = options?.fixedCount ?? 0;
   return glance && fixed > 0

@@ -320,6 +320,8 @@ export type ReviewWalkthroughTranslations = {
         unreadable: string;
         reviewersCount: (params: Count) => string;
         stepReviewers: (params: Readonly<{ step: number; count: number }>) => string;
+        stepReviews: (params: Readonly<{ step: number }>) => string;
+        stepDoubleChecks: (params: Readonly<{ step: number }>) => string;
         peopleNone: string;
         askPeople: string;
         assumptionsDescription: string;
@@ -341,6 +343,8 @@ export type ReviewWalkthroughTranslations = {
         reviewerProgress: (params: Readonly<{ index: number; total: number; name?: string }>) => string;
         glanceFailed: string;
         glanceToDecide: (params: Count) => string;
+        /** The Review page can't count the opened round's findings yet; true of the whole Review. */
+        glanceSomeToDecide: string;
         glanceNotPosted: (params: { count: string }) => string;
         applyChooseFirst: (params: Readonly<{ choice: string }>) => string;
         applyUnchanged: string;
@@ -356,6 +360,13 @@ export type ReviewWalkthroughTranslations = {
         qualityShowLess: string;
         glanceWaitingForRequired: string;
         glanceAllDecided: string;
+        glanceBlockersFound: (params: Count) => string;
+        doubleCheckVerified: (params: Readonly<{ verified: number; total: number }>) => string;
+        /** What one checker found true of the findings it answered. */
+        reviewerVerified: (params: Readonly<{ verified: number; total: number }>) => string;
+        /** How a tester's expectations ended ("App check: 1 failed, 3 passed"); an outcome with no expectation says nothing. */
+        appCheckFact: (params: Readonly<{ failed: number; blocked: number; notRun: number; passed: number }>) => string;
+        roundSteps: (params: Count) => string;
         glanceNoFindings: string;
         glancePartialNoFindings: string;
         glanceChecksBlocked: (params: Readonly<{ count: number }>) => string;
@@ -366,7 +377,6 @@ export type ReviewWalkthroughTranslations = {
         findingRedacted: string;
         showInChanges: string;
         findingsCount: (params: Count) => string;
-        startedAt: (params: Readonly<{ time: string }>) => string;
         submitReview: string;
         submitTitle: string;
         approve: string;
@@ -840,6 +850,8 @@ export const en: ReviewWalkthroughTranslations = {
         unreadable: 'This review’s record can’t be read on this device.',
         reviewersCount: ({ count }) => count === 1 ? '1 reviewer' : `${count} reviewers`,
         stepReviewers: ({ step, count }) => count === 1 ? `Step ${step} · 1 reviewer` : `Step ${step} · ${count} reviewers`,
+        stepReviews: ({ step }) => `Step ${step} · Engines and bots review`,
+        stepDoubleChecks: ({ step }) => `Step ${step} · Agents double-check findings`,
         peopleNone: 'No one was asked to review',
         askPeople: 'Ask people',
         assumptionsDescription: 'What was taken as given',
@@ -860,6 +872,7 @@ export const en: ReviewWalkthroughTranslations = {
         reviewerProgress: ({ index, total, name }) => (name ? `${name}: part ${index} of ${total}` : `Part ${index} of ${total}`),
         glanceFailed: 'The review couldn’t finish',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
+        glanceSomeToDecide: 'This Review has findings to decide',
         glanceNotPosted: ({ count }) => `${count} not posted`,
         applyChooseFirst: ({ choice }) => `Choose “${choice}” on the findings you want fixed in the Review, then approve.`,
         applyUnchanged: 'Nothing accepted, nothing changed',
@@ -875,6 +888,11 @@ export const en: ReviewWalkthroughTranslations = {
         qualityShowLess: 'Show less',
         glanceWaitingForRequired: 'Waiting for a required reviewer',
         glanceAllDecided: 'Every finding is decided',
+        glanceBlockersFound: ({ count }) => count === 1 ? '1 blocker found' : `${count} blockers found`,
+        doubleCheckVerified: ({ verified, total }) => `Verified ${verified} of ${total} by the double-check`,
+        reviewerVerified: ({ verified, total }) => verified === total ? `Verified ${verified}` : `Verified ${verified} of ${total}`,
+        appCheckFact: ({ failed, blocked, notRun, passed }) => `App check: ${[failed > 0 && `${failed} failed`, blocked > 0 && `${blocked} blocked`, notRun > 0 && `${notRun} not run`, passed > 0 && `${passed} passed`].filter(Boolean).join(', ')}`,
+        roundSteps: ({ count }) => count === 1 ? '1 step' : `${count} steps`,
         glanceNoFindings: 'Nothing to fix',
         glancePartialNoFindings: 'Didn’t finish · no findings yet',
         glanceChecksBlocked: ({ count }) => count === 1 ? 'One check couldn’t be done' : `${count} checks couldn’t be done`,
@@ -885,7 +903,6 @@ export const en: ReviewWalkthroughTranslations = {
         findingRedacted: 'A finding was redacted',
         showInChanges: 'Show in Changes',
         findingsCount: ({ count }) => count === 1 ? '1 finding' : `${count} findings`,
-        startedAt: ({ time }) => `Started ${time}`,
         submitReview: 'Submit review',
         submitTitle: 'Submit your review',
         approve: 'Approve',

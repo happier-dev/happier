@@ -54,6 +54,8 @@ export type ReviewChangesHostProps = Readonly<{
     comments: readonly ReviewCommentV1[];
     view: ReviewChangesView;
     onSelectView: (view: ReviewChangesView) => void;
+    /** The page draws the two views as its own tabs, so the comparison's bar offers no switch between them. */
+    viewsAreTabs?: boolean;
     onOpenComment: (commentId: string) => void;
     /** The opened Review's finding rows, sharing its decisions and row identities. */
     renderFileNotes?: ScmReviewComparisonChrome['renderFileNotes'];
@@ -227,7 +229,7 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
         <ReviewEvidenceExcerpts comments={props.comments} onOpenComment={props.onOpenComment} />
     </> : <SurfaceStateCard kind="loading" title={t('common.loading')} />;
     // The changes keep the page's column, on the edge its sections and tabs stand on.
-    return <View style={[props.contained ? null : excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted comparison={comparison} view={props.view} scopeLabel={scopeLabel}
+    return <View style={[props.contained ? null : excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted viewSwitch={!props.viewsAreTabs} comparison={comparison} view={props.view} scopeLabel={scopeLabel}
         scopeOptions={NO_SCOPE_OPTIONS} onSelectComparison={ignore} onSelectView={selectView} rootPath={cwd}
         activeReviewFile={activeReviewFile} onVisibleFileRowCountChange={setIndexPageSize}
         explain={false} onExplainChange={ignore} filesState={filesState}

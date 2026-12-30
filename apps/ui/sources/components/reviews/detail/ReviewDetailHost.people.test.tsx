@@ -71,7 +71,7 @@ describe('Review page people', () => {
       ['step:1', 'failed', [a, b]],
       ['step:2', 'done', [c]],
     ]);
-    expect(round.groups[0]?.title).toBe('reviewWalkthrough.detail.stepReviewers(step=1,count=2)');
+    expect(round.groups[0]?.title).toBe('reviewWalkthrough.detail.stepReviews(step=1)');
   });
 
   it('marks a row as failed only when a reviewer failed; a reviewer that finished in part marks it as partial', () => {
@@ -131,7 +131,7 @@ describe('Review page people', () => {
     const running = { ordinal: 1, state: 'running' as const, startedAt: 1, finishedAt: null, runs: [] };
     const both = { ...running, reviewerIds: [reads, tries], tryItReviewerIds: [tries] };
     expect(projectRound(both).groups.map(group => group.title)).toEqual([
-      'reviewWalkthrough.detail.stepReviewers(step=1,count=1)', 'reviewWalkthrough.detail.testers.step(step=2,count=1)']);
+      'reviewWalkthrough.detail.stepReviews(step=1)', 'reviewWalkthrough.detail.testers.step(step=2,count=1)']);
     expect(projectReviewGlance(both, null, { reviewersDone: { done: 1, total: 2 } })?.sentence)
       .toBe('reviewWalkthrough.detail.everyone.runningProgress(done=1,total=2)');
 
