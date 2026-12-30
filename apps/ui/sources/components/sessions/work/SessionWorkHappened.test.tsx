@@ -8,6 +8,8 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 
+import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
+
 import type { SessionWorkSources } from './sessionWorkSources';
 import type { WorkPiece } from './workPieces';
 
@@ -25,8 +27,9 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+const { SessionWorkTimelineContent } = await import('./SessionWorkTimeline');
 const { projectWork } = await import('./workProjection');
-const { SessionWorkHappenedActions, SessionWorkHappenedCard, isSessionWorkHappenedResource } = await import('./SessionWorkHappened');
+const { useSessionWorkHappenedActions, SessionWorkHappenedCard, isSessionWorkHappenedResource } = await import('./SessionWorkHappened');
 
 let fixture: Awaited<ReturnType<typeof createArtifactInventoryDemandHarness>>;
 let serverId = '';
@@ -86,10 +89,17 @@ describe('what to do with a finished job', () => {
     const task = (taskId: string, environmentId: string | null, outcome?: string) => ({ id: taskId, title: taskId, done: true, state: 'completed', createdAt: 1, updatedAt: 1,
         ...(environmentId ? { handoff: { kind: 'mark_completed_on_merge', taskId, prRef: { url: 'https://forge.test/shop/pull/1' }, attempt: { sessionId: 'lead' },
             deployTo: { environmentId, projectSourceId: 'shop' }, ...(outcome ? { deploymentId: 'd1', deploymentOutcome: outcome } : {}) } } : {}) });
+    let shown: React.ReactNode;
+    let sources: SessionWorkSources;
+    function Actions() {
+        shown = useSessionWorkHappenedActions({ sessionId: 'lead', serverId, sources });
+        return shown;
+    }
     async function actions(results: number, tasks: readonly unknown[] = []) {
         fixture.inventory = Array.from({ length: results }, (_, index) => document(index + 1));
         boundary.execute.mockResolvedValue({ ok: true, result: { status: 'ok', scope: { serverId, accountId: 'nora' }, todos: tasks, undoneOrder: [], completedOrder: [] } });
-        const screen = await renderScreen(<SessionWorkHappenedActions sessionId="lead" serverId={serverId} sources={work([piece('a'), piece('b')])} />);
+        sources = work([piece('a'), piece('b')]);
+        const screen = await renderScreen(<Actions />);
         await fixture.settleInventory();
         await act(async () => {});
         return screen;
@@ -105,7 +115,9 @@ describe('what to do with a finished job', () => {
         await several.pressByTestIdAsync('session-work-happened-look');
         expect(boundary.push.mock.lastCall![0]).toMatch(/^\/projects\/results\?sessionId=lead/);
         await several.unmount();
-        expect((await actions(0)).findHostByTestId('session-work-happened-look')).toBeNull();
+        await actions(0);
+        // A header draws a menu for whatever it is given, also when that shows nothing.
+        expect(shown).toBeUndefined();
     });
 
     it('goes online only where all its Tasks point, and says so once it is there', async () => {
@@ -120,4 +132,21 @@ describe('what to do with a finished job', () => {
         expect(online.findHostByTestId('session-work-happened-deploy')).toBeNull();
         expect(online.findHostByTestId('session-work-happened-online')).not.toBeNull();
     });
+});
+
+it('says You wrote where nobody else takes part, and a person where somebody else could have', async () => {
+    const names = ['page', 'email'];
+    const history: SessionWorkTimelineHistory = { kind: 'ready', pages: [{ nextCursor: null, exchanges: [],
+        personInputs: names.map((sessionId, at) => ({ locator: { sessionId, messageId: sessionId, seq: 1 }, at: 20 + at })),
+        members: ['lead', ...names].map((sessionId, at) => ({ sessionId, starterSessionId: at ? 'lead' : null, startedAt: at, endedAt: null, turns: [], models: [] })) }] };
+    storage.setState({ sessions: {
+        page: createSessionFixture({ id: 'page', serverId, hasOtherNamedCollaborator: false }),
+        email: createSessionFixture({ id: 'email', serverId, hasOtherNamedCollaborator: true }),
+    } });
+    const screen = await renderScreen(<SessionWorkTimelineContent serverId={serverId} onRetry={() => {}} live size="page" projection={work([]).projection}
+        lead={{ key: 'session:lead', title: 'Gift cards', agentId: 'claude', startedAtMs: 0 }} onOpenItem={() => {}} history={history} />);
+    await act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 600 } } }));
+    const said = (id: string) => screen.findByTestId(`session-work-timeline-row:event:person:${id}`)?.props.accessibilityLabel;
+    expect(said('page')).toContain('You wrote to');
+    expect(said('email')).toContain('A person wrote to');
 });

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
 import {
     buildHappierWorkTimeline,
     focusHappierWorkTimeline,
@@ -28,6 +29,8 @@ import { isWorkStatusFailure } from '@/components/work/status/resolveWorkStatusT
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
+import { readSessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { useStorage } from '@/sync/domains/state/storage';
 import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -38,6 +41,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 
 import { presentWorkItem } from './WorkItemRow';
 import { SessionWorkTimelineBar } from './SessionWorkTimelineBar';
+import { readSessionRelationRecord } from './reportSubtree';
 import { projectSessionWorkTimeline } from './workTimelineProducer';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { useSessionWorkTimelineHistory } from './useSessionWorkTimelineHistory';
@@ -64,7 +68,7 @@ function describeHalt(cause: Extract<Extract<TimelineItem, { kind: 'event' }>['e
     }
 }
 
-function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['event'], { kind: 'others' }>, nameOf: (key: string) => string): HappierWorkTimelineWords {
+function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['event'], { kind: 'others' }>, nameOf: (key: string) => string, onlyMine: ReadonlySet<string>): HappierWorkTimelineWords {
     switch (event.kind) {
         case 'exchange': {
             const recipient = marked(nameOf(event.recipientKey));
@@ -77,7 +81,10 @@ function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['
                 : findKnownModelName({ agentId: event.agentId, agentTargetKey: event.agentId, modelId: event.modelId, serverId: null }) ?? event.modelId;
             return { title: readNames(t('sessionWork.timeline.changedTo', { name: marked(nameOf(event.branchKey)), agent: model ?? resolveAgentCatalogTitle(event.agentId) })) };
         }
-        case 'person_step': return { title: readNames(t('sessionWork.timeline.personWrote', { name: marked(nameOf(event.branchKey)) })) };
+        case 'person_step': {
+            const name = marked(nameOf(event.branchKey));
+            return { title: readNames(onlyMine.has(event.branchKey) ? t('stepIn.event.wrote', { who: null, names: name }) : t('sessionWork.timeline.personWrote', { name })) };
+        }
         case 'interruption': return { title: readNames(describeHalt(event.cause, marked(nameOf(event.branchKey)))) };
         case 'resumed': return { title: readNames(t('sessionWork.timeline.wentOn', { name: marked(nameOf(event.branchKey)) })) };
     }
@@ -189,6 +196,13 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     }, [group, input, lead.key, oneBranch, showsMessages, shownFollowed, whole]);
     const nameOf = React.useCallback((key: string) => key === '' ? ''
         : (key === lead.key ? lead.title : itemByKey.get(key)?.title) || t('session.untitled'), [itemByKey, lead]);
+    // The Home tells that a person wrote, not who. Where nobody else takes part it was the reader.
+    const written = React.useMemo(() => [...new Set(input?.events.flatMap(event => event.kind === 'person_step' ? [event.branchKey] : []))], [input]);
+    const mine = useStorage(useShallow(state => written.filter(key => {
+        const source = readSessionRelationRecord(state.sessions, key.slice('session:'.length), serverId, state.sessionListRowsByServerId);
+        return source !== undefined && readSessionPresentationRecord(source).hasOtherNamedCollaborator === false;
+    })));
+    const onlyMine = React.useMemo(() => new Set(mine), [mine]);
     // The day is said where it changes; the lines under it need only the clock.
     const formatTime = React.useCallback((atMs: number, previousAtMs: number | null) => formatMoment(atMs,
         previousAtMs !== null && new Date(previousAtMs).toDateString() === new Date(atMs).toDateString() ? atMs : Date.now()), []);
@@ -220,7 +234,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 };
             }
             case 'event': {
-                if (item.event.kind !== 'others') return describeEvent(item.event, nameOf);
+                if (item.event.kind !== 'others') return describeEvent(item.event, nameOf, onlyMine);
                 const { items } = item.event;
                 const count = items.length;
                 const expanded = opened.has(item.key);
@@ -238,7 +252,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 };
             }
         }
-    }, [formatTime, itemByKey, lead, nameOf, opened, theme]);
+    }, [formatTime, itemByKey, lead, nameOf, onlyMine, opened, theme]);
     const readPress = React.useCallback((item: TimelineItem) => {
         if (item.kind === 'event' && item.event.kind === 'exchange') {
             const locator = item.event.open;

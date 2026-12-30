@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildRuntimeAuthSignInRecoveredLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import type { Message } from '@happier-dev/session-core/messages';
+import { readHostFollowInputMeta, type Message } from '@happier-dev/session-core/messages';
 import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import { isWorkflowRunNoticeRepresentedByStart } from '../turnGrouping/workflowTranscriptTurns';
@@ -74,6 +74,13 @@ function readRuntimeIssueRepeatKey(
   ]);
 }
 
+/** That a person wrote to a helper is told to the Agent; the person who did reads it in the App's own line. */
+function isPersonWroteNotice(message: Message | undefined): boolean {
+  if (message?.kind !== 'user-text') return false;
+  const input = readHostFollowInputMeta(message.meta);
+  return input !== null && 'event' in input && input.event.kind === 'person_wrote';
+}
+
 function createRuntimeIssueRowReader() {
   const questionsByRecoveryId = new Map<string, string>();
   const questionsByAccount = new Map<string, string>();
@@ -122,7 +129,8 @@ function collectHiddenTranscriptRows(
   const readRuntimeIssueRow = createRuntimeIssueRowReader();
   for (const messageId of visibleMessageIdsOldestFirst) {
     const message = messagesById[messageId];
-    if (isWithdrawnAssistantRow(message) || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
+    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
+      || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
     const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);
@@ -193,7 +201,8 @@ function resolveTranscriptVisibilityProjection(
       hasContextCompactionLifecycle = true;
       break;
     }
-    if (isWithdrawnAssistantRow(message) || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
+    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
+      || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
     const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);

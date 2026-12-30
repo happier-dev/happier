@@ -39,6 +39,8 @@ export function isSessionWorkHappenedResource(value: unknown): value is Readonly
     return candidate.kind === SESSION_WORK_HAPPENED_TAB_KIND && typeof candidate.sessionId === 'string';
 }
 
+const NO_PIECES: SessionWorkSources['projection']['pieces'] = [];
+
 type Address = Readonly<{ sessionId: string; serverId?: string | null }>;
 
 /** Under the lead's last words once the whole job is done: the way to the page that tells how it went. */
@@ -73,16 +75,16 @@ function HappenedCard({ sessionId, serverId, sources }: Address & Readonly<{ sou
     );
 }
 
-/** What to do with a finished job: look at what it gave back, and put it online where its Tasks say it goes. */
-export function SessionWorkHappenedActions({ sessionId, serverId, sources }: Readonly<{ sessionId: string; serverId: string; sources: SessionWorkSources }>) {
+/** What to do with a finished job: look at what it gave back, and put it online where its Tasks say it goes. Undefined when there is neither. */
+export function useSessionWorkHappenedActions({ sessionId, serverId, sources }: Readonly<{ sessionId: string; serverId: string | null; sources: SessionWorkSources | null }>): React.ReactNode {
     const { theme } = useUnistyles();
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
-    const scope = React.useMemo(() => ({ kind: 'session' as const, serverId, sessionId }), [serverId, sessionId]);
-    const { rows } = useReturnedResults(scope, { enabled: true });
-    const target = useWorkDeployTarget(sources.operationBinding, sources.projection.pieces);
+    const scope = React.useMemo(() => ({ kind: 'session' as const, serverId: serverId ?? '', sessionId }), [serverId, sessionId]);
+    const { rows } = useReturnedResults(scope, { enabled: serverId !== null });
+    const target = useWorkDeployTarget(sources?.operationBinding, sources?.projection.pieces ?? NO_PIECES);
     const [first] = rows;
-    if (!first && !target) return null;
+    if (serverId === null || (!first && !target)) return undefined;
     const grow = phone ? styles.grow : null;
     const size = phone ? 'normal' : 'small';
     return (

@@ -12,8 +12,9 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
-import { SessionWorkHappenedActions } from './SessionWorkHappened';
+import { useSessionWorkHappenedActions } from './SessionWorkHappened';
 import { WIDE_WORK_MIN } from './SessionWorkMapDetailsView';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
@@ -45,16 +46,17 @@ export const SessionWorkHappenedView = React.memo((props: Readonly<{ sessionId: 
     const startedAtMs = session?.createdAt ?? null;
     const lead = React.useMemo(() => ({ key: `session:${props.sessionId}`, title: leadTitle, agentId: leadAgentId, startedAtMs }),
         [leadAgentId, leadTitle, props.sessionId, startedAtMs]);
+    const actions = useSessionWorkHappenedActions({ sessionId: props.sessionId, serverId: props.serverId, sources });
     if (!sources || !projection) return <SurfaceStateCard testID="session-work-happened-unavailable" kind="empty" title={t('sessionWork.empty.title')} />;
     const { onWheel, ...pageHandlers } = page.handlers;
     return page.provide(
         <ScrollView ref={scrollRef} testID="session-work-happened-page" style={[...page.style]} contentContainerStyle={styles.content} {...pageHandlers}
             {...(onWheel ? { onWheel } as object : {})}>
             <PageFrame column="wide">
-                <PageHeader title={leadTitle} alwaysShowTitle actionsPlacement="page"
+                <PageHeader title={sessionDisplayTitle(session, props.serverId) ?? leadTitle} alwaysShowTitle actionsPlacement="page"
                     meta={isWorkJobDone(sources) ? [{ key: 'ready', text: t('stepIn.happened.ready'),
                         mark: <Icon name="check-circle" size={16} color={theme.colors.state.success.foreground} /> }] : undefined}
-                    actions={props.serverId ? <SessionWorkHappenedActions sessionId={props.sessionId} serverId={props.serverId} sources={sources} /> : undefined} />
+                    actions={actions} />
                 <View onLayout={onWidth}>
                     {width > 0 ? <SessionWorkTimeline lead={lead} live={projection.summary.outstanding > 0} projection={projection} size={width >= WIDE_WORK_MIN ? 'page' : phone ? 'phone' : 'pane'}
                         sessionId={props.sessionId} serverId={props.serverId} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} /> : null}

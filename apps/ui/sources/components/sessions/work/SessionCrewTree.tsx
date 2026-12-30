@@ -385,7 +385,8 @@ function CrewStart(props: CrewBranchControls & Readonly<{
             : allDone ? t('stepIn.allDone', { count: pieceCount }) : readCrewRowLine(item, job), density: 'compact' as const,
         icon: <AgentMarkGlyph agentId={item.agentId ?? (run ? resolveSessionAgentActivityPresentation({ ...run.row, sessionAgentId: props.leadAgentId }).agentId : null)} size={MARK_SIZE} />,
         // "Builder › 2": what this row started, seen without opening it (lab agentsPanel:a), and the Automations on it.
-        titleQualifierWhole: true,
+        // Beside a longer word the name keeps its place first.
+        titleQualifierWhole: !shownPause,
         titleQualifier: joinHappierFacts(shownPause ? t('stayInCharge.newPaused') : item.place ? t('stepIn.onComputer', { name: item.place }) : undefined,
             started.length > 0 ? t('crews.childCount', { count: started.length }) : undefined,
             item.open.kind === 'session' && item.status.state !== 'archived' ? automationFact(props.automationCount(item.open.sessionId)) : undefined) || undefined,
