@@ -388,7 +388,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                     name: pngs[i]!.name,
                     enabled: true,
                 });
-                if (preview.source.kind !== 'resource') throw new Error('Expected resource preview source');
+                if (!('readBytes' in preview.source)) throw new Error('Expected resource preview source');
                 const bytes = await preview.source.readBytes(new AbortController().signal);
                 expect(Buffer.from(previewBytes(bytes)).equals(Buffer.from(pngs[i]!.bytes))).toBe(true);
             }
@@ -557,7 +557,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                 const input = createDiscussionAttachmentPreviewInput({
                     repository, client, discussionId, messageId, reference, name, enabled: true,
                 });
-                if (input.source.kind !== 'resource') throw new Error('Expected resource preview');
+                if (!('readBytes' in input.source)) throw new Error('Expected resource preview');
                 return input.source;
             };
 
@@ -706,7 +706,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                 name: 'cold.png',
                 enabled: true,
             });
-            if (coldPreview.source.kind !== 'resource') throw new Error('Expected resource preview');
+            if (!('readBytes' in coldPreview.source)) throw new Error('Expected resource preview');
             const coldResult = await coldPreview.source.readBytes(new AbortController().signal);
             expect(Buffer.from(previewBytes(coldResult)).equals(Buffer.from(coldBytes))).toBe(true);
             expect(readAttachmentSpy).toHaveBeenCalledTimes(1);
@@ -722,7 +722,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                 name: 'first.png',
                 enabled: true,
             });
-            if (legacyPreview.source.kind !== 'resource') throw new Error('Expected resource preview');
+            if (!('readBytes' in legacyPreview.source)) throw new Error('Expected resource preview');
             const bytes = await legacyPreview.source.readBytes(new AbortController().signal);
             expect(Buffer.from(previewBytes(bytes)).equals(Buffer.from(imgBytes))).toBe(true);
 
@@ -738,7 +738,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                 name: 'forged.png',
                 enabled: true,
             });
-            if (forgedPreview.source.kind !== 'resource') throw new Error('Expected resource preview');
+            if (!('readBytes' in forgedPreview.source)) throw new Error('Expected resource preview');
             await expect(forgedPreview.source.readBytes(new AbortController().signal))
                 .rejects.toMatchObject({ code: 'discussion_content_unavailable' });
             expect(readAttachmentSpy).toHaveBeenCalledTimes(1);
@@ -823,7 +823,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
                 const preview = createDiscussionAttachmentPreviewInput({
                     repository, client, discussionId, messageId, reference, name, enabled: true,
                 });
-                if (preview.source.kind !== 'resource') throw new Error('Expected resource preview');
+                if (!('readBytes' in preview.source)) throw new Error('Expected resource preview');
                 try {
                     await preview.source.readBytes(new AbortController().signal);
                     return null;
@@ -885,7 +885,7 @@ describe('Discussion inline attachment preview direct read (real SQLite + Fastif
             const restored = createDiscussionAttachmentPreviewInput({
                 repository, client, discussionId, messageId: warmMessageId, reference: warmRef, name: 'warm.png', enabled: true,
             });
-            if (restored.source.kind !== 'resource') throw new Error('Expected resource preview');
+            if (!('readBytes' in restored.source)) throw new Error('Expected resource preview');
             const restoredBytes = await restored.source.readBytes(new AbortController().signal);
             expect(Buffer.from(previewBytes(restoredBytes)).equals(Buffer.from(warmBytes))).toBe(true);
             expect(readBytesSpy).toHaveBeenCalledTimes(1);
