@@ -2561,6 +2561,12 @@ fanout supplies Runtime Activity and provider-session identity metadata, preserv
 provider startup output until the transcript reader attaches. Native runtime
 hooks continue to own prompt delivery, cancellation and turn completion.
 
+For a new Session explicitly resuming a native conversation, the opened Agent
+can offer an optional title reader. The host starts the read after establishing
+Session custody and continues startup. The canonical metadata writer fills an
+empty title, preserving launch titles and concurrent renames. A title derived
+from message text can be written only if the transcript is kept in Home.
+
 In 0.3 development source, prompt Artifact preparation uses the admitted Session
 HTTP route for the active Home; a saved descriptor supplies Home identity rather
 than overriding that route with its HTTPS endpoint. An unavailable prompt-entry

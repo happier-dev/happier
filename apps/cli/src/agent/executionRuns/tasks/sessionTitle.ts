@@ -5,8 +5,10 @@ import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llm
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { projectSessionSummaryV1, SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { runEphemeralExecutionRunTextPrompt, type EphemeralExecutionRunTextPromptRequester } from '@/agent/runtime/bridges/executionRun/runtime/textPrompt';
@@ -57,8 +59,24 @@ export async function nameSessionAfterFirstMessage(params: Readonly<{
   if (params.session.isTranscriptKeptOutsideHome?.()) return;
   const title = readFirstMessageTitle(params.userText);
   if (!title) return;
-  await params.session.updateMetadata(metadata => readSessionTitleInMetadata(metadata) !== null ? metadata
-    : applyDisplayTitleSessionMetadata(metadata, { title, updatedAt: params.startedAt, source: 'background_task' }));
+  await params.session.updateMetadata(metadata => applyDisplayTitleSessionMetadata(metadata, {
+    title, updatedAt: params.startedAt, source: 'background_task', preserveExistingValue: true,
+  }));
+}
+
+export async function nameSessionAfterNativeResume(params: Readonly<{
+  session: Pick<ApiSessionClient, 'getMetadataSnapshot' | 'isTranscriptKeptOutsideHome' | 'updateMetadata'>;
+  read: NonNullable<AgentSessionRuntime['readResumedConversationTitle']>;
+  signal: AbortSignal;
+}>): Promise<void> {
+  const { session, read, signal } = params;
+  if (signal.aborted || readSessionTitleInMetadata(session.getMetadataSnapshot()) !== null) return;
+  const candidate = await read(signal);
+  if (!candidate || signal.aborted || (candidate.source === 'message' && session.isTranscriptKeptOutsideHome())) return;
+  await session.updateMetadata(metadata => {
+    if (signal.aborted || (candidate.source === 'message' && session.isTranscriptKeptOutsideHome())) return metadata;
+    return applyDisplayTitleSessionMetadata(metadata, { title: candidate.title, preserveExistingValue: true });
+  });
 }
 
 export async function generateBackgroundSessionTitle(params: Readonly<{

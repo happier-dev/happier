@@ -39,6 +39,7 @@ import { createCodexNativeAppServerSessionRuntime } from '../../../../../../../p
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { registerCodexAppServerInteractionHandlers as registerCodexInteractions } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/interactions';
 import { createClaudeAgentRuntime, createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { getClaudeProjectPath } from '../../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/handoff/path';
 import { createClaudeUnifiedSteerCapabilityPublisher } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/steerCapabilityPublisher';
 import { createClaudeUnifiedTerminalTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
@@ -1461,6 +1462,12 @@ describe('native Agent session host adapter', () => {
                 attachment: { type: 'goal_status', met, sentinel: true, condition: 'Keep the native objective' } });
             await writeFile(capturedTranscript, historicalGoal
                 ? `${JSON.stringify({ ...goalRow('historical-goal-before-this-command', scenario === 'sdk-history-cancelled'), timestamp: '2026-01-01T00:00:00.000Z' })}\n` : '');
+            if (scenario === 'sdk') {
+                const project = getClaudeProjectPath(directory, join(directory, 'claude-home'));
+                await mkdir(project, { recursive: true });
+                await writeFile(join(project, 'exact-sdk-native-conversation.jsonl'),
+                    `${JSON.stringify({ type: 'custom-title', sessionId: 'exact-sdk-native-conversation', customTitle: 'Captured Claude title' })}\n`);
+            }
             const createSdkClient = (): PluginProtocolClientHandle<'jsonStream'> => {
                 let settleSdkExit: ((result: Awaited<ReturnType<PluginProtocolClientHandle<'jsonStream'>['wait']>>) => void) | undefined;
                 const sdkExit = new Promise<Awaited<ReturnType<PluginProtocolClientHandle<'jsonStream'>['wait']>>>(resolve => { settleSdkExit = resolve; });
@@ -1672,12 +1679,18 @@ describe('native Agent session host adapter', () => {
                         return server;
                     },
                 } }) });
+                const offerTitle = vi.fn<NonNullable<HostSessionRuntimeFactoryParams['offerResumedConversationTitle']>>();
                 const params: HostSessionRuntimeFactoryParams = {
+                    ...(scenario === 'sdk' ? { offerResumedConversationTitle: offerTitle } : {}),
                     directory, metadata: startupMetadata, currentTerminalMetadata: metadata, machineId: 'selected-machine', agentTargetKey: 'backend:claude', session, transcriptSession: session,
                     messageQueue: new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode), messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler, getPermissionMode: () => 'default', memoryRecallGuidanceEnabled: false, runnerProcessIdentity: null, startupModelSelection: null,
                     async runWithTerminalModelSelection(effect) { return { status: 'completed', value: await effect(null, async localEffect => ({ status: 'completed', value: await localEffect() })) }; },
                 };
                 created = await plan.config.createSessionRuntime!(params);
+                if (scenario === 'sdk') {
+                    const readTitle = offerTitle.mock.calls[0]?.[0];
+                    expect(await readTitle?.(generation.signal)).toEqual({ title: 'Captured Claude title', source: 'saved' });
+                }
                 stopRuntimeEvents = created.operations.subscribeRuntimeEvents(event => { claudeEvents.push(event); });
                 const goalControls: SessionRuntimeControls = {};
                 applySessionRuntimeControls(goalControls, created.nativeRuntime ?? null);

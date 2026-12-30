@@ -87,6 +87,12 @@ active conversation's ID when switching modes or restarting Claude within the
 Session. With an explicit Happier resume, that conversation takes precedence.
 If Claude has yet to confirm the conversation, Happier refuses to restart it.
 
+In 0.3 development builds, starting a new Happier Session with
+`happier claude --resume <session-id>` can carry over the saved title from the
+Claude conversation in the selected project and configuration. If Claude has no
+saved title, Happier can use the first message when the transcript is stored in
+Home. A title you choose takes precedence.
+
 Use `-p` or `--print` to supply a first message. Use `--help` or `--version`
 to display information and exit. Happier manages the transport and refuses
 `--input-format`, `--output-format`, `--init-only` and `--maintenance` when

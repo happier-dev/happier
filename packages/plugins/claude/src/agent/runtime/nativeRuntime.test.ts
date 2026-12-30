@@ -160,6 +160,31 @@ const context = {
 } as unknown as AgentSessionRuntimeContext;
 
 describe('createClaudeNativeRuntime', () => {
+  it('reads the resumed title from the selected Claude configuration and identifies message fallbacks', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resumed-title-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const directory = join(configDir, 'work');
+    await mkdir(directory);
+    const { getClaudeProjectPath } = await import('../surfaces/sessions/handoff/path.js');
+    const project = getClaudeProjectPath(directory, configDir);
+    await mkdir(project, { recursive: true });
+    const resumeId = 'claude-provider-session';
+    const transcript = join(project, `${resumeId}.jsonl`);
+    const firstLine = JSON.stringify({ type: 'user', sessionId: resumeId, message: { content: 'Previous Claude prompt' } });
+    await writeFile(transcript, `${firstLine}\n`);
+    const session = createClaudeNativeSessionRuntimeFromOperations(createNativeOperations('new-session').runtime, {
+      kind: 'resume', sessionId: 'new-session', providerSessionId: resumeId, cwd: directory,
+      launchEnvironment: { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] },
+    }, context);
+    onTestFinished(() => session.dispose());
+    const signal = new AbortController().signal;
+    expect(await session.readResumedConversationTitle?.(signal)).toEqual({ title: 'Previous Claude prompt', source: 'message' });
+
+    const namedLine = JSON.stringify({ type: 'custom-title', sessionId: resumeId, customTitle: 'Claude work' });
+    await writeFile(transcript, `${firstLine}\n${namedLine}\n`);
+    expect(await session.readResumedConversationTitle?.(signal)).toEqual({ title: 'Claude work', source: 'saved' });
+  });
+
   it('opens one Claude SDK process and watches its initialized commands before sending', async () => {
     const commands = [{ name: 'context' }, { name: 'usage', aliases: ['cost', 'stats'] }];
     const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', initializeCommands: commands });

@@ -190,7 +190,7 @@ import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePro
 import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSessionPromptPlanResolver, type SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { usesBackgroundSessionTitleV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
-import { generateBackgroundSessionTitle, isSessionTitleInputForAccount, nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
+import { generateBackgroundSessionTitle, isSessionTitleInputForAccount, nameSessionAfterFirstMessage, nameSessionAfterNativeResume } from '@/agent/executionRuns/tasks/sessionTitle';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
@@ -601,6 +601,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   /** Actual host protocol selected while the admitted Agent opens its Session. */
   onToolNormalizationSource?: (source: ToolNormalizationSourceV3) => void;
+  offerResumedConversationTitle?: (read: NonNullable<AgentSessionRuntime['readResumedConversationTitle']>) => void;
   restoreSavedModel?: true;
   onUnavailableSavedModel?: (
     model: NonNullable<AgentSessionRuntime['unavailableSavedModel']>,
@@ -3675,13 +3676,10 @@ async function runHostedSessionRuntime(
   });
   sessionStateMetadataObserverForConstructionCleanup =
     sessionStateMetadataObserver;
-  const initialResumeId = (() => {
-    const explicitResumeId = readNonBlankOpaqueIdentifier(runtimeOpts.resume);
-    if (explicitResumeId) return explicitResumeId;
-    return readNonBlankOpaqueIdentifier(
-      config.resolveInitialResumeId?.({ opts: runtimeOpts, session, metadata: runtimeMetadata }),
-    ) ?? '';
-  })();
+  const explicitResumeId = readNonBlankOpaqueIdentifier(runtimeOpts.resume);
+  const initialResumeId = explicitResumeId ?? readNonBlankOpaqueIdentifier(
+    config.resolveInitialResumeId?.({ opts: runtimeOpts, session, metadata: runtimeMetadata }),
+  ) ?? '';
   const nativeReturnRecordStore = initialResumeId
     ? createLocalAgentNativeResumeRecordStore()
     : null;
@@ -3773,7 +3771,11 @@ async function runHostedSessionRuntime(
   // The runner holds model choices whose owner envelope it cannot write.
   let heldModelIntent: Metadata | null = null;
   let unavailableSavedModel: (NonNullable<AgentSessionRuntime['unavailableSavedModel']> & { updatedAt: number }) | undefined;
+  let readResumedConversationTitle: NonNullable<AgentSessionRuntime['readResumedConversationTitle']> | undefined;
   const sessionRuntimeParams: HostSessionRuntimeFactoryParams = {
+    ...(sessionIsNew && explicitResumeId && !runtimeOpts.initialTitle ? {
+      offerResumedConversationTitle: read => { readResumedConversationTitle = read; },
+    } : {}),
     readCapabilityApplyAgentFacts: metadata => readCapabilityApplyAgentFacts?.(metadata),
     deferNativeForkOpenAttestation: commit => { commitNativeForkOpen = commit; },
     prepareNativeGoalOwner: async signal => {
@@ -4676,13 +4678,21 @@ async function runHostedSessionRuntime(
   if (!claimedSession) {
     throw new Error('Session runtime startup requires established Session custody');
   }
+  const completeStartupAuthority = () => {
+    modelTransitionRpc.settle(modelTransitionCoordinator);
+    if (!readResumedConversationTitle) return;
+    const signal = startupRegistrationLifetime.signal;
+    void nameSessionAfterNativeResume({ session: claimedSession, read: readResumedConversationTitle, signal }).catch(() => {
+      if (!signal.aborted) logger.infoFile('Could not seed the resumed conversation title');
+    });
+  };
   if (sessionBirth) {
     void sessionBirth.ready.then(async ready => {
       if (!ready || startupStop.signal.aborted) return;
       const authority = establishClaimedSessionCustody(claimedSession, publishDeferredOwnerStartupMetadata);
       claimedSessionAuthorityPreparation = authority;
       await completeClaimedSessionAuthorityPreparation(claimedSession, await authority);
-      modelTransitionRpc.settle(modelTransitionCoordinator);
+      completeStartupAuthority();
     }).catch(error => {
       if (!startupStop.signal.aborted) logger.warn('[session] Deferred Session publisher preparation failed', error);
     });
@@ -4699,7 +4709,7 @@ async function runHostedSessionRuntime(
       ]).catch(reportTeardownFailure);
       if (await terminalizeBeforeAgentAdmission()) return;
     }
-    modelTransitionRpc.settle(modelTransitionCoordinator);
+    completeStartupAuthority();
   }
   recordStartupPhase('model_authority_publication');
 

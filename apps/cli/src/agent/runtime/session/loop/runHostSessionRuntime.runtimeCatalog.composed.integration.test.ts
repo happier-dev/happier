@@ -9909,6 +9909,59 @@ describe('runHostSessionRuntime', () => {
     expect(capturedStartupSideEffectsOrder).toBe('persist-first');
   });
 
+  it.each([
+    { attach: false, outsideHome: false, source: 'message', manual: false, expected: 'Previous conversation' },
+    { attach: false, outsideHome: true, source: 'message', manual: false, expected: undefined },
+    { attach: false, outsideHome: true, source: 'saved', manual: false, expected: 'Previous conversation' },
+    { attach: false, outsideHome: false, source: 'saved', manual: true, expected: 'Manual title' },
+    { attach: true, outsideHome: false, source: 'saved', manual: false, expected: undefined },
+  ] as const)('seeds a resumed conversation title during the real host startup ($source, $attach, $outsideHome, $manual)', async scenario => {
+    const harness = createHarness();
+    const read = createDeferred<{ title: string; source: 'saved' | 'message' }>();
+    const readTitle = vi.fn(() => read.promise);
+    const loopStarted = createDeferred<void>();
+    const finishLoop = createDeferred<void>();
+    harness.session.isTranscriptKeptOutsideHome = () => scenario.outsideHome;
+    const init = harness.deps.initializeBackendRunSessionFn;
+    harness.deps.initializeBackendRunSessionFn = async (input: unknown) => ({
+      ...await init(input), attachedToExistingSession: scenario.attach,
+    });
+    setSessionRuntimeFactory(harness.config, ({ offerResumedConversationTitle }) => {
+      offerResumedConversationTitle?.(readTitle);
+      return { operations: harness.runtime, nativeRuntime: harness.runtime };
+    });
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      loopStarted.resolve();
+      await finishLoop.promise;
+    };
+    const run = runHostSessionRuntime({ ...harness.opts, resume: 'native-session' }, harness.config, harness.deps);
+    try {
+      await loopStarted.promise;
+      expect(harness.session.getMetadataSnapshot().summary).toBeUndefined();
+      if (scenario.attach) {
+        expect(readTitle).not.toHaveBeenCalled();
+      } else {
+        expect(readTitle).toHaveBeenCalledOnce();
+        if (scenario.manual) {
+          await harness.session.updateMetadata((metadata: Metadata) => ({
+            ...metadata, summary: { text: 'Manual title', updatedAt: Date.now() },
+          }));
+        }
+      }
+      read.resolve({ title: 'Previous conversation', source: scenario.source });
+      if (scenario.expected) {
+        await vi.waitFor(() => expect(harness.session.getMetadataSnapshot().summary?.text).toBe(scenario.expected));
+      } else {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(harness.session.getMetadataSnapshot().summary).toBeUndefined();
+      }
+    } finally {
+      read.resolve({ title: 'Previous conversation', source: scenario.source });
+      finishLoop.resolve();
+      await run;
+    }
+  });
+
   it.each(['ordinary', 'deferred'] as const)('runs the session-initialized lifecycle hook before runtime creation (%s)', async startup => {
     const harness = createHarness();
     const callOrder: string[] = [];

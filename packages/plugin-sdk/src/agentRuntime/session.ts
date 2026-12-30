@@ -944,6 +944,11 @@ export interface AgentSessionRuntime extends Disposable {
     providerSessionId: string;
     nativeSessionLogPath: string | null;
   }>): AgentExternalSessionSource | null | undefined;
+  /** Offer a title from this resumed conversation. Message-derived titles are subject to the host's transcript policy. */
+  readResumedConversationTitle?(signal: AbortSignal): Promise<Readonly<{
+    title: string;
+    source: 'saved' | 'message';
+  }> | null>;
   readonly runtimeCapabilities?: AgentSessionRuntimeCapabilities;
   /** This opened runtime delivers steer through send(). When present, the host owns availability from turn events. */
   readonly inFlightSteerSupported?: boolean;

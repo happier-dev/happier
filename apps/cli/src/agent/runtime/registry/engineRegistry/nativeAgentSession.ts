@@ -4452,6 +4452,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 throw boundaryError;
             }
             signal.addEventListener('abort', disposeOnScopeAbort, { once: true });
+            if (replacementReason === undefined && openRequest.kind === 'resume' && hostRuntimeParams.offerResumedConversationTitle) {
+                const readTitle = session.readResumedConversationTitle?.bind(session);
+                if (readTitle) {
+                    hostRuntimeParams.offerResumedConversationTitle(lifetime => {
+                        assertGenerationCurrent();
+                        return readTitle(AbortSignal.any([signal, lifetime]));
+                    });
+                }
+            }
             const retainedTurnId = retainedProjection?.latestTurnId;
             let turnToTakeUp = resumesCloudTurn && retainedTurnId
                 ? retainedProjection?.turns.find(turn => turn.turnId === retainedTurnId && turn.status === 'in_progress')

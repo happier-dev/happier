@@ -24,7 +24,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentInputImageUnavailableError, assertAgentModelAcceptsImageInput, compareVersions, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
-import { describeOpenedClaudeTranscriptSource } from '../surfaces/sessions/external/files.js';
+import { describeOpenedClaudeTranscriptSource, lookupClaudeJsonlSessionFile } from '../surfaces/sessions/external/files.js';
+import { resolveClaudeProjectId } from '../surfaces/sessions/handoff/path.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -1071,10 +1072,11 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     agent: { backendMode: unifiedPromptAcceptanceOperations ? 'unifiedTerminal' : 'agentSdk' },
   };
   const sourceRuntimeAgent = readClaudeRuntimeDescriptorAgent(sourceRuntimeDescriptor);
-  const configDir = resolveClaudeConfigDir(resolveClaudeNativeBaseLaunchEnvironment({
+  const launchEnvironment = resolveClaudeNativeBaseLaunchEnvironment({
     launchEnvironment: request.launchEnvironment,
     exec: context.services?.exec,
-  }));
+  });
+  const configDir = resolveClaudeConfigDir(launchEnvironment);
   const runtimeDescriptorV1 = sourceRuntimeDescriptor
     && sourceRuntimeAgent
     && typeof sourceRuntimeAgent === 'object'
@@ -1089,6 +1091,25 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     : undefined;
 
   return {
+    ...(request.kind === 'resume' && !context.session.services.nativeLaunch?.separateNativeIdentity ? {
+      async readResumedConversationTitle(signal: AbortSignal) {
+        const transcript = await lookupClaudeJsonlSessionFile({
+          source: { kind: 'claudeConfig', configDir, projectId: resolveClaudeProjectId(request.cwd) },
+          env: launchEnvironment,
+          remoteSessionId: request.providerSessionId,
+          signal,
+        });
+        if ('code' in transcript) {
+          if (transcript.code === 'transcript_missing') return null;
+          throw new Error(`Claude resume title lookup failed (${transcript.code})`);
+        }
+        const { readClaudeJsonlSessionTitleWithIndex } = await import('../surfaces/sessions/external/metadata.js');
+        const result = await readClaudeJsonlSessionTitleWithIndex({
+          filePath: transcript.filePath, remoteSessionId: request.providerSessionId, signal,
+        });
+        return result.title === null ? null : { title: result.title, source: result.titleSource };
+      },
+    } : {}),
     describeExternalTranscriptSource: ({ providerSessionId, nativeSessionLogPath }) => nativeSessionLogPath
       ? describeOpenedClaudeTranscriptSource(configDir, providerSessionId, nativeSessionLogPath)
       : undefined,
