@@ -23,6 +23,7 @@ function WorkStateGroup(props: Readonly<{
     primaryItemId?: string | null;
     testID: string;
     onMakeTask?: (step: SessionWorkStateItem) => void;
+    making?: ReadonlySet<string>;
 }>) {
     const { theme } = useUnistyles();
     if (props.items.length === 0) return null;
@@ -33,7 +34,7 @@ function WorkStateGroup(props: Readonly<{
             <TodoChecklist
                 items={props.items.map((item) => ({
                     id: item.id,
-                    ...(makeTask && isSessionPlanItem(item) && item.status !== 'complete' && item.status !== 'cancelled' ? { onMakeTask: () => makeTask(item) } : {}),
+                    ...(makeTask && isSessionPlanItem(item) && item.status !== 'complete' && item.status !== 'cancelled' ? { onMakeTask: () => makeTask(item), makingTask: props.making?.has(item.id) === true } : {}),
                     title: item.title,
                     status: item.status,
                     selected: item.id === props.primaryItemId,
@@ -55,14 +56,17 @@ export function SessionTaskListContent(props: Readonly<{
     const sessionId = props.session?.sessionId;
     const scope = useActiveServerAccountScope(props.session?.serverId ?? null, sessionId !== undefined);
     const open = useOpenAppSection();
+    const [making, setMaking] = React.useState<ReadonlySet<string>>(() => new Set());
     const onMakeTask = React.useCallback((step: SessionWorkStateItem) => {
         if (!scope || sessionId === undefined) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return;
         const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
-        void makeSessionStepTask({ scope, sessionId, step, execute, open, isCurrent: lifetime.isCurrent });
+        setMaking((steps) => new Set([...steps, step.id]));
+        void makeSessionStepTask({ scope, sessionId, step, execute, open, isCurrent: lifetime.isCurrent })
+            .finally(() => setMaking((steps) => new Set([...steps].filter((id) => id !== step.id))));
     }, [open, scope, sessionId]);
-    const groupProps = { primaryItemId: props.primaryItemId, ...(scope ? { onMakeTask } : {}) };
+    const groupProps = { primaryItemId: props.primaryItemId, ...(scope ? { onMakeTask, making } : {}) };
     const groups = groupSessionWorkStateItems(props.snapshot);
     return (
         <View style={styles.root}>

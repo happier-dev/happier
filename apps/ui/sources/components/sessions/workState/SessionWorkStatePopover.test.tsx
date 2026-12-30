@@ -78,6 +78,13 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).installUnistylesMock()());
 
+const executeOnHome = vi.hoisted(() => vi.fn());
+// The Home's answer is the network boundary; the press, the step and its notice stay real.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+    createFrontDoorUiActionExecutor: () => executeOnHome,
+}));
+
 const WORK_NOW = Date.now();
 
 function workReport(sessionId: string, title: string, turn: 'in_progress' | 'completed' | 'needs_you'): WorkReportSessionSource {
@@ -346,6 +353,30 @@ describe('SessionWorkStatePopover', () => {
             expect(collectText(tree?.toJSON())).not.toContain('taskFromStep.makeTask');
             await act(async () => { tree?.update(<SessionWorkStatePopover {...props} session={session} />); });
             expect(collectText(tree?.toJSON())).toContain('taskFromStep.makeTask');
+        } finally {
+            act(() => tree?.unmount());
+            account.dispose();
+        }
+    });
+
+    it('takes one press on Make it a task until the Home has answered', async () => {
+        const session = { sessionId: 'session-with-steps', serverId: 'steps-home' };
+        const account = await activateStorageAccountScope({ accountId: 'steps-account', serverId: session.serverId });
+        const answer = createDeferred<unknown>();
+        executeOnHome.mockReset().mockImplementation(() => answer.promise);
+        let tree: renderer.ReactTestRenderer | undefined;
+        const link = () => tree!.root.findAll((node) => node.props.testID === 'session-work-state-item-todo-active-make-task')[0]!;
+        try {
+            await act(async () => {
+                tree = renderer.create(<SessionTaskListContent session={session} snapshot={{ v: 1, backendId: 'opencode', updatedAt: 10,
+                    items: [{ id: 'todo:active', kind: 'todo', origin: 'vendor', status: 'active', title: 'Run focused tests', updatedAt: 9 }] }} />);
+            });
+            expect(link().props.disabled).toBe(false);
+            await act(async () => { link().props.onPress(); });
+            expect(executeOnHome).toHaveBeenCalledTimes(1);
+            expect(link().props.disabled).toBe(true);
+            await act(async () => { answer.resolve({ kind: 'failed' }); await answer.promise; });
+            expect(link().props.disabled).toBe(false);
         } finally {
             act(() => tree?.unmount());
             account.dispose();

@@ -24,6 +24,8 @@ export type TodoChecklistItem = Readonly<{
     selected?: boolean;
     testID?: string;
     onMakeTask?: () => void;
+    /** The Task is being made: the press is taken, and a second one would make a second Task. */
+    makingTask?: boolean;
 }>;
 
 function isCompletedStatus(status: TodoChecklistItemStatus): boolean {
@@ -64,7 +66,7 @@ export function TodoChecklist(props: Readonly<{
                 const cancelled = item.status === 'cancelled';
                 const active = item.selected === true || isActiveStatus(item.status);
                 const makeTask = item.onMakeTask && props.makeTaskLabel
-                    ? { onPress: item.onMakeTask, label: props.makeTaskLabel } : null;
+                    ? { onPress: item.onMakeTask, label: props.makeTaskLabel, disabled: item.makingTask === true } : null;
                 return (
                     <View
                         key={item.id ?? `todo-${index}`}
