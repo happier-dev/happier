@@ -52,14 +52,15 @@ export function WorkflowTestRunBar(props: Readonly<{
     run.state === 'pause_requested' ? t('workflows.run.pausePending') : run.state === 'paused' ? t('workflows.run.paused') : null,
   ].filter((fact): fact is string => fact !== null);
   const pending = pendingControl !== null;
-  const tinted = state.variant === 'neutral' ? theme.colors.text.primary : theme.colors.state[state.variant].textForeground;
+  // While it goes on, only the mark carries the state's colour (lab `edge-waiting`); how it ended colours the words too.
+  const ink = !state.terminal || state.variant === 'neutral' ? theme.colors.text.primary : theme.colors.state[state.variant].textForeground;
   return (
     <WorkflowFloatingBar radius={floats ? BAR_HEIGHT / 2 : theme.borderRadius.lg}>
       <View testID={testID} style={[styles.row, floats ? null : styles.rowOnPage]}>
-        <WorkflowRunStateMark presentation={state} size={16} />
         <View style={[styles.copy, floats ? null : styles.copyOnPage]}>
-          <View accessibilityLiveRegion="polite">
-            <Text testID={`${testID}-state`} style={[styles.title, floats ? null : styles.titleOnPage, { color: tinted }]}>{state.label}</Text>
+          <View accessibilityLiveRegion="polite" style={styles.state}>
+            <WorkflowRunStateMark presentation={state} size={16} />
+            <Text testID={`${testID}-state`} style={[styles.title, floats ? null : styles.titleOnPage, { color: ink }]}>{state.label}</Text>
           </View>
           {facts.map((fact, index) => (
             <React.Fragment key={fact}>
@@ -68,13 +69,20 @@ export function WorkflowTestRunBar(props: Readonly<{
             </React.Fragment>
           ))}
           {state.terminal ? null : <HandledFailures {...props} />}
+          {/* Its answer is given on the Run page; an ended Run already offers that page. */}
+          {state.attentionLabel === null || state.terminal ? null : (
+            <>
+              {floats ? <View style={styles.divider} /> : null}
+              {/* The link stands at its own top; this box is what the line centres. */}
+              <View>
+                <TextLinkButton testID={`${testID}-needs-you`} presentation="inline" emphasis="semiBold" tone="strong" size="meta" onPress={props.onOpenRun}
+                  label={run.heldCount ? `${t('workflows.run.needsYou')} · ${run.heldCount}` : t('workflows.run.needsYou')} />
+              </View>
+            </>
+          )}
           {controlError === null ? null : <Text accessibilityRole="alert" style={styles.problem}>{controlError.title}</Text>}
         </View>
         <View style={styles.actions}>
-          {/* Its answer is given on the Run page. */}
-          {state.attentionLabel === null ? null : (
-            <TextLinkButton testID={`${testID}-needs-you`} label={run.heldCount ? `${t('workflows.run.needsYou')} · ${run.heldCount}` : t('workflows.run.needsYou')} size="meta" onPress={props.onOpenRun} />
-          )}
           {!state.terminal ? null : (
             <RoundButton testID={`${testID}-open`} size="small" display="inverted" title={t('workflows.events.openRun')} onPress={props.onOpenRun} />
           )}
@@ -130,6 +138,7 @@ const styles = StyleSheet.create((theme) => ({
   // One line while there is room; a phone puts each fact on its own.
   copy: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s10, flexShrink: 1, minWidth: 0 },
   copyOnPage: { rowGap: theme.space.s2 },
+  state: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, flexShrink: 1, minWidth: 0 },
   divider: { width: 1, height: 14, backgroundColor: theme.colors.border.divider },
   title: { ...Typography.variant('body', 'semiBold') },
   titleOnPage: { ...Typography.variant('meta', 'semiBold') },

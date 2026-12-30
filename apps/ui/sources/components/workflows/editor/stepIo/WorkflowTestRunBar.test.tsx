@@ -84,7 +84,8 @@ describe('the test Run over its workflow', () => {
     await paused.pressByTestIdAsync('bar-resume');
     expect(detailActions.resumeRun).toHaveBeenCalledWith({ runId: 'test-run', expectedRevision: 4, mode: 'boundary' });
     await paused.unmount();
-    const ended = await render(run({ state: 'failed', finishedAt: '2026-12-30T10:00:00.000Z' }));
+    const ended = await render(run({ state: 'failed', finishedAt: '2026-12-30T10:00:00.000Z', attentionRequired: true }));
+    expect(ended.findByTestId('bar-needs-you')).toBeNull();
     expect(ended.findByTestId('bar-stop')).toBeNull();
     await act(async () => ended.pressByTestIdAsync('bar-open'));
     expect(onOpenRun).toHaveBeenCalledTimes(2);
