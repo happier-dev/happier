@@ -93,7 +93,7 @@ export default {
         ['Save what worked', 'When a team you put together on the spot does well, save all of it, or just one branch, as a crew. Jobs, instructions and setup come along.'],
         ['Add while it runs', 'Start a member that hasn’t been needed yet, or put a new session or subagent under anyone. Nobody else has to stop.'],
         ['Pass it on', 'Share a crew with people or your Team, publish it to <a href="/features/store">the Store</a>, or make it the crew behind a Bot. Everybody runs it with their own agents and accounts.'],
-        ['Next time it’s one name', 'Pick the crew in the composer when you start a session. Four come with Happier, among them Bug squad and Research. Sessions that already run keep the setup they started with.'],
+        ['Next time it’s one name', 'Pick the crew in the composer when you start a session, or <a href="/features/discussions#bring-a-crew">bring it into a Discussion</a>. Four come with Happier, among them Bug squad and Research. Sessions that already run keep the setup they started with.'],
       ]),
     },
     {

@@ -7,6 +7,7 @@ import { FEATURE_ACTION_COUNTS } from '../generated/actions-catalog.js';
 import { icon as auiIcon, mark as auiMark } from '../engines/aui.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { facts } from '../scenes/markup.js';
+import * as crew from '../scenes/discussions/crew.js';
 import * as quiz from '../scenes/discussions/quiz.js';
 import * as sauna from '../scenes/discussions/sauna.js';
 import * as theatre from '../scenes/discussions/theatre.js';
@@ -25,7 +26,6 @@ const SECOND_OPINION = { r11: 'discussions/second-opinion', size: [2880, 1880] }
 const DOC_COMMENTS = { r11: 'discussions/doc-task-comments', size: [2880, 1880] };
 
 const BRIDGE = { r11: 'discussions/discussion-bridge', size: [2880, 2360] };
-const LIFECYCLE = { r11: 'discussions/invite-lifecycle', size: [2880, 1880] };
 const STORAGE = { r11: 'discussions/storage-view', size: [2880, 1880] };
 const FILTERS = { r11: 'discussions/list-filters', size: [2880, 1880] };
 
@@ -56,6 +56,15 @@ const CHECKIN = room('A Discussion paused after 10 turns, with Continue, +10 and
   <div class="drm__p"><p><b>Pauses here after 10 turns</b><small>Agents paused at turn 10 so nothing runs unattended.</small></p><span><em>Stop</em><em data-fill>+10</em><em data-go>Continue</em></span></div>${composer}`);
 const HANDOFF = room('Two selected messages in a Discussion with the action bar showing Copy, Make a task and more.', `${line('Ana Silva', '#8b6cf6', '10:31', 'Is 5 attempts enough if the relay restarts mid-deploy?', true)}${line('Claude Code', 'claude', '10:37', 'A restart takes at most 2.6 s, and the client keeps trying for 12.4 s. Keep 5, and add jitter.', true)}${line('Mei Kato', '#1fa39a', '10:44', 'Whatever we land on goes into PAY-212.')}
   <div class="drm__b"><small>2 messages selected</small><span><em>Copy</em><em data-go>Make a task</em><em>•••</em></span></div>${composer}`);
+
+/** What Invite opens on: one list with crews, people and sessions, under one search. */
+const card = (g, name, sub, on = false) => `<li${on ? ' data-on' : ''}><span class="dnv__g">${g}</span><b>${name}</b><small>${sub}</small></li>`;
+const INVITE = `<div class="aui dnv" role="img" aria-label="Invite to Friday’s bread: one list with the Marketing crew, which comes along asleep, two people, two of your sessions and Add an agent, under one search with filters for Roles, Presets, Sessions and People.">
+  <div class="dnv__h"><b>Invite to Friday’s bread</b><small>Who has access ${auiIcon('chevR', 12)}</small></div><p class="dnv__s">${auiIcon('search', 15)}Search people, sessions or models</p><p class="dnv__f"><b>All</b><span>Roles</span><span>Presets</span><span>Sessions</span><span>People</span></p>
+  <p class="dnv__t">Crews</p><ul>${card(['claude', 'codex', 'antigravity', 'opencode'].map((id) => auiMark(id, 11)).join(''), 'Marketing crew', 'Comes along asleep. Starts when somebody asks', true)}</ul>
+  <p class="dnv__t">People</p><ul>${card('<i style="--av:#5b6b7d">J</i>', 'Jonas', 'Invited')}${card('<i style="--av:#8d6bd1">P</i>', 'Priya', '@priya')}</ul>
+  <p class="dnv__t">Your sessions</p><ul>${card(auiMark('claude', 18), 'Price list', 'Claude on MacBook Pro')}${card(auiMark('codex', 18), 'Order form', 'Codex on Studio PC')}</ul>
+  <p class="dnv__a">${auiIcon('plus', 15)}Add an agent</p></div>`;
 
 /* ── Discussion Workflows (#workflows) ──────────────────────────────────────────────────────────────────────────────────
    The composer's five built-in Run… patterns, with the app's own one-line descriptions (rounds-run frame; protocol
@@ -319,6 +328,21 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'bring-a-crew',
+      title: 'Bring the whole crew.<br>Let it sleep until you ask.',
+      lede: 'Invite a crew you saved, all of it or only the members you want. It waits behind the message field, and one press wakes it for your message.',
+      html: crew.html + facts([
+        ['Nobody starts by accident', 'A crew comes along asleep and starts when somebody asks. In a hurry? Choose “Start now” when you invite it.'],
+        ['You say who talks', 'For each member you choose whether it answers or only reads along. When you wake the crew, “To” shows who will answer.'],
+        ['One look is enough', 'You see whether your crew is asleep, at work, or its computer is off. Only the person who invited it sees the faces.'],
+        ['Still their own', 'Every member keeps its own session, computer and approvals. <a href="/features/agent-swarms#crew-shape">How to put a crew together</a>.'],
+      ]),
+      mount: crew.mount,
+      bleed: true,
+    },
+
+    {
       type: 'spotlights',
       id: 'spotlights',
       label: 'Core Discussion capabilities',
@@ -328,7 +352,7 @@ export default {
           title: 'You decide how each one takes part.',
           text: 'Every invited agent keeps its own Session, machine, sign-in, and approvals, and follows one of four room policies that managers can change at any time. A mention never grants permission to touch a machine or run a tool.',
           points: [
-            '<b>When addressed (default) or Reads only</b>. Stay quiet until mentioned or replied to, or read along for context without ever answering.',
+            '<b>When addressed (default) or Reads only</b>. Stay quiet until mentioned or replied to, or read along for context without ever answering. “Reads only” then stands beside the name, and if your message asks nobody else, you see “nobody will answer” before you send it.',
             '<b>Watches and speaks up</b>. Reads every message and chimes in when helpful, with a clear note that it uses turns even when it stays quiet.',
             '<b>Follow levels &amp; Mute</b>. New participants start Quiet, so plain messages don’t wake them. Raise an agent to Important or Everything, or mute it without removing it from the room.',
           ],
@@ -557,12 +581,11 @@ export default {
           id: 'lifecycle',
           label: 'Invite & hand off',
           icon: 'team',
-          title: 'Invite people, Sessions, Bots and models from one search',
-          text: 'One search finds teammates, your live Sessions, Team Bots and fresh models. Each agent joins with its answer policy, and nothing runs until someone mentions it. Remove an agent later and its Session keeps running; when an owner leaves, Happier asks them to hand the room to someone else or archive it.',
+          title: 'Invite a crew, a person or an agent from one list',
+          text: 'One list, one search: your crews, people, your Sessions and Bots, or a fresh agent. Each agent joins with its answer policy, and nothing runs until someone asks it. Who may read and write stands one step further, under “Who has access”. Remove an agent later and its Session keeps running; when an owner leaves, Happier asks them to hand the room to someone else or archive it.',
           pic: {
-            ...LIFECYCLE,
-            crop: [1710, 280, 970, 1370],
-            alt: 'Invite to Retry cap during deploys: one search over people in Acme, your Sessions, Team Bots and models, with Antigravity chosen to answer when addressed, and Invite 1.',
+            html: INVITE, ar: 0.72, w: 440,
+            alt: 'Invite to Friday’s bread: one list with the Marketing crew, people, your sessions and Add an agent, under one search with filters.',
           },
         },
         {
@@ -612,7 +635,7 @@ export default {
       lede: 'Encrypted rooms built for people and agents working side by side. Pick anything to jump to how it works.',
       items: [
         { icon: 'lock', href: '#room-tools', title: 'Independent encrypted rooms', text: 'Each Discussion has its own owner, access grants, and encryption key, so it outlives any Session.' },
-        { icon: 'team', href: '#room-tools-t-lifecycle', title: 'Invite people, Sessions, Bots & models', text: 'Mix teammates, repo-aware Sessions, persistent Bots, and fresh models in one thread.' },
+        { icon: 'team', href: '#room-tools-t-lifecycle', title: 'Invite people, crews, Sessions & Bots', text: 'Mix teammates, whole crews, repo-aware Sessions, persistent Bots, and fresh models in one thread.' },
         { icon: 'chat', href: '#ask-by-name', title: 'Ask by @mention or Send to', text: 'Agents stay quiet unless addressed; set default Send to recipients for rapid back-and-forth.' },
         { icon: 'agent', href: '#ask-by-name', title: 'Somebody who usually answers', text: 'Set one agent as the one who answers in a room, or choose Nobody for one message. Ask a crew something it has already answered, and it points there and offers to look again.' },
         { icon: 'check', href: '#ask-by-name', title: 'Honest per-agent outcomes', text: 'See clearly when an agent answered, Passed, couldn’t answer, or stopped mid-reply.' },
