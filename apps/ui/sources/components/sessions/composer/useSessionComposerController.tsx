@@ -56,6 +56,8 @@ import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTransc
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
 import { SessionComposerAgentInput } from "@/components/sessions/composer/SessionComposerAgentInput";
+import { SessionReadAlongFooter } from "@/components/sessions/composer/SessionReadAlongFooter";
+import { useSessionReadAlong } from "@/components/sessions/composer/useSessionReadAlong";
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
@@ -5624,6 +5626,7 @@ export function useSessionComposerController({
     const bottomNotice = runtimeDisplayState.bottomNotice;
 
     const isReadOnly = session.access?.capabilities.submitAgentInput !== true;
+    const readAlong = useSessionReadAlong({ session, scope: sessionAccountScope });
     const embeddedComposerInputPresentation = resolveEmbeddedComposerInputPresentation(embedded, { canSend: !isReadOnly, canSelectModel });
     const embeddedComposerControlsOnly = embeddedComposerInputPresentation === 'controlsOnly';
     const shouldShowInput = ownsComposerSeat && inactiveUi.shouldShowInput
@@ -8268,7 +8271,7 @@ export function useSessionComposerController({
             ) : null}
             {workAgentsLine && !isVoiceComposer && !handingOver ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork} /> : null}
             </SessionComposerCardStack>
-            <SessionComposerAgentInput
+            {readAlong ? <SessionReadAlongFooter name={readAlong.ownerName} onWrite={readAlong.write} /> : <SessionComposerAgentInput
                 composerRef={activeComposerRef}
                 composerReferenceHost={composerDropReferenceHost}
                 composerFileScope={companionAddress ? reviewScope : null}
@@ -10644,7 +10647,7 @@ export function useSessionComposerController({
                         ));
                     }
                     : inputComposerPersistence.structuredInputPersistence.onMentionsChange}
-            />
+            />}
             <CurrentSessionPresentationSurface
                 session={session}
                 placement="afterComposer"

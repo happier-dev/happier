@@ -10,7 +10,6 @@ import type {
     SessionAccessCandidatesInspectResponseV1,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -35,6 +34,7 @@ import {
     type SessionAccessEditorState,
     settledEncryptionFromOutcome,
 } from './sessionAccessEditorState';
+import { subscribeSessionAccessChange } from './subscribeSessionAccessChange';
 import { useSessionAccessDirectory, type SessionAccessDirectoryTeamContext } from './useSessionAccessDirectory';
 import { useSessionAccessTeamRecipientLabels } from './useSessionAccessTeamRecipientLabels';
 import type {
@@ -190,14 +190,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         // content-free and carries no authority: the authoritative inspection
         // below stays the only access state owner, and a denial it proves is
         // applied by the ordinary failure path rather than guessed here.
-        const unsubscribeAccountChange=subscribeHomeAccountChange((event)=>{
-            if (event.sessionAccessAffects === false || !areServerProfileIdentifiersEquivalent(event.serverId,input.scope.serverId)) return;
-            // An absent entity page is a conservative wake and must be honored.
-            // A named page refetches this private roster only when it actually
-            // names this Session.
-            if (event.entityIds&&!event.entityIds.includes(input.sessionId)) return;
-            void refresh();
-        },{reconnect:'refresh'});
+        const unsubscribeAccountChange=subscribeSessionAccessChange(input.scope.serverId,input.sessionId,()=>{void refresh();});
         void refresh();
         return ()=>{lifetime.current=false;requestRevision.current++;unsubscribe();unsubscribeAccountChange();};
     },[input.scope.serverId,input.sessionId,lifetime,refresh,scopeKey]);

@@ -48,6 +48,8 @@ export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() =
     reason: z.nullable(SessionAccessErrorCodeV1Schema),
     /** Omitted for non-Account subjects or when current access cannot be determined. */
     canReadSession: z.optional(z.boolean()),
+    /** Returned on request when the Account can read after using the Team’s sign-in. */
+    canReadSessionAfterTeamSignIn: z.optional(z.literal(true)),
     canAnswerQuestion: z.optional(z.boolean()),
   })),
 }));
@@ -323,6 +325,7 @@ export type SetSessionAccessGrantResponseV1 = z.infer<typeof SetSessionAccessGra
 
 export const RemoveSessionAccessGrantRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)), subject: PrincipalRefV1Schema,
+  onlyUnapprovedView: z.optional(z.literal(true)),
 }));
 export type RemoveSessionAccessGrantRequestV1 = z.infer<typeof RemoveSessionAccessGrantRequestV1Schema>;
 export const RemoveSessionAccessGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({

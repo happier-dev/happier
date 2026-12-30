@@ -141,6 +141,7 @@ import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTr
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageTaskStory } from './taskStory.js';
+import { createTriageTaskPersonTake } from './taskPersonTake.js';
 import type { TriageJobMenuItem } from './job/useJobStory.js';
 import { TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
 import { useTriageTaskPause } from './useTaskPause.js';
@@ -1505,15 +1506,16 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   );
   const claimRelease = taskReview?.claim === undefined ? null : readTriageTaskClaimReleaseV1(taskReview.claim,
     linkedSessionStates.get(taskReview.claim.attemptBinding.sessionId)?.state?.taskClaimFacts);
+  const activeClaim = claimRelease === null ? taskReview?.claim?.attemptBinding : undefined;
   const assignedSessionId = taskReview?.assignedAgent?.sessionId;
   const questionSessionId = taskReview?.claim !== undefined
-    ? claimRelease === null ? taskReview.claim.attemptBinding.sessionId : null
+    ? activeClaim?.sessionId ?? null
     : assignedSessionId !== undefined && linkedSessionIds.includes(assignedSessionId) ? assignedSessionId : liveSessionId;
   const assignedAgent = taskReview?.assignedAgent === undefined ? undefined
     : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
   const assignedAgentBrand = linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent?.brand?.pluginId;
   // An Agent holds the task, or a linked Session is working or waiting for an answer.
-  const agentAtWork = (taskReview?.claim !== undefined && claimRelease === null)
+  const agentAtWork = activeClaim !== undefined
     || [...linkedSessionStates.values()].some(({ state }) => {
       const status = state === null ? null : describeTriageAgentStatusV1(state);
       return status !== null && ['working', 'permission', 'action', 'input'].includes(status.kind);
@@ -1679,6 +1681,15 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
   const personTaskRef = readTriageTaskShareRefV1(row.entryRef, context.accountScope);
+  const hasAsk = taskReview?.ask !== undefined;
+  const sourceInstanceId = selected?.sourceInstanceId;
+  const taskTitle = snapshot?.title;
+  const attachmentTitle = actionPresentation?.label;
+  const takeAndDeliver = React.useMemo(() => (
+    !hasAsk || sourceInstanceId === undefined || display === null || taskTitle === undefined || attachmentTitle === undefined
+      ? undefined
+      : createTriageTaskPersonTake({ entryRef: row.entryRef, sourceInstanceId, display, title: attachmentTitle }, taskTitle)
+  ), [hasAsk, row.entryRef, sourceInstanceId, display, taskTitle, attachmentTitle]);
   const renderDetailBody = (task: TriageEditTaskPlacementV1) => {
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
@@ -1705,7 +1716,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           taskRef: personTaskRef, title: snapshot.title, state: INTERNAL_TASK_STATES_V1.find(state => state === taskReview.state),
           done: taskReview.state === 'completed', version: props.exactRead.taskVersion,
           responsible: props.exactRead.taskFields?.assigneeIds?.[0], ask: taskReview.ask,
-          hasAgentClaim: taskReview.claim !== undefined && claimRelease === null, canEdit: canWriteTask, onFoot: setPersonFoot,
+          hasAgentClaim: activeClaim !== undefined, canEdit: canWriteTask, onFoot: setPersonFoot,
+          ...(activeClaim === undefined ? {} : { claim: activeClaim }),
+          ...(takeAndDeliver === undefined ? {} : { takeAndDeliver }),
         } })}
         {...(acceptedBy === undefined ? {} : { acceptedBy: { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
           ...(acceptedByName == null ? {} : { name: acceptedByName }) } })}

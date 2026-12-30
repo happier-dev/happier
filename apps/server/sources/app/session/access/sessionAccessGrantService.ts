@@ -50,7 +50,7 @@ import {
     type ShareSubjectError,
 } from "@/app/teams/shareEligibility";
 import { gainsSessionAccessDelegationCapabilityV1, type SessionAccessGrantCapabilityValueV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import type { PrepareSessionGrantRecipientResponseV1, SetSessionAccessContextResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import type { PrepareSessionGrantRecipientResponseV1, RemoveSessionAccessGrantRequestV1, SetSessionAccessContextResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import {
     enforceSessionContextExternalSharingPolicyInTx,
@@ -1293,6 +1293,7 @@ export async function deleteSessionAccessGrantInTx(
         sessionId: string;
         subject: ShareSubject;
         authentication: SessionAccessAuthentication;
+        onlyUnapprovedView?: RemoveSessionAccessGrantRequestV1["onlyUnapprovedView"];
     }>,
 ): Promise<DeleteSessionAccessGrantResult> {
     await acquireSessionAccessTransitionCursorLocksInTx(tx, [params.sessionId], [],
@@ -1321,17 +1322,16 @@ export async function deleteSessionAccessGrantInTx(
     }
 
     const { stored, directShare } = await loadStoredGrantInTx(tx, params.sessionId, params.subject);
-    if (!stored) {
-        // Idempotent: a retry after a lost response, or a subject already removed by
-        // a membership/directory cascade, succeeds without requiring the subject to
-        // still exist and without scheduling any effect.
-        return {
-            ok: true,
-            changed: false,
-            subject: params.subject,
-            removedDirectShare: null,
-            effects: EMPTY_EFFECTS,
-        };
+    const unchanged = {
+        ok: true,
+        changed: false,
+        subject: params.subject,
+        removedDirectShare: null,
+        effects: EMPTY_EFFECTS,
+    } as const;
+    // Missing rows and rows outside a guarded withdrawal leave access and effects intact.
+    if (!stored || (params.onlyUnapprovedView && (stored.accessLevel !== "view" || stored.canApprovePermissions))) {
+        return unchanged;
     }
 
     // An existing row makes deletion independent of current discovery
@@ -1352,6 +1352,7 @@ export async function deleteSessionAccessGrantInTx(
     if (subject.kind === "team"
         && stored.requiredByTeamPolicy
         && await teamPolicyStillRequiresGrant(tx, subject.teamId)) {
+        if (params.onlyUnapprovedView) return unchanged;
         return { ok: false, error: "session_access_team_policy_required" };
     }
 

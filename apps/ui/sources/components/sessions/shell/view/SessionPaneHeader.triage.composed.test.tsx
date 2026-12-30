@@ -18,7 +18,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { answerSourceDeclaredAccountPluginForHome } from '@/dev/testkit/harness/portableAccountPlugin';
-import { createDeferred, createMachineFixture, createSessionFixture, createSessionOwnerViewerFixture, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -105,6 +105,7 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
     const restorePopover = withPopoverWebGlobals();
     const serverUrl = 'https://header-task.test';
     const accountId = 'header-account';
+    const sessionOwnerAccountId = 'session-owner';
     const sessionId = 'wait-question-session';
     const taskId = 'linked-task';
     const title = 'Check the linked task';
@@ -240,6 +241,11 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
         }) }) });
         homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
 
+        homes.answer(serverId, 'POST /v1/user/profiles', { body: { users: [{
+            id: sessionOwnerAccountId, name: 'Sam Agent', firstName: 'Sam', lastName: 'Agent', username: 'sam',
+            avatar: null, bio: null, status: 'none', publicKey: null,
+        }] } });
+
         const session = createSessionFixture({ id: sessionId, serverId, active: true, encryptionMode: 'plain',
             metadata: { path: '/fixture', host: 'test-host' } });
         const sessionHelper = (id: string) => {
@@ -263,22 +269,23 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
         let projection: AppShellPluginUiProjectionValue | undefined;
         function ProjectionProbe() { projection = useAppShellPluginUiProjection(value => value); return null; }
         let beforeUnmount: ReturnType<typeof useSessionWorkSourcesOwner> | undefined;
-        function WorkHost() {
+        function WorkHost({ children }: React.PropsWithChildren) {
             const agentActivity = useSessionAgentActivity({ sessionId, serverId, session });
             const sources = useSessionWorkSourcesOwner({ sessionId, serverId, ownerMetadata: session.metadata,
                 accountScope: account.scope, agentActivity });
             beforeUnmount = sources;
             return <SessionWorkSourcesProvider value={sources}>
                 <SessionViewLiveStatusPaneHeader {...header} />
+                {children}
             </SessionWorkSourcesProvider>;
         }
         const pieceKeyFor = (pieceTitle: string) => beforeUnmount?.projection.pieces.find(piece => piece.title === pieceTitle)?.key;
-        const mount = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
+        const mount = (children?: React.ReactNode) => renderScreen(<InjectedAuthProvider credentials={credentials}>
             <AppShellPluginUiProjectionProvider>
                 <ProjectionProbe />
                 <SessionSurfacePresenceProvider sessionId={sessionId} focusedOverride visibleOverride sceneActive
                     routeAnchorOverride={null} presentedWhileVisible>
-                    <WorkHost />
+                    <WorkHost>{children}</WorkHost>
                 </SessionSurfacePresenceProvider>
             </AppShellPluginUiProjectionProvider>
         </InjectedAuthProvider>);
@@ -388,6 +395,41 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
             expect(reopened.findAll(node => node.props.accessibilityLabel === hiddenTitle)).toHaveLength(0);
             expect(beforeUnmount?.projection.pieceDependencyEdges).toEqual([{ from: pieceKeyFor(title), to: pieceKeyFor(pushedTitle) }]);
         } finally { await reopened.unmount(); }
+
+        const { useSessionReadAlong } = await import('../../composer/useSessionReadAlong');
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        type ReadAlong = ReturnType<typeof useSessionReadAlong>;
+        const results = new Map<string, ReadAlong>();
+        const view = { ...session, ownerAccountId: sessionOwnerAccountId, access: createSessionAccessFixture('view') };
+        const editor = { ...view, access: createSessionAccessFixture('edit') };
+        const ownerWithInputDisabled = { ...view, access: createSessionAccessFixture('owner', { submitAgentInput: false }) };
+        const unknownAccess = { ...view, access: null };
+        const missingTask = { ...view, id: helperA };
+
+        function ReadAlongProbe({ kind, row }: { kind: string; row: typeof session }) {
+            results.set(kind, useSessionReadAlong({ session: row, scope: account!.scope }));
+            return null;
+        }
+        const readAlong = await mount(<>
+            <ReadAlongProbe kind="reader" row={view} />
+            <ReadAlongProbe kind="editor" row={editor} />
+            <ReadAlongProbe kind="owner" row={ownerWithInputDisabled} />
+            <ReadAlongProbe kind="unknown" row={unknownAccess} />
+            <ReadAlongProbe kind="missing" row={missingTask} />
+        </>);
+        try {
+            await vi.waitFor(() => expect(results.get('reader')?.ownerName).toBe('Sam Agent'));
+            expect(results.get('editor')).toBeNull();
+            expect(results.get('owner')).toBeNull();
+            expect(results.get('unknown')).toBeNull();
+            expect(results.get('missing')).toBeNull();
+            const taskHref = beforeUnmount?.projection.pieces.find(piece => piece.title === title)?.href;
+            expect(taskHref).toBeDefined();
+            expect(router.push).not.toHaveBeenCalled();
+            results.get('reader')?.write();
+            expect(router.push).toHaveBeenLastCalledWith(taskHref);
+        } finally { await readAlong.unmount(); }
     } finally {
         intentsReady.resolve();
         disposeLoader();

@@ -346,8 +346,10 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
         );
         const subjects = [...accountSubjects, { kind: "team", teamId: team.id }, accountSubjects[0]];
         const headers = { "x-test-user-id": owner.id };
-        const inspect = (includeRecipientReadAccess?: boolean) => app.inject({
-            method: "POST", url: "/v2/sessions/access-candidates/inspect", headers,
+        const inspect = (includeRecipientReadAccess?: boolean, includeTeamSignIn = false) => app.inject({
+            method: "POST",
+            url: `/v2/sessions/access-candidates/inspect${includeTeamSignIn ? "?includeTeamSignIn=1" : ""}`,
+            headers,
             payload: { v: 1, sessionId: session.id, subjects, includeRecipientReadAccess },
         });
         const legacy = await inspect();
@@ -364,6 +366,11 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
         const before = await inspect(true);
         expect(before.statusCode, before.body).toBe(200);
         expect(SessionAccessCandidatesInspectResponseV1Schema.parse(before.json()).candidates).toEqual(expected(true));
+        const audience = await inspect(true, true);
+        expect(audience.statusCode, audience.body).toBe(200);
+        const withTeamSignIn = expected(true).map((candidate, index) =>
+            index === 5 ? { ...candidate, canReadSessionAfterTeamSignIn: true } : candidate);
+        expect(audience.json().candidates).toEqual(withTeamSignIn);
 
         const removed = await app.inject({
             method: "POST", url: "/v2/sessions/access-grants/remove", headers,

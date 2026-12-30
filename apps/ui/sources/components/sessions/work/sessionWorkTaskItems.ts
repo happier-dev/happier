@@ -11,6 +11,7 @@ import { useBoardTaskItems } from '@/components/boards/model/useBoardTaskItems';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 import { readWorkPieceKey, type WorkPieceSource } from './workPieces';
 import { readWorkSessionKey } from './workProjection';
@@ -21,13 +22,26 @@ export type SavedTaskHandoverSelection = TaskResourceAddressV1 & Readonly<{ expe
 const EMPTY_HANDOVER_SELECTIONS: readonly SavedTaskHandoverSelection[] = Object.freeze([]);
 const NO_PRESENCE_SUBSCRIPTION = () => () => {};
 
+export type SessionTaskLink = Readonly<{ key: string; title: string; href: string }>;
+export const NO_SESSION_TASK_LINKS: readonly SessionTaskLink[] = Object.freeze([]);
+
 export type PresentedSessionTaskItems = Readonly<{
     sessionId: string;
     scope: ServerAccountScope;
     items: BoardTaskItems;
+    links: readonly SessionTaskLink[];
 }>;
 
 export const PresentedSessionTaskItemsContext = React.createContext<PresentedSessionTaskItems | null>(null);
+
+/** Read the matching Session's published Task items without opening another Work Items subscription. */
+export function useSharedSessionTaskItems(
+    scope: ServerAccountScope | null | undefined,
+    sessionId: string | undefined,
+): PresentedSessionTaskItems | null {
+    const shared = React.useContext(PresentedSessionTaskItemsContext);
+    return shared && shared.sessionId === sessionId && areServerAccountScopesEqual(shared.scope, scope) ? shared : null;
+}
 
 /** One live Work Items subscription for the lead and its admitted reports, in the same Home and Account. */
 export function usePresentedSessionTaskItems(
@@ -47,12 +61,26 @@ export function usePresentedSessionTaskItems(
         ? [sessionId, ...reportIds].map(id => ({ kind: 'session', qualifiedId: { id, serverId } }))
         : EMPTY_REFS, [presented, reportIds, serverId, sessionId]);
     const items = useBoardTaskItems(serverId, EMPTY_REFS, sessions, inAppScope && sessions.length > 0, includeNativeTaskFacts);
-    return React.useMemo(() => scope && sessionId && enabled ? { sessionId, scope, items } : null,
+    return React.useMemo(() => scope && sessionId && enabled
+        ? { sessionId, scope, items, links: projectSessionTaskLinks(items, sessionId, scope.serverId) }
+        : null,
         [enabled, items, scope, sessionId]);
 }
 
 export function readWorkItemTaskHref(pluginId: string, page: NonNullable<PluginWorkItemV1['page']>): string {
     return buildPluginAppPageRoutePath({ pluginId, localId: page.pageId, subPath: page.subPath });
+}
+
+function projectSessionTaskLinks(items: BoardTaskItems, sessionId: string, serverId: string): readonly SessionTaskLink[] {
+    if (items.linkedRefs.length === 0) return NO_SESSION_TASK_LINKS;
+    return items.linkedRefs.flatMap((ref): SessionTaskLink[] => {
+        if (ref.kind !== 'task') return [];
+        const key = buildWorkBoardItemKeyV1(ref);
+        const item = items.items.get(key);
+        if (!item?.page || !item.linkedSessions.some(link => link.sessionId === sessionId
+            && areServerProfileIdentifiersEquivalent(link.serverId, serverId))) return [];
+        return [{ key, title: item.title, href: readWorkItemTaskHref(ref.pluginId, item.page) }];
+    });
 }
 
 function readTaskPause(taskId: string, state: string | undefined, readiness: TodoReadinessV1 | undefined, accountId: string): Pick<WorkPieceSource, 'pause' | 'pauseReason' | 'pausedByMe'> {

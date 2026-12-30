@@ -1,6 +1,8 @@
 import * as React from 'react';
 import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { InternalTaskMutationOutputSchema, type InternalTaskMutationOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -20,14 +22,19 @@ import { resolveAccountActorName } from '@/sync/domains/account/accountActorPres
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import { useLastUsedBackendSelectionForScope } from '@/sync/domains/state/newSessionTargetUiState';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 
 import { personOnTask } from './personOnTask';
 import { openTaskOwnWork, postTaskOwnWorkNote } from './showTaskOwnWork';
 import { createTaskPersonAnswer, type PersonTaskAnswer } from './taskPersonAnswer';
+import { useTaskOpenWork } from './useTaskOpenWork';
+import { useTaskSessionAudience } from './useTaskSessionAudience';
+import { useTaskWorker } from './useTaskWorker';
 export type { PersonTaskAnswer } from './taskPersonAnswer';
 
 export type TakeTaskInput = Readonly<{ line?: string } & ({ by: 'hand' } | { by: 'agent'; agentId?: string })>;
@@ -69,14 +76,22 @@ function useAskedAgents(scope: ServerAccountScope | null) {
     }, [catalog?.catalog, enabled, enabledByKey, purposes.value, remembered]);
 }
 
-export function useTaskPersonTop(props: TaskPersonTopProps): {
-    person: ReturnType<typeof personOnTask>;
-    write(): void;
-    agents: readonly { agentId: string; name: string }[];
-    agentId: string | null;
-    take(input: TakeTaskInput): Promise<PersonTaskAnswer>;
-    decline(input: DeclineTaskInput): Promise<PersonTaskAnswer>;
-} {
+async function setTaskAsk(task: TaskPersonTopProps['taskRef'], expectedVersion: number, ask: 'take' | 'not_now') {
+    const { scope, ownerAccountId, taskId } = task;
+    const execute = createFrontDoorActionExecute();
+    const result = await execute(INTERNAL_TASK_EDIT_ACTION_ID_V1, { ownerAccountId, taskId, expectedVersion, ask },
+        { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
+    if (!result.ok) return result;
+    const data = result.result;
+    if (typeof data === 'object' && data !== null) {
+        const { clearedHold: _clearedHold, ...mutation } = data as Record<string, unknown>;
+        const parsed = InternalTaskMutationOutputSchema.safeParse(mutation);
+        if (parsed.success) return parsed.data satisfies InternalTaskMutationOutput;
+    }
+    return { ok: false as const, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+}
+
+export function useTaskPersonTop(props: TaskPersonTopProps) {
     const { taskRef, ask, version, title, canEdit } = props;
     const { scope, ownerAccountId, taskId } = taskRef;
     const { serverId, accountId } = scope;
@@ -92,9 +107,63 @@ export function useTaskPersonTop(props: TaskPersonTopProps): {
     const readMessages = React.useCallback(() => discussionId
         ? repository?.getSnapshot().threads[discussionId]?.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES, [discussionId, repository]);
     const posts = React.useSyncExternalStore(repository?.subscribe ?? subscribeEmpty, readMessages, readMessages);
-    const person = personOnTask(accountId, props, posts);
-    const asked = person?.kind === 'asked';
+    const observed = personOnTask(accountId, props, posts);
+    const asked = observed?.kind === 'asked';
+    const takenBy = ask?.to;
+    const askedBy = ask?.by;
+    const askedAt = ask?.at;
+    const stableTask = React.useMemo(() => ({ scope: { serverId, accountId }, ownerAccountId, taskId }),
+        [accountId, serverId, ownerAccountId, taskId]);
+    const askIdentity = React.useMemo(() => askedBy !== undefined && askedAt !== undefined && takenBy !== undefined
+        ? { by: askedBy, at: askedAt, to: takenBy, task: stableTask } : null, [askedAt, askedBy, stableTask, takenBy]);
+    const { takeAndDeliver } = props;
+    const completeTake = React.useMemo(() => {
+        let appliedVersion: number | null | undefined;
+        return async ({ accountScope, session, expectedVersion, idempotencyKey }: {
+            accountScope: ServerAccountScope; session: SessionAddress; expectedVersion: number; idempotencyKey: string;
+        }): Promise<Awaited<ReturnType<NonNullable<TaskPersonTopProps['takeAndDeliver']>>>> => {
+            if (!askIdentity || !takeAndDeliver) return { kind: 'notTaken', reason: 'task_ask_not_open' };
+            let claimVersion = expectedVersion;
+            if (appliedVersion === undefined) {
+                const result = await setTaskAsk({ ...askIdentity.task, scope: accountScope }, expectedVersion, 'take');
+                if ('errorCode' in result) return { kind: 'notTaken', reason: result.errorCode };
+                if (result.status !== 'applied') {
+                    return { kind: 'notTaken', reason: 'reason' in result ? result.reason : result.status };
+                }
+                appliedVersion = result.todo.version ?? null;
+                if (appliedVersion !== null) claimVersion = appliedVersion;
+            }
+            if (appliedVersion === null) return { kind: 'notTaken', reason: 'outcome_unknown' };
+            // A replay can use a newer snapshot of the same Ask while retaining its exact Take key.
+            const execute = scopedHomeActionExecutor(accountScope);
+            return takeAndDeliver({
+                session, expectedVersion: Math.max(claimVersion, appliedVersion), idempotencyKey,
+                async executeAction(action, input) {
+                    const result = await execute(ACTION_INVOKE_ACTION_ID_V1, { action, input },
+                        { surface: 'ui', authority: 'present_user' });
+                    if (!result.ok) throw result;
+                    return result.result;
+                },
+            });
+        };
+    }, [askIdentity, takeAndDeliver]);
+    const offeredBy = asked && canEdit && lifetime && takeAndDeliver ? observed.accountId : null;
     const { choices, agentId } = useAskedAgents(asked && lifetime ? lifetime.scope : null);
+    const { openWork, leftOut, pendingAsker, leaveClaim } = useTaskOpenWork({
+        taskRef: stableTask, askIdentity, offeredBy, version, availability, takeAndDeliver: completeTake,
+        choices,
+    });
+    const person = pendingAsker === null ? observed : { kind: 'asked' as const, accountId: pendingAsker };
+    const workerAccountId = observed?.kind === 'working' ? observed.accountId : undefined;
+    const mine = observed?.kind === 'working' && observed.mine;
+    const worker = useTaskWorker({ scope: stableTask.scope, claim: props.claim,
+        responsibleAccountId: workerAccountId });
+
+    const [lastLeft, setLastLeft] = React.useState<{ task: typeof stableTask; session: SessionAddress }>();
+    const ownedSession = mine && 'session' in worker ? worker.session
+        : lastLeft?.task === stableTask ? lastLeft.session : null;
+    const { audience, failed: audienceFailed, stopSharing, shareAgain } = useTaskSessionAudience({ taskRef: stableTask,
+        sessionId: ownedSession?.sessionId ?? null, availability, lifetime });
 
     // A reply already posted for this Ask keeps its ID when the Task version changes.
     const idsByLine = React.useMemo(() => new Map<string, string>(),
@@ -107,36 +176,37 @@ export function useTaskPersonTop(props: TaskPersonTopProps): {
             return posted.kind === 'succeeded' ? null : posted;
         },
         async set(change) {
-            if (!lifetime?.isCurrent()) return unavailable;
-            const execute = createFrontDoorActionExecute();
-            const address = { ownerAccountId, taskId, expectedVersion: version };
-            const context = { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId } as const;
-            const result = await execute(INTERNAL_TASK_EDIT_ACTION_ID_V1, { ...address, ask: change }, context);
-            if (!result.ok) return result;
-            const data = result.result;
-            if (typeof data === 'object' && data !== null) {
-                const { clearedHold: _clearedHold, ...mutation } =
-                    data as Record<string, unknown>;
-                const parsed = InternalTaskMutationOutputSchema.safeParse(mutation);
-                if (parsed.success) return parsed.data satisfies InternalTaskMutationOutput;
-            }
-            return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+            return lifetime?.isCurrent() ? setTaskAsk(stableTask, version, change) : unavailable;
         },
         open: target => lifetime ? openTaskOwnWork(lifetime.scope, title, target, lifetime.isCurrent) : Promise.resolve(),
-    }, idsByLine), [accountId, idsByLine, lifetime, ownerAccountId, serverId, taskId, title, version]);
+    }, idsByLine), [idsByLine, lifetime, ownerAccountId, stableTask, taskId, title, version]);
 
     return {
-        person,
+        person, openWork, leftOut, worker, audience, audienceFailed, stopSharing, shareAgain,
+        async leave(): Promise<{ kind: 'left' } | { kind: 'notLeft'; reason: string }> {
+            if (!mine || !props.claim) return { kind: 'notLeft', reason: 'task_claim_lost' };
+            try {
+                const result = await leaveClaim(props.claim);
+                if (result.kind === 'released') {
+                    setLastLeft({ task: stableTask, session: result.session });
+                    return { kind: 'left' };
+                }
+                if (result.kind === 'actionFailed') return { kind: 'notLeft', reason: result.failure.errorCode };
+                return { kind: 'notLeft', reason: 'reason' in result.release ? result.release.reason : result.kind };
+            } catch (error) {
+                return { kind: 'notLeft', reason: readActionErrorCodeV1(error) ?? 'outcome_unknown' };
+            }
+        },
         agents: choices,
         agentId,
-        take(input) {
+        take(input: TakeTaskInput): Promise<PersonTaskAnswer> {
             if (!asked || !canEdit) return Promise.resolve(unavailable);
             const target = input.by === 'agent' && input.agentId ? choices.find(item => item.agentId === input.agentId)?.target : undefined;
             if (input.by === 'agent' && input.agentId && !target) return Promise.resolve(unavailable);
             return answer({ kind: 'take', line: input.line, ...(input.by === 'agent' ? { work: { target } } : {}) });
         },
-        decline(input) {
-            if (person?.kind !== 'asked' || !canEdit) return Promise.resolve(unavailable);
+        decline(input: DeclineTaskInput): Promise<PersonTaskAnswer> {
+            if (!asked || !canEdit) return Promise.resolve(unavailable);
             return answer({ kind: 'not_now', line: input.line });
         },
         write() {

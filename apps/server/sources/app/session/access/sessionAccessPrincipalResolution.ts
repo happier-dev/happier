@@ -24,6 +24,7 @@ export async function inspectSessionAccessCandidatesInTx(input: Readonly<{
     sessionId: string;
     subjects: readonly PrincipalRefV1[];
     includeRecipientReadAccess?: boolean;
+    includeTeamSignIn?: boolean;
     authentication: SessionAccessAuthentication;
 }>) {
     const error = await assertSessionAccessManageAccessInTx(input.tx, input);
@@ -51,6 +52,8 @@ export async function inspectSessionAccessCandidatesInTx(input: Readonly<{
             reason: external[index] ? externalSharingReason : null,
             ...(access ? {
                 canReadSession: access.transcriptAccess === "conditional" ? undefined : access.transcriptAccess === "allowed",
+                ...(input.includeTeamSignIn && access.canReadSessionAfterTeamSignIn
+                    ? { canReadSessionAfterTeamSignIn: access.canReadSessionAfterTeamSignIn } : {}),
                 canAnswerQuestion: access.canAnswerQuestion,
             } : undefined),
         };

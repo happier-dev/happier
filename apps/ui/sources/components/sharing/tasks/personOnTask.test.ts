@@ -49,6 +49,9 @@ describe('person on a Task', () => {
         const posts = [post('sam', 9, 'Old remark'), post('nora', 14, 'Different author'), post('sam', 11, 'On it')];
         expect(personOnTask('nora', started, posts)).toMatchObject({ kind: 'onIt', accountId: 'sam', line: 'On it' });
         expect(personOnTask('sam', started, posts)).toMatchObject({ kind: 'mine', accountId: 'sam', line: 'On it' });
-        expect(personOnTask('nora', { ...started, hasAgentClaim: true }, posts)).toBeNull();
+        expect(personOnTask('nora', { ...started, hasAgentClaim: true }, posts))
+            .toEqual({ kind: 'working', accountId: 'sam', mine: false, line: 'On it' });
+        expect(personOnTask('sam', { ...started, hasAgentClaim: true }, posts))
+            .toEqual({ kind: 'working', accountId: 'sam', mine: true, line: 'On it' });
     });
 });

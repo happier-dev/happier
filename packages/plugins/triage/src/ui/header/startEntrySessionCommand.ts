@@ -28,16 +28,16 @@ import {
  * Action. Deliberately the narrowest capability rather than a whole Host API —
  * nothing else about a mount takes part in starting a Session.
  */
-export type TriageSessionStartHostV1 = Readonly<{
+export type TriageSessionStartHostV1<Action = string | PluginContributionRef> = Readonly<{
     executeAction(
-        action: string | PluginContributionRef,
+        action: Action,
         input: JsonValue,
         options?: PluginUiActionExecutionOptions,
     ): Promise<unknown>;
 }>;
 
 export async function submitTriageEntrySessionStart(
-    host: TriageSessionStartHostV1,
+    host: TriageSessionStartHostV1<PluginContributionRef>,
     input: TriageStartEntrySessionInputV1,
     options?: PluginUiActionExecutionOptions,
 ): Promise<TriageStartEntrySessionActionResultV1> {

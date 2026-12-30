@@ -61,7 +61,11 @@ import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveRe
 import { TriageEditTaskActionInputV1Schema, TriageTaskDraftV1Schema } from '../actions/tasksProtocol.js';
 import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, type TriageTaskOriginErrorV1Schema } from '../actions/taskOriginProtocol.js';
 import { unlinkEntryFromSession } from '../sessions/entrySessionLinks.js';
-import { TriageUnlinkEntryFromSessionActionInputV1Schema, TriageUnlinkEntryFromSessionActionResultV1Schema } from '../actions/entrySessionProtocol.js';
+import {
+    TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionActionResultV1Schema,
+    TriageStartEntrySessionInputV1Schema, TriageUnlinkEntryFromSessionActionInputV1Schema,
+    TriageUnlinkEntryFromSessionActionResultV1Schema,
+} from '../actions/entrySessionProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate as activateMountedUi } from '../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -5247,6 +5251,75 @@ it('gives the page’s foot to the answer of whoever is asked, and takes it back
             taskRef: { taskId: 'old', ownerAccountId: graph.viewer.accountId, scope: graph.viewer } });
         await act(async () => { await page.press(take); });
         expect(foots()).not.toContain('Take it');
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('takes an asked Task and sends its attachment after the page closes (retry after release: %s)', async retry => {
+    const graph = await graphFixture();
+    const shown: TaskPersonTopProps[] = [];
+    try {
+        const task = { ...graph.readStored('old'), owner: graph.viewer.accountId,
+            ask: { to: graph.viewer.accountId, by: 'colleague', at: 2 } };
+        graph.rows.get('todo.old')!.value = task;
+        const page = await openGraphPage(graph, 'old', { renderTaskPersonTop: props => { shown.push(props); return null; } });
+        await vi.waitFor(() => expect(shown.at(-1)?.title).toBe(task.title));
+        const takeAndDeliver = shown.at(-1)?.takeAndDeliver;
+        expect(takeAndDeliver).toBeTypeOf('function');
+        await act(async () => { await page.dispose(); });
+        const session = { serverId: graph.viewer.serverId, sessionId: 'visible-work' };
+        const idempotencyKey = 'held-join-key';
+        const expectedVersion = shown.at(-1)!.version + 1;
+        let refused = false;
+        const executeAction = vi.fn(async (_action: unknown, raw: unknown) => {
+            const input = TriageStartEntrySessionInputV1Schema.parse(raw);
+            expect(input).toMatchObject({ v: 1, workspaceMode: 'reference_only', finalOpen: 'suppressed',
+                destination: { kind: 'existing', ...session }, take: { expectedVersion },
+                display: { title: task.title }, delivery: { kind: 'send', text: task.title, idempotencyKey, returnResult: true } });
+            expect(input.sourceInstanceId).toBe(INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId);
+            expect(input.delivery?.attachments).toEqual([{ entryRef: input.entryRef, display: input.display,
+                sourceInstanceId: input.sourceInstanceId, title: task.title }]);
+            expect(input.entryRef).toMatchObject({ source: INTERNAL_TASK_SOURCE_V1, entryId: task.id });
+            expect(input.resume).toEqual(refused ? { phase: 'openPending', sessionId: session.sessionId,
+                disposition: 'existing', takeExpectedVersion: expectedVersion + 2 } : undefined);
+            if (retry && !refused) {
+                refused = true;
+                return TriageStartEntrySessionActionResultV1Schema.parse({ v: 1, type: 'openPending',
+                    disposition: 'existing', sessionId: session.sessionId, delivery: 'rejected', retryDelivery: true,
+                    takeExpectedVersion: expectedVersion + 2,
+                    deliveryResult: { status: 'rejected', code: 'session_input_archived' } });
+            }
+            return TriageStartEntrySessionActionResultV1Schema.parse({ v: 1, type: 'linked', finalOpen: 'suppressed',
+                disposition: 'existing', sessionId: session.sessionId, delivery: 'accepted',
+                taskClaim: { attempt: { sessionId: session.sessionId }, version: expectedVersion + (refused ? 3 : 1) } });
+        });
+        const take = () => takeAndDeliver!({ session, expectedVersion, idempotencyKey, executeAction });
+        if (retry) await expect(take()).resolves.toEqual({ kind: 'notDelivered', reason: 'session_input_archived' });
+        await expect(take()).resolves.toEqual({ kind: 'taken' });
+        expect(executeAction).toHaveBeenCalledWith({ pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 },
+            expect.anything(), undefined);
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('exposes an asked Task’s claim binding only while it is held (released: %s)', async released => {
+    const graph = await graphFixture();
+    const shown: TaskPersonTopProps[] = [];
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const task = { ...graph.readStored('old'), owner: graph.viewer.accountId,
+            ask: { to: graph.viewer.accountId, by: 'colleague', at: 2 } };
+        graph.rows.get('todo.old')!.value = task;
+        const readSession = graphPiSession();
+        await openGraphPage(graph, 'old', {
+            readSession: async request => {
+                const state = await readSession(request);
+                return state === null || !released ? state : { ...state, taskClaimFacts: { hostLostAt: 3 } };
+            },
+            renderTaskPersonTop: props => { shown.push(props); return null; },
+        });
+        await vi.waitFor(() => {
+            expect(shown.at(-1)?.hasAgentClaim).toBe(!released);
+            expect(shown.at(-1)?.claim).toEqual(released ? undefined : task.attemptBinding);
+        });
     } finally { await graph.kit.dispose(); }
 });
 

@@ -65,6 +65,88 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         encryptionMode: "plain", dataEncryptionKey: null,
     });
 
+    it("stops sharing a Task only with direct View recipients, reading promoted and protected grants under the lock", async () => {
+        const { owner, recipient: view, team } = await fixture();
+        const [edit, approve, outsider, promoted] = await Promise.all(
+            ["edit", "approve", "outsider", "promoted"].map(role => db.account.create({
+                data: { encryptionMode: "plain", publicKey: `${role}-${crypto.randomUUID()}` },
+            })),
+        );
+        await db.team.update({ where: { id: team.id }, data: { sessionCreationPolicy: "team_required" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: "conditional-task-stop", encryptionMode: "plain", metadata: "{}",
+            currentStorageState: "hosted", primaryTeamId: team.id,
+        } });
+        await db.sessionGrant.createMany({ data: [
+            ...[view, edit, approve, outsider, promoted].map(account => ({
+                principalKind: 'account' as const, sessionId: session.id, createdByAccountId: owner.id, accountId: account.id,
+                accessLevel: account === edit ? 'edit' as const : 'view' as const, canApprovePermissions: account === approve,
+            })),
+            { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: 'view', requiredByTeamPolicy: true, effectiveAt: new Date() },
+        ] });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const remove = (subject: { kind: 'account'; accountId: string } | { kind: 'team'; teamId: string },
+                options: { onlyUnapprovedView?: true } = { onlyUnapprovedView: true }) => app.inject({
+                method: 'POST', url: '/v2/sessions/access-grants/remove', headers: headers(owner.id),
+                payload: { sessionId: session.id, subject, ...options },
+            });
+            const snapshot = await db.sessionGrant.findMany({ where: { sessionId: session.id } });
+            expect(snapshot.find(row => row.accountId === promoted.id)?.accessLevel).toBe('view');
+            await db.sessionGrant.updateMany({ where: { sessionId: session.id, accountId: promoted.id }, data: { accessLevel: 'edit' } });
+            for (const [account, changed] of [[view, true], [edit, false], [approve, false], [promoted, false]] as const) {
+                const subject = { kind: 'account' as const, accountId: account.id };
+                const response = await remove(subject);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ subject, changed });
+            }
+            const teamSubject = { kind: 'team' as const, teamId: team.id };
+            const protectedGrant = await remove(teamSubject);
+            expect(protectedGrant.statusCode, protectedGrant.body).toBe(200);
+            expect(protectedGrant.json()).toEqual({ subject: teamSubject, changed: false });
+            const remaining = await db.sessionGrant.findMany({ where: { sessionId: session.id } });
+            expect(remaining.map(row => [row.accountId, row.accessLevel, row.canApprovePermissions])).toEqual(expect.arrayContaining([
+                [edit.id, 'edit', false], [promoted.id, 'edit', false], [approve.id, 'view', true], [outsider.id, 'view', false],
+            ]));
+            expect(remaining).toHaveLength(5);
+            const ordinary = await remove({ kind: 'account', accountId: edit.id }, {});
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            expect(ordinary.json()).toMatchObject({ changed: true });
+        });
+    });
+
+    it('refuses an unknown Session grant removal condition at the direct Home route', async () => {
+        const { owner, recipient: view } = await fixture();
+        const edit = await db.account.create({ data: { encryptionMode: 'plain', publicKey: 'invalid-stop-condition-edit' } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: 'invalid-stop-condition', encryptionMode: 'plain', metadata: '{}',
+            currentStorageState: 'hosted',
+        } });
+        await db.sessionGrant.createMany({ data: [
+            { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: view.id, accessLevel: 'view' },
+            { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: edit.id, accessLevel: 'edit' },
+        ] });
+        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const requestHeaders = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '2' };
+        const before = await db.sessionGrant.findMany({ where: { sessionId: session.id }, orderBy: { id: 'asc' } });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            for (const accountId of [view.id, edit.id]) {
+                const input = {
+                    sessionId: session.id,
+                    subject: { kind: 'account', accountId },
+                    unknownRemovalCondition: true,
+                };
+                const direct = await app.inject({
+                    method: 'POST', url: '/v2/sessions/access-grants/remove',
+                    headers: requestHeaders, payload: input,
+                });
+                expect(direct.statusCode, direct.body).toBe(400);
+                expect(direct.json()).toMatchObject({ error: 'invalid-params' });
+            }
+        }, { authentication: 'real' });
+        const after = await db.sessionGrant.findMany({ where: { sessionId: session.id }, orderBy: { id: 'asc' } });
+        expect(after).toEqual(before);
+    });
+
     function observeInspectionReads() {
         let reads = 0;
         const restore = observeSqliteRequests({
@@ -1259,6 +1341,20 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 envelope: new Uint8Array(storedEnvelope.encryptedDataKey),
                 recipient: currentRecipient, purpose: "session", kem: await loadXWingDraft11(),
             })).toEqual(sessionDataKey);
+            const subject = { kind: 'account', accountId: recipient.id };
+            const stopped = await app.inject({
+                method: 'POST', url: '/v2/sessions/access-grants/remove', headers: headers(owner.id),
+                payload: { sessionId: session.id, subject, onlyUnapprovedView: true },
+            });
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            expect(stopped.json()).toEqual({ subject, changed: true });
+            expect(await db.sessionGrant.count({
+                where: { principalKind: 'account', sessionId: session.id, accountId: recipient.id },
+            })).toBe(0);
+            const revokedRead = await app.inject({
+                method: 'GET', url: `/v2/sessions/${session.id}`, headers: headers(recipient.id),
+            });
+            expect(revokedRead.statusCode, revokedRead.body).toBe(404);
         });
     });
 

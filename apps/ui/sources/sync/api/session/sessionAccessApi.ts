@@ -5,7 +5,7 @@ import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabl
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SessionGrantMutationV1Schema, type SessionGrantIntentV1, type SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import { sealPreparedSessionGrantRecipientV1, SessionRecipientEnvelopeBindingError } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
-import { PrepareSessionGrantRecipientRequestV1Schema, RemoveSessionAccessGrantRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PrepareSessionGrantRecipientRequestV1Schema, RemoveSessionAccessGrantRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type RemoveSessionAccessGrantRequestV1, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -46,6 +46,7 @@ export async function inspectSessionAccessCandidates(options: Pick<SessionAccess
     sessionId: string;
     subjects: readonly PrincipalRefV1[];
     includeRecipientReadAccess?: boolean;
+    includeTeamSignIn?: boolean;
 }>) {
     const check = () => {
         if (options.signal?.aborted || options.isCurrent?.() === false) throw new SessionAccessApiError('session_access_stale_scope');
@@ -57,7 +58,10 @@ export async function inspectSessionAccessCandidates(options: Pick<SessionAccess
         const body = SessionAccessCandidatesInspectRequestV1Schema.parse({
             v: 1, sessionId: options.sessionId, subjects: options.subjects, includeRecipientReadAccess: options.includeRecipientReadAccess,
         });
-        const response = await authority.request('/v2/sessions/access-candidates/inspect', {
+        const path = options.includeTeamSignIn
+            ? '/v2/sessions/access-candidates/inspect?includeTeamSignIn=1'
+            : '/v2/sessions/access-candidates/inspect';
+        const response = await authority.request(path, {
             method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: options.signal,
         });
         check();
@@ -580,6 +584,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                 if (actionId === 'session.access.grant.remove' || actionId === 'session.access.context.set') {
                     const removal = actionId === 'session.access.grant.remove'
                         ? RemoveSessionAccessGrantRequestV1Schema.parse(publicInput) : null;
+                    if (removal?.onlyUnapprovedView && !RemoveSessionAccessGrantResponseV1Schema.parse(result).changed) return result;
                     const sessionId = removal?.sessionId ?? SetSessionAccessContextRequestV1Schema.parse(publicInput).sessionId;
                     const change = removal?.subject.kind === 'account'
                         ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';
@@ -652,7 +657,10 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
         execute,
         list: async () => SessionAccessGrantsListResponseV1Schema.parse(await execute('session.access.grants.list', { sessionId: options.sessionId })),
         set: async (input: SessionGrantIntentV1) => SetSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.set', { sessionId: options.sessionId, ...input })),
-        remove: async (subject: PrincipalRefV1) => RemoveSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.remove', { sessionId: options.sessionId, subject })),
+        remove: async (subject: PrincipalRefV1, condition?: Pick<RemoveSessionAccessGrantRequestV1, 'onlyUnapprovedView'>) =>
+            RemoveSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.remove', {
+                sessionId: options.sessionId, subject, ...condition,
+            })),
         setContext: async (primaryTeamId: string | null) => SetSessionAccessContextResponseV1Schema.parse(await execute('session.access.context.set', { sessionId: options.sessionId, primaryTeamId })),
         prepareAccess: async (recipientAccountId?: string) => SessionAccessEncryptionPrepareResultV1Schema.parse(await execute(
             recipientAccountId === undefined ? 'session.access.encryption.prepare' : 'session.access.encryption.reprepare',

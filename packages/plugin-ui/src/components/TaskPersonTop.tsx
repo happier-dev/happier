@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import type { TodoItemV1, TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
+import type { TodoClaimAttemptBindingV1, TodoItemV1, TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import type { HostTaskShareRef } from '../hostApi/taskShareSheet.public.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
@@ -14,6 +15,13 @@ export type TaskPersonTopProps = Readonly<{
   responsible?: string;
   ask?: TodoItemV1['ask'];
   hasAgentClaim: boolean;
+  claim?: TodoClaimAttemptBindingV1;
+  takeAndDeliver?(input: Readonly<{
+    executeAction(action: PluginContributionRef, input: JsonValue): Promise<unknown>;
+    session: Readonly<{ serverId: string; sessionId: string }>;
+    expectedVersion: number;
+    idempotencyKey: string;
+  }>): Promise<{ kind: 'taken' } | { kind: 'notTaken' | 'notDelivered'; reason: string }>;
   canEdit: boolean;
   /** What answers the question, for the page's pinned foot; `null` while there is none. A stable function. */
   onFoot(foot: ReactNode | null): void;

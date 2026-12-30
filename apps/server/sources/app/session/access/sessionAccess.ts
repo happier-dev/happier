@@ -874,6 +874,7 @@ export async function resolveSessionAccessForOperation(
 type SessionRecipientReadAccess = "allowed" | "conditional" | "denied";
 type SessionRecipientQuestionAccess = Readonly<{
     transcriptAccess: SessionRecipientReadAccess;
+    canReadSessionAfterTeamSignIn?: true;
     canAnswerQuestion?: boolean;
 }>;
 
@@ -907,6 +908,7 @@ export async function readSessionRecipientTranscriptAccessInTx(tx: Tx, input: Re
             const answerAccess = classifyRecipientCapability(answer!);
             verdicts.set(accountId, {
                 transcriptAccess: classifyRecipientCapability(read!),
+                ...(read?.status === "authentication_required" ? { canReadSessionAfterTeamSignIn: true } : {}),
                 canAnswerQuestion: answerAccess === "conditional" ? undefined : answerAccess === "allowed",
             });
         }

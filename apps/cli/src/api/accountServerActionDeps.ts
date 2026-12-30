@@ -86,7 +86,10 @@ import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHtt
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
-import { RemoveSessionAccessGrantRequestV1Schema, SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import {
+  RemoveSessionAccessGrantRequestV1Schema, RemoveSessionAccessGrantResponseV1Schema,
+  SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema,
+} from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { z } from 'zod/mini';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
@@ -2740,11 +2743,14 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           return result;
         }
-        const result = spec.outputSchema?.parse(response.data) ?? response.data;
-        if ((actionId === 'session.access.grant.remove' || actionId === 'session.access.context.set')
+        const removalResult = actionId === 'session.access.grant.remove'
+          ? RemoveSessionAccessGrantResponseV1Schema.parse(response.data) : null;
+        const result = removalResult ?? spec.outputSchema?.parse(response.data) ?? response.data;
+        if ((removalResult || actionId === 'session.access.context.set')
           && input.credentials?.token === input.token) {
-          const removal = actionId === 'session.access.grant.remove'
-            ? RemoveSessionAccessGrantRequestV1Schema.parse(actionInput) : null;
+          const removal = removalResult ? RemoveSessionAccessGrantRequestV1Schema.parse(actionInput) : null;
+          // A guarded no-op can leave a stronger grant in place. Keep its sealed statement.
+          if (removal?.onlyUnapprovedView && removalResult?.changed === false) return result;
           const sessionId = removal?.sessionId ?? SetSessionAccessContextRequestV1Schema.parse(actionInput).sessionId;
           const change = removal?.subject.kind === 'account'
             ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';

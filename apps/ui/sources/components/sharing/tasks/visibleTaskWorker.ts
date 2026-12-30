@@ -12,9 +12,12 @@ import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestrat
 import { sync } from '@/sync/sync';
 import { HappyError } from '@/utils/errors/errors';
 
+export const TASK_WORKER_RESPONSIBILITY_MISMATCH = 'task_worker_responsibility_mismatch';
+
 export type VisibleTaskWorker =
     | { kind: 'none' }
     | { kind: 'open'; session: SessionAddress; responsibleAccountId: string }
+    | { kind: 'locked'; session: SessionAddress; responsibleAccountId: string; reason: string }
     | { kind: 'unavailable'; responsibleAccountId: string; reason: string };
 
 export async function readVisibleTaskWorker({
@@ -60,11 +63,11 @@ export async function readVisibleTaskWorker({
                 if (!session?.ownerAccountId || !areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId)) {
                     return unavailable('session_owner_unavailable');
                 }
-                if (session.ownerAccountId !== responsibleAccountId) return unavailable('task_worker_responsibility_mismatch');
+                if (session.ownerAccountId !== responsibleAccountId) return unavailable(TASK_WORKER_RESPONSIBILITY_MISMATCH);
                 const blocked = readBlockedSessionContentAvailability(readSessionContentAvailability(session));
-                if (blocked) return unavailable(blocked);
-
-                return { kind: 'open', session: { serverId: scope.serverId, sessionId }, responsibleAccountId };
+                const address = { serverId: scope.serverId, sessionId };
+                if (blocked) return { kind: 'locked', session: address, responsibleAccountId, reason: blocked };
+                return { kind: 'open', session: address, responsibleAccountId };
             });
         });
     } catch (error) {

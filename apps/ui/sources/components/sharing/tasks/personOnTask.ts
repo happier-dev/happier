@@ -8,6 +8,7 @@ type Edition = Readonly<{ artifactId: string; bodyVersion: number; title: string
 export type PersonOnTask =
     | { kind: 'asked'; accountId: string }
     | { kind: 'waiting' | 'onIt' | 'mine' | 'givenBack'; accountId: string; line?: string }
+    | { kind: 'working'; accountId: string; mine: boolean; line?: string }
     | { kind: 'returned'; accountId: string; words: string; edition: Edition; done: boolean };
 
 type Facts = Pick<TaskPersonTopProps, 'state' | 'done' | 'responsible' | 'ask' | 'hasAgentClaim'>;
@@ -36,9 +37,10 @@ export function personOnTask(viewer: string, task: Facts, posts: readonly Discus
     if (state === 'completed' || state === 'canceled') return null;
     const line = latestLine && words(latestLine);
     const recipient = { accountId: ask.to, ...(line ? { line } : {}) };
+    if (responsible === ask.to && state === 'started' && hasAgentClaim) return { kind: 'working', ...recipient, mine: viewer === ask.to };
     if (ask.answer === 'not_now') return { kind: 'givenBack', ...recipient };
     if (!ask.answer) return viewer === ask.to ? { kind: 'asked', accountId: ask.by } : { kind: 'waiting', ...recipient };
-    if (responsible === ask.to && state === 'started' && !hasAgentClaim) {
+    if (responsible === ask.to && state === 'started') {
         return { kind: viewer === ask.to ? 'mine' : 'onIt', ...recipient };
     }
     return null;

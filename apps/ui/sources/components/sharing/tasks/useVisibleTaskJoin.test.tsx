@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { InternalTaskAccessOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -54,6 +55,7 @@ async function mountJoin(options: Readonly<{
     spawn?: (request: unknown, success: SessionSpawnNewActionResultV1) => ReturnType<FrontDoorActionExecute>;
     principals?: readonly PrincipalRefV1[];
     activeHome?: 'Task Home' | 'another Home';
+    ownerAccountId?: string;
 }> = {}) {
     installHomeGovernanceBoundaries(homes);
     const serverId = await homes.addHome({
@@ -78,8 +80,9 @@ async function mountJoin(options: Readonly<{
     });
     const spawnRequests: unknown[] = [];
     const spawnContexts: unknown[] = [];
+    const ownerAccountId = options.ownerAccountId ?? accountId;
     const access = InternalTaskAccessOutputSchema.parse({
-        status: 'access', ownerAccountId: accountId, taskId, access: 'owner',
+        status: 'access', ownerAccountId, taskId, access: ownerAccountId === accountId ? 'owner' : 'edit',
         grants: (options.principals ?? [group]).map(principal => ({
             principal, accessLevel: 'view', createdByAccountId: accountId, createdAt: 1,
             display: { name: principal.kind === 'group' ? 'Reviewers' : 'A recipient' },
@@ -93,7 +96,7 @@ async function mountJoin(options: Readonly<{
         return options.spawn ? await options.spawn(request, born) : { ok: true, result: born };
     });
     const takeAndDeliver = vi.fn(options.takeAndDeliver ?? (async () => ({ type: 'started', sessionId } as const)));
-    const taskRef = { scope, ownerAccountId: accountId, taskId };
+    const taskRef = { scope, ownerAccountId, taskId };
     const hook = await renderHook((version: number) => useVisibleTaskJoin({
         taskRef, version, availability: 'available', takeAndDeliver,
     }), { initialProps: 1 });
@@ -286,4 +289,130 @@ it('preserves the typed birth refusal when the Home supplies no ineligible subje
     });
     expect(spawnRequests).toHaveLength(1);
     expect(takeAndDeliver).not.toHaveBeenCalled();
+});
+
+it('stays on the answer and retries the same visible Session after the claim reply is lost', async () => {
+    const ownerAccountId = 'nora';
+    const { scope, spawnRequests } = await mountJoin({ ownerAccountId });
+    const ask = { to: accountId, by: ownerAccountId, at: 1 };
+    const applied = { ...ask, answer: 'taken' as const };
+    const address = { serverId: scope.serverId, sessionId };
+    const writes: string[] = [];
+    const action = { pluginId: 'happier.triage', localId: 'sessions/start-entry-v1' };
+    let claimKey: string | null = null;
+    const takeAndDeliver: NonNullable<TaskPersonTopProps['takeAndDeliver']> = async input => {
+        await input.executeAction(action, {
+            session: { ...input.session }, expectedVersion: input.expectedVersion, idempotencyKey: input.idempotencyKey,
+        });
+        return { kind: 'taken' };
+    };
+    const remote = boundary.execute.getMockImplementation()!;
+    boundary.execute.mockImplementation(async (id, value, context) => {
+        if (id === 'tasks.internal.edit') {
+            expect(value).toMatchObject({ ownerAccountId, taskId, expectedVersion: 4, ask: 'take' });
+            writes.push('answer');
+            return { ok: true, result: { status: 'applied', scope, todo: {
+                ...createTodoItemV1({ id: taskId, title: 'Review the task' }, 1),
+                version: 5, state: 'started', owner: accountId, ask: applied,
+            } } };
+        }
+        if (id === ACTION_INVOKE_ACTION_ID_V1) {
+            expect(value).toMatchObject({ action, input: { session: address, expectedVersion: claimKey ? 6 : 5 } });
+            expect(context).toMatchObject({ surface: 'ui', authority: 'present_user', expectedAccountId: accountId, serverId: scope.serverId });
+            const input = (value as { input: { idempotencyKey: string } }).input;
+            if (claimKey === null) {
+                claimKey = input.idempotencyKey;
+                writes.push('claim');
+                return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+            }
+            expect(input.idempotencyKey).toBe(claimKey);
+            writes.push('message');
+            return { ok: true, result: null };
+        }
+        if (id === SESSION_SPAWN_NEW_ACTION_ID_V1) writes.push('birth');
+        return remote(id, value, context);
+    });
+    const { useTaskPersonTop } = await import('./useTaskPersonTop');
+    const props = { taskRef: { scope, ownerAccountId, taskId }, title: 'Review the task', ask,
+        version: 4, done: false, canEdit: true, hasAgentClaim: false, onFoot() {}, takeAndDeliver };
+    const page = await renderHook(useTaskPersonTop, { initialProps: props });
+    expect(writes).toEqual([]);
+    await vi.waitFor(() => expect(page.getCurrent().agents.some(agent => agent.agentId === 'codex')).toBe(true));
+    await act(async () => { await page.getCurrent().openWork.choose('codex'); });
+    expect(page.getCurrent().openWork.state).toMatchObject({ kind: 'ready' });
+    expect(writes).toEqual([]);
+    await act(async () => {
+        await expect(page.getCurrent().openWork.take()).resolves.toMatchObject({ kind: 'notTaken', reason: 'outcome_unknown', session: address });
+    });
+    await page.rerender({ ...props, version: 6, ask: applied, hasAgentClaim: true });
+    expect(page.getCurrent().person?.kind).toBe('asked');
+    await act(async () => { await expect(page.getCurrent().openWork.take()).resolves.toEqual({ kind: 'taken' }); });
+    expect(writes).toEqual(['birth', 'answer', 'claim', 'message']);
+    expect(spawnRequests).toEqual([expect.objectContaining({ initialAccess: { grants: [
+        { subject: { kind: 'account', accountId: ownerAccountId }, accessLevel: 'view', canApprovePermissions: false },
+        { subject: group, accessLevel: 'view', canApprovePermissions: false },
+    ] } })]);
+});
+
+it('names the new Session when the asker has taken the request back, with no claim or message', async () => {
+    const { scope, address, spawnRequests } = await mountJoin({ ownerAccountId: 'nora' });
+    const ask = { to: accountId, by: 'nora', at: 1 };
+    const afterWithdrawal = vi.fn(async () => ({ kind: 'taken' as const }));
+    const remote = boundary.execute.getMockImplementation()!;
+    boundary.execute.mockImplementation(async (id, value, context) => {
+        if (id === 'tasks.internal.edit') return { ok: true, result: { status: 'refused', reason: 'task_ask_not_open' } };
+        return remote(id, value, context);
+    });
+    const { useTaskPersonTop } = await import('./useTaskPersonTop');
+    const page = await renderHook(useTaskPersonTop, { initialProps: {
+        taskRef: { scope, ownerAccountId: 'nora', taskId }, title: 'Review the task', ask,
+        version: 4, done: false, canEdit: true, hasAgentClaim: false, onFoot() {}, takeAndDeliver: afterWithdrawal,
+    } });
+    await vi.waitFor(() => expect(page.getCurrent().agents.some(agent => agent.agentId === 'codex')).toBe(true));
+    await act(async () => { await page.getCurrent().openWork.choose('codex'); });
+    await act(async () => {
+        await expect(page.getCurrent().openWork.take()).resolves.toEqual({ kind: 'notTaken', reason: 'task_ask_not_open', session: address });
+    });
+    expect(spawnRequests).toHaveLength(1);
+    expect(afterWithdrawal).not.toHaveBeenCalled();
+});
+
+
+it('keeps the second agent when the first preview replies late', async () => {
+    const { scope, spawnRequests } = await mountJoin();
+    const remote = boundary.execute.getMockImplementation()!;
+    const lag = createDeferred<void>();
+    const firstStarted = createDeferred<void>();
+    onTestFinished(() => lag.resolve());
+    let reads = 0;
+    boundary.execute.mockImplementation(async (id, value, context) => {
+        if (id === 'tasks.internal.grants' && ++reads === 1) {
+            firstStarted.resolve();
+            await lag.promise;
+        }
+        return remote(id, value, context);
+    });
+    const { useTaskPersonTop } = await import('./useTaskPersonTop');
+    const page = await renderHook(useTaskPersonTop, { initialProps: {
+        taskRef: { scope, ownerAccountId: accountId, taskId }, title: 'Review the task',
+        ask: { to: accountId, by: 'nora', at: 1 }, version: 4, done: false,
+        canEdit: true, hasAgentClaim: false, onFoot() {},
+        async takeAndDeliver() { return { kind: 'taken' as const }; },
+    } });
+    await vi.waitFor(() => expect(page.getCurrent().agents.some(agent => agent.agentId === 'codex')).toBe(true));
+    const agents = page.getCurrent().agents;
+    const second = agents.find(agent => agent.agentId !== 'codex');
+    expect(second).toBeDefined();
+    await act(async () => {
+        const first = page.getCurrent().openWork.choose('codex');
+        await firstStarted.promise;
+        await page.getCurrent().openWork.choose(second!.agentId);
+        lag.resolve();
+        await first;
+    });
+    const state = page.getCurrent().openWork.state;
+    expect(state.kind).toBe('ready');
+    if (state.kind !== 'ready') throw new Error('Second Agent did not have a preview');
+    expect(state.preview.target).not.toEqual(target);
+    expect(spawnRequests).toEqual([]);
 });

@@ -52,10 +52,12 @@ export function registerSessionAccessGrantRoutes(app: Fastify) {
         config: { apiTokenSessionAction: 'session.access.candidates.inspect',
             restrictedCredentialBinding: { scope: 'session', session: 'body.sessionId', allowSessionRuntime: false } },
         schema: { body: SessionAccessCandidatesInspectRequestV1Schema,
+            querystring: z.object({ includeTeamSignIn: z.optional(z.literal('1')) }),
             response: { 200: SessionAccessCandidatesInspectResponseV1Schema, ...errors } },
     }, async (request, reply) => {
         const result = await inReadSnapshot((tx) => inspectSessionAccessCandidatesInTx({
             tx, actorAccountId: request.userId, ...request.body,
+            includeTeamSignIn: request.query.includeTeamSignIn === '1',
             authentication: readSessionAccessAuthenticationFromRequest(request),
         }));
         if (!result.ok) return reply.code(errorStatus(result.error)).send({ error: result.error });

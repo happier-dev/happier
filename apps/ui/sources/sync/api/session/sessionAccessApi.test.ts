@@ -982,6 +982,25 @@ describe('Session access exact Account transport', () => {
             .toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['other'] } });
     }, 180_000);
 
+    it('sends the Stop condition and keeps the encrypted audience after a guarded no-op', async () => {
+        const env = await setup({ accountEncryption: 'e2ee' });
+        const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
+        const subject = { kind: 'account', accountId: 'recipient' } as const;
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            expect(path).toBe('/v2/sessions/access-grants/remove');
+            expect(JSON.parse(String(init?.body))).toEqual({ sessionId: 'same', subject, onlyUnapprovedView: true });
+            return Response.json({ changed: false, subject });
+        });
+        await expect(executeSessionAccessHttpAction({
+            scope: { serverId: env.target.id, accountId: 'target-account' }, availability: 'available',
+            actionId: 'session.access.grant.remove', input: { sessionId: 'same', subject, onlyUnapprovedView: true },
+        })).resolves.toEqual({ changed: false, subject });
+        const requests = env.request.mock.calls.map(([url]) => new URL(url).pathname);
+        expect(requests.filter(path => path.startsWith('/v2/sessions/'))).toEqual(['/v2/sessions/access-grants/remove']);
+    });
+
     it.each([null, 'team-1'])('seals the share statement before the next delivery after the last Team route ends (main Team %s)', async (primaryTeam) => {
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
