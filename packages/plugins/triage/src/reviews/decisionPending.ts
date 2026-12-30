@@ -50,11 +50,17 @@ export function useReviewEntryWorkV1(
 /** The Review a pull request shows on its page, and the commit the page stands at. */
 export type TriageShownReviewV1 = Readonly<{ reviewId: string; roundOrdinal: number; observedHead?: string }>;
 
+/** What the shown Review found, and its admitted read at the round on the page. */
+export type TriageShownReviewFactsV1 = Readonly<{
+  nothingFound: boolean;
+  current: Readonly<{ read: ReviewRead; roundOrdinal: number }> | undefined;
+}>;
+
 /**
  * The PR's own admitted Review read and the same head selection used by its Review card.
  * A moved or failed read supplies no current delivery step.
  */
-export function useShownReviewFactsV1(review: TriageShownReviewV1 | undefined) {
+export function useShownReviewFactsV1(review: TriageShownReviewV1 | undefined): TriageShownReviewFactsV1 {
   const evidence = useHappierReviewPublicationEvidence(
     review?.reviewId, review?.roundOrdinal, review?.observedHead, { includeWalkthrough: false },
   );
