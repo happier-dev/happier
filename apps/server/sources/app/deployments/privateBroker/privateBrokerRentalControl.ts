@@ -310,15 +310,18 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             : pausedAt === null ? null : pausedAt + rental.retention.storageMs;
         if (command === 'account-close' && pausedAt !== null) return effect(rental, entry, { command: 'due' }, signal);
         const now = Date.now();
-        const withdrawn = entry.withdrawn && (command === 'due' || command === 'pause' || command === 'run-finished');
-        const dueDelete = withdrawn || command === 'due' && (rental.deletion_operation !== null || deleteAt !== null && now >= deleteAt);
+        const withdrawnForDeletion = entry.withdrawn && !entry.account_close_withdrawal
+            && (command === 'due' || command === 'pause' || command === 'run-finished');
+        const dueDelete = withdrawnForDeletion || command === 'due' && (rental.deletion_operation !== null || deleteAt !== null && now >= deleteAt);
         const paidThrough = Number(rental.ends_at);
         const lease = command === 'due' ? input.lease : undefined;
         if (lease && (lease.id !== rental.lease_id
             || rental.retention.kind === 'run' && lease.endsAt > rental.retention.endsAt)) return brokerFailure('lease_unavailable');
         // A funded extension can reach the Broker after its recorded end.
-        const renewThrough = lease && pausedAt === null && lease.endsAt > Math.max(paidThrough, now) ? lease.endsAt : undefined;
-        const dueStop = command === 'due' && pausedAt === null && renewThrough === undefined && now >= paidThrough;
+        const renewThrough = lease && !entry.withdrawn && pausedAt === null && lease.endsAt > Math.max(paidThrough, now)
+            ? lease.endsAt : undefined;
+        const dueStop = command === 'due' && pausedAt === null && renewThrough === undefined
+            && (entry.account_close_withdrawal || now >= paidThrough);
         const deleting = command === 'delete' || command === 'close' || dueDelete;
         const checkingRetention = command === 'due' && !dueDelete && !dueStop;
         if (checkingRetention && pausedAt === null && renewThrough === undefined) return success({ deleteAt,

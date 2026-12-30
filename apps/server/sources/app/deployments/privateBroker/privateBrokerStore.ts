@@ -104,6 +104,7 @@ export type BrokerEntryRow = Readonly<{
     envelope: BrokerSealedSecretV1 | null;
     entry_digest: string;
     withdrawn: boolean;
+    account_close_withdrawal?: boolean;
     storage_version: string | null;
     reauth_required: boolean;
     credential_failure?: BrokerEntryCredentialFailure | null;
@@ -660,6 +661,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             const { rows } = await pool.query<BrokerPinnedEntryRow & { resource_id: string }>(`SELECT
                 ${entry}.resource_id, ${entry}.scope, ${entry}.entry_digest, pin.entry_digest AS pinned_digest, ${entry}.envelope,
                 live.withdrawn OR live.target->>'oauth' IS NOT DISTINCT FROM 'replaced' AS withdrawn,
+                live.target ? 'accountCloseWithdrawal' AS account_close_withdrawal,
                 ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${entry}.target->'installation' AS installation, ${credentialFailure},
                 ARRAY(SELECT key FROM jsonb_each(live.target->'pins') WHERE value <> 'null'::jsonb) AS active_scope_keys
                 ${resolvedBrokerEntry(standingRental)} WHERE pin.entry_digest = ANY($1::text[]) ORDER BY pin.entry_digest COLLATE "C"`, [digests]);
@@ -677,7 +679,9 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     { status: 'withdrawn' | 'alreadyWithdrawn'; replacement: null }
                     | { status: 'replaced'; replacement: BrokerWithdrawalReplacementV1 }
                 >(`WITH current AS (
-                    SELECT live.resource_id, live.withdrawn, pin.replaced_by_digest,
+                    SELECT live.resource_id,
+                        live.withdrawn AND NOT ($3::text IS NULL AND (live.target ? 'accountCloseWithdrawal')) AS withdrawn,
+                        pin.replaced_by_digest,
                         CASE WHEN $3::text IS NULL AND NOT (${followsReplacementPin}) AND pin.replaced_by_digest IS NOT NULL
                             THEN json_build_object('entryId', live.scope->>'entryId', 'entryDigest', live.entry_digest,
                                 'entryVersion', live.scope->'entryVersion') END AS replacement,
@@ -696,6 +700,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     WHERE pin.entry_digest = $1 AND pin.revision = $2
                 ), removed AS (
                     UPDATE broker_credential_binding SET envelope = ${retainRentalEnvelope}, withdrawn = true,
+                        target = broker_credential_binding.target - 'accountCloseWithdrawal',
                         replaced_by_digest = COALESCE($3::text, broker_credential_binding.replaced_by_digest)
                     FROM current WHERE broker_credential_binding.resource_id = current.resource_id AND current.replacement IS NULL
                       AND NOT current.withdrawn AND current.can_end RETURNING broker_credential_binding.resource_id
@@ -844,7 +849,13 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             await client.query(`SELECT 1 FROM broker_credential_binding
                 WHERE scope->>'homeId' = $1 AND scope->>'accountId' = $2 AND (NOT withdrawn OR envelope IS NOT NULL)
                 ORDER BY entry_digest COLLATE "C" FOR UPDATE`, [homeId, accountId]);
-            await client.query(`UPDATE broker_credential_binding SET envelope = ${retainRentalEnvelope}, withdrawn = true
+            // A standing rental keeps its pinned envelope and takes the withdrawal reason from the live entry.
+            await client.query(`UPDATE broker_credential_binding SET envelope = ${retainRentalEnvelope}, withdrawn = true,
+                target = CASE WHEN NOT withdrawn AND EXISTS (
+                    SELECT 1 ${resolvedBrokerEntry(true)}
+                    JOIN broker_rental AS rental ON rental.entry_digest = pin.entry_digest
+                    WHERE live.resource_id = broker_credential_binding.resource_id AND NOT rental.gone AND NOT rental.abandoned
+                ) THEN target || '{"accountCloseWithdrawal":true}'::jsonb ELSE target END
                 WHERE scope->>'homeId' = $1 AND scope->>'accountId' = $2 AND (NOT withdrawn OR envelope IS NOT NULL)`, [homeId, accountId]);
         },
         async writeStandingSchedule<T extends StandingMutation>(request: T, digest: string): Promise<{ startsAt?: number } | null> {

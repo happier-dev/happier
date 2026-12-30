@@ -1050,19 +1050,54 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             } finally { spent.mockRestore(); }
         }
 
-        // A Home-only account close pauses the owner's rental and erases their credentials.
-        // The Broker still needs the original envelope to delete that rental at its signed end.
+        // An older App omits the delete list. Closing and its retry must honor the original storage term.
         const leavingOwner = await account(86);
         const leavingEntry = await enroll(1, 'key-of-leaving-owner', leavingOwner);
-        const leavingRental = await start(leavingEntry, leavingOwner);
-        const ownerClose = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
-            { operation: 'account.close', homeId, accountId: leavingOwner.accountId });
-        expect(await ownerClose.json()).toMatchObject({ ok: true, rentalCleanupPending: true });
+        const leavingRental = await start(leavingEntry, leavingOwner, 86_400_000);
+        const leavingLifecycle = (command: 'pause' | 'due') => toBroker(BROKER_RENTAL_HOME_PATH_V1,
+            { homeId, command, managedIds: [leavingRental.managedId] });
+        const paused = await leavingLifecycle('pause');
+        expect(paused.status, await paused.clone().text()).toBe(200);
+        const { rentals: [{ deleteAt }] } = z.object({
+            rentals: z.tuple([z.object({ deleteAt: z.number(), power: z.literal('stopped') })]),
+        }).parse(BrokerJobSuccessV1Schema.parse(await paused.json()).result);
         const beforeOwnerDeletion = deletionKeys.length;
-        const afterOwnerEnd = vi.spyOn(Date, 'now').mockReturnValue(leavingRental.input.lease.endsAt + 1);
+        const withNoDeleteList = () => toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+            { operation: 'account.close', homeId, accountId: leavingOwner.accountId });
+        const expectRetainedClose = async () => {
+            const response = await withNoDeleteList();
+            expect(response.status, await response.clone().text()).toBe(200);
+            expect(await response.json()).toMatchObject({ ok: true, rentalCleanupPending: true, rentals: {
+                ok: true, result: { rentals: [{ managedId: leavingRental.managedId, deleteAt }] },
+            } });
+        };
+        await expectRetainedClose();
+        await expectRetainedClose();
+        expect(await (await leavingLifecycle('due')).json()).toMatchObject({ ok: true, result: {
+            rentals: [{ managedId: leavingRental.managedId, deleteAt }],
+        } });
+        expect([...provider.sandboxes.values()]).toContainEqual(expect.objectContaining({
+            managedId: leavingRental.managedId, state: 'archived',
+        }));
+        expect(deletionKeys).toHaveLength(beforeOwnerDeletion);
+
+        const wakeAfterClose = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
+            managedIds: [leavingRental.managedId], lease: leavingRental.input.lease }, [leavingEntry], leavingOwner);
+        expect(await (await toBroker(BROKER_JOBS_PATH_V1, wakeAfterClose)).json()).toMatchObject({
+            ok: false, errorCode: 'broker_credential_withdrawn',
+        });
+        expect((await start(leavingEntry, operator, 86_400_000, undefined, 403)).response.json()).toMatchObject({
+            ok: false, errorCode: 'broker_credential_withdrawn',
+        });
+
+        const afterOwnerEnd = vi.spyOn(Date, 'now').mockReturnValue(deleteAt);
         try {
-            const due = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'due', managedIds: [leavingRental.managedId] });
-            expect(await due.json()).toMatchObject({ ok: true, result: { rentals: [{ managedId: leavingRental.managedId, availability: 'absent' }] } });
+            expect(await (await leavingLifecycle('due')).json()).toMatchObject({ ok: true, result: {
+                rentals: [{ managedId: leavingRental.managedId, availability: 'absent' }],
+            } });
+            expect(await (await withNoDeleteList()).json()).toMatchObject({ ok: true, rentals: {
+                ok: true, result: { rentals: [] },
+            } });
         } finally { afterOwnerEnd.mockRestore(); }
         expect(deletionKeys.slice(beforeOwnerDeletion)).toEqual(['Bearer key-of-leaving-owner']);
 
@@ -1084,6 +1119,61 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         expect(rotatedReplay.statusCode, rotatedReplay.body).toBe(200);
         expect(rotatedReplay.json()).toEqual(recovered.json());
         expect(provider.calls).toHaveLength(callsBeforeReplay);
+
+        const closingRunOwner = await account(90);
+        const closingRunEntry = await enroll(1, 'key-of-closing-run-owner', closingRunOwner);
+        const closingRun = await start(closingRunEntry, closingRunOwner);
+        const runEnd = closingRun.input.lease.endsAt;
+        const runClose = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+            { operation: 'account.close', homeId, accountId: closingRunOwner.accountId });
+        expect(await runClose.json()).toMatchObject({ ok: true, rentalCleanupPending: true, rentals: {
+            ok: true, result: { rentals: [{ managedId: closingRun.managedId, power: 'stopped', deleteAt: runEnd }] },
+        } });
+        const beforeRunDeletion = deletionKeys.length;
+        const atRunEnd = vi.spyOn(Date, 'now').mockReturnValue(runEnd);
+        try {
+            const due = await toBroker(BROKER_RENTAL_HOME_PATH_V1,
+                { homeId, command: 'due', managedIds: [closingRun.managedId] });
+            expect(await due.json()).toMatchObject({ ok: true, result: {
+                rentals: [{ managedId: closingRun.managedId, availability: 'absent' }],
+            } });
+        } finally { atRunEnd.mockRestore(); }
+        expect(deletionKeys.slice(beforeRunDeletion)).toEqual(['Bearer key-of-closing-run-owner']);
+
+        const withdrawingOwner = await account(89);
+        const { entryDigest: withdrawingEntry, signedEntry: { entry: withdrawingHeader } } =
+            await enrollEntry(1, 'key-of-withdrawing-owner', withdrawingOwner);
+        const explicitlyDeleted = await start(withdrawingEntry, withdrawingOwner, 86_400_000);
+        const withdrawnByProvider = await start(withdrawingEntry, withdrawingOwner, 86_400_000);
+        const issuedAt = Date.now();
+        const providerWithdrawalScope = { v: 1, brokerId, homeId, accountId: withdrawingOwner.accountId,
+            entryId: withdrawingHeader.entryId, entryVersion: 1, entryDigest: withdrawingEntry,
+            issuedAt, expiresAt: issuedAt + proofLifetimeMs } satisfies BrokerWithdrawalV1;
+        const providerWithdrawal = { ...providerWithdrawalScope, answerKey: await signWithdrawalAnswerKey(providerWithdrawalScope) };
+        const withdrawalSignature = await withdrawingOwner.sign(createBrokerWithdrawalSigningInputV1(providerWithdrawal));
+        const closeWithoutList = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+            { operation: 'account.close', homeId, accountId: withdrawingOwner.accountId });
+        expect(await closeWithoutList.json()).toMatchObject({ ok: true, rentalCleanupPending: true, rentals: {
+            ok: true, result: { rentals: expect.arrayContaining([explicitlyDeleted, withdrawnByProvider].map(({ managedId }) =>
+                expect.objectContaining({ managedId, power: 'stopped', deleteAt: expect.any(Number) }))) },
+        } });
+        const beforeAuthorizedDeletion = deletionKeys.length;
+        const deleteAfterClose = await signed(MANAGED_DELETE_ACTION_ID_V1,
+            { kind: 'rental-control', command: 'delete', managedIds: [explicitlyDeleted.managedId] }, [withdrawingEntry], withdrawingOwner);
+        expect(await (await toBroker(BROKER_JOBS_PATH_V1, deleteAfterClose)).json()).toMatchObject({
+            ok: true, result: { rentals: [{ managedId: explicitlyDeleted.managedId, availability: 'absent' }] },
+        });
+        expect(deletionKeys.slice(beforeAuthorizedDeletion)).toEqual(['Bearer key-of-withdrawing-owner']);
+
+        const signedWithdrawal = await toBroker(BROKER_WITHDRAW_ENTRY_PATH_V1,
+            { request: providerWithdrawal, signature: withdrawalSignature });
+        expect(signedWithdrawal.status, await signedWithdrawal.clone().text()).toBe(200);
+        const afterWithdrawal = await toBroker(BROKER_RENTAL_HOME_PATH_V1,
+            { homeId, command: 'due', managedIds: [withdrawnByProvider.managedId] });
+        expect(await afterWithdrawal.json()).toMatchObject({ ok: true, result: {
+            rentals: [{ managedId: withdrawnByProvider.managedId, availability: 'absent' }],
+        } });
+        expect(deletionKeys.slice(beforeAuthorizedDeletion)).toEqual(['Bearer key-of-withdrawing-owner', 'Bearer key-of-withdrawing-owner']);
 
         const verifyTeamStart = async () => {
             const teamId = randomUUID();
