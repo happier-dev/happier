@@ -236,8 +236,7 @@ export function createBrokerPersonPressSigningInputV1(
 }
 
 export function createBrokerPersonInputContextV1(request: BrokerPressV1, keyId: string): Uint8Array {
-    const { operationId, actionId, inputDigest } = request;
-    return canonicalBytes({ domain: 'happier:broker:person-operand:v1', operationId, actionId, inputDigest, keyId });
+    return canonicalBytes({ domain: 'happier:broker:person-operand:v1', request, keyId });
 }
 
 export function createBrokerPermissionSigningInputV1(permission: BrokerStandingPermissionV1 | BrokerScopedPermissionV1): Uint8Array {

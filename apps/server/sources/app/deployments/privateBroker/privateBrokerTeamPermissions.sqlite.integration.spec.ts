@@ -8,10 +8,11 @@ import { expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
-    BrokerPermissionEnrollmentSuccessV1Schema, HOME_BROKER_PERMISSIONS_PATH_V1, } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+    BrokerPermissionEnrollmentSuccessV1Schema, createBrokerPersonPressSigningInputV1, HOME_BROKER_PERMISSIONS_PATH_V1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -421,6 +422,39 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     });
                     if (!linked) throw new Error('Expected the App to sign the member press using the share');
                     try {
+                        // Somebody else signs an own press around the member's sealed input, with an own entry and permission.
+                        const own = await signForMember(intruder.id, intruder.publicKey, undefined, reconnected, randomUUID());
+                        await expectEnrolled(own);
+                        const ownPress = await prepareUse({
+                            ...authority, accountId: intruder.id,
+                            credentials: {
+                                token: await createAccountTokenForTests(intruder.id, { kind: 'account', authority: 'present_user' }),
+                                secret: encode(intruder.secret),
+                            },
+                        }, {
+                            enrollment: own.enrollment, ownerSigningPublicKey: sharer.publicKey,
+                            wrappingKey, actionId, operationId: linked.job.press.request.operationId, sessionId: null,
+                            input: { text: 'Member authored text' }, expiresAt: Date.now() + 30_000,
+                        });
+                        if (!ownPress) throw new Error('Expected the App to sign the other person\'s press');
+                        const { press: { request: ownRequest }, permission: ownRef } = ownPress.job;
+                        ownPress.close();
+                        expect(ownRequest.inputDigest).toBe(linked.job.press.request.inputDigest);
+                        const { sealedInput } = linked.job;
+                        const moved = await transport(new URL(BROKER_JOBS_PATH_V1, brokerOrigin), {
+                            headers: transport.mock.calls[0]?.[1]?.headers,
+                            body: JSON.stringify({ ...ownPress.job, sealedInput, press: {
+                                request: ownRequest,
+                                signature: encode(await signAccountMlDsa65(
+                                    createBrokerPersonPressSigningInputV1(ownRequest, ownRef, sealedInput),
+                                    deriveAccountSigningSeedV2(intruder.secret), randomBytes,
+                                )),
+                            } }),
+                        });
+                        expect(fetchProvider).not.toHaveBeenCalled();
+                        expect(moved.status).toBe(403);
+                        expect(await moved.json()).toMatchObject({ errorCode: 'broker_operation_unavailable' });
+
                         const first = await post(HOME_BROKER_JOBS_PATH_V1, linked.job, memberToken);
                         expect(first.statusCode, first.body).toBe(200);
                         expect(first.body).not.toContain('private-provider-result');
