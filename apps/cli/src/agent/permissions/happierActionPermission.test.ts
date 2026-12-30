@@ -38,6 +38,49 @@ describe('Try it Action ingress', () => {
     expect(await ingress.execute('browser.view.open', open)).toMatchObject(refused);
   });
 
+  it('explains why the observed Try it open without an engine was refused', async () => {
+    const round1View = {
+      browserSessionId: '4e49b04f-3a85-4c7c-94a0-93a653398648',
+      viewId: '44151a78-47a0-561f-8f35-0f939b819366',
+    };
+    const ledgerOrigin = 'http://127.0.0.1:39430';
+    const missingEngine = { ...round1View, commandId: `open-${round1View.viewId}`, kind: 'openView', platform: 'web',
+      target: { kind: 'externalUrl', targetId: 'ledger', url: `${ledgerOrigin}/` } };
+    const ingress = ingressFor(() => ({ ...scope, tryIt: {
+      browserSessionId: round1View.browserSessionId, viewIds: [round1View.viewId], origin: ledgerOrigin,
+    } }));
+
+    expect(await ingress.execute('browser.view.open', missingEngine)).toMatchObject({
+      ...refused, error: expect.stringContaining('engineOverride "managed"'),
+    });
+    const corrected = { ...missingEngine, engineOverride: 'managed' };
+    expect(await ingress.execute('browser.view.open', corrected)).toEqual(targetResult);
+    expect(await ingress.execute('browser.view.open', { ...corrected, viewId: 'foreign-view' })).toMatchObject({
+      ...refused, error: expect.stringContaining(`viewId "${round1View.viewId}"`),
+    });
+    expect(await ingress.execute('browser.view.open', {
+      ...corrected, target: { ...corrected.target, url: 'https://other.example.test/' },
+    })).toMatchObject({ ...refused, error: expect.stringContaining(`Open only ${ledgerOrigin}`) });
+  });
+
+  it('names the assigned address when the observed Try it check supplies an empty object', async () => {
+    const round2View = {
+      browserSessionId: 'a25be4f5-57f7-4535-be87-0fba797cf1e8',
+      viewId: 'cbd4aff7-b6fe-57a4-a934-7168130a90fd',
+    };
+    const ingress = ingressFor(() => ({ ...scope, tryIt: {
+      browserSessionId: round2View.browserSessionId, viewIds: [round2View.viewId], origin: 'http://127.0.0.1:39430',
+    } }));
+
+    expect(await ingress.execute('browser.automation.check', {})).toMatchObject({
+      ...refused, error: expect.stringContaining(`Pass browserSessionId "${round2View.browserSessionId}" and viewId "${round2View.viewId}"`),
+    });
+    expect(await ingress.execute('browser.automation.check', round2View)).toEqual(targetResult);
+    const generic = { ...refused, error: 'permission_exceeds_ceiling: This Action is unavailable in read-only mode.' };
+    expect(await ingressFor(() => undefined).execute('browser.automation.check', {})).toMatchObject(generic);
+    expect(await ingress.execute('browser.diagnostics.eval', {})).toMatchObject(generic);
+  });
+
   it('reloads only the admitted Try it view', async () => {
     const ingress = ingressFor();
     expect(await ingress.execute('browser.automation.reload', view)).toEqual(targetResult);
@@ -58,7 +101,7 @@ describe('Try it Action ingress', () => {
     expect(await ingress.execute('browser.view.open', { ...open, currentUrl: 'https://other.example.test' })).toMatchObject(refused);
     expect(await ingress.execute('browser.automation.check', { ...view, browserSessionId: 'other-session' })).toMatchObject(refused);
     expect(await ingress.execute('browser.recording.stop', { recordingId: 'recording' })).toMatchObject({
-      ...refused, error: expect.stringContaining('Pass expectedView with the recording view’s browserSessionId and viewId.'),
+      ...refused, error: expect.stringContaining('Pass expectedView with browserSessionId "caller-session" and viewId "attempt-view".'),
     });
     expect(await ingress.execute('browser.diagnostics.eval', view)).toMatchObject(refused);
     expect(await ingress.execute('scm.suggestion.apply', { path: '/repo/file', content: 'changed' })).toMatchObject(refused);

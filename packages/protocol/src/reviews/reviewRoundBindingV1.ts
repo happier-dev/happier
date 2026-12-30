@@ -87,32 +87,68 @@ export function matchesAdmittedReviewVerificationAction(
   actionId: string,
   input: unknown,
 ): boolean {
-  if (!scope?.tryIt) return matchesAdmittedReviewVerificationSuggestion(scope, actionId, input);
+  return readAdmittedReviewVerificationActionRefusal(scope, actionId, input) === null;
+}
+
+/** Null admits the Action. Undefined refuses it without any scope-specific correction. */
+export function readAdmittedReviewVerificationActionRefusal(
+  scope: ReviewVerificationScopeV1 | undefined,
+  actionId: string,
+  input: unknown,
+): string | null | undefined {
+  if (!scope?.tryIt) return matchesAdmittedReviewVerificationSuggestion(scope, actionId, input) ? null : undefined;
+  if (!REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1.has(actionId)) return undefined;
+  const recordingStart = actionId === BROWSER_RECORDING_ACTION_IDS_V1.start;
+  const recordingStop = actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop;
+  if (!('reviewId' in scope) && (recordingStart || recordingStop)) return undefined;
+
   const attempt = scope.tryIt;
-  if (!REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1.has(actionId)) return false;
-  if (!('reviewId' in scope) && (actionId === BROWSER_RECORDING_ACTION_IDS_V1.start
-    || actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop)) return false;
   const operand = readRecord(input);
-  const address = actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop ? readRecord(operand.expectedView) : operand;
-  if (address.browserSessionId !== attempt.browserSessionId || typeof address.viewId !== 'string'
-    || !attempt.viewIds.includes(address.viewId) || operand.viewerId !== undefined) return false;
+  const address = recordingStop ? readRecord(operand.expectedView) : operand;
+  const viewId = address.viewId;
+  const wrongSession = address.browserSessionId !== attempt.browserSessionId;
+  const wrongView = typeof viewId !== 'string' || !attempt.viewIds.includes(viewId);
+  const corrections: string[] = [];
+  if (wrongSession || wrongView) {
+    const assignedAddress = [];
+    if (wrongSession) assignedAddress.push(`browserSessionId ${JSON.stringify(attempt.browserSessionId)}`);
+    if (wrongView) {
+      const assignedViews = attempt.viewIds.map(id => JSON.stringify(id)).join(', ');
+      assignedAddress.push(attempt.viewIds.length === 1 ? `viewId ${assignedViews}` : `viewId set to one of ${assignedViews}`);
+    }
+    const prefix = recordingStop ? 'Pass expectedView with ' : 'Pass ';
+    corrections.push(`${prefix}${assignedAddress.join(' and ')}.`);
+  }
+  if (operand.viewerId !== undefined) corrections.push('Omit viewerId.');
+  if (wrongSession || wrongView) return corrections.join(' ');
 
   if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
     const target = readRecord(operand.target);
-    const profileId = 'reviewId' in scope ? scope.tryIt?.profileId
-      : scope.tryIt.profileIdsByView && Object.hasOwn(scope.tryIt.profileIdsByView, address.viewId)
-        ? scope.tryIt.profileIdsByView[address.viewId] : undefined;
-    return operand.engineOverride === 'managed' && operand.openerViewId === undefined
-      && operand.profileId === profileId
-      && target.kind === 'externalUrl' && isAtTryItOrigin(target.url, attempt.origin)
-      && (operand.currentUrl === undefined || isAtTryItOrigin(operand.currentUrl, attempt.origin));
+    const profileId = 'reviewId' in scope ? scope.tryIt.profileId
+      : scope.tryIt.profileIdsByView && Object.hasOwn(scope.tryIt.profileIdsByView, viewId)
+        ? scope.tryIt.profileIdsByView[viewId] : undefined;
+    if (operand.engineOverride !== 'managed') corrections.push('Pass engineOverride "managed".');
+    if (operand.openerViewId !== undefined) corrections.push('Omit openerViewId.');
+    if (operand.profileId !== profileId) {
+      corrections.push(profileId === undefined ? 'Omit profileId.' : `Pass profileId ${JSON.stringify(profileId)}.`);
+    }
+    const allowedLocation = attempt.origin ?? 'an HTTP or HTTPS origin';
+    if (target.kind !== 'externalUrl' || !isAtTryItOrigin(target.url, attempt.origin)) {
+      corrections.push(`Open only ${allowedLocation}. Pass target.kind "externalUrl" and target.url at that origin.`);
+    }
+    if (operand.currentUrl !== undefined && !isAtTryItOrigin(operand.currentUrl, attempt.origin)) {
+      corrections.push(`Omit currentUrl or set it to a URL at ${allowedLocation}.`);
+    }
   }
-  if (actionId === BROWSER_RECORDING_ACTION_IDS_V1.start) {
-    return operand.captureKind === 'cdpScreencast' && operand.captureSource === undefined
-      && operand.recordingId === undefined
-      && (operand.mediaTarget === undefined || readRecord(operand.mediaTarget).sessionId === attempt.browserSessionId);
+  if (recordingStart) {
+    if (operand.captureKind !== 'cdpScreencast') corrections.push('Pass captureKind "cdpScreencast".');
+    if (operand.captureSource !== undefined) corrections.push('Omit captureSource.');
+    if (operand.recordingId !== undefined) corrections.push('Omit recordingId.');
+    if (operand.mediaTarget !== undefined && readRecord(operand.mediaTarget).sessionId !== attempt.browserSessionId) {
+      corrections.push(`Omit mediaTarget or pass mediaTarget.sessionId ${JSON.stringify(attempt.browserSessionId)}.`);
+    }
   }
-  return true;
+  return corrections.length === 0 ? null : corrections.join(' ');
 }
 
 function isAtTryItOrigin(value: unknown, origin: string | undefined): boolean {

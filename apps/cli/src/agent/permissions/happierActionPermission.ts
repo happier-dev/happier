@@ -1,7 +1,6 @@
 import type { SessionModeKind } from '@happier-dev/agents';
 import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
 import type { ActionId, ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol';
-import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { SESSION_MODE_SET_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -15,7 +14,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import type { PermissionMode } from '@/api/types';
-import { matchesAdmittedReviewVerificationAction, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readAdmittedReviewVerificationActionRefusal, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { resolveCausalPermissionMode } from './causalPermissionMode';
 import { isActionOpenInToolList } from './toolListActions';
@@ -89,24 +88,24 @@ export function resolveHappierActionPermission(params: Readonly<{
     && params.spec.id === OWN_SESSION_REPORT_ACTION_ID
     && params.callerSession !== undefined
     && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
-  const admittedVerificationAction = params.permissionMode === 'read-only'
-    && matchesAdmittedReviewVerificationAction(params.reviewVerification, params.spec.id, params.input);
+  const verificationRefusal = params.permissionMode === 'read-only'
+    ? readAdmittedReviewVerificationActionRefusal(params.reviewVerification, params.spec.id, params.input)
+    : undefined;
   const asksToEnterPlan = params.sessionModeKind !== 'plan' && params.callerIsSession === true
     && params.spec.id === SESSION_MODE_SET_ACTION_ID_V1 && operands.modeId === 'plan'
     && params.callerSession !== undefined
     && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
   return hasHappierActionEffectCeiling(params.permissionMode)
     && !reportsInOwnSession
-    && !admittedVerificationAction
+    && verificationRefusal !== null
     && !asksToEnterPlan
     && params.spec.sideEffectClass !== 'none'
     && params.spec.sideEffectClass !== 'read'
     ? {
         decision: 'denied',
         reasonCode: 'permission_exceeds_ceiling',
-        rationale: params.reviewVerification?.tryIt && params.spec.id === BROWSER_RECORDING_ACTION_IDS_V1.stop
-          && operands.expectedView === undefined
-          ? 'permission_exceeds_ceiling: Pass expectedView with the recording view’s browserSessionId and viewId.'
+        rationale: verificationRefusal !== undefined
+          ? `permission_exceeds_ceiling: ${verificationRefusal}`
           : params.sessionModeKind === 'plan' || params.permissionMode === 'plan'
             ? `permission_exceeds_ceiling: This Action is unavailable in plan mode. ${PLAN_HOLD_AGENT_GUIDANCE}`
             : `permission_exceeds_ceiling: This Action is unavailable in ${params.permissionMode} mode.`,
