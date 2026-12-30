@@ -58,7 +58,7 @@ it('reads each shown exploration through the scoped Home and leaves unshown tabs
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: raw => {
         const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
         if (query.operation !== 'versionComparison') throw new Error('Expected the version comparison operation');
-        const detail = query.input.detail;
+        const { detail }: VersionComparisonInputV1 = query.input;
         const result = detail?.kind === 'breakdown' ? { kind: 'breakdown', status: 'ready', hasMore: false, rows: [] }
             : detail?.kind === 'way' ? { kind: 'way', status: 'no-funnel' } : comparison;
         return { body: { ok: true, result } };

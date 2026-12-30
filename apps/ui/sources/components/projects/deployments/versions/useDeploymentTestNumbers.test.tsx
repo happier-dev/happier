@@ -41,7 +41,7 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: (raw) => {
         const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
         if (query.operation !== 'versionComparison') throw new Error('Expected the version comparison operation');
-        const { detail } = query.input;
+        const { detail }: VersionComparisonInputV1 = query.input;
         if (detail?.kind === 'way') return { body: { ok: true, result: { kind: 'way', status: 'ready', steps: [['$pageview', 900], ['field_pressed', 300], ['signed_up', 90]].map(([event, reached]) =>
             ({ step: { event }, versions: ids.map((id) => ({ version: id, reached })) })) } } };
         if (detail?.kind !== 'breakdown') throw new Error('Expected a detail');
