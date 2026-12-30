@@ -27,6 +27,8 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
+import { AskUserQuestionChoices } from '@/components/tools/renderers/workflow/AskUserQuestionChoices';
+import { QuestionKeptPicture } from '@/components/tools/renderers/workflow/QuestionAnswerMedia';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { AgentInputDocumentPreviewText } from '@/components/sessions/agentInput/components/AgentInputDocumentPreviewText';
@@ -60,6 +62,8 @@ export type WorkflowReviewCardProps = Readonly<{
     waitForYou: boolean;
     previousAttemptResult?: JsonValue;
     invocationId?: string;
+    /** The Home the pictures of a Wait's choices are read from. */
+    serverId?: string;
     onOpenWaitResource?: (intent: PluginUiOpenResourceIntentV1) => Promise<boolean>;
     /** The exact frozen Wait's authored question and selected occurrence identity. */
     waitIdentity?: Readonly<{
@@ -148,9 +152,24 @@ const styles = StyleSheet.create((theme) => ({
     previewScroll: { maxHeight: 240 },
 }));
 
-function WorkflowWaitPresentation(props: Omit<React.ComponentProps<typeof WorkflowWaitCard>, 'theme' | 'noteLabel'>): React.ReactElement {
+function WorkflowWaitPresentation({ serverId, ...props }: Omit<React.ComponentProps<typeof WorkflowWaitCard>, 'theme' | 'noteLabel' | 'choiceList'>
+    & Pick<WorkflowReviewCardProps, 'serverId'>): React.ReactElement {
     const { theme } = useUnistyles();
-    return <WorkflowWaitCard {...props} theme={usePluginUiTheme(theme)} noteLabel={t('workflows.review.requiredWaitNote')} />;
+    const { choices, settlement } = props.wait;
+    const selected = choices.findIndex(({ id }) => id === props.selectedId);
+    // Choices with pictures are compared as in a question; an answer shows them again, a withdrawn one has none to show.
+    const pictured = choices.some(({ picture }) => picture) && (!settlement || selected >= 0);
+    return <WorkflowWaitCard {...props} theme={usePluginUiTheme(theme)} noteLabel={t('workflows.review.requiredWaitNote')}
+        choiceList={pictured ? <AskUserQuestionChoices questionIndex={0} questionLabel={props.wait.title} multiSelect={false} prominent
+            choices={choices.map(({ label, description, picture }) => ({ label, description: description ?? '', picture }))}
+            selected={new Set(selected < 0 ? [] : [selected])} recommendedIndex={null} recorded={settlement !== undefined}
+            canInteract={!settlement && !props.disabled && props.onSelect !== undefined}
+            renderPicture={(index) => {
+                const picture = choices[index]?.picture;
+                return picture ? <QuestionKeptPicture serverId={serverId} picture={picture} role="choice" testID={`ask-user-question.picture:0:${index}`} /> : null;
+            }}
+            onToggle={(index) => { const choice = choices[index]; if (choice) props.onSelect?.(choice.id); }}
+            onSubmitKey={() => false} /> : undefined} />;
 }
 
 /** The touch key of a value edited as one field (the whole result, or a decision). */
@@ -540,7 +559,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             {props.waitForYou && props.waitIdentity?.previousResult
                 ? <WorkflowReviewValue {...props.waitIdentity.previousResult} testIDPrefix={`${prefix}-previous-result`} /> : null}
             {wait && (wait.waitKind || wait.links.length > 0 || hasChoices || wait.settlement) ? <SectionContentRow>
-                <WorkflowWaitPresentation wait={wait} testIDPrefix={`${prefix}-wait`} note={note} disabled={blocked}
+                <WorkflowWaitPresentation wait={wait} serverId={props.serverId} testIDPrefix={`${prefix}-wait`} note={note} disabled={blocked}
                     selectedId={selectedChoice?.id} onOpenResource={props.onOpenWaitResource}
                     onSelect={held && !props.readOnly ? (id) => {
                         if (!blocked && id !== selectedChoice?.id) updateText(serializeWorkflowReviewValue(id, props.contract));

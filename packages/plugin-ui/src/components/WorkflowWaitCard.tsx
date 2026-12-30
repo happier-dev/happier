@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { View } from 'react-native';
 import type { PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/contributions/ui/resourceLinks';
@@ -98,6 +98,8 @@ export type WorkflowWaitCardProps = Readonly<{
   note: string;
   noteLabel: string;
   onSelect?: (choiceId: string) => void;
+  /** The host's own drawing of the choices, also of the one that was given: it can load the pictures they carry. */
+  choiceList?: ReactNode;
   onNoteChange: (note: string) => void;
   onOpenResource?: (intent: PluginUiOpenResourceIntentV1) => unknown;
   settlementLabel?: string;
@@ -128,7 +130,7 @@ export function WorkflowWaitCard(props: WorkflowWaitCardProps): ReactElement {
     </View> : null}
     {/* The answers are one radio group (the shared mark, one tab stop, arrows move and choose), each choice's
         meaning beneath its name; the host's decision button settles the chosen one. */}
-    {!wait.settlement && wait.choices.length > 0 ? <HappierRadioChoiceList theme={theme} accessibilityLabel={wait.title}
+    {props.choiceList ? props.choiceList : !wait.settlement && wait.choices.length > 0 ? <HappierRadioChoiceList theme={theme} accessibilityLabel={wait.title}
       value={props.selectedId ?? null} disabled={props.disabled || !props.onSelect}
       onChange={(choiceId) => props.onSelect?.(choiceId)}
       options={wait.choices.map((choice) => ({ id: choice.id, title: choice.label, testID: `${prefix}-choice-${choice.id}`,
@@ -139,7 +141,7 @@ export function WorkflowWaitCard(props: WorkflowWaitCardProps): ReactElement {
         accessibilityLabel={props.noteLabel} editable={!props.disabled} onChangeText={props.onNoteChange} />
     </> : null}
     {wait.settlement ? <View style={{ gap: space.s4 }}>
-      {wait.settlement.choiceLabel ? <HappierText variant="body" emphasis="semiBold" style={{ color: theme.colors.text }}>{wait.settlement.choiceLabel}</HappierText> : null}
+      {wait.settlement.choiceLabel && !props.choiceList ? <HappierText variant="body" emphasis="semiBold" style={{ color: theme.colors.text }}>{wait.settlement.choiceLabel}</HappierText> : null}
       {wait.settlement.note ? <HappierText variant="body" selectable style={{ color: theme.colors.text }}>{wait.settlement.note}</HappierText> : null}
       {props.settlementLabel ? <HappierText variant="meta" style={{ color: theme.colors.secondaryText }}>{props.settlementLabel}</HappierText> : null}
     </View> : null}

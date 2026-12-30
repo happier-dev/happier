@@ -311,7 +311,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   tile: {
     flexGrow: 1,
-    flexBasis: 200,
+    // Lab story 6: two stand beside each other on a phone too.
+    flexBasis: 160,
     minWidth: 0,
     overflow: 'hidden',
     borderRadius: 8,

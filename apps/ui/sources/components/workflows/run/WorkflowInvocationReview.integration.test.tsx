@@ -4,6 +4,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as React from 'react';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
+import { StoredImagePicture } from '@/components/ui/media/StoredImagePicture';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { resolveActionTitle } from '@/text/actionTitles';
 import 'fake-indexeddb/auto';
@@ -39,6 +40,7 @@ import { BaseModal } from '@/modal/components/BaseModal';
 import { ScopedAuthoringComposer } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createValidPluginBrandPngFixture } from '@/dev/testkit/fixtures/pluginImageFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -125,6 +127,11 @@ vi.mock('@/utils/web/radixCjs', async () => {
     const focus = boundary.requireRadixFocusScope();
     return { requireRadixDialog: () => dialog, requireRadixDismissableLayer: () => layers, requireRadixFocusScope: () => focus };
 });
+const readPicture = vi.hoisted(() => vi.fn<typeof import('@/sync/ops/actions/defaultActionExecutor').readArtifactViewThroughAction>());
+vi.mock('@/sync/ops/actions/defaultActionExecutor', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/defaultActionExecutor')>(),
+    readArtifactViewThroughAction: readPicture,
+}));
 const accountId = 'review-integration-account';
 const runId = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
@@ -145,6 +152,10 @@ const contract = { kind: 'json', schema: { type: 'object', properties: {
 }, required: ['summary', 'approved'] } } as const;
 const originalValue = { summary: 'Published', approved: false, retained: { exact: [1, 2] } };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+const pictureChoices = [
+    { id: 'day', label: 'The day picture', picture: { artifactId: 'day', bodyVersion: 3, description: 'A pale morning sky' } },
+    { id: 'night', label: 'The night picture', picture: { artifactId: 'night', bodyVersion: 4, description: 'A dark sky with one moon' } },
+];
 type Row = { index: WorkflowRunInvocationIndexV1; contentEnvelope: string; parentRevision: number };
 const disposals: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -161,7 +172,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ actionApproval?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ actionApproval?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -177,7 +188,7 @@ async function harness(options: Readonly<{ actionApproval?: boolean; imageResult
         document: { text: 'Implement the proposal', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
     if (!validateWorkflowDefinition(proposal).valid) throw new Error('Plan fixture must be semantically valid, not merely schema-shaped');
     const value = options.plan ? { document: 'Implement this exact reviewed plan.\nKeep the second paragraph.', ...(options.planProposal ? { proposal } : {}) } : originalValue;
-    const waitMetadata = { waitKind: 'Release decision', choices: [{ id: 'ship', label: 'Ship', requireNote: true }] };
+    const waitMetadata = { waitKind: 'Release decision', choices: options.picturedWait ? pictureChoices : [{ id: 'ship', label: 'Ship', requireNote: true }] };
     const imageRef = { kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } }, path: [], optional: true };
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: proposal.defaults, blocks: [
         ...(options.imageResult ? [{ kind: 'wait', id: 'picture', document: { text: 'Attach a picture', references: [], attachments: [] } }] : []),
@@ -1312,6 +1323,34 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             expect(text).toContain('All reviewers signed off');
         });
         expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
+    });
+
+    it('shows the pictures of a Wait beside their choices and keeps them with the answer', async () => {
+        const bytes = createValidPluginBrandPngFixture();
+        readPicture.mockImplementation(async (id, scope, _signal, revision) => {
+            if (scope.serverId !== 'srv_workflow-review-integration' || scope.accountId !== accountId) throw new Error('Picture read lost its Home or Account');
+            if (id !== 'day' || revision?.bodyVersion !== 3) return null;
+            const artifact = { id, bodyVersion: 3, title: id, isDecrypted: true, access: 'owner' as const, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                body: { blobId: 'ca78c733-497e-41f3-94c9-65c09c68201b', mime: 'image/png', sizeBytes: bytes.length, sha256: '0'.repeat(64) } };
+            return { artifact, latest: artifact, savedAt: 1, binaryBytes: bytes };
+        });
+        routerMock.module.router.setParams({ invocationId: heldId });
+        const h = await harness({ wait: true, fieldlessWait: true, richWait: true, picturedWait: true, runScreen: true });
+        const expectPictures = () => vi.waitFor(() => {
+            expect(h.screen.findAllByType(StoredImagePicture).map(({ props }) => [props.accessibilityLabel, props.uri])).toEqual([['A pale morning sky', expect.stringMatching(/^blob:/)]]);
+            // One that can't be loaded says what it shows.
+            expect(h.screen.findByTestId('ask-user-question.picture:0:1.words')).not.toBeNull();
+            expect(h.screen.getTextContent()).toContain('A dark sky with one moon');
+        });
+        await expectPictures();
+        await h.screen.pressByTestIdAsync('ask-user-question.option:0:1');
+        await h.screen.pressByTestIdAsync('workflow-review-use');
+        await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+        expect(h.readProgress().result).toBe('night');
+        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull());
+        await expectPictures();
+        expect(h.screen.findByTestId('ask-user-question.option:0:1')?.props.accessibilityState).toMatchObject({ checked: true, disabled: true });
+        expect(h.screen.getTextContent()).toContain(t('workflows.run.answeredByYou'));
     });
 
     it.each(['Run pane', 'Inbox detail'] as const)('shows a prompt-only Hold question once in the %s', async (surface) => {

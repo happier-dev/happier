@@ -402,6 +402,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     };
     return <View style={!props.compact ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : progress.blockKind === 'wait' ? undefined : { flex: 1, minHeight: 0 }}>
         <WorkflowReviewCard progress={progress} contract={contract} waitForYou={progress.blockKind === 'wait'} invocationId={invocation.id}
+            serverId={accountLifetime?.scope.serverId}
             onOpenWaitResource={accountLifetime?.isCurrent() ? async (intent) => (
                 accountLifetime.isCurrent() && props.current() ? openResource(intent) : false
             ) : undefined}
