@@ -303,8 +303,15 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
     if (new URL(String(config.url)).pathname === '/v1/home/governance/get') {
       expect(config.method).toBe('POST');
       expect(new URL(String(config.url)).origin).toBe('https://prepare-home.test');
-      expect(AxiosHeaders.from(config.headers).get('Authorization')).toBe(`Bearer ${token}`);
-      expect(HomeGovernanceGetInputV1Schema.parse(config.data)).toEqual({ projection: 'session_defaults' });
+      const headers = AxiosHeaders.from(config.headers);
+      const body = HomeGovernanceGetInputV1Schema.parse(config.data);
+      expect(body).toEqual({ projection: 'session_defaults' });
+      if (headers.has(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) {
+        expect(verifiesPrepareRead({ headers: headers.toJSON(), method: 'POST',
+          path: '/v1/home/governance/get', body, effectActionId: 'home.governance.get' })).toBe(true);
+      } else {
+        expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
+      }
       return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
     }
     if (config.method === 'POST' && new URL(String(config.url)).pathname === managedMachineActionEndpointPathV1('machines.managed.list')) {
