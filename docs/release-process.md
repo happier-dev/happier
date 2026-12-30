@@ -764,12 +764,7 @@ producing it, rather than depending on what a build image happens to contain.
   stages the same bytes into `vendor/iroh/`, where the existing exact-set asset
   verifier checks the staged files and records per-file digests, so a web output
   cannot be published without it.
-- **Relay image evidence.** The existing Docker publisher requests BuildKit
-  SBOM and provenance attestations, captures the immutable pushed digest, then
-  inspects that exact index for Linux AMD64 and Linux ARM64 with immutable
-  platform digests. Predicate annotations are not a release acceptance gate.
-  This is image-content evidence; it is distinct from
-  the Cargo-graph CycloneDX files packaged with native and browser carriers.
+- **Relay image.** Happier does not publish an Iroh relay image.
 - **Performance evidence.** The reusable test workflow exposes
   `run_workspace_sync_performance` for an explicit manual or release evidence
   run. It enables the existing 1 GiB direct-and-relay fixture and records its

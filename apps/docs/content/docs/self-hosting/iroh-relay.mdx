@@ -131,12 +131,8 @@ simulate them.
 
 Compose only checks that the image variable is set. It does not look inside the
 reference, so pinning the digest is your responsibility: a mutable tag would
-start without complaint. The trustworthy image is the one the repository
-publisher pushed with BuildKit SBOM and provenance attestations. The publisher
-captures the pushed digest and inspects that exact multi-platform index for the
-Linux AMD64 and ARM64 images and their attestation manifests. Take the reported
-digest from that publication rather than from a tag that can move underneath
-you.
+start without complaint. Happier does not publish a relay image. Build from
+the relay Dockerfile and use the resulting image digest.
 
 The process exposes aggregate upstream metrics on container port 9090. The
 provided Compose profile deliberately does not publish that port. Attach a

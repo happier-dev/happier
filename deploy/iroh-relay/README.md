@@ -126,8 +126,5 @@ does not publish; connect a private existing metrics network/collector when
 operational monitoring is configured.
 
 The runtime image includes the selected upstream MIT license and the
-BSD-3-Clause notice for the Tailscale-derived portions of the relay. The
-BuildKit SBOM attestation describes the contents BuildKit observed in each
-published platform image. The publisher verifies the attestation manifests are
-attached to the exact pushed digest; no separate relay publication pipeline or
-in-container image self-digest check exists.
+BSD-3-Clause notice for the Tailscale-derived portions of the relay. Happier
+does not publish a relay image.
