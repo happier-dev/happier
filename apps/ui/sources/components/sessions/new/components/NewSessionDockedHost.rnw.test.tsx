@@ -2,9 +2,13 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
+
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 const viewport = vi.hoisted(() => ({ width: 1440 }));
 
@@ -61,17 +65,29 @@ it.each(['menu row', 'review face'] as const)('seats a New Session from the spli
     viewport.width = 1440;
     const scope = await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
     const context = createSurfaceContext();
+    const surface: PluginUiSurfaceContextV1 = {
+        pluginId: 'com.acme.fixture',
+        contributionId: 'details',
+        surfaceId: 'task-details',
+        placement: 'appSurface',
+        platform: 'web',
+        channel: 'internal',
+        resourceScope: [],
+        diagnostics: [],
+    };
     const present = createPluginUiPrivatePresentationHost({ displayName: 'Task actions' });
     const handle = createPluginOpenNewSessionHostApiHandler({
-        pluginId: context.pluginId,
-        contributionLocalId: context.contributionId,
+        pluginId: surface.pluginId,
+        contributionLocalId: surface.contributionId,
         accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
         isCurrent: () => true,
         executeSelectedOperation: async () => { throw new Error('An ordinary seed needs no operation'); },
     });
     const hostApi = createHostApiStub(context, {
         openNewSession: async (payload) => {
-            expect(await handle({ version: 1, method: 'openNewSession', payload, requestId: 'draft', surface: context })).toBeNull();
+            expect(await handle({
+                version: 1, method: 'openNewSession', payload: projectNativeJsonValueForTransport(payload), requestId: 'draft', surface,
+            })).toBeNull();
         },
     });
     const host = document.createElement('div');
@@ -91,8 +107,8 @@ it.each(['menu row', 'review face'] as const)('seats a New Session from the spli
         disconnect() {}
     };
     const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
-    const preparation = Promise.withResolvers<void>();
-    const launch = Promise.withResolvers<void>();
+    const preparation = createDeferred<void>();
+    const launch = createDeferred<void>();
     const modes: string[] = [];
     function LaunchControl() {
         const [pending, setPending] = React.useState(false);
