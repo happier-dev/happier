@@ -50,7 +50,7 @@ const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowA
 const { showRepeatResultSheet } = await import('./RepeatResultSheet');
 const { UseResultAgainButton } = await import('./UseResultAgainButton');
 const { RepeatResultLine } = await import('./RepeatResultButton');
-const { createRepeatResultForm } = await import('./repeatResult');
+const { createRepeatResultForm, followRepeatResultSchedule } = await import('./repeatResult');
 const { buildTriggerTarget } = await import('../triggers/sessionTriggerForm');
 
 const SESSION = 'shop-session';
@@ -72,16 +72,18 @@ const readRow = () => ({ key: 'report', serverId, artifact: ARTIFACT, returned: 
 const hosts = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) => screen.findAllByTestId(testID).filter(node => typeof node.type === 'string');
 const written = () => server.calls.filter(call => call.actionId !== 'workflow.trigger.list');
 
-function savedSet(enabled: boolean, target: unknown, name: string | null = null): WorkflowTriggerSetV1 {
+function savedSet(enabled: boolean, target: unknown, name: string | null = null, scheduleExpr = '0 9 * * 1#1'): WorkflowTriggerSetV1 {
     return WorkflowTriggerSetV1Schema.parse({ automationId: 'repeat', scopeSessionId: SESSION, revision: 4, enabled, health: 'available', target,
         ...(name ? { display: { name, description: null } } : {}),
         triggers: [{ id: 'monthly', revision: 1, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null, kind: 'schedule', enabled,
-            schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1#1', everyMs: null, timezone: 'Europe/Berlin' }, nextRunAt: Date.parse('2099-04-06T07:00:00Z') }] });
+            schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: 'Europe/Berlin' }, nextRunAt: Date.parse('2099-04-06T07:00:00Z') }] });
 }
-function readTarget() {
-    const target = buildTriggerTarget(createRepeatResultForm({ result: readRow(), session: { serverId, sessionId: SESSION,
+const DAILY = { kind: 'schedule', schedule: { repeat: 'daily', day: 1, hour: 9, minute: 0 }, expression: '0 9 * * *', timezone: 'Europe/Berlin' } as const;
+function readTarget(when?: typeof DAILY) {
+    const form = createRepeatResultForm({ result: readRow(), session: { serverId, sessionId: SESSION,
         turns: [TURN],
-        messages: [{ kind: 'user-text', id: 'asked', localId: null, seq: 4, text: PROMPT, createdAt: 10 }, SAVED as unknown as Message] }, timezone: 'Europe/Berlin' }).then);
+        messages: [{ kind: 'user-text', id: 'asked', localId: null, seq: 4, text: PROMPT, createdAt: 10 }, SAVED as unknown as Message] }, timezone: 'Europe/Berlin' });
+    const target = buildTriggerTarget((when ? followRepeatResultSchedule(form, when) : form).then);
     if (!target) throw new Error('the fixture needs a runnable target');
     return target;
 }
@@ -234,7 +236,8 @@ describe('the ways into it', () => {
         expect(screen.findByTestId('repeat-result.open')).toBeNull();
     });
 
-    it('asks which month for another one, and starts exactly that month', async () => {
+    it.each([{ chat: 'no schedule', when: null }, { chat: 'one that comes every day', when: DAILY }])('asks which month for another one, and starts exactly that month, in a chat with $chat', async ({ when }) => {
+        if (when) saved = [savedSet(true, readTarget(when), null, when.expression)];
         const answer = server.answer;
         server.answer = (call) => {
             if (call.actionId === 'workflow.run.start') throw new WorkflowActionError({ message: 'access_denied', rawCode: 'access_denied' });

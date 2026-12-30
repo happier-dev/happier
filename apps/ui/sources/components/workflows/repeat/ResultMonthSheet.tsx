@@ -27,7 +27,7 @@ import { SourceMarks } from './SourceMarks';
 import type { RepeatResultSource } from './repeatResultSources';
 import { useRepeatMadeMonths, useRepeatResultOrigin } from './useRepeatResultOrigin';
 import { monthName, offeredMonths, readTitledMonth } from './repeatDates';
-import { buildRepeatResultRunRequest, createRepeatResultForm, readRepeatResultForm, readRepeatResultPeriod, type RepeatResultSchedule } from './repeatResult';
+import { buildRepeatResultRunRequest, createRepeatResultForm, followRepeatResultSchedule, readRepeatResultForm, readRepeatResultPeriod, type RepeatResultSchedule } from './repeatResult';
 import { describeRepeatResultCard } from './repeatResultCard';
 
 /** A year back is what the menu names; the two newest free ones stand on the cards. */
@@ -54,8 +54,12 @@ function ResultMonthSheet(props: SheetProps & CustomModalInjectedProps) {
     const navigateToSession = useNavigateToSession();
     const { runNow, refusal } = useWorkflowRunNowController(useActiveServerAccountScopeLifetime());
     const [making, setMaking] = React.useState(false);
-    const [held] = React.useState(() => (schedule ? readRepeatResultForm(schedule) : null)
-        ?? createRepeatResultForm({ result: row, session: readSession(), timezone: readDeviceTimeZone() ?? 'UTC' }));
+    const [held] = React.useState(() => {
+        const monthly = createRepeatResultForm({ result: row, session: readSession(), timezone: readDeviceTimeZone() ?? 'UTC' });
+        const saved = schedule ? readRepeatResultForm(schedule) : null;
+        // One that comes every day or week takes no month by itself; this one asks for one.
+        return saved ? followRepeatResultSchedule(saved, { ...monthly.when, timezone: saved.when.timezone }) : monthly;
+    });
     const form = React.useMemo(() => held.then.prompt || !prompt ? held : { ...held, then: { ...held.then, prompt } }, [held, prompt]);
     const made = useRepeatMadeMonths(readSession);
     const timeZone = form.when.timezone ?? 'UTC';
