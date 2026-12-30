@@ -1998,7 +1998,9 @@ function fixture(savedDefinition = definition) {
   };
   const definitions = createWorkflowDefinitionActions({ artifactStore,
     encodeListCursor: (row) => row.artifactId, assertDefinitionWriteAllowed: () => { throw new Error('Unexpected fixture definition policy write'); } });
-  const toTrigger = (id: string, enabled = trigger.enabled): AutomationTriggerDetail => ({ ...trigger, enabled, id: AutomationTriggerIdSchema.parse(id),
+  const toTrigger = (
+    id: string, enabled = trigger.enabled, schedule: Extract<AutomationTriggerDetail, { kind: 'schedule' }>['schedule'] = trigger.schedule,
+  ): Extract<AutomationTriggerDetail, { kind: 'schedule' }> => ({ ...trigger, enabled, schedule, id: AutomationTriggerIdSchema.parse(id),
     revision: 0, createdAt: 1, updatedAt: 1, nextRunAt: 2, triggerDefinitionEnvelope: null });
   const actionDetail = (automationId: string, triggerId: string,
     value: Extract<AutomationTriggerDefinitionInput, { kind: 'action' }>, revision = 0) => {
@@ -2128,7 +2130,8 @@ function fixture(savedDefinition = definition) {
             : value.trigger.kind === 'runLifecycle'
             ? AutomationTriggerDetailSchema.parse({ ...value.trigger, id: value.triggerId,
               revision: 0, createdAt: 1, updatedAt: 1, remainingOccurrences: 1,
-              status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: null }) : toTrigger(value.triggerId, value.trigger.enabled)), executionRecipe: input.executionRecipe };
+              status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: null })
+            : toTrigger(value.triggerId, value.trigger.enabled, value.trigger.schedule)), executionRecipe: input.executionRecipe };
         rows.set(row.id, row); return row;
       },
       reconcile: async (id, input) => {
@@ -7094,6 +7097,55 @@ describe('workflow trigger Automation composition', () => {
     expectDeclaredActionOutput('workflow.trigger.remove', await actions.remove({ automationId: added.set.automationId, triggerId: added.triggerId! }));
     expect((await actions.list({ lifetimeSession: { sessionId: 'session-one' } })).sets[0]?.triggers).toEqual([]);
   });
+  it('preserves the reviewed fixed Action when the Account authorizes its first Session-lifetime schedule', async () => {
+    const source = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+      inputs: [{ name: 'selectedSession', valueType: 'string', required: true }],
+      blocks: [{ kind: 'action', id: 'check', actionId: 'session.status.get',
+        input: { sessionId: { kind: 'input', name: 'selectedSession' } } }],
+    });
+    const f = fixture(source);
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      nativeAccount: { accountId: 'machine-custodian', serverId: 'home', isCurrent: async () => true },
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    });
+    let approval: ApprovalRequest | null = null;
+    const executor = f.executor(actions, {
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] } } }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'scoped-approval' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverId === 'home'
+        && origin.accountId === 'owner' && origin.caller.kind === 'host',
+    });
+    const cli = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'review-session-schedule' } as const;
+    const request = { workflow, lifetimeSession: { sessionId: 'session-one' },
+      trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'Europe/Amsterdam' } },
+      inputs: { selectedSession: 'selected-source-session' }, actionApproval: 'automatic' } as const;
+
+    expect(await executor.execute('workflow.trigger.add', request, cli))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.rows.size).toBe(0);
+    await executor.execute('approval.request.decide', { artifactId: 'scoped-approval', decision: 'approve' },
+      { ...cli, surface: 'ui' });
+    const decided = ApprovalRequestV2Schema.parse(approval);
+    expect(decided.execution, JSON.stringify(decided.execution)).toMatchObject({ ok: true });
+    const [row] = f.rows.values();
+    expect(row).toMatchObject({ scopeSessionId: 'session-one', triggers: [request.trigger] });
+    const stored = row?.executionRecipe;
+    if (stored?.v !== 2 || stored.workflow.t !== 'plain') throw new Error('Expected the saved Workflow recipe');
+    expect(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(stored.workflow.v).actionApprovals).toEqual([{
+      triggerId: row?.triggers[0]?.id,
+      operation: {
+        parent: { actionId: 'workflow.trigger.add', input: request },
+        approvedBy: { accountId: 'owner' },
+        steps: [{ actionId: 'session.status.get', input: { sessionId: 'selected-source-session' } }],
+      },
+    }]);
+  });
+
   it('deletes an empty Session trigger set through the Account Action and strict receipt reader', async () => {
     const f = fixture();
     const actions = createWorkflowTriggerActions({ ...f.deps, resolveSession: async () => ({ project, nativeGoalOwner: false }) });

@@ -2537,7 +2537,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ...display, enabled: triggers.length > 0,
         assignments: projectAssignments(targetProject), triggers }, context, caller, undefined, fixedEnvironments(prepared, context));
     },
-    add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, scope?: AdmittedSessionWrite, readRunActionStep?: ReadRunActionStep) => {
+    add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, options?: Readonly<{
+      scope?: AdmittedSessionWrite;
+      readRunActionStep?: ReadRunActionStep;
+      reviewedInput?: WorkflowTriggerAddRequestV1;
+    }>) => {
+      const { scope, readRunActionStep, reviewedInput } = options ?? {};
       const parsed = WorkflowTriggerAddRequestV1Schema.parse(raw);
       admitArming(WORKFLOW_TRIGGER_ADD_ACTION_ID, parsed, caller, scope);
       const input = { ...parsed, trigger: AutomationTriggerDefinitionInputSchema.parse(parsed.trigger) };
@@ -2593,6 +2598,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         await deps.resolveRunSource(input.trigger.source, caller);
       }
       const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
+      const parent = { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: approvalInput(reviewedInput ?? input) } as const;
       const context = triggerContext({ ...input, ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }),
         ...(deploymentEnvironment?.previewRole === 'preview_admission' ? { deploymentPreview: {
           serverId: deploymentEnvironment.serverId, environmentId: deploymentEnvironment.environmentId } } : {}) }, target, targetProject, caller);
@@ -2678,10 +2684,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           triggerKind: input.trigger.kind,
           enabled: input.trigger.enabled, mode: input.actionApproval,
           initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
-          parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
+          parent, caller });
         await keepOwnApprovals({ context: mergedContext, definition: admittedSource.definition, project: retainedProject, target,
           row, previous: current,
-          parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
+          parent, caller });
         if (scheduleConsent) {
           mergedContext.actionApprovals = [...(mergedContext.actionApprovals ?? []), { triggerId, operation: scheduleConsent.operation }];
         }
@@ -2715,7 +2721,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, triggerId, enabled: input.trigger.enabled,
         triggerKind: input.trigger.kind,
         mode: input.actionApproval, initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
-        parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
+        parent, caller });
       if (input.armingCustody !== undefined) context.display ??= { name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null };
       const prepared = await prepareTriggerProjection({ target, context }, scope?.sessionId, admittedSource, resolveSelectedWorkflow(targetProject, caller));
       const fixedTargets = fixedEnvironments(prepared, context, scope?.sessionId);
@@ -3243,6 +3249,33 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const sets = await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow })));
     return keepGoingOnly ? sets.filter(set => isKeepGoingTriggerTargetV1(set.target)) : sets;
   };
+  const addSessionTrigger = async (raw: SessionTriggerAddRequestV1, caller?: Caller, review?: Readonly<{
+    mode: NonNullable<Parameters<typeof prepareActionConsent>[0]['mode']>;
+    accountInput: WorkflowTriggerAddRequestV1;
+  }>) => {
+    const { sessionId, onComplete, project: selectedProject, ...input } = SessionTriggerAddRequestV1Schema.parse(raw);
+    const authorized = await session(sessionId, caller);
+    if (selectedProject && !readManagedMachineTriggerAction(input.target)
+      && createCanonicalJsonSigningInput(selectedProject) !== createCanonicalJsonSigningInput(authorized.project)) {
+      refuseInput('session_trigger_project_mismatch');
+    }
+    // Judge and the optional Second opinion both use this same detached, read-only Run on the Session Agent.
+    await assertContinuationOwner(input.target, sessionId, caller, {
+      scope: 'detached', intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable', workspaceWrites: 'deny',
+    });
+    assertScopedTrigger(input.trigger, sessionId);
+    const trigger = await resolveScopedTrigger(input.trigger, sessionId, caller);
+    const result = await actions.add({ ...input, trigger, project: selectedProject ?? authorized.project,
+      ...(review === undefined ? {} : { actionApproval: review.mode }) }, caller, {
+      scope: { sessionId, onComplete, project: authorized.project, authority: authorized.authority },
+      // An approval replay binds to the Account request, including the Session lifetime and the person's placement choice.
+      ...(review === undefined ? {} : { reviewedInput: review.accountInput }),
+    });
+    try {
+      await attachPullRequest(sessionId, result, caller);
+    } catch (cause) { return withPostWriteFailure(result, cause, PR_BINDING_FAILURE_PHASE); }
+    return result;
+  };
   const sessionActions: WorkflowTriggerActions = { ...actions,
     removeSessionKeepGoingTriggers: async (raw, caller) => {
       const { sessionId } = SessionTriggerListRequestV1Schema.parse(raw);
@@ -3320,15 +3353,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     },
     add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, readRunActionStep?: ReadRunActionStep) => {
       const input = WorkflowTriggerAddRequestV1Schema.parse(raw);
-      if (!('lifetimeSession' in input) || input.lifetimeSession === undefined) return actions.add(input, caller, undefined, readRunActionStep);
-      const { lifetimeSession, workflow, target, project: selectedProject, ...fields } = input;
+      if (!('lifetimeSession' in input) || input.lifetimeSession === undefined) return actions.add(input, caller, { readRunActionStep });
+      const { lifetimeSession, workflow, target, project: selectedProject, actionApproval, ...fields } = input;
       // A Session has its own Machine, so a place that names none is never its project.
       const sessionProject = machineProject(selectedProject);
       if (selectedProject && !sessionProject) refuseInput('session_trigger_project_mismatch');
-      return sessionActions.sessionAdd({ ...fields, ...(sessionProject ? { project: sessionProject } : {}),
+      return addSessionTrigger({ ...fields, ...(sessionProject ? { project: sessionProject } : {}),
         target: target ?? { kind: 'workflow', ref: workflow! },
         sessionId: lifetimeSession.sessionId,
-        ...(lifetimeSession.onComplete === undefined ? {} : { onComplete: lifetimeSession.onComplete }) }, caller);
+        ...(lifetimeSession.onComplete === undefined ? {} : { onComplete: lifetimeSession.onComplete }) }, caller,
+        actionApproval === undefined ? undefined : { mode: actionApproval, accountInput: input });
     },
     update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => {
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
@@ -3453,26 +3487,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       caller?.signal?.throwIfAborted();
       return { sessionId: input.sessionId, sets, pullRequestLinks };
     },
-    sessionAdd: async (raw: SessionTriggerAddRequestV1, caller?: Caller) => {
-      const { sessionId, onComplete, project: selectedProject, ...input } = SessionTriggerAddRequestV1Schema.parse(raw);
-      const authorized = await session(sessionId, caller);
-      if (selectedProject && !readManagedMachineTriggerAction(input.target)
-        && createCanonicalJsonSigningInput(selectedProject) !== createCanonicalJsonSigningInput(authorized.project)) {
-        refuseInput('session_trigger_project_mismatch');
-      }
-      // Judge and the optional Second opinion both use this same detached, read-only Run on the Session Agent.
-      await assertContinuationOwner(input.target, sessionId, caller, {
-        scope: 'detached', intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable', workspaceWrites: 'deny',
-      });
-      assertScopedTrigger(input.trigger, sessionId);
-      const trigger = await resolveScopedTrigger(input.trigger, sessionId, caller);
-      const result = await actions.add(WorkflowTriggerAddRequestV1Schema.parse({ ...input, trigger, project: selectedProject ?? authorized.project }), caller,
-        { sessionId, onComplete, project: authorized.project, authority: authorized.authority });
-      try {
-        await attachPullRequest(sessionId, result, caller);
-      } catch (cause) { return withPostWriteFailure(result, cause, PR_BINDING_FAILURE_PHASE); }
-      return result;
-    },
+    sessionAdd: (raw, caller) => addSessionTrigger(raw, caller),
     sessionRemove: async (raw: SessionTriggerRemoveRequestV1, caller?: Caller) => {
       const input = SessionTriggerRemoveRequestV1Schema.parse(raw);
       const { firingTrigger } = await session(input.sessionId, caller, input.triggerId);

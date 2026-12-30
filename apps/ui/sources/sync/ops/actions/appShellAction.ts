@@ -18,7 +18,7 @@ import {
     materializeExactSessionDraftWithScopedRuntime,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { mutateInactiveSessionDraft, runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
-import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
+import { artifactContentUnavailable, captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { appendHostComposerAttachment, applyRegisteredNewSessionAgentIntent, applyRegisteredNewSessionDirectoryIntent, applyRegisteredNewSessionModelIntent } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { invokeMountedWorkRead } from './mountedWorkReadAction';
@@ -105,7 +105,9 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                     write: async request => {
                         assertCurrent();
                         if (!basis) throw new Error('usage_notice_unavailable');
-                        await account.updateArtifact(request.artifactId, request.header, request.body, basis, assertCurrent);
+                        const committed = await account.updateArtifact(request.artifactId, request.header, request.body, basis, assertCurrent);
+                        if (!committed || committed.bodyVersion === undefined) throw artifactContentUnavailable(committed);
+                        return { ok: true, revision: { headerVersion: committed.headerVersion, bodyVersion: committed.bodyVersion } };
                     },
                 });
             } finally { if (!accountContext) account.dispose(); }

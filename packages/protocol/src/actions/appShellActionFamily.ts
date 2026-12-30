@@ -1,6 +1,6 @@
 import { lazyActionSpecArray, lazyActionSpecRecord } from './lazyActionSpecValue.js';
 import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '../sessions/awareness/presentationV1.js';
-import { APP_SHELL_ACTION_IDS, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 } from './appShellActionIdsV1.js';
+import { APP_SHELL_ACTION_IDS, INBOX_NOTICE_DISMISS_ACTION_ID_V1, INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 } from './appShellActionIdsV1.js';
 export { APP_SHELL_ACTION_IDS } from './appShellActionIdsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -20,8 +20,8 @@ import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '../disc
 import { DocEditProposalDispositionV1Schema } from '../discussions/docEditProposalDispositionV1.js';
 import { SessionQuestionContextV1Schema } from '../sessions/permissions/questionV1.js';
 import type { ActionExecutorContext } from './executor/types.js';
-import { AccountNoticeDismissInputV1Schema, AccountNoticeDismissResultV1Schema } from '../activity/accountNoticeRecoveryV1.js';
-import { AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1Schema } from '../activity/accountNoticeDismissalV1.js';
+import { AccountNoticeDismissActionInputV1Schema, AccountNoticeDismissActionResultV1Schema,
+  AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1Schema } from '../activity/accountNoticeDismissalV1.js';
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
@@ -254,7 +254,7 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   'inbox.mark_all_read': z.strictObject({ targets: z.array(lazyZodSchema(() => z.extend(InboxTargetSchema, {
     shownPosition: z.optional(InboxReadPositionV1Schema),
   }))) }),
-  'inbox.notice.dismiss': AccountNoticeDismissInputV1Schema,
+  [INBOX_NOTICE_DISMISS_ACTION_ID_V1]: AccountNoticeDismissActionInputV1Schema,
   [INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1]: AccountNoticeReminderSetInputV1Schema,
   'session.draft.open': z.strictObject({ draftId: SessionDraftAddressV1Schema._zod.def.options[0].shape.draftId }),
   'session.draft.delete': z.strictObject({ draftId: SessionDraftAddressV1Schema._zod.def.options[0].shape.draftId }),
@@ -300,7 +300,7 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
     reasonCode: z.optional(z.string()),
   }))) }),
   'session.draft.delete': z.strictObject({ status: z.enum(['deleted', 'missing', 'launch_custody', 'unavailable']) }),
-  'inbox.notice.dismiss': AccountNoticeDismissResultV1Schema,
+  [INBOX_NOTICE_DISMISS_ACTION_ID_V1]: AccountNoticeDismissActionResultV1Schema,
   [INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1]: AccountNoticeReminderSetResultV1Schema,
   'session.draft.open': z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('opened'), draftId: SessionDraftAddressV1Schema._zod.def.options[0].shape.draftId }),
@@ -369,15 +369,16 @@ function createAppShellActionSpecs() {
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
   {
-    id: 'inbox.notice.dismiss', approval: { result: 'required' }, title: 'Dismiss an Inbox notice',
+    id: INBOX_NOTICE_DISMISS_ACTION_ID_V1, approval: { result: 'required' }, title: 'Dismiss an Inbox notice',
     description: 'Dismiss one current private notice on the invoking Home and own Account. Keeps its evidence and never recovers a deployment.',
     safety: 'safe', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'account',
     placements: [], bindings: { mcpToolName: 'inbox_notice_dismiss' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'notice', 'dismiss'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
-    inputSchema: AppShellActionInputSchemas['inbox.notice.dismiss'], outputSchema: AppShellActionOutputSchemas['inbox.notice.dismiss'],
+    inputSchema: AccountNoticeDismissActionInputV1Schema, outputSchema: AccountNoticeDismissActionResultV1Schema,
     inputHints: { description: 'Dismiss a notice from your Inbox while keeping its supporting information.', fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
+      { path: 'operation', title: 'Operation', widget: 'text' },
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
   {
