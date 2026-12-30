@@ -296,6 +296,21 @@ it.each([false, true])('writes linked plan Tasks before answering the open plan 
     expect(collectHostText(screen.tree)).toContain('session.planOutput.youStarted');
 });
 
+it.each([
+    ['the plan names', [{ id: 'try', title: 'Try it' }]],
+    ['the plan leaves out', undefined],
+])('saves a Task into the phase %s', async (_case, milestones) => {
+    const { screen, readTasks } = await renderPlan({ offered: true, milestones,
+        graph: [{ ...tasks[0]! }, { ...tasks[1]!, milestoneId: 'try' }] });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-card-save');
+    await waitForHomeGovernance(() => expect(readTasks()).toHaveLength(milestones ? 4 : 3));
+    const id = (title: string) => readTasks().find(row => row.title === title)!.id;
+    const parent = (title: string) => readTasks().find(row => row.title === title)!.parentId;
+    expect(parent(tasks[1]!.title)).toBe(id(milestones ? 'Try it' : 'Move the project'));
+    if (milestones) expect(parent('Try it')).toBe(id('Move the project'));
+});
+
 it('sends a revision through the permission and leaves Tasks unsaved', async () => {
     const { screen, respondToPermission } = await renderPlan({ graph: tasks });
     await screen.pressByTestIdAsync('exit-plan-request-changes');

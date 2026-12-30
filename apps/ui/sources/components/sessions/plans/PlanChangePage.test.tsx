@@ -32,7 +32,8 @@ async function openChange() {
         id: 'lead', serverId: home.offer.serverId!,
         agentState: { controlledByUser: false, requests: { [SOURCE.id]: { tool: 'ExitPlanMode', createdAt: 1, arguments: {
             plan: '# Kontor Pay brings its own payment page\n\nSo we show theirs instead of building one.',
-            tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Show their payment page' }],
+            milestones: [{ id: 'shop', title: 'Open the shop' }],
+            tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Show their payment page', milestoneId: 'shop' }],
         } } } },
     })]);
     const screen = await renderScreen(<PlanChangePage sessionId="lead" serverId={home.offer.serverId!} source={SOURCE} />);
@@ -42,7 +43,7 @@ async function openChange() {
 
 it('reads the changed plan from its address, says what it would do, and goes to the job once it is used', async () => {
     const { home, saved, screen, words } = await openChange();
-    for (const text of ['Kontor Pay brings its own payment page', 'So we show theirs instead of building one.', 'Show their payment page', 'Review']) {
+    for (const text of ['Kontor Pay brings its own payment page', 'So we show theirs instead of building one.', 'Show their payment page', 'Review', 'Open the shop']) {
         expect(words()).toContain(text);
     }
     expect(home.batches).toHaveLength(0);

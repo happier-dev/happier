@@ -5,7 +5,10 @@ import { normalizeToolNameForView } from '@/components/tools/normalization/polic
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { PlanOutputChecksV1Schema, PlanOutputTasksV1Schema, type PlanOutputCheckV1, type PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import {
+    PlanOutputChecksV1Schema, PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, validPlanMilestoneReferences,
+    type PlanOutputCheckV1, type PlanOutputMilestoneV1, type PlanOutputTaskV1,
+} from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 import { knownTools } from '@/components/tools/catalog';
 import { Modal } from '@/modal';
@@ -17,9 +20,9 @@ import { useNativePlanTaskLinks } from './useNativePlanTaskLinks';
 import { usePlanStart } from './usePlanStart';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
-export type ExitPlanInput = Readonly<{ plan: string | null; tasks: PlanOutputTaskV1[] | null; invalidTasks: boolean; checks: readonly PlanOutputCheckV1[]; watchOut: readonly string[] }>;
+export type ExitPlanInput = Readonly<{ plan: string | null; tasks: PlanOutputTaskV1[] | null; milestones?: PlanOutputMilestoneV1[]; invalidTasks: boolean; checks: readonly PlanOutputCheckV1[]; watchOut: readonly string[] }>;
 
-/** What an Agent's plan request carries: its text when it sent one, and the Tasks it proposes. */
+/** What an Agent's plan request carries: its text when it sent one, and the Tasks it proposes with their phases. */
 export function readExitPlanInput(input: unknown): ExitPlanInput {
     const parsed = knownTools.ExitPlanMode.input.safeParse(input);
     const plan = parsed.success ? parsed.data.plan : null;
@@ -27,12 +30,17 @@ export function readExitPlanInput(input: unknown): ExitPlanInput {
         ? PlanOutputTasksV1Schema.safeParse(parsed.success ? parsed.data.tasks : undefined)
         : null;
     const checks = PlanOutputChecksV1Schema.safeParse(parsed.success ? parsed.data.checks : undefined);
-    const { watchOut } = readRecord(input);
+    const { watchOut, milestones } = readRecord(input);
+    const proposed = tasks?.success && tasks.data.length > 0 ? tasks.data : null;
+    const phases = PlanOutputMilestonesV1Schema.safeParse(milestones).data;
+    // A Task that names a phase the plan doesn't have stands in the job itself; the plan stays usable.
+    const inPhases = proposed !== null && validPlanMilestoneReferences({ tasks: proposed, milestones: phases });
     return {
         checks: checks.data ?? [],
         watchOut: Array.isArray(watchOut) && watchOut.every(line => typeof line === 'string') ? watchOut : [],
         plan: typeof plan === 'string' && plan.trim().length > 0 ? plan : null,
-        tasks: tasks?.success && tasks.data.length > 0 ? tasks.data : null,
+        tasks: inPhases ? proposed : proposed?.map(({ milestoneId: _unknown, ...task }) => task) ?? null,
+        ...(inPhases && phases?.length ? { milestones: phases } : {}),
         invalidTasks: tasks?.success === false,
     };
 }
@@ -83,14 +91,14 @@ async function approvalCanReleaseTakes(
 
 export function useExitPlanApproval(
     request: NativePlanRequest,
-    { plan, tasks, checks, watchOut, invalidTasks }: ExitPlanInput,
+    { plan, tasks, milestones, checks, watchOut, invalidTasks }: ExitPlanInput,
 ): ExitPlanApproval {
     const source = useSessionTranscriptSource();
     const presented = useLayoutPresentationActive();
     const answered = source.useAgentStateSelection(agentState => agentState?.requests?.[request.id] === undefined);
     const taskSave = usePlanTaskSave({
         sessionId: source.sessionId, serverId: source.serverId, source: { kind: 'native_exit_plan', id: request.id },
-        tasks: tasks ?? NO_TASKS, visible: source.kind === 'app' && presented && tasks !== null, answered,
+        tasks: tasks ?? NO_TASKS, milestones, visible: source.kind === 'app' && presented && tasks !== null, answered,
     });
     const occurrence = {
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
@@ -128,7 +136,7 @@ export function useExitPlanApproval(
             return 'overtaken';
         }
         if (prepared?.forAgent) {
-            taskLinks.deliver({ summary: plan ?? '', checks: [...checks], risks: [...watchOut] }, prepared.forAgent, prepared.account, outcome === 'waiting');
+            taskLinks.deliver({ summary: plan ?? '', milestones, checks: [...checks], risks: [...watchOut] }, prepared.forAgent, prepared.account, outcome === 'waiting');
         }
         return outcome === 'waiting' ? 'queued_native_answer' : approving ? 'native_answer' : 'revision_requested';
     });

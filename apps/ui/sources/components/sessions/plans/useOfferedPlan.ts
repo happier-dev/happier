@@ -20,8 +20,8 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
         : (session.agentState?.requests?.[source.id] ?? session.agentState?.completedRequests?.[source.id])?.arguments ?? null);
     const asked = React.useMemo((): Read => {
         if (input === undefined) return READING;
-        const { plan, tasks } = readExitPlanInput(input);
-        return tasks ? { kind: 'read', plan: { text: plan ?? '', tasks } } : GONE;
+        const { plan, tasks, milestones } = readExitPlanInput(input);
+        return tasks ? { kind: 'read', plan: { text: plan ?? '', tasks, milestones } } : GONE;
     }, [input]);
     const [run, setRun] = React.useState<Readonly<{ id: string; read: Read }> | null>(null);
     React.useEffect(() => {
