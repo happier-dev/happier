@@ -6,7 +6,7 @@ import { resetPendingQueueState } from '@/sync/engine/pending/pendingQueueV2.tes
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import type { ServerFetch } from '@/sync/http/client';
-import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { decodeTodoStoredContent, type TodoItem } from './todoStoredContent';
 import { reorderTodos, type TodoState } from './todoOps';
 
@@ -113,6 +113,19 @@ describe('anchored todo reorder through real Account storage and KV HTTP', () =>
         expect(http.writes[0]?.map(row => row.key)).toEqual(['todo.index']);
         expect(storage.getState().todoState).toMatchObject({ undoneOrder: ['added', 'b', 'a'],
             todos: { a: { title: 'New title' } }, versions: { 'todo.added': 7, 'todo.index': 2 } });
+    });
+
+    it('keeps newer index fields through the older App reorder', async () => {
+        const http = server();
+        const extension = { groupOrder: ['future-group'] };
+        http.rows.set('todo.index', { key: 'todo.index', version: 1,
+            value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: {
+                undoneOrder: ['a', 'b'], completedOrder: ['completed'], ...extension,
+            } }) });
+        await reorderTodos(credentials, 'a', { anchorId: 'b', placement: 'after' }, { request: http.request });
+        expect(decodeBase64StoredJsonContentEnvelope(http.rows.get('todo.index')!.value))
+            .toMatchObject({ t: 'plain', v: { undoneOrder: ['b', 'a'], completedOrder: ['completed'], ...extension } });
+        expect(storage.getState().todoState).not.toHaveProperty('groupOrder');
     });
 
     it('keeps a Task a collaborator reopened where the owner drops it, without losing a finished one', async () => {

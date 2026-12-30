@@ -1,5 +1,6 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { retainStoredFields } from '../json/retainStoredFields.js';
 import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1, type VerifyResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
@@ -39,7 +40,13 @@ export type TaskResourceClientOptionsV1 = Readonly<{
 }>;
 /** Whom the person chose for each Task, by its address key. The Home's list alone never gives anybody a key. */
 export type TaskRecipientAdmissionsV1 = (taskAddressKey: string) => ItemRecipientAdmissionV1;
-export type OpenedTaskResourceV1 = Readonly<{ resource: TaskResourceV1; todo: TodoItemV1; dataKey: Uint8Array | null }>;
+export type OpenedTaskResourceV1 = Readonly<{
+  resource: TaskResourceV1;
+  todo: TodoItemV1;
+  /** Admitted storage content carried through writes. Views use todo. */
+  storedTodo: unknown;
+  dataKey: Uint8Array | null;
+}>;
 function fail(code: string): never { throw new TaskResourceClientErrorV1(code); }
 export async function openTaskResourceContentV1(resource: TaskResourceV1,
   options: Pick<TaskResourceClientOptionsV1, 'accountId' | 'admitPlainItem' | 'crypto' | 'requireCurrent'>,
@@ -68,7 +75,7 @@ export async function openTaskResourceContentV1(resource: TaskResourceV1,
   options.requireCurrent();
   const parsed = TodoItemV1StoredSchema.safeParse(value);
   if (!parsed.success || parsed.data.id !== resource.taskId) fail('task_content_invalid');
-  return { resource, todo: parsed.data, dataKey };
+  return { resource, todo: parsed.data, storedTodo: value, dataKey };
 }
 export async function sealTaskResourceContentV1(current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>, value: TodoItemV1,
   crypto: TaskResourceClientOptionsV1['crypto']): Promise<TaskResourceContentV1> {
@@ -150,7 +157,8 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   const save = async (current: OpenedTaskResourceV1, todo: TodoItemV1, expectedVersion = current.resource.version) => {
     const { resource, dataKey } = current;
-    const content = await sealTaskResourceContentV1(current, todo, options.crypto);
+    const storedTodo = retainStoredFields(current.storedTodo, current.todo, todo);
+    const content = await sealTaskResourceContentV1(current, storedTodo, options.crypto);
     const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content });
     const result = TaskResourceV1Schema.parse(await write().catch(async error => {
       // The Home refuses, before writing, an owner whose stored key wrap predates their recovery key. Refresh it, then write once.
@@ -162,7 +170,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       return await write();
     }));
     if (result.ownerAccountId !== resource.ownerAccountId || result.taskId !== resource.taskId) fail('task_content_invalid');
-    return { resource: result, todo, dataKey };
+    return { resource: result, todo, storedTodo, dataKey };
   };
   const grants = async (address: TaskResourceAddressV1) => TaskAccessGrantsListResponseV1Schema.parse(await request('GET', `${bindTaskResourcePathV1(address)}/grants`));
   const census = async (address: TaskResourceAddressV1, principal?: PrincipalRefV1) => {
@@ -214,7 +222,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     share?: Readonly<{ principal: PrincipalRefV1; admits: ItemRecipientAdmissionV1 }>): Promise<{
     promotion: TaskResourcePromotionV1; dataKey: Uint8Array;
   }> => {
-    const { resource, todo } = current;
+    const { resource, storedTodo } = current;
     if (resource.ownerAccountId !== options.accountId || resource.access !== 'owner') fail('task_access_forbidden');
     if (resource.encryptionMode !== 'e2ee' || current.dataKey) fail('task_encryption_mode_mismatch');
     const prospective = await census(resource, share?.principal);
@@ -224,7 +232,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
         admits: accountId => accountId === options.accountId || share?.admits(accountId) === true });
       const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === resource.ownerAccountId);
       if (!ownerKeyEnvelope) fail('recipient_key_unavailable');
-      const c = await options.crypto.seal(todo, dataKey);
+      const c = await options.crypto.seal(storedTodo, dataKey);
       options.requireCurrent();
       return { dataKey, promotion: {
         expectedVersion: resource.version, content: { t: 'encrypted', k: 'task', c }, ownerKeyEnvelope,
@@ -323,7 +331,8 @@ export function createTaskResourceSessionLinkPortV1(client: TaskResourceClientV1
       try {
         current = await client.read(address);
         personalStorage = personal?.accountId === address.ownerAccountId && !current.dataKey;
-        return { value: current.todo, version: current.resource.version };
+        // A personal write bypasses resource save, so its CAS loop needs the admitted storage value.
+        return { value: personalStorage ? current.storedTodo : current.todo, version: current.resource.version };
       }
       catch (error) {
         if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported' || personal?.accountId !== address.ownerAccountId) throw error;

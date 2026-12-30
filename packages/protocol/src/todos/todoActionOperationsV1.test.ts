@@ -346,10 +346,17 @@ describe('Internal Task Action revisions', () => {
   });
 
   it('excludes unreadable blockers and keeps result-back bound to the exact attempt', async () => {
+    const futureTask = { futurePresentation: { caption: 'Newer version' } };
+    const futureIndex = { futureOrder: { revision: 3 } };
+    let index = { undoneOrder: ['task'], completedOrder: [], ...futureIndex };
+    let indexVersion = 0;
     let todo = { ...createTodoItemV1({ id: 'task', title: 'Dependency', blockedBy: ['hidden'] }, 1),
-      report: 'Prior check passed', branch: 'worker/prior-task' };
+      ...futureTask, report: 'Prior check passed', branch: 'worker/prior-task' };
     let version = 1;
-    const rows = () => [{ key: 'todo.task', value: todo, version }];
+    const rows = () => [
+      { key: 'todo.task', value: todo, version },
+      { key: 'todo.index', value: index, version: indexVersion },
+    ];
     const port: AccountJsonKvCollectionPort = {
       read: async key => rows().find(row => row.key === key) ?? { value: null, version: 0 },
       list: async () => rows(),
@@ -358,6 +365,11 @@ describe('Internal Task Action revisions', () => {
         if (write.version !== version) return { success: false, errors: rows() };
         todo = write.value as typeof todo;
         version += 1;
+        const indexWrite = mutations.find(mutation => mutation.key === 'todo.index');
+        if (indexWrite) {
+          index = indexWrite.value as typeof index;
+          indexVersion += 1;
+        }
         return { success: true, results: mutations.map(mutation => ({ key: mutation.key, version: mutation.version + 1 })) };
       },
     };
@@ -376,6 +388,9 @@ describe('Internal Task Action revisions', () => {
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
       input: take, claimant: prior,
     })).toMatchObject({ status: 'applied', todo: { attemptBinding: prior, runLink: prior } });
+    expect.soft((await port.read('todo.task')).value).toMatchObject(futureTask);
+    expect((await port.read('todo.task')).value).not.toHaveProperty('blockedBy');
+    expect.soft((await port.read('todo.index')).value).toMatchObject(futureIndex);
     const release = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
       input: { taskId: 'task', expectedVersion: 3, state: 'unstarted', claim: { kind: 'release' } },
     });
@@ -384,6 +399,8 @@ describe('Internal Task Action revisions', () => {
     } });
     if (release.status !== 'applied' || !('todo' in release)) throw new Error('Release was not applied');
     expect(release.todo.attemptBinding).toBeUndefined();
+    expect((await port.read('todo.task')).value).toMatchObject(futureTask);
+    expect((await port.read('todo.index')).value).toMatchObject(futureIndex);
     const binding = { sessionId: 'worker', runId: 'new-run' };
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
       input: { taskId: 'task', expectedVersion: 4, state: 'started', claim: { kind: 'take', attemptBinding: binding } },

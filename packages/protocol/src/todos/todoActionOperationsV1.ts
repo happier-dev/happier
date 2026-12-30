@@ -1,6 +1,7 @@
 import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, createTodoBlockerStateReaderV1, resolveTodoReadinessV1,
   transitionTodoClaimV1, matchesTodoClaimResultReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoClaimAttemptBindingV1,
   type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
+import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
 import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -517,7 +518,7 @@ export async function executeInternalTaskAction(args: Readonly<{
       const indexRow = await args.port.read('todo.index');
       const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
       mutations.push({ key: 'todo.index', version: indexRow.version,
-        value: { ...index, undoneOrder: [...index.undoneOrder, ...taskIds.values()] } });
+        value: retainStoredFields(indexRow.value, index, { ...index, undoneOrder: [...index.undoneOrder, ...taskIds.values()] }) });
       args.requireCurrent();
       writing = true;
       const written = await args.port.mutate(mutations);
@@ -670,7 +671,7 @@ export async function executeInternalTaskAction(args: Readonly<{
       const reason = await graphRefusal(null, todo, ownerAccountId);
       if (reason) return { status: 'refused', reason };
     }
-    const mutations: AccountJsonKvMutation[] = [{ key, value: todo, version: expectedVersion ?? row.version }];
+    const mutations: AccountJsonKvMutation[] = [{ key, value: retainStoredFields(row.value, existing, todo), version: expectedVersion ?? row.version }];
     if (indexRow !== null) {
       const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
       let undoneOrder = index.undoneOrder;
@@ -685,7 +686,8 @@ export async function executeInternalTaskAction(args: Readonly<{
         if (todo.done) completedOrder = [taskId, ...completedOrder];
         else undoneOrder = [...undoneOrder, taskId];
       }
-      mutations.push({ key: 'todo.index', value: { ...index, undoneOrder, completedOrder }, version: indexRow.version });
+      mutations.push({ key: 'todo.index', version: indexRow.version,
+        value: retainStoredFields(indexRow.value, index, { undoneOrder, completedOrder }) });
     }
     args.requireCurrent();
     writing = true;
@@ -758,7 +760,8 @@ export async function applyInternalTaskReorder(args: InternalTaskReorderArgs): P
     }
     if (undoneOrder.every((id, offset) => id === current.undoneOrder[offset])) return;
     args.requireCurrent();
-    const result = await args.port.mutate([{ key: 'todo.index', value: { ...current, undoneOrder }, version: row.version }]);
+    const result = await args.port.mutate([{ key: 'todo.index', version: row.version,
+      value: retainStoredFields(row.value, index, { ...current, undoneOrder }) }]);
     if (!result.success) throw new InternalTaskReorderError('todo_reorder_conflict');
     const receipt = result.results.find(row => row.key === 'todo.index');
     if (!receipt) throw new Error('task_receipt_incomplete');

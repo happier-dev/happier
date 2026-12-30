@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { createTaskResourceClientV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
+import { createTaskResourceClientV1, createTaskResourceSessionLinkPortV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
 import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, TaskRecipientKeyEnvelopeCommitInputV1Schema, buildTaskAddressKeyV1, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
@@ -13,7 +13,7 @@ import { openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelo
 import { packSessionDataKeyBundle, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
-import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
+import { applyTodoSessionLinkV1, createTodoItemV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
 import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { listOwedResourceRecipientsV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -46,16 +46,17 @@ async function open(ciphertext: string, key: Uint8Array): Promise<unknown> {
   const cipher = createDecipheriv('aes-256-gcm', key, parsed.nonce); cipher.setAuthTag(parsed.authTag);
   return JSON.parse(Buffer.concat([cipher.update(parsed.ciphertext), cipher.final()]).toString());
 }
-function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current') {
+function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current', storedExtensions?: object) {
   const accounts = mode === 'e2ee' ? Promise.all([recipient('owner'), recipient('peer'), recipient('listed')]) : null;
   const accountKey = randomBytes(32);
   const todo = createTodoItemV1({ id: 'task', title: 'Original', notes: 'Private notes', links: [{ url: 'https://example.com' }] }, 1);
+  const storedTodo = { ...todo, ...storedExtensions };
   const writes: { method: string; body: unknown }[] = [];
   const requests: string[] = [];
   const envelopes = new Map<string, string>();
   let row: TaskResourceV1, revoked = false;
   const initialized = (async () => { row = TaskResourceV1Schema.parse({ ownerAccountId: 'owner', taskId: 'task', version: 1,
-    content: mode === 'plain' ? { t: 'plain', v: todo } : { t: 'encrypted', c: await seal(todo, accountKey) },
+    content: mode === 'plain' ? { t: 'plain', v: storedTodo } : { t: 'encrypted', c: await seal(storedTodo, accountKey) },
     access: 'owner', encryptionMode: mode, encryptedDataKey: null }); })();
   const options = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => ({ accountId, readHomeId: () => homeId, requireCurrent: () => {},
     crypto: { randomBytes, seal, open, readOwnXWingPublicKey: async () => (await accounts!)[accountId === 'owner' ? 0 : 1].recipient.publicKey,
@@ -181,11 +182,17 @@ describe('resource-aware task operations', () => {
     expect([...state.envelopes.keys()].sort()).toEqual(['owner', 'peer']);
   });
 
-  it('makes a Task ready for a comment thread without a key for anybody else', async () => {
-    const state = fixture('e2ee'), owner = createTaskResourceClientV1(state.options('owner'));
+  it('keeps newer content when preparing a Task for a comment thread without granting another Account a key', async () => {
+    const extension = { futureDiscussion: { id: 'thread-newer' } };
+    const state = fixture('e2ee', 'current', extension);
+    const options = state.options('owner');
+    const owner = createTaskResourceClientV1(options);
     const { promotion } = await owner.preparePromotion(await owner.read({ ownerAccountId: 'owner', taskId: 'task' }));
     expect(promotion.ownerKeyEnvelope.recipientAccountId).toBe('owner');
     expect(promotion.recipientKeyEnvelopes).toEqual([]);
+    const taskKey = await options.crypto.openKey(promotion.ownerKeyEnvelope.encryptedDataKey);
+    if (!taskKey) throw new Error('Expected the owner to open the promoted Task');
+    expect(await options.crypto.open(promotion.content.c, taskKey)).toMatchObject(extension);
   });
 
   it('seals and sends nothing when the Home names a key for the owner that this device does not hold', async () => {
@@ -342,6 +349,99 @@ describe('resource-aware task operations', () => {
     ] });
     withdrawOnOpen = true;
     await expect(client.list()).rejects.toThrow('account_currentness_unavailable');
+  });
+
+  it.each(['plain', 'e2ee'] as const)('keeps newer %s Task content through promotion, edit, link and claim', async mode => {
+    const future = { futureTask: { by: 'owner' }, links: [{ url: 'https://example.com', futureLabel: 'reference' }] };
+    const state = fixture(mode, 'current', future);
+    const resources = state.options('owner');
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const client = createTaskResourceClientV1(resources);
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const readStored = async () => {
+      const current = await client.read(address);
+      const content = current.resource.content;
+      return content.t === 'plain' ? content.v : 'k' in content
+        ? resources.crypto.open(content.c, current.dataKey!) : (await resources.crypto.openAccount(content.c)).value;
+    };
+    expect(await readStored()).toMatchObject(future);
+    if (mode === 'e2ee') {
+      await client.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
+      expect.soft(await readStored()).toMatchObject(future);
+    }
+    const invoke = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope, resources, requireCurrent: () => {}, createId: () => 'unused',
+        port: { read: async () => ({ value: null, version: -1 }), list: async () => [],
+          mutate: async () => { throw new Error('Versioned edits use the resource'); } } });
+    const edited = await invoke('tasks.internal.edit', { taskId: 'task', expectedVersion: (await client.read(address)).resource.version,
+      fields: { title: 'Edited by older App', notes: null } });
+    expect(edited).toMatchObject({ status: 'applied', todo: { title: 'Edited by older App', links: [{ url: 'https://example.com' }] } });
+    if (edited.status !== 'applied' || !('todo' in edited)) throw new Error('Task edit did not apply');
+    expect(edited.todo).not.toHaveProperty('futureTask');
+    expect(edited.todo.links?.[0]).not.toHaveProperty('futureLabel');
+    const session = { ...scope, sessionId: 'worker' };
+    await applyTodoSessionLinkV1({ taskId: 'task', scope, session }, createTaskResourceSessionLinkPortV1(client, address),
+      { requireCurrent: () => {} });
+    expect(await invoke('tasks.internal.transition', { taskId: 'task', expectedVersion: (await client.read(address)).resource.version,
+      state: 'started', claim: { kind: 'take', attemptBinding: { sessionId: 'worker' } } }))
+      .toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: { sessionId: 'worker' } } });
+    const reopened = await readStored();
+    expect(reopened).toMatchObject({ ...future, title: 'Edited by older App', attemptBinding: { sessionId: 'worker' },
+      linkedSessions: expect.any(Object) });
+    expect(reopened).not.toHaveProperty('notes');
+  });
+
+  const linkA = { url: 'https://example.com' };
+  const linkB = { url: 'https://example.org' };
+  const newerA = { ...linkA, futureLabel: 'first' };
+  const newerB = { ...linkB, futureLabel: 'second' };
+  const duplicateA = { ...linkA, futureLabel: 'duplicate' };
+  const editedA = { ...linkA, title: 'Edited title' };
+  it.each([
+    { edit: 'appends a link', stored: [newerA], edited: [linkA, linkB], saved: [newerA, linkB] },
+    { edit: 'removes a link', stored: [newerA, newerB], edited: [linkB], saved: [newerB] },
+    { edit: 'reorders links', stored: [newerA, newerB], edited: [linkB, linkA], saved: [newerB, newerA] },
+    { edit: 'keeps equal links', stored: [newerA, newerB, duplicateA], edited: [linkA, linkA, linkA], saved: [newerA, duplicateA, linkA] },
+    { edit: 'changes one link', stored: [newerA, newerB], edited: [editedA, linkB], saved: [editedA, newerB] },
+  ])('keeps extensions on matching links when an older editor $edit', async ({ stored, edited, saved }) => {
+    const state = fixture('plain', 'current', { links: stored });
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const options = state.options('owner');
+    const result = await executeInternalTaskAction({ actionId: 'tasks.internal.edit',
+      input: { taskId: 'task', expectedVersion: 1, fields: { links: edited } },
+      scope: { serverId: 'home', accountId: 'owner' }, resources: options, requireCurrent: () => {}, createId: () => 'unused',
+      port: { read: async () => ({ value: null, version: -1 }), list: async () => [],
+        mutate: async () => { throw new Error('Versioned edits use the resource'); } } });
+    expect(result).toMatchObject({ status: 'applied', todo: { links: edited } });
+    const reopened = await createTaskResourceClientV1(options).read(address);
+    expect(reopened.resource.content).toMatchObject({ t: 'plain' });
+    if (reopened.resource.content.t !== 'plain') throw new Error('Expected the Plain Task');
+    expect(reopened.storedTodo).toHaveProperty('links', saved);
+  });
+
+  it('merges a Session link after a CAS conflict against the newer raw Task', async () => {
+    const state = fixture('plain', 'current', { futureDiscussion: { id: 'old-thread' } });
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const options = state.options('owner');
+    let inserted = false;
+    const client = createTaskResourceClientV1({ ...options, request: async request => {
+      if (request.method === 'PUT' && !inserted) {
+        inserted = true;
+        await options.request({ ...request, body: { expectedVersion: 1, content: {
+          t: 'plain', v: { ...state.todo, title: 'Concurrent title', futureDiscussion: { id: 'new-thread' } },
+        } } });
+      }
+      return options.request(request);
+    } });
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const session = { ...scope, sessionId: 'worker' };
+    await applyTodoSessionLinkV1({ taskId: 'task', scope, session },
+      createTaskResourceSessionLinkPortV1(client, address), { requireCurrent: () => {} });
+    const reopened = await client.read(address);
+    expect(reopened.resource.content).toMatchObject({ t: 'plain', v: {
+      title: 'Concurrent title', futureDiscussion: { id: 'new-thread' },
+    } });
+    expect(Object.values(reopened.todo.linkedSessions ?? {})).toMatchObject([{ session }]);
   });
 
   it('does not replay a write whose server response cannot establish acceptance', async () => {

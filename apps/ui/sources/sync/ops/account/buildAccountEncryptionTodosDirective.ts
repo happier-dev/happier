@@ -7,11 +7,12 @@ import { createResourceRecipientVerificationPassV1, AccountRecipientKeyUnavailab
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { buildTaskAddressKeyV1, TaskResourceContentV1Schema, type TaskResourceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { retainStoredFields } from '@happier-dev/protocol/json/retainStoredFields';
 import { openTaskResourceContentV1, sealTaskResourceContentV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { decodeTodoStoredContent, encodeTodoStoredContent } from '@/sync/domains/todos/todoStoredContent';
+import { openTodoStoredContent, encodeTodoStoredContent } from '@/sync/domains/todos/todoStoredContent';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import type { Encryption } from '@/sync/encryption/encryption';
@@ -50,11 +51,11 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
     const items = await mapAsyncCryptoBatchWithYield(input.rows, async (row): Promise<Item> => {
         requireCurrent();
         if (!row.resource) {
-            const content = await decodeTodoStoredContent({ key: row.key, encoded: row.value,
+            const { storedValue } = await openTodoStoredContent({ key: row.key, encoded: row.value,
                 expectedMode: input.fromMode, encryption: input.sourceRawEncryption });
             return { key: row.key, expectedVersion: row.version,
                 value: await encodeTodoStoredContent({ key: row.key, mode: input.toMode,
-                    value: content.value, encryption: input.targetRawEncryption }) };
+                    value: storedValue, encryption: input.targetRawEncryption, retainExtensions: true }) };
         }
         if (row.key === 'todo.index' || !row.key.startsWith('todo.')
             || row.resource.ownerAccountId !== input.scope.scope.accountId || row.resource.access !== 'owner'
@@ -90,7 +91,8 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
                 input.reportSharedRecipients?.(recipients);
             }
             const content = await sealTaskResourceContentV1({ resource: { ...resource, encryptionMode: input.toMode,
-                encryptedDataKey: recipientKeyEnvelopes[0]?.encryptedDataKey ?? null }, dataKey: targetDataKey }, opened.todo, targetCrypto);
+                encryptedDataKey: recipientKeyEnvelopes[0]?.encryptedDataKey ?? null }, dataKey: targetDataKey },
+                retainStoredFields(opened.storedTodo, opened.todo, opened.todo), targetCrypto);
             requireCurrent();
             const item = { key: row.key, expectedVersion: row.version,
                 value: encodeBase64(new TextEncoder().encode(JSON.stringify(content)), 'base64'), recipientKeyEnvelopes };

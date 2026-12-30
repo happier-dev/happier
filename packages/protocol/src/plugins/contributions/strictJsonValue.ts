@@ -453,8 +453,10 @@ export function cloneStrictPluginJsonValue(
 }
 
 /** @internal Validate and order a temporary snapshot for the signing serializer. */
-export function cloneCanonicalStrictPluginJsonValue(value: unknown, path: string): unknown {
-  return walkStrictPluginJsonValue(value, path, true, undefined, false, true);
+export function cloneCanonicalStrictPluginJsonValue(value: unknown, path: string,
+  options?: Readonly<{ omitUndefinedObjectMembers: true }>,
+): unknown {
+  return walkStrictPluginJsonValue(value, path, true, undefined, options?.omitUndefinedObjectMembers, true);
 }
 
 /** @internal Native optional members omit undefined exactly at the JSON transport boundary. */

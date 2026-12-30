@@ -1,4 +1,5 @@
 import type { SessionMetadataMutationFailureCodeV1, SessionMetadataOwnerPatchV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { retainStoredFields } from '@happier-dev/protocol/json/retainStoredFields';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { SessionMetadataTuplePatchV1, SessionMetadataOwnerMigrationPatchV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionSentSecretsV1, SessionSharedMetadataV1, SessionDisplayProjectionV1, SessionSharedDisplayV1, SessionOwnerDisplayV1, SessionSharedDisplayEnvelopeV1, SessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
 
@@ -269,27 +270,6 @@ function readMetadataRecord(value: unknown): Readonly<Record<string, unknown>> |
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Readonly<Record<string, unknown>>
     : null;
-}
-
-/** Carry only extensions of the admitted source, keeping known removals and replacements. */
-function retainStoredMetadataFields<T>(raw: unknown, previous: unknown, next: T): T {
-  const rawRecord = readMetadataRecord(raw);
-  const previousRecord = readMetadataRecord(previous);
-  const nextRecord = readMetadataRecord(next);
-  if (!rawRecord || !previousRecord || !nextRecord) {
-    // An edited array has no stable correspondence with the source elements.
-    return Array.isArray(raw) && Array.isArray(next) && tupleValuesEqual(previous, next) ? raw as T : next;
-  }
-  const fields: [string, unknown][] = [];
-  for (const [key, value] of Object.entries(rawRecord)) {
-    if (!Object.hasOwn(previousRecord, key) && !Object.hasOwn(nextRecord, key)) {
-      fields.push([key, value]);
-    } else if (Object.hasOwn(previousRecord, key) && Object.hasOwn(nextRecord, key)) {
-      const retained = retainStoredMetadataFields(value, previousRecord[key], nextRecord[key]);
-      if (retained !== nextRecord[key]) fields.push([key, retained]);
-    }
-  }
-  return fields.length === 0 ? next : { ...next, ...Object.fromEntries(fields) };
 }
 
 /** Produce display from this exact tuple transition, never from an adapter-owned summary. */
@@ -710,7 +690,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     // Details that name another Session are never sealed again for this one.
     if (ownerMetadata.sessionId !== undefined && ownerMetadata.sessionId !== mutation.sessionId) return null;
     const { projectSessionMetadataRetentionSourceV1 } = await loadSessionMetadataSchemas();
-    const rawOwnerMetadata = retainStoredMetadataFields(
+    const rawOwnerMetadata = retainStoredFields(
       projectSessionMetadataRetentionSourceV1('owner', current.rawOwnerMetadata), ownerMetadata, ownerMetadata,
     );
     return { mode: 'owner', value: current.value,
@@ -743,7 +723,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
         'metadata_privacy_upgrade_required',
       );
     }
-    const rawSharedMetadata = retainStoredMetadataFields(
+    const rawSharedMetadata = retainStoredFields(
       projectSessionMetadataRetentionSourceV1('shared', current.rawSharedMetadata), current.value.sharedMetadata, strictShared.data,
     );
     return {
@@ -804,7 +784,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     const sharedChanged = !tupleValuesEqual(sharedMetadata, current.value.sharedMetadata);
     if (mutation.kind === 'metadata' && !sharedChanged) return null;
     const rawSharedMetadata = sharedChanged
-      ? retainStoredMetadataFields(sharedRetentionSource, current.value.sharedMetadata, sharedMetadata)
+      ? retainStoredFields(sharedRetentionSource, current.value.sharedMetadata, sharedMetadata)
       : current.rawSharedMetadata;
     return {
       mode: 'owner',
@@ -877,9 +857,9 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   }) as unknown as M;
   const displayProjectionV1 = await prepareDisplayProjection({ current, sharedMetadata, ownerMetadata,
     sourceMetadataVersion: current.metadataVersion + 1, crypto });
-  const rawSharedMetadata = retainStoredMetadataFields(sharedRetentionSource, current.value.sharedMetadata, sharedMetadata);
+  const rawSharedMetadata = retainStoredFields(sharedRetentionSource, current.value.sharedMetadata, sharedMetadata);
   const nextOwnerMetadata = ownerMetadataChanged
-    ? retainStoredMetadataFields(
+    ? retainStoredFields(
       projectSessionMetadataRetentionSourceV1('owner', current.rawOwnerMetadata), current.value.ownerMetadata, ownerMetadata,
     )
     : ownerMetadata;
@@ -1303,7 +1283,7 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
       && prepared.value.ownerMetadata && current.rawOwnerMetadata !== undefined) {
       const { projectSessionMetadataRetentionSourceV1 } = await loadSessionMetadataSchemas();
       const knownSource = patch.expectedOwnerMetadata;
-      const source = retainStoredMetadataFields(
+      const source = retainStoredFields(
         projectSessionMetadataRetentionSourceV1('owner', current.rawOwnerMetadata), knownSource.v, knownSource.v,
       );
       const ownerUnchanged = patch.ownerMetadata === knownSource;

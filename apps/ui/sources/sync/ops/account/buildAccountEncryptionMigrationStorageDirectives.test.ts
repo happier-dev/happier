@@ -382,7 +382,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const dataKey = new Uint8Array(32).fill(42);
         const dataEncryptionKey = Buffer.from(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })).toString('base64');
-        const task = { id: 'shared', title: 'Resource encrypted task', done: false, createdAt: 1, updatedAt: 1 };
+        const task = { id: 'shared', title: 'Resource encrypted task', done: false, createdAt: 1, updatedAt: 1,
+            futureDiscussion: { id: 'new-thread' }, links: [{ url: 'https://example.com', futureLabel: 'keep' }] };
         const cipher = new AES256Encryption(dataKey);
         const content = { t: 'encrypted', k: 'task', c: Buffer.from((await cipher.encrypt([task]))[0]!).toString('base64') };
         const result = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
@@ -419,6 +420,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             recipient: await createXWingDraft11Recipient(peer.xWingSeed), purpose: 'task', kem: await loadXWingDraft11() })).toEqual(ownerKey);
         const stored = JSON.parse(Buffer.from(replacement.value, 'base64').toString());
         expect(stored).toMatchObject({ t: 'encrypted', k: 'task' });
+        expect(stored).not.toHaveProperty('v');
         expect((await new AES256Encryption(ownerKey).decrypt([Buffer.from(stored.c, 'base64')]))[0]).toEqual(task);
     });
 

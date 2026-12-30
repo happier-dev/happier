@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { retainStoredFields } from '../json/retainStoredFields.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -384,7 +385,7 @@ export async function applyTodoSessionLinkV1(input: ResolvedTodoSessionLinkInput
         if (bareMatches) delete linkedSessions[input.session.sessionId];
       }
       const updated: TodoItemV1 = { ...todo, updatedAt: now, linkedSessions };
-      check(); const result = await port.compareAndSet(updated, row.version); check();
+      check(); const result = await port.compareAndSet(retainStoredFields(row.value, todo, updated), row.version); check();
       if (result.success) { options.publish?.(updated, result.version); return; }
       row = result;
     }

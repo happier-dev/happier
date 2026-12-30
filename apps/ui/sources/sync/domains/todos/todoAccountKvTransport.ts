@@ -4,7 +4,7 @@ import { ACCOUNT_KV_BULK_READ_MAX, kvBulkGet, kvGet, kvList, kvMutate, type KvIt
 import type { ServerFetch } from '@/sync/http/client';
 import { resolveTodoAccountStorageContext } from './todoOps';
 import { openUiAccountKvJsonRow, sealUiAccountKvJsonValue } from '@/sync/ops/account/accountKvJsonTransport';
-import { parseTodoStoredContent, toTodoStoredContentUnavailableError } from './todoStoredContent';
+import { admitTodoStorageValue, toTodoStoredContentUnavailableError } from './todoStoredContent';
 import type { TaskResourceEncryption } from '@/sync/encryption/taskResourceCrypto';
 
 /** Reuses Todo's released envelope and authoritative Account-mode admission. */
@@ -27,7 +27,7 @@ export function createTodoAccountKvTransport(args: Readonly<{
   const openRow = async (key: string, row: KvItem | null | undefined, admitted: Awaited<ReturnType<typeof context>>) => {
     if (!row) return { value: null, version: -1 };
     const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, requireCurrent: args.requireCurrent });
-    return { ...opened, value: opened.tombstone ? null : parseTodoStoredContent(key, opened.value, true).value };
+    return { ...opened, value: opened.tombstone ? null : admitTodoStorageValue(key, opened.value) };
   };
   return {
     read: async key => {
@@ -64,7 +64,7 @@ export function createTodoAccountKvTransport(args: Readonly<{
           if (!row.key.startsWith(prefix) || seen.has(row.key)) throw new Error('task_content_invalid');
           seen.add(row.key);
           const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, requireCurrent: args.requireCurrent });
-          if (!opened.tombstone) rows.push({ key: row.key, version: opened.version, value: parseTodoStoredContent(row.key, opened.value, true).value });
+          if (!opened.tombstone) rows.push({ key: row.key, version: opened.version, value: admitTodoStorageValue(row.key, opened.value) });
         }
         if (page.items.length < 1000) return rows;
         afterKey = page.items[page.items.length - 1]!.key;
@@ -74,7 +74,7 @@ export function createTodoAccountKvTransport(args: Readonly<{
       const admitted = await context('fresh-authority');
       const encoded = await Promise.all(mutations.map(async row => {
         try {
-          const value = parseTodoStoredContent(row.key, row.value).value;
+          const value = admitTodoStorageValue(row.key, row.value, true);
           return { key: row.key, version: row.version, value: await sealUiAccountKvJsonValue(args.credentials, admitted, value) };
         } catch (error) {
           throw toTodoStoredContentUnavailableError(row.key, error);
@@ -88,7 +88,7 @@ export function createTodoAccountKvTransport(args: Readonly<{
       args.requireCurrent();
       return { success: false, errors: await Promise.all(result.errors.map(async row => {
         const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, requireCurrent: args.requireCurrent });
-        return { key: row.key, version: opened.version, value: opened.tombstone ? null : parseTodoStoredContent(row.key, opened.value, true).value };
+        return { key: row.key, version: opened.version, value: opened.tombstone ? null : admitTodoStorageValue(row.key, opened.value) };
       })) };
     },
   };
