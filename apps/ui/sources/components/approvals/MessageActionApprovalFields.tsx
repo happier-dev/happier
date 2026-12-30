@@ -7,6 +7,7 @@ import { matchesMessageActionReference, readMessageActionTranscriptRow } from '@
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { useStorage } from '@/sync/domains/state/storage';
 import { useMessage, useResolvedSessionMessageRouteId } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -34,9 +35,10 @@ export function MessageActionApprovalFields({ presentation, reference, serverId,
     const cachedMessageId = useResolvedSessionMessageRouteId(cachedSessionId, `server:${reference.messageId}`);
     const cached = useMessage(cachedSessionId, cachedMessageId ?? reference.messageId);
     const mode = isReadable ? session.encryptionMode : undefined;
-    const remote = useScopedSharingRead(!cached && mode ? JSON.stringify([reference.sessionId, reference.messageId, reference.observedRevision, mode]) : null,
+    const agentId = isReadable ? readSessionRowPresentationAgentId(session) : null;
+    const remote = useScopedSharingRead(!cached && mode ? JSON.stringify([reference.sessionId, reference.messageId, reference.observedRevision, mode, agentId]) : null,
         serverId, (scope, signal, isCurrent) => mode
-            ? readMessageActionTranscriptRow({ scope, signal, isCurrent, reference, mode }) : Promise.resolve([]));
+            ? readMessageActionTranscriptRow({ scope, signal, isCurrent, reference, mode, agentId }) : Promise.resolve([]));
     const messages = cached
         ? (matchesMessageActionReference(cached.messageActionReference, reference) ? [cached] : [])
         : remote.value ?? [];

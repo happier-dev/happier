@@ -106,6 +106,43 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
         vi.restoreAllMocks();
     });
 
+    it('uses the Session Agent when previewing a legacy shell command', async () => {
+        const address = { serverId: SERVER_ID, sessionId: 'claude-shell' };
+        const row: SessionListRenderableSession = {
+            id: address.sessionId,
+            serverId: address.serverId,
+            seq: 10,
+            createdAt: 1_000,
+            updatedAt: 10_000,
+            active: true,
+            activeAt: 10_000,
+            encryptionMode: 'plain',
+            metadataLayoutVersion: 1,
+            metadataVersion: 1,
+            agentStateVersion: 1,
+            metadata: { path: '/workspace', flavor: 'claude' },
+            thinking: false,
+            thinkingAt: 0,
+        };
+        storage.setState(state => ({
+            ...state,
+            sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [SERVER_ID]: { [row.id]: row } },
+        }));
+        const [demand] = replaceSessionListLatestMessageViewport(VIEWPORT_ID, [address], true);
+
+        await applySessionListLatestMessage(demand!, {
+            ...makePlainMessage('shell', 10, '', 10_000),
+            messageRole: 'user',
+            content: { t: 'plain', v: {
+                role: 'user',
+                content: { type: 'text', text: '<bash-input>pwd</bash-input>' },
+                meta: { sentFrom: 'cli' },
+            } },
+        }, null, () => true);
+
+        expect(readSessionListLatestMessage(address)).toBe('!pwd');
+    });
+
     it('avoids cover/Back row re-renders and unchanged re-entry fetches, and skips rowViewModel rebuild on rowDetailLatestMessage toggle', async () => {
         const ids = ['s1', 's2', 's3', 's4'];
         const addresses = ids.map((sessionId) => ({ serverId: SERVER_ID, sessionId }));

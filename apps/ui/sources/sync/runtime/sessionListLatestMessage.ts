@@ -3,6 +3,7 @@ import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/s
 import { isSessionListPreviewMessage, SESSION_LIST_PREVIEW_TEXT_LIMIT } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { subscribeSessionSurfaceVisibilityReset } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -187,7 +188,10 @@ export async function applySessionListLatestMessage(
     const opened = await readStoredSessionMessage({ message, sessionEncryptionMode: row.encryptionMode,
         decryptMessage: sessionEncryption ? value => sessionEncryption.decryptMessage(value) : undefined });
     if (!opened?.content || !canApply() || !isNewerPreview(demand, message)) return;
-    const normalized = normalizeRawMessage(opened.id, opened.localId, opened.createdAt, opened.content, { messageRole: opened.messageRole });
+    const normalized = normalizeRawMessage(opened.id, opened.localId, opened.createdAt, opened.content, {
+        messageRole: opened.messageRole,
+        agentId: readSessionRowPresentationAgentId(row),
+    });
     publishLatestMessage(demand, message, normalized, rowVersion);
 }
 
