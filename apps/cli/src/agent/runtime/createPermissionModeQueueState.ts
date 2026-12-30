@@ -11,7 +11,7 @@ import {
   type UnsettledReplaySeedRetirement,
 } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { resolveAppendSystemPromptQueueKeyValue } from '@/agent/runtime/permissions/appendSystemPrompt';
-import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
+import { requiresReadOnlyPlanWorkspace, resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
 import {
   combinePermissionModeQueuedPrompts,
   appendNextTurnContextToQueuedPrompt,
@@ -23,6 +23,8 @@ import {
 export function createPermissionModeQueueState(opts: {
   session: ApiSessionClient;
   agentTargetKey: string;
+  /** Names the Agent whose Plan may need a read-only turn. */
+  agentId?: string;
   initialPermissionMode: PermissionMode;
   inFlightSteer?: InFlightSteerController | null;
   readManualCompactionAvailable?: () => boolean;
@@ -82,6 +84,14 @@ export function createPermissionModeQueueState(opts: {
 
   let messageChoices: SessionMessageChoices = {};
 
+  let configurationSession = opts.session;
+  // The message can bring the choice before this computer's copy of the Session has it.
+  const planNeedsReadOnlyTurn = (): boolean => {
+    const metadata = configurationSession.getMetadataSnapshot();
+    return opts.agentId !== undefined && metadata !== null
+      && requiresReadOnlyPlanWorkspace(opts.agentId, applySessionMessageChoicesToMetadata(metadata, messageChoices));
+  };
+
   const replaySeedRetirement = createUnsettledReplaySeedRetirement();
   const manualCompaction = createManualCompactionQueue({
     queue: messageQueue,
@@ -101,6 +111,7 @@ export function createPermissionModeQueueState(opts: {
       currentPermissionMode = mode;
     },
     onSessionChoices: (choices) => { messageChoices = applySessionMessageChoicesToMetadata(messageChoices, choices); },
+    planNeedsReadOnlyTurn,
     inFlightSteer: opts.inFlightSteer ?? null,
     turnRequester,
     replaySeedRetirement,
@@ -110,6 +121,7 @@ export function createPermissionModeQueueState(opts: {
     messageQueue,
     manualCompaction,
     rebindSession: (session) => {
+      configurationSession = session;
       turnRequester.bindSession(session);
       binding.bindSession(session);
     },

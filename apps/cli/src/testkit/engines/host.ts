@@ -648,7 +648,8 @@ export async function openSession(
   // Home's boundary: this Session keeps no waiting messages of its own, so an accepted one has only its effects to settle.
   const accepted = createSessionProviderInputOutcomeBinding({ getTarget: () => homeSession?.client ?? ({ sessionId: session.sessionId,
     hasPendingProviderInput: () => false, observeProviderInputSettlement: () => undefined }) });
-  const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: permissionMode, inFlightSteer: {
+  const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, agentId: agent.id, initialPermissionMode: permissionMode, inFlightSteer: {
+    readActivePermissionMode: () => permissionHandler.getPermissionMode(),
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
     applyConfigDeltaInFlight: delta => operations.applyConfigDeltaInFlight?.(delta) ?? Promise.resolve({ status: 'unsupported' }),

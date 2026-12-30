@@ -202,6 +202,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
   /** Mode and options from a message of the Session's own person. */
   onSessionChoices?: (choices: SessionMessageChoices) => void;
+  /** Plan is chosen and this Agent takes its read-only limit only when a turn starts. */
+  planNeedsReadOnlyTurn?: () => boolean;
   inFlightSteer?: InFlightSteerController | null;
   turnRequester?: Pick<TurnRequester, 'observe'>;
   manualCompaction?: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
@@ -397,6 +399,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       const activeMode = normalizePermissionModeToIntent(opts.inFlightSteer?.readActivePermissionMode?.());
       return activeMode ? activeMode !== resolvedMode.queuePermissionMode : resolvedMode.didChange;
     };
+    // A message sent under Plan must not join a turn that may still write.
+    const planWaitsForNextTurn = (): boolean => opts.planNeedsReadOnlyTurn?.() === true
+      && normalizePermissionModeToIntent(opts.inFlightSteer?.readActivePermissionMode?.()) !== 'read-only';
     const modelOverride = resolveModelOverrideFromUserMessage(message, opts.agentTargetKey);
     const modelSelection = (() => {
       if (!modelOverride || modelOverride.kind === 'invalid_structured') return null;
@@ -674,6 +679,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       (steer.canSteerPrompt?.(steerCandidate) ?? steer.isTurnInFlight()) &&
       (steer.isProviderInputAdmitted?.() ?? true) &&
       !isNonSteerablePromptPayload(text) &&
+      !planWaitsForNextTurn() &&
       steer.isLocallyAnsweredCommand?.(text) !== true &&
       (!modelOverride || (modelSelection !== null && steer.isActivePromptModelSelection?.(modelSelection) === true)) &&
       (automaticSteer ? matchesTogetherTurn() : (
@@ -717,6 +723,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         const dispatchSteer = async (): Promise<void> => {
           // Previous steers can change the effective turn mode while this
           // input waits in the serialized dispatcher. Re-read its owner here.
+          if (planWaitsForNextTurn()) {
+            queueUnavailableSteer();
+            return;
+          }
           const needsConfigDelta = didChangePermissionMode();
           const applyConfigDelta = needsConfigDelta ? steer.applyConfigDeltaInFlight : undefined;
           if (automaticSteer ? !matchesTogetherTurn() : needsConfigDelta && !applyConfigDelta) {

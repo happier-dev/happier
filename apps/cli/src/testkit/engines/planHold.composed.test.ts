@@ -283,6 +283,99 @@ describe.each<{ agent: string; withEngine: WithSimulatedEngine; write: VendorToo
   }), 20_000);
 });
 
+describe.each<{ agent: string; withEngine: WithSimulatedEngine; write: VendorTool }>([
+  { agent: 'Codex', withEngine: withCodexEngine, write: { name: 'Patch', input: { path: 'sample' } } },
+  { agent: 'OpenCode', withEngine: withOpenCodeEngine, write: { name: 'Write', input: { filePath: 'sample', content: 'one' } } },
+])('$agent with full rights while a turn is writing', ({ withEngine, write }) => {
+  it.each([true, false])('sends a message under Plan as the next turn, once, and any other into the turn (Plan: %s)', plan => withEngine(async engine => {
+    const { vendor } = engine;
+    const message = 'Look at the other folder first';
+    const conversation = await openSession(engine, 'Build it', undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      let written = false;
+      let answered = false;
+      const asked = vendor.askForTool(write, async () => { written = true; }).finally(() => { answered = true; });
+      await vi.waitFor(() => { if (!answered && !conversation.openAsks) throw new Error('Nobody was asked'); });
+      if (!answered) await conversation.answer('approved');
+      await asked;
+      expect(written).toBe(true);
+      if (!plan) {
+        await conversation.sendWhileBusy(message, 'add to turn');
+        await vi.waitFor(() => expect(vendor.steers.join()).toContain(message));
+        return;
+      }
+      await conversation.chooseMode('plan');
+      // Home keeps this one and hands it over again after the turn.
+      await expect(conversation.sendWhileBusy(message, 'add to turn')).rejects.toThrow('conditional_steer_unavailable');
+      await conversation.send(message);
+      expect({ steers: vendor.steers, stops: vendor.stops, turns: vendor.prompts.length }).toEqual({ steers: [], stops: 0, turns: 1 });
+      await vendor.finishTurn();
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+      expect(vendor.prompts[1]).toMatchObject({ text: expect.stringContaining(message), readOnlyWorkspace: true });
+      await vendor.finishTurn();
+      expect(vendor.prompts.filter(({ text }) => text.includes(message))).toHaveLength(1);
+      expect(vendor.steers).toEqual([]);
+    } finally {
+      await conversation.dispose();
+    }
+  }), 20_000);
+});
+
+it.each<{ agent: string; withEngine: WithSimulatedEngine }>([
+  { agent: 'Codex', withEngine: withCodexEngine },
+  { agent: 'OpenCode', withEngine: withOpenCodeEngine },
+])('$agent keeps a message out of a turn that may write when only the message knows of Plan', ({ withEngine }) => withEngine(async engine => {
+  const { vendor } = engine;
+  const message = 'Look at the other folder first';
+  let isWaiting = () => false;
+  const conversation = await openSession({ ...engine, onRunnerInputQueue(queue) {
+    isWaiting = () => queue.hasMatching(prompt => prompt.text.includes(message));
+  } }, 'Build it', undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    await conversation.send(message, undefined, applyAcpSessionModeIntentSessionMetadata({ path: engine.cwd, flavor: engine.agentId }, { v: 1, modeId: 'plan', updatedAt: 10 }));
+    // It is decided before this computer's copy of the Session learns of Plan.
+    await vi.waitFor(() => expect({ waiting: isWaiting(), steers: vendor.steers }).toEqual({ waiting: true, steers: [] }));
+    await conversation.chooseMode('plan', 10);
+    await vendor.finishTurn();
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+    expect(vendor.steers).toEqual([]);
+    expect(vendor.prompts[1]).toMatchObject({ text: expect.stringContaining(message), readOnlyWorkspace: true });
+  } finally {
+    await conversation.dispose();
+  }
+}), 20_000);
+
+it('lets a message join a Codex turn that already plans in a Read only Session', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, null, undefined, undefined, undefined, 'read-only');
+  try {
+    await conversation.chooseMode('plan');
+    await conversation.send('Plan it');
+    await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ readOnlyWorkspace: true }), { timeout: 5_000 });
+    await conversation.sendWhileBusy('Look at the other folder first', 'add to turn');
+    await vi.waitFor(() => expect(vendor.steers.join()).toContain('Look at the other folder first'));
+  } finally {
+    await conversation.dispose();
+  }
+}), 20_000);
+
+it('lets a message join the running turn of Claude, which takes Plan during the turn', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Build it', undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await conversation.chooseMode('plan');
+    await vi.waitFor(() => expect(vendor.readLivePermissionModes()).toContain('plan'));
+    await conversation.sendWhileBusy('Look at the other folder first', 'add to turn');
+    await vi.waitFor(() => expect(vendor.steers.join()).toContain('Look at the other folder first'));
+    expect(vendor.stops).toBe(0);
+  } finally {
+    await conversation.dispose();
+  }
+}), 20_000);
+
 describe('limited API token input to a held Session', () => {
   let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 

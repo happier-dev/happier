@@ -2874,6 +2874,7 @@ async function runHostedSessionRuntime(
     session,
     readManualCompactionAvailable: () => typeof runtimeForInFlightSteer?.compactContext === 'function',
     agentTargetKey: modelTargetKey,
+    agentId: config.agentMessageType,
     initialPermissionMode,
     inFlightSteer: inFlightSteerController,
     resolvePermissionModeQueueKey: config.resolvePermissionModeQueueKey,
