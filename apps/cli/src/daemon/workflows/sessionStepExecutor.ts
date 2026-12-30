@@ -1538,7 +1538,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       && parseSpecialCommand(text).type === null && !text.trimStart().startsWith('/')
       ? `When you made files for the person, answer only with ${JSON.stringify({
         summary: '...', deliverables: [{ kind: 'workspace_file', sessionId: conversation.sessionId, path: 'relative/path', title: '...' }],
-      })}. Otherwise answer normally.`
+      })}. For a file you already returned with session.update.post, use the artifact reference from its answer. Otherwise answer normally.`
       : undefined;
     const displayText = params.input.displayText ?? (reportInstruction ? text : undefined);
     const admission = await sessionInput.enqueue({

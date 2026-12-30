@@ -7,7 +7,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
-import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { SessionUpdatePostOutputV1Schema, type SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
@@ -26,6 +26,7 @@ import { reloadConfiguration } from '@/configuration';
 import { readPendingExecutionRunWorkerUpdates } from '@/daemon/executionRunRegistry';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from '@/daemon/workflows/workflowStepReports';
+import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -228,10 +229,10 @@ describe('Stop while keeping a worker report', () => {
     });
     const [artifactId] = home.rows.keys();
     const edition = { kind: 'artifact', artifactId, bodyVersion: 1 };
-    expect(receipt).toMatchObject({ ok: true, result: { persisted: true } });
+    expect(receipt).toMatchObject({ ok: true, result: { persisted: true, deliverables: [edition] } });
     expect(committed).toMatchObject([{ report: { deliverables: [edition] } }]);
     if (!receipt.ok) throw new Error('The worker update was refused');
-    const deliverables = committed[0]!.report.deliverables;
+    const { deliverables } = SessionUpdatePostOutputV1Schema.parse(receipt.result);
     await rm(join(directory, filePaths[0]!));
 
     const settle = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
@@ -243,6 +244,15 @@ describe('Stop while keeping a worker report', () => {
         input: [], result: { kind: 'text' } },
       result: JSON.stringify({ summary: report.summary, deliverables }), directory, runId, recordId: 'report-step', sessionId,
     }))).toContain(`version 1 (Artifact ${artifactId})`);
+    await expectStored(1, 'session');
+
+    const legacyReceipt = await dispatchActionFromRpc({
+      executor, actionId: SESSION_UPDATE_POST_ACTION_ID_V1, input: { summary: report.summary, deliverables },
+      callerAuthority: 'present_user', defaultSessionId: sessionId,
+      localActionContext: { actionRequestId: 'legacy-report' },
+    });
+    if (!legacyReceipt.ok) throw new Error('The RPC update was refused');
+    expect(legacyReceipt.result).toEqual({ sessionId, localId: expect.any(String), persisted: true });
     await expectStored(1, 'session');
   });
 

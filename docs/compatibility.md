@@ -15059,6 +15059,13 @@ body. A `404` from the exact retained revision endpoint means that version is
 unavailable, including on an older Home without the endpoint. Explicit History
 still uses its own endpoint.
 
+In unreleased 0.3, a committed `session.update.post` Action receipt on a worker
+surface can carry `deliverables` with exact Artifact references (`kind`,
+`artifactId`, and `bodyVersion`). The Workflow report accepts those references
+directly. Session RPC retains the receipt shape used by older App clients.
+Earlier strict readers of worker receipts require a matching build when the
+new field is present.
+
 In unreleased 0.3, `session.open` and desktop Session addresses accept the
 closed destination `{ kind: 'work' }`. It opens the Session's Work surface
 using the existing Session route. Earlier strict readers reject this

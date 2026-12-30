@@ -120,6 +120,11 @@ export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObjec
   sessionId: WorkerUpdateSessionIdV1Schema,
   localId: z.string().check(z.minLength(1)),
   persisted: z.literal(true),
+  deliverables: z.optional(z.array(z.strictObject({
+    kind: z.literal('artifact'),
+    artifactId: asProtocolZod(ArtifactReferenceId),
+    bodyVersion: asProtocolZod(ArtifactBodyVersion),
+  }))),
   /** Immediate agent feedback. The transcript's kept-file reference still carries only the code. */
   filesNotKept: z.optional(z.array(z.strictObject({
     path: z.string().check(z.minLength(1)),

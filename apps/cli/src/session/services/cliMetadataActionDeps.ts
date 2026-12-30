@@ -146,8 +146,12 @@ export function createCliMetadataActionDeps(
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
       // App clients parse the older strict receipt over Session RPC.
       const workerReply = context.surface === 'agent' || context.surface === 'mcp' || context.surface === 'voice';
+      const deliverables = workerReply ? report.deliverables?.flatMap(ref => ref.kind === 'artifact' && ref.bodyVersion !== undefined
+        ? [{ kind: ref.kind, artifactId: ref.artifactId, bodyVersion: ref.bodyVersion }]
+        : []) : undefined;
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true,
-        ...(workerReply && filesNotKept ? { filesNotKept } : {}) };
+        ...(workerReply && filesNotKept ? { filesNotKept } : {}),
+        ...(deliverables?.length ? { deliverables } : {}) };
     },
 
     sessionManagerSet: async ({ context, sessionId, managerSessionId, expectedManagerSessionId, serverId, signal }) => {
