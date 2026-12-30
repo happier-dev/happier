@@ -54,6 +54,14 @@ import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkIssuedV1 } fr
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 
+function interruptedResponse(status: number, prefix: string): Response {
+    const stream = new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new TextEncoder().encode(prefix)); },
+        pull(controller) { controller.error(new TypeError('Connection lost')); },
+    });
+    return new Response(stream, { status });
+}
+
 async function prepareArtifactOwner(mode: 'plain' | 'e2ee', key: Uint8Array, fixtureSeed: number) {
     if (mode === 'plain') {
         const owner = await db.account.create({ data: { encryptionMode: mode } });
@@ -1242,15 +1250,15 @@ describe("stored-content public share owner (real SQLite)", () => {
             else process.env.HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH = previousOptIn;
         });
 
-        it('recovers a committed one-use visit on Retry with blocked storage and discards it on a link switch', async () => {
+        it.each(['before headers', 'during body', 'malformed body'] as const)('handles a committed one-use visit with blocked storage and a failed reply: %s', async failure => {
             await db.homeSettings.update({ where: { id: 'home' }, data: { values: { HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH: true } } });
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-            let dropNextContentResponse = true;
+            let failNextContentResponse = true;
             await withAuthenticatedTestApp(app => {
                 app.addHook('onSend', async (request, reply, payload) => {
-                    if (dropNextContentResponse && request.routeOptions.url === '/v1/public-shares/:lookupId/content' && reply.statusCode === 200) {
+                    if (failure === 'before headers' && failNextContentResponse && request.routeOptions.url === '/v1/public-shares/:lookupId/content' && reply.statusCode === 200) {
                         // The content handler has committed. Close the socket before the guest gets the answer.
-                        dropNextContentResponse = false;
+                        failNextContentResponse = false;
                         reply.hijack();
                         reply.raw.destroy();
                     }
@@ -1319,7 +1327,20 @@ describe("stored-content public share owner (real SQLite)", () => {
                                     response.setEncoding('utf8');
                                     let body = '';
                                     response.on('data', chunk => { body += chunk; });
-                                    response.once('end', () => resolve(new Response(body, { status })));
+                                    response.once('end', () => {
+                                        if (failNextContentResponse && status === 200) {
+                                            failNextContentResponse = false;
+                                            const prefix = body.slice(0, 1);
+                                            if (failure === 'malformed body') {
+                                                resolve(new Response(prefix, { status }));
+                                                return;
+                                            }
+                                            // Keep the committed HTTP status and fail delivery during the browser's body read.
+                                            resolve(interruptedResponse(status, prefix));
+                                            return;
+                                        }
+                                        resolve(new Response(body, { status }));
+                                    });
                                     response.once('error', reject);
                                 }).once('error', reject);
                             });
@@ -1328,6 +1349,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                     return {
                         statuses,
                         retryButton: () => rendered.find(node => node.tag === 'button' && node.textContent === 'Try again'),
+                        notice: () => rendered.find(node => node.tag === 'p')?.textContent,
                         showsNote: (title: string) => rendered.some(node => node.innerHTML === `<p>${title}</p>`),
                         showsUnavailable: () => rendered.some(node => node.textContent?.includes('Ask the owner for a new one.')),
                         navigate(next: typeof first, hash = next.hash) {
@@ -1339,13 +1361,20 @@ describe("stored-content public share owner (real SQLite)", () => {
                 };
 
                 const page = openPage(first, null);
-                await vi.waitFor(() => expect(dropNextContentResponse, `HTTP statuses: ${page.statuses}`).toBe(false));
+                await vi.waitFor(() => expect(failNextContentResponse, `HTTP statuses: ${page.statuses}`).toBe(false));
                 await expectOneUse(first.id);
-                await vi.waitFor(() => expect(page.retryButton()).toBeDefined());
-                expect(page.statuses).toEqual([]);
+                const initialStatuses = failure === 'before headers' ? [] : [200];
+                expect(page.statuses).toEqual(initialStatuses);
+                if (failure === 'malformed body') {
+                    await vi.waitFor(() => expect(page.notice()).toContain('Ask the owner for a new link'));
+                    expect(page.retryButton()).toBeUndefined();
+                    return;
+                }
+                await vi.waitFor(() => expect(page.notice()).toContain('could not be reached'));
+                expect(page.retryButton()).toBeDefined();
 
                 page.retryButton()!.click!();
-                await vi.waitFor(() => expect(page.statuses).toEqual([200]));
+                await vi.waitFor(() => expect(page.statuses).toEqual([...initialStatuses, 200]));
                 await vi.waitFor(() => expect(page.showsNote('First note')).toBe(true));
                 await expectOneUse(first.id);
 
@@ -1365,7 +1394,7 @@ describe("stored-content public share owner (real SQLite)", () => {
 
                 page.navigate(first);
                 await vi.waitFor(() => expect(page.showsUnavailable()).toBe(true));
-                expect(page.statuses).toEqual([200, 200, 200, 404]);
+                expect(page.statuses).toEqual([...initialStatuses, 200, 200, 200, 404]);
                 await expectOneUse(first.id);
 
                 const third = await publish('Stored visit');
@@ -1780,11 +1809,35 @@ describe("stored-content public share owner (real SQLite)", () => {
                 ...(mode === 'e2ee' ? { encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }) } : {}),
             } });
             expect(created.statusCode, created.body).toBe(200);
-            const headers = { host: new URL(created.json().viewerOrigin).host };
-            const page = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content?consent=true`, headers });
-            expect(page.statusCode, page.body).toBe(200);
-            expect(page.json().content.messages.map((message: { id: string }) => message.id)).toEqual([admitted.id]);
-            const grantHeaders = { ...headers, 'x-public-share-messages-access-token': page.json().messagesAccessToken };
+            const { viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+            const headers = { host: new URL(viewerOrigin).host };
+            let visualBody: 'complete' | 'malformed' | 'interrupted' = 'complete';
+            const page = await loadPublicShareViewerContent({
+                location: { origin: viewerOrigin, pathname: `/s/${lookupId}`, hash: `#k=${secret}` },
+                consent: true,
+                fetch: async (input, init) => {
+                    const { pathname, search, host } = new URL(String(input));
+                    const response = await app.inject({ method: 'GET', url: pathname + search,
+                        headers: { ...Object.fromEntries(new Headers(init?.headers)), host } });
+                    const status = response.statusCode;
+                    if (status !== 200 || visualBody === 'complete') return new Response(response.body, { status });
+                    const prefix = response.body.slice(0, 1);
+                    return visualBody === 'malformed' ? new Response(prefix, { status }) : interruptedResponse(status, prefix);
+                },
+            });
+            if (page.status !== 'ready' || !page.messagesAccessToken) throw new Error('Expected the admitted Session page');
+            expect(page.messages?.map(message => message.id)).toEqual([admitted.id]);
+            const loadVisual = page.messages?.[0]?.loadVisual;
+            if (!loadVisual) throw new Error('Expected the admitted message to have a visual');
+            expect(await loadVisual()).toMatchObject({ status: 'ready', item });
+            visualBody = 'malformed';
+            expect(await loadVisual()).toEqual({ status: 'invalid_content' });
+            visualBody = 'interrupted';
+            expect(await loadVisual()).toEqual({ status: 'network_error' });
+            visualBody = 'complete';
+            expect(await loadVisual()).toMatchObject({ status: 'ready', item });
+
+            const grantHeaders = { ...headers, 'x-public-share-messages-access-token': page.messagesAccessToken };
             const url = `/v1/public-shares/${lookupId}/visual/${admitted.id}`;
             expect((await app.inject({ method: 'GET', url: url + '?consent=true', headers: { ...grantHeaders, host: 'attacker.example.test' } })).statusCode).toBe(404);
             for (const credentials of [{ cookie: 'account=secret' }, { authorization: 'Bearer secret' }]) {

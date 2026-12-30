@@ -67,6 +67,14 @@ function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+async function readPublicShareResponseBody(response: Response): Promise<
+    { status: "ready"; value: unknown } | { status: "network_error" | "invalid_content" }
+> {
+    let text: string;
+    try { text = await response.text(); } catch { return { status: "network_error" }; }
+    try { return { status: "ready", value: JSON.parse(text) }; } catch { return { status: "invalid_content" }; }
+}
+
 function isPublicShareNetworkFailure(status: number): boolean {
     return status === 503 || status === 504;
 }
@@ -102,8 +110,9 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
     } catch { return { status: "network_error" }; }
     if (isPublicShareNetworkFailure(response.status)) return { status: "network_error" };
     if (response.status === 429) return { status: "rate_limited" };
-    let raw: unknown;
-    try { raw = await response.json(); } catch { return { status: response.ok ? "invalid_content" : "unavailable" }; }
+    const body = await readPublicShareResponseBody(response);
+    if (body.status !== "ready") return { status: response.ok ? body.status : "unavailable" };
+    const raw = body.value;
     if (!response.ok) {
         if (response.status === 409 && record(raw)?.code === "metadata_privacy_upgrade_required") return { status: "metadata_privacy_upgrade_required" };
         if (response.status === 403 && record(raw)?.requiresConsent === true) return { status: "consent_required" };
@@ -197,8 +206,10 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                 catch { return { status: 'network_error' }; }
                 if (response.status === 429) return { status: 'rate_limited' };
                 if (!response.ok) return { status: isPublicShareNetworkFailure(response.status) ? 'network_error' : 'unavailable' };
+                const body = await readPublicShareResponseBody(response);
+                if (body.status !== "ready") return body;
                 try {
-                    const visual = StoredContentPublicShareVisualReadResponseV1Schema.parse(await response.json());
+                    const visual = StoredContentPublicShareVisualReadResponseV1Schema.parse(body.value);
                     if (visual.messageId !== message.id || visual.encryptionMode !== share.encryptionMode
                         || visual.reference.itemId !== selected.itemId || visual.reference.itemRevision !== selected.itemRevision
                         || visual.reference.sourceAddress.serverId !== selected.sourceAddress.serverId
