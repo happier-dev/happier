@@ -19,16 +19,20 @@ type WaitingWorker = Readonly<{ item: WorkItem; target: WorkerQuestionTarget }>;
  */
 export const SessionWorkerQuestion = React.memo(function SessionWorkerQuestion(props: Readonly<{
     scopeId: string | null; sources: SessionWorkSources; needsYou: readonly WorkItem[];
+    /** The message field below asks something itself, which comes first; a Run's question is already part of it. */
+    leadAsks?: boolean;
 }>) {
+    const { itemKey } = useWorkerQuestionChoice();
     const { sessionId, serverId } = props.sources;
     const waiting = React.useMemo(() => {
         const lead = normalizeSessionAddress(serverId, sessionId);
         return props.needsYou.flatMap(item => {
             const target = readWorkerQuestionTarget(item, lead);
-            return target ? [{ item, target }] : [];
+            return target && !(props.leadAsks && target.runId) ? [{ item, target }] : [];
         });
-    }, [props.needsYou, serverId, sessionId]);
-    return waiting.length > 0 ? <WaitingQuestion scopeId={props.scopeId} sources={props.sources} waiting={waiting} /> : null;
+    }, [props.leadAsks, props.needsYou, serverId, sessionId]);
+    const shown = props.leadAsks ? waiting.some(({ item }) => item.key === itemKey) : waiting.length > 0;
+    return shown ? <WaitingQuestion scopeId={props.scopeId} sources={props.sources} waiting={waiting} /> : null;
 });
 
 function WaitingQuestion(props: Readonly<{ scopeId: string | null; sources: SessionWorkSources; waiting: readonly WaitingWorker[] }>) {

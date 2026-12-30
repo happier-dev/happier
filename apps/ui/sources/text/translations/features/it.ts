@@ -17742,7 +17742,7 @@ const it: typeof en = {
     },
     attention: {
         permission: 'Richiede approvazione',
-        userAction: 'Richiede la tua risposta',
+        userAction: 'Aspetta la tua risposta',
         both: 'Richiede attenzione',
         bothDescription: 'Richiede approvazione e la tua risposta',
     },
@@ -19500,9 +19500,9 @@ const it: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `risponde a ${lead}`,
-        asksQuestion: 'aspetta la tua risposta',
-        needsApproval: ({ tool }) => `chiede approvazione: ${tool}`,
-        asksPermission: 'chiede il permesso',
+        asksQuestion: 'Aspetta la tua risposta',
+        needsApproval: ({ tool }) => `Chiede approvazione: ${tool}`,
+        asksPermission: 'Chiede il permesso',
     },
     needsYou: {
         questions: ({ count }) => count === 1 ? `1 domanda` : `${count} domande`,

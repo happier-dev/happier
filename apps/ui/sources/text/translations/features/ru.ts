@@ -17775,7 +17775,7 @@ const ru: typeof en = {
     },
     attention: {
         permission: 'Нужно подтверждение',
-        userAction: 'Нужен ваш ответ',
+        userAction: 'Ждёт вашего ответа',
         both: 'Требует внимания',
         bothDescription: 'Нужно подтверждение и ваш ответ',
     },
@@ -19533,9 +19533,9 @@ const ru: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `подчиняется ${lead}`,
-        asksQuestion: 'ждёт вашего ответа',
-        needsApproval: ({ tool }) => `ждёт одобрения: ${tool}`,
-        asksPermission: 'запрашивает разрешение',
+        asksQuestion: 'Ждёт вашего ответа',
+        needsApproval: ({ tool }) => `Ждёт одобрения: ${tool}`,
+        asksPermission: 'Запрашивает разрешение',
     },
     needsYou: {
         questions: ({ count }) => { const m10 = count % 10; const m100 = count % 100; const word = count === 1 ? 'вопрос' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'вопроса' : 'вопросов'; return `${count} ${word}`; },

@@ -17623,7 +17623,7 @@ const zhHans: typeof en = {
     },
     attention: {
         permission: '需要批准',
-        userAction: '需要你的回答',
+        userAction: '等待你的回答',
         both: '需要处理',
         bothDescription: '需要批准，也需要你的回答',
     },

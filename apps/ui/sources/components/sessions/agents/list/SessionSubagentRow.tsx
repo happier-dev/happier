@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierWorkRowShell } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WORK_PANE_METRICS, HappierWorkRowShell } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useSessionSubagentMenu } from '@/components/sessions/agents/actions/useSessionSubagentMenu';
@@ -26,8 +26,8 @@ import { Typography } from '@/constants/Typography';
 const stylesheet = StyleSheet.create((theme) => ({
     activity: {
         marginTop: 3,
-        // Aligned under the title: past the 30px mark and its 10px gap.
-        marginLeft: theme.space.s40,
+        // Aligned under the title.
+        marginLeft: HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx - HAPPIER_WORK_PANE_METRICS.rowInsetPx,
         color: theme.colors.text.tertiary,
         ...Typography.variant('meta'),
     },

@@ -17765,7 +17765,7 @@ const pl: typeof en = {
     },
     attention: {
         permission: 'Wymaga zatwierdzenia',
-        userAction: 'Wymaga Twojej odpowiedzi',
+        userAction: 'Czeka na Twoją odpowiedź',
         both: 'Wymaga uwagi',
         bothDescription: 'Wymaga zatwierdzenia i Twojej odpowiedzi',
     },
@@ -19523,9 +19523,9 @@ const pl: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `raportuje do ${lead}`,
-        asksQuestion: 'czeka na Twoją odpowiedź',
-        needsApproval: ({ tool }) => `prosi o zgodę: ${tool}`,
-        asksPermission: 'prosi o zgodę',
+        asksQuestion: 'Czeka na Twoją odpowiedź',
+        needsApproval: ({ tool }) => `Prosi o zgodę: ${tool}`,
+        asksPermission: 'Prosi o zgodę',
     },
     needsYou: {
         questions: ({ count }) => { const m10 = count % 10; const m100 = count % 100; const word = count === 1 ? 'pytanie' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'pytania' : 'pytań'; return `${count} ${word}`; },

@@ -124,7 +124,7 @@ function CountedWorkMap(props: Readonly<{ serverId: string; counter: ReturnType<
 
 function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane?: (pane: AppPaneScopeApi) => void;
     presentationTarget?: boolean; showWork?: boolean; workPresented?: boolean; onRevealComposer?: () => void;
-    children?: React.ReactNode; showComposerQuestion?: boolean;
+    children?: React.ReactNode; showComposerQuestion?: boolean; leadAsks?: boolean;
     onSources?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => void }>) {
     const sessionId = props.sessionId ?? 'lead';
     const activity = useSessionAgentActivity({ sessionId, serverId: props.serverId });
@@ -141,7 +141,8 @@ function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane
         <AppPaneProvider>
             {props.children}
             {props.showComposerQuestion && sources.projection.summary.needsYou > 0 ? (
-                <SessionWorkerQuestion scopeId={null} sources={sources} needsYou={groupWorkByState(sources.projection).needsYou} />
+                <SessionWorkerQuestion scopeId={null} sources={sources} needsYou={groupWorkByState(sources.projection).needsYou}
+                    leadAsks={props.leadAsks} />
             ) : null}
             {props.onPane ? <PaneProbe scopeId={scopeId} onPane={props.onPane} /> : null}
             <PaneHeaderSlotProvider>
@@ -985,6 +986,15 @@ describe('phone Work List → Map', () => {
             const runRow = screen.findByTestId(`session-work-row:${runKey}`)
                 ?? screen.findByTestId(`session-subagent-row:execution_run:${runId}`);
             expect(runRow).not.toBeNull();
+            // The lead's own message field already asks the Run's question: a helper's waits until its row is pressed.
+            const view = (leadAsks: boolean) => <WorkHost serverId={serverId} onRevealComposer={onRevealComposer} showComposerQuestion leadAsks={leadAsks} />;
+            await screen.update(view(true));
+            expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).toBeNull();
+            await screen.pressByTestIdAsync(`session-work-row:${helperKey}`);
+            expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).not.toBeNull();
+            expect(screen.findHostByTestId('session-work-needs-you-next')).toBeNull();
+            await screen.update(view(false));
+            onRevealComposer.mockClear();
             await pressTestInstanceAsync(runRow!);
             expect(onRevealComposer).toHaveBeenCalledOnce();
             expect(screen.findHostByTestId(`session-work-needs-you-prompts:${runKey}`)).not.toBeNull();

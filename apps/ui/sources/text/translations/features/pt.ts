@@ -17728,7 +17728,7 @@ const pt: typeof en = {
     },
     attention: {
         permission: 'Precisa de aprovação',
-        userAction: 'Precisa da sua resposta',
+        userAction: 'Aguarda sua resposta',
         both: 'Precisa de atenção',
         bothDescription: 'Precisa de aprovação e da sua resposta',
     },
@@ -19485,9 +19485,9 @@ const pt: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `reporta a ${lead}`,
-        asksQuestion: 'aguarda sua resposta',
-        needsApproval: ({ tool }) => `pede aprovação: ${tool}`,
-        asksPermission: 'pede permissão',
+        asksQuestion: 'Aguarda sua resposta',
+        needsApproval: ({ tool }) => `Pede aprovação: ${tool}`,
+        asksPermission: 'Pede permissão',
     },
     needsYou: {
         questions: ({ count }) => count === 1 ? `1 pergunta` : `${count} perguntas`,

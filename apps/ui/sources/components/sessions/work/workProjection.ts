@@ -164,6 +164,8 @@ export type WorkItem = Readonly<{
     /** Visible report depth: 0 under the lead, 1 under another visible report, … */
     level: number;
     status: WorkStatus;
+    /** The one fact that says what a waiting Session waits for ("Waits for your answer"). */
+    asks?: string;
     /** Workflow progress, when a source reported one. */
     progress: Readonly<{ completed: number; total: number }> | null;
     open: WorkOpenTarget;
@@ -397,6 +399,7 @@ function projectReportSessions(input: WorkProjectionInput, recordWorking: (runId
                 title: source.title,
                 agentId: source.agentId,
                 facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
+                ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
                 atMs: source.atMs ?? null,
                 ...(usageLimit ? { usageLimit } : {}),
                 parentKey,

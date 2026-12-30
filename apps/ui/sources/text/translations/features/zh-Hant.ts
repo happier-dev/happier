@@ -17644,7 +17644,7 @@ const zhHant: typeof en = {
     },
     attention: {
         permission: '需要核准',
-        userAction: '需要你的回覆',
+        userAction: '等待你的回答',
         both: '需要處理',
         bothDescription: '需要核准，也需要你的回覆',
     },

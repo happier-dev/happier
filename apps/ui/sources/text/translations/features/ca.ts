@@ -17734,7 +17734,7 @@ const ca: typeof en = {
     },
     attention: {
         permission: 'Cal aprovació',
-        userAction: 'Cal la teva resposta',
+        userAction: 'Espera la teva resposta',
         both: 'Necessita atenció',
         bothDescription: 'Cal aprovació i cal la teva resposta',
     },
@@ -19491,9 +19491,9 @@ const ca: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `en depèn de ${lead}`,
-        asksQuestion: 'espera la teva resposta',
-        needsApproval: ({ tool }) => `demana aprovació: ${tool}`,
-        asksPermission: 'demana permís',
+        asksQuestion: 'Espera la teva resposta',
+        needsApproval: ({ tool }) => `Demana aprovació: ${tool}`,
+        asksPermission: 'Demana permís',
     },
     needsYou: {
         questions: ({ count }) => count === 1 ? `1 pregunta` : `${count} preguntes`,

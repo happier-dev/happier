@@ -17735,7 +17735,7 @@ const de: typeof en = {
     },
     attention: {
         permission: 'Freigabe erforderlich',
-        userAction: 'Antwort erforderlich',
+        userAction: 'Wartet auf deine Antwort',
         both: 'Benötigt Aufmerksamkeit',
         bothDescription: 'Freigabe und deine Antwort erforderlich',
     },
@@ -19494,9 +19494,9 @@ const de: typeof en = {
     row: {
         a11y: ({ title, status }) => `${title}, ${status}`,
         reportsTo: ({ lead }) => `berichtet an ${lead}`,
-        asksQuestion: 'wartet auf deine Antwort',
-        needsApproval: ({ tool }) => `wartet auf Freigabe: ${tool}`,
-        asksPermission: 'bittet um Erlaubnis',
+        asksQuestion: 'Wartet auf deine Antwort',
+        needsApproval: ({ tool }) => `Wartet auf Freigabe: ${tool}`,
+        asksPermission: 'Bittet um Erlaubnis',
     },
     needsYou: {
         questions: ({ count }) => count === 1 ? `1 Frage` : `${count} Fragen`,

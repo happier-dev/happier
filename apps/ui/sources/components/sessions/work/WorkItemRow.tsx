@@ -164,14 +164,15 @@ function iconFor(item: WorkItem): SessionAgentActivityPresentation['iconName'] {
 }
 
 /**
- * The kind a row says first in its subtitle ("Session · asks a question", "Workflow run · 7 of 12"):
- * the list groups by state, so the kind is no longer a section title. Background runs and in-session
- * agents draw through their roster row, whose presenter already leads with their kind.
+ * What a row says under its title. A run leads with its kind ("Workflow run · 7 of 12"); a Session says what it does,
+ * and its kind only while it has said nothing yet. Background runs and in-session agents draw through their roster
+ * row, whose presenter already leads with their kind.
  */
 function readFacts(item: WorkItem): readonly string[] {
     // An untitled run is named by its kind already: the subtitle never repeats its title.
-    return item.kind === 'session' || item.kind === 'workflow_run'
-        ? [describeWorkKind(item.kind), ...item.facts].filter((fact) => fact !== item.title) : item.facts;
+    const { facts } = item;
+    if (item.kind !== 'workflow_run' && (item.kind !== 'session' || facts.length > 0)) return facts;
+    return [describeWorkKind(item.kind), ...facts].filter((fact) => fact !== item.title);
 }
 
 /** What the person has not seen yet reads in a strong title, as an unread Session does in its list. */
@@ -188,11 +189,13 @@ export function presentWorkItem(item: WorkItem): SessionAgentActivityPresentatio
         startedAtMs: null,
         atMs: item.atMs ?? null,
         unread: UNSEEN_STATES.has(item.status.state),
-        facts: readFacts(item),
+        facts: item.asks ? item.facts.filter(fact => fact !== item.asks) : readFacts(item),
+        // The ring beside the mark says that it works.
+        statusShownByActivity: item.kind === 'session' && item.status.state === 'thinking',
         statusLabel: item.status.word,
         statusTone: item.status.tone,
         attention: phase === 'attention'
-            ? { label: item.status.word, variant: 'warning', description: item.status.word }
+            ? { label: item.asks ?? item.status.word, variant: 'warning', description: item.status.word }
             : null,
         iconName: iconFor(item),
         accentName: null,
@@ -357,6 +360,8 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
     const onPress = React.useCallback(() => onOpen(item), [item, onOpen]);
     const pause = useWorkflowPauseControl(item);
     const end = props.trailingAccessory ?? (pause.actions.length > 0 ? <WorkRowEnd item={item} onOpen={onPress} actions={pause.actions} /> : undefined);
+    // What it waits for stands in its line, in the attention ink; a word beside it would say it twice.
+    const saidInLine = presentation.statusShownByActivity === true || item.asks !== undefined;
     const localRowRef = React.useRef<View>(null);
     const rowRef = props.anchorRef ?? localRowRef;
     const liveMapRunId = readLiveMapRunId(item);
@@ -379,7 +384,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     presentation={presentation}
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
-                    trailingState={hasOperation || quietTime ? undefined : pause.state ?? { word: item.status.word, tone: item.status.tone }}
+                    trailingState={hasOperation || quietTime ? undefined : pause.state ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone })}
                 />
             </WorkRowShell>
             {pause.line}

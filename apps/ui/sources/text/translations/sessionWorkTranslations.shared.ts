@@ -190,9 +190,9 @@ export const en = {
     row: {
         a11y: ({ title, status }: { title: string; status: string }) => `${title}, ${status}`,
         reportsTo: ({ lead }: { lead: string }) => `reports to ${lead}`,
-        asksQuestion: 'waits for your answer',
-        needsApproval: ({ tool }: { tool: string }) => `wants approval: ${tool}`,
-        asksPermission: 'asks for permission',
+        asksQuestion: 'Waits for your answer',
+        needsApproval: ({ tool }: { tool: string }) => `Wants approval: ${tool}`,
+        asksPermission: 'Asks for permission',
     },
     /** A helper's question above the message field: what it asks, and the way to its chat. */
     needsYou: {

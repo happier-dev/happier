@@ -6809,14 +6809,16 @@ export function useSessionComposerController({
             footerNoticeShown: !footerYieldsToGuardStop
                 && ((externalControlFooter !== null && externalSessionRuntime.takeoverRequired) || isLocallyAttached),
         });
+        // A question of this Session's own is one of those Work counts: its line stays beside it.
+        const workStateBadgesShown = composerNotice === null || (composerNotice === 'blocking_question' && hasWorkOverview);
         const sessionStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
             const badges = [...usageLimitRecoveryBadges, ...staleSessionRunnerBadges, ...cliVersionBadges,
-                ...(composerNotice === null ? sessionWorkStateBadges : [])];
+                ...(workStateBadgesShown ? sessionWorkStateBadges : [])];
             return badges.length > 0 ? badges : EMPTY_AGENT_INPUT_STATUS_BADGES;
-        }, [cliVersionBadges, composerNotice, sessionWorkStateBadges, staleSessionRunnerBadges, usageLimitRecoveryBadges]);
+        }, [cliVersionBadges, sessionWorkStateBadges, staleSessionRunnerBadges, usageLimitRecoveryBadges, workStateBadgesShown]);
         React.useEffect(() => {
-            if (composerNotice !== null && activeStatusBadgeKey === SESSION_WORK_STATE_STATUS_BADGE_KEY) setActiveStatusBadgeKey(null);
-        }, [activeStatusBadgeKey, composerNotice]);
+            if (!workStateBadgesShown && activeStatusBadgeKey === SESSION_WORK_STATE_STATUS_BADGE_KEY) setActiveStatusBadgeKey(null);
+        }, [activeStatusBadgeKey, workStateBadgesShown]);
         const { notice: homeNotice, reportUnanswered: reportHomeUnanswered } = useSessionHomeUnusableNotice(sessionRouteServerId);
         reportHomeUnansweredRef.current = reportHomeUnanswered;
         const homeNoticeText = homeNotice?.line ?? null;
@@ -8127,7 +8129,8 @@ export function useSessionComposerController({
             <PendingNavigationSettledNotice address={companionAddress} />
             <PendingNavigationPill address={companionAddress} presentation="composer" composerText={composerTextStore} />
             {sessionWorkSources?.sessionId === sessionId && workSummary && workSummary.needsYou > 0 ? (
-                <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou} />
+                <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou}
+                    leadAsks={unansweredQuestionRequests.length + unansweredPermissionRequests.length > 0} />
             ) : null}
             </SessionComposerCardStack>
             <SessionComposerAgentInput

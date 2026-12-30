@@ -17683,7 +17683,7 @@ const ja: typeof en = {
     },
     attention: {
         permission: '承認が必要',
-        userAction: '回答が必要',
+        userAction: 'あなたの回答を待っています',
         both: '対応が必要',
         bothDescription: '承認と回答が必要です',
     },

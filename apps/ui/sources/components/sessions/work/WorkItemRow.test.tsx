@@ -220,8 +220,11 @@ describe('WorkItemRow', () => {
             open: { kind: 'workflow_run', runId: 'review' },
         };
 
-        // The Agent mark says the engine; the line says the kind and then what the Session is doing (lab convo-W8full).
-        expect(presentWorkItem({ ...session, facts: ['asks a question'] }).facts).toEqual(['sessionWork.kinds.session', 'asks a question']);
+        // The Agent mark says the engine; the line says what the Session is doing, and its kind only before that is known.
+        expect(presentWorkItem({ ...session, facts: ['reads the page'] }).facts).toEqual(['reads the page']);
+        const asking = presentWorkItem({ ...session, asks: 'waits for you', facts: ['waits for you', 'devbox'] });
+        expect(asking.attention?.label).toBe('waits for you');
+        expect(asking.facts).toEqual(['devbox']);
         expect(presentWorkItem({ ...session, agentId: null, facts: [] }).facts).toEqual(['sessionWork.kinds.session']);
         expect(presentWorkItem(run).facts).toEqual(['sessionWork.kinds.workflowRun', '7 of 12']);
     });
