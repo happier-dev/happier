@@ -1325,7 +1325,10 @@ export function resolveWorkspaceDestinationInstanceRoute(catalog: readonly Compa
     const destination = href ? resolveCurrentAppDestination(catalog, href) : null;
     const presentation = destination?.kind === 'plugin' && destination.container === 'appPage'
         ? resolvePluginPageView(destination, catalog, destination.destination.pluginId, readPluginAppPageRouteView(ref.params.view))
-        : destination && isInboxHistoryRef(ref) ? { ...destination, icon: 'clock-counter-clockwise' as const } : destination;
+        : destination && isInboxHistoryRef(ref) ? { ...destination, icon: 'clock-counter-clockwise' as const }
+            // Home's own address keeps the house; a Session opened from it is a conversation (lab first-open-1118).
+            : destination?.id === SESSIONS_DESTINATION_ID && href?.split(/[?#]/, 1)[0] !== destination.routePath
+                ? { ...destination, icon: 'chats-circle' as const } : destination;
     return { href, destination, presentation };
 }
 

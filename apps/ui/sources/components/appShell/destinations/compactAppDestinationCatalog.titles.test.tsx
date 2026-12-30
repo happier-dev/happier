@@ -288,6 +288,12 @@ describe('Project destination instance titles', () => {
         expect(resolveWorkspaceDestinationInstanceRoute(catalog, ref).presentation?.icon).toBe('clock-counter-clockwise');
     });
 
+    it('gives an open Session the conversation glyph and leaves the house to Home', () => {
+        const icon = (href: string) => resolveWorkspaceDestinationInstanceRoute(catalog, destination(href)).presentation?.icon;
+        expect(icon('/session/s1')).toBe('chats-circle');
+        expect(icon('/')).toBe('house');
+    });
+
     it('restores a decided approval subject before and after its artifact arrives without a mounted page', async () => {
         const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
