@@ -211,13 +211,19 @@ export function doesHomeDeleteManagedMachine(row: Parameters<typeof canHomeStart
     return hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row) || admitted.homeCreation !== undefined;
 }
 
+const StoredManagedRetentionSchema = createStoredReadSchema(RetentionV1Schema);
+
+export function readStoredManagedRetention(value: unknown): RetentionV1 {
+    return StoredManagedRetentionSchema.parse(value);
+}
+
 /** The ended scope activates the ordinary unused/drain policy for this computer. */
 export function projectManagedEffectiveRetention(
     row: Pick<StoredManagedMachine, 'admittedInput' | 'retention'>,
     { creationScopeRetention: scope } = readManagedAdmissionState(row.admittedInput),
 ): RetentionV1 {
     return scope?.endedAt === undefined
-        ? RetentionV1Schema.parse(row.retention)
+        ? readStoredManagedRetention(row.retention)
         : { kind: 'unused', afterMs: scope.afterMs ?? 0, effect: scope.effect };
 }
 

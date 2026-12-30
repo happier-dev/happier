@@ -3880,12 +3880,15 @@ describe("managed acquisition durable authority", () => {
             const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
             const listed = await executor.execute('machines.managed.list', { homeId }, context);
             expect(listed).toMatchObject({ ok: true, result: { machines: [{ id: row.id,
-                allocation: 'unsubmitted', creationState: 'active', desired: 'start', intentRevision: 0 }] } });
+                allocation: 'unsubmitted', creationState: 'active', desired: 'start', intentRevision: 0,
+                retention: { kind: 'until-delete' } }] } });
             expect(JSON.stringify(listed)).not.toContain('futureStoredMember');
             expect(await executor.execute('machines.managed.cancel', cancel, context)).toMatchObject({ ok: true,
                 result: { machine: { id: row.id, creationState: 'canceled', allocation: 'confirmed-absent', intentRevision: 1 } } });
         } finally { restoreHttp(); await app.close(); }
-        expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).admittedActionRequestId).toBe("reader-request");
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+            admittedActionRequestId: "reader-request", retention: { kind: "until-delete", futureStoredMember: true },
+        });
         await expect(cancelManagedCreation({ actorAccountId: manager.id, input: cancel })).rejects.toMatchObject({ code: "intent_changed" });
         expect((await db.account.findUniqueOrThrow({ where: { id: viewer.id } })).seq).toBe(0);
         expect((await db.account.findUniqueOrThrow({ where: { id: manager.id } })).seq).toBeGreaterThan(0);

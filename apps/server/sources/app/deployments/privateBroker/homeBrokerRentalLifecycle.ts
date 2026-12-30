@@ -1,7 +1,7 @@
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
-import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { z } from 'zod/mini';
 
+import { readStoredManagedRetention } from '@/app/machines/managed/managedMachineProjection';
 import { reportHostedPresetProviderAbsence, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { reportManagedStoppedObservationInTx, updateManagedHostedLifecycleInTx } from '@/app/machines/managed/managedMutations';
 import { readManagedAdmissionState, readManagedBrokerRental, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
@@ -113,7 +113,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             const finishNow = running && finished && latestEndAt !== undefined && now < latestEndAt;
             const enrolled = machine?.enrolledMachine;
             const retention = running && latestEndAt === undefined && machine?.desired === 'start'
-                ? RetentionV1Schema.parse(machine.retention) : undefined;
+                ? readStoredManagedRetention(machine.retention) : undefined;
             // Delete remains a signed rental control. The Home can park an ordinary computer at its chosen stop or idle cutoff.
             const decision = machine && enrolled && retention && retention.kind !== 'until-delete' && retention.effect === 'stop'
                 ? decideHostedMachineLifecycle({ now, startedAt: Math.max(machine.createdAt.getTime(), observedRunningAt(machine)),

@@ -5,7 +5,7 @@ import { readBrokerRentalLeaseResource, teamOwnsStandingComputeProviderInTx } fr
 import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperationReceiptV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/machineDeclarationRemoval';
-import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
+import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque, readStoredManagedRetention } from './managedMachineProjection';
 import { readManagedCreationBirthInTx, readScheduledManagedCreationRunInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
     projectManagedMachineForActorInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
@@ -22,7 +22,6 @@ import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineRetentionPolicySupportedV1, isManagedMachineActiveBoundV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
@@ -739,7 +738,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
         ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle,
             ...(options.fundingStop ? { refusedStart: { errorCode: options.fundingStop, intentRevision: row.intentRevision } } : {}) }
         : clearWakeSubmission ? retained : undefined;
-    const policy = options.suspendDeadline === undefined ? undefined : RetentionV1Schema.parse(row.retention);
+    const policy = options.suspendDeadline === undefined ? undefined : readStoredManagedRetention(row.retention);
     const ordinaryRetention = policy?.kind === 'deadline' && policy.effect === 'stop' && policy.at === options.suspendDeadline
         ? await readHomeMadePresetRetentionInTx(tx, row) : undefined;
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
@@ -774,7 +773,7 @@ async function readRetentionAfterManagedWakeInTx(
 ) {
     if (observation?.availability !== 'present' || observation.power !== 'running' || observation.storage === 'lost') return;
     // A Suspend at deadline that passed while the computer was parked belongs to the previous start.
-    const policy = RetentionV1Schema.parse(row.retention);
+    const policy = readStoredManagedRetention(row.retention);
     if (policy.kind !== 'deadline' || policy.effect !== 'stop' || policy.at >= observation.observedAt) return;
     return readHomeMadePresetRetentionInTx(tx, row);
 }
