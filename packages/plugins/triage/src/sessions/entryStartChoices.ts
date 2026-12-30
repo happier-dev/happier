@@ -19,12 +19,12 @@ export type TriageEntrySessionStartTargetV1 =
 export async function readTriageEntrySessionStartTargetV1(
     host: TriageEntrySessionStartChoicesHostV1,
     profileId: TriageActionV1['profileId'],
-    options?: PluginCancellationOptions,
+    options?: PluginCancellationOptions & Readonly<{ preferredAgentTargetKey?: string }>,
 ): Promise<TriageEntrySessionStartTargetV1> {
     try {
         const profile = profileId === null ? null : await readTriageActionProfileV1(host, profileId, options);
         if (profile !== null && profile.status !== 'read') return { status: 'unavailable' };
-        const inventory = await readTriageInvestigationAgentV1(host, profile?.preferredAgentTargetKey, options);
+        const inventory = await readTriageInvestigationAgentV1(host, profile?.preferredAgentTargetKey ?? options?.preferredAgentTargetKey, options);
         if (inventory.selection.status === 'unavailable') return { status: 'unavailable' };
         return {
             status: 'ready',

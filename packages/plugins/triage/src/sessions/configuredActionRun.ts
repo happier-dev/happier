@@ -2,7 +2,7 @@ import { createTriageBulkEntrySessionsController, projectTriageConfiguredBulkRes
 import { createTriageEntrySessionStartController, planTriageEntryTaskTakeV1, type TriageStartHostV1, type TriagePendingPullRequestReviewV1 } from './entrySessionStartController.js';
 import type { TriageRunConfiguredActionInputV1, TriageLegacyConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1, TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import { planTriageOfferedActionsV1, applyTriageActionLaunchModeV1, readTriageActionIntentV1, type TriageActionV1 } from '../settings/actions.js';
-import { canRetryTriageOutsideTakeV1, projectTriageTaskStartResumeV1, type TriagePullRequestReviewChoiceV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
+import { canRetryTriageOutsideTakeV1, projectTriageTaskStartResumeV1, readTriageEntryCreationFailureCodeV1, type TriagePullRequestReviewChoiceV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
 import { continueTriagePullRequestReviewV1 } from './pullRequestReviewContinuation.js';
 import { openLinkedSession } from './entrySessionOpen.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
@@ -12,7 +12,7 @@ import { isInternalTaskReferenceV1, triageFailureSubjectEntryV1, triageHealthAle
 import { composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema, DatabaseStatsReasonV1Schema, type DatabaseInsightBriefBuildInputV1 } from '@happier-dev/plugin-sdk/database';
-import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
@@ -79,11 +79,6 @@ function handoffForgeEvidence(input: TriageSessionHandoffInputV1,
         }
     }
     return items.length === 0 ? undefined : { v: 1, items };
-}
-
-function readCreationFailureCode(result: Pick<Extract<TriageStartEntrySessionResultV1, { type: 'creationFailed' }>, 'failureCode' | 'failureCause'>) {
-    const cause = result.failureCause;
-    return cause?.errorCode ?? (cause && 'nativeErrorCode' in cause ? cause.nativeErrorCode : undefined) ?? result.failureCode;
 }
 
 /** New public operands adapt into the incumbent configured choice/start/delivery owners. */
@@ -467,7 +462,7 @@ export async function runTriageConfiguredHandoffV1(
                 return {
                     ...finish({ kind: 'unavailable', reason: 'targetUnavailable', detail: {
                         reason: 'entry_start_refused',
-                        cause: result.type === 'creationFailed' ? readCreationFailureCode(result) : result.reason,
+                        cause: result.type === 'creationFailed' ? readTriageEntryCreationFailureCodeV1(result) : result.reason,
                     } }, recovery, result.type === 'workspacePreparationFailed' ? result.failure : undefined),
                     result,
                 };
@@ -730,6 +725,9 @@ export async function runTriageConfiguredHandoffV1(
                 result = delivered.result;
             }
         } else result = await dispatchSessionAction();
+        if (isPluginActionApprovalRequestCreated(result)) {
+            throw new PluginError({ code: 'approval_required', details: { artifactId: result.artifactId, actionId: result.actionId } });
+        }
         if (id === 'session.spawn_new' && typeof result === 'object' && result !== null && 'type' in result && result.type === 'success'
             && 'sessionId' in result && typeof result.sessionId === 'string') knownSession = { serverId: custody.state.serverId, sessionId: result.sessionId };
         return result as PluginActionResultById[TActionId];
@@ -771,8 +769,9 @@ export async function runTriageConfiguredHandoffV1(
         if (!isPluginError(error)) throw error;
         const priorUncertainSend = error.data.effectAttempted === false && retained?.state.uncertainPhase === 'send';
         if (!priorUncertainSend && !isActionOutcomeUnknownErrorCodeV1(error.code)) {
-            // If creation settled before a later refusal, retry against the same Session start.
-            return targetUnavailable('session_start_refused', error.code, knownSession === null ? options.resumeStart : custody,
+            const preparedRepositoryStart = input.context.kind === 'repository' && input.delivery === 'send' && effectPhase === 'create';
+            return targetUnavailable('session_start_refused', error.code,
+                knownSession !== null || preparedRepositoryStart ? custody : options.resumeStart,
                 projectTriageNewSessionFailureV1(error));
         }
         const phase = priorUncertainSend ? 'send' : effectPhase;
@@ -783,7 +782,10 @@ export async function runTriageConfiguredHandoffV1(
     if (result.type === 'creationPending') return finish({ kind: 'uncertain', phase: 'create', session: null }, {
         ...custody, state: { ...custody.state, pending: { phase: 'creationPending' }, uncertainPhase: 'create' } });
     if (result.type === 'creationFailed') {
-        return targetUnavailable('session_start_refused', readCreationFailureCode(result));
+        const preparedRepositoryStart = input.context.kind === 'repository' && input.delivery === 'send'
+            && result.committedSessionId === undefined;
+        return targetUnavailable('session_start_refused', readTriageEntryCreationFailureCodeV1(result),
+            preparedRepositoryStart ? custody : undefined);
     }
     if (result.type === 'rejected' || result.type === 'workspacePreparationFailed') return targetUnavailable('session_start_refused', result.reason);
     const session = { serverId: custody.state.serverId, sessionId: result.sessionId };

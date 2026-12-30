@@ -705,7 +705,7 @@ describe('the mounted configured entry action controls', () => {
       .resolves.toBeDefined();
   });
 
-  it('keeps the primary\'s whole word in a narrow phone band: Ask yields into ⋯, and comes back when the band widens', async () => {
+  it('keeps the primary\'s whole word in a narrow phone band: Fix yields into ⋯, and comes back when the band widens', async () => {
     const requests: TriageEntryActionRequestV1[] = [];
     const entryRef = testkitEntryRef({ kindId: 'error-issue', entryId: 'narrow-band' });
     const fixture = await createPluginUiTestkit({
@@ -721,25 +721,26 @@ describe('the mounted configured entry action controls', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     });
     mounted.push(fixture);
-    await fixture.getByRole('button', { name: 'Ask' });
+    await fixture.getByRole('button', { name: 'Investigate' });
+    await fixture.getByRole('button', { name: 'Fix' });
     // RNW reports layout through the element's handler; jsdom lays nothing out, so the test hands it the widths.
     const layout = (testID: string, width: number) => act(() => {
       const node = document.querySelector(`[data-testid="${testID}"]`) as unknown as
         { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void } | null;
       node?.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 36 } } });
     });
-    // The band has 200 px; the primary, Ask and ⋯ need 260 at their own widths.
+    // The band has 200 px; the primary, Fix and ⋯ need 260 at their own widths.
     layout(TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1, 200);
     layout(TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1, 260);
-    await expect(fixture.queryByRole('button', { name: 'Ask' })).resolves.toBeUndefined();
+    await expect(fixture.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
     // The question that left the band leads the menu, ahead of rarer rows such as Make task.
-    expect((await fixture.getAllByRole('menuitem'))[0]?.name).toBe('Ask');
-    await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Ask' })); });
-    expect(requests.map((request) => request.action.actionId)).toEqual(['ask']);
-    // Room for all three again: Ask returns beside the primary.
+    expect((await fixture.getAllByRole('menuitem'))[0]?.name).toBe('Fix');
+    await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Fix' })); });
+    expect(requests.map((request) => request.action.actionId)).toEqual([TRIAGE_DEFAULT_FIX_ACTION_ID_V1]);
+    // Room for all three again: Fix returns beside the primary.
     layout(TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1, 300);
-    await expect(fixture.getByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+    await expect(fixture.getByRole('button', { name: 'Fix' })).resolves.toBeDefined();
   });
 });
 

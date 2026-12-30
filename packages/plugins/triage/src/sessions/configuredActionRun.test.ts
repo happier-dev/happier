@@ -7,7 +7,7 @@ import type { ActionExecutionOptions, PluginAccountActionContext, PluginClientAc
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { normalizePluginUiMountedContributedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
-import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { createTriageRunConfiguredActionHandler } from '../actions/configuredActionRun.js';
 import { createTriageConfiguredActionHost } from '../actions/configuredActionHost.js';
 import { TriageLegacyRunConfiguredActionResultV1Schema as TriageRunConfiguredActionResultV1Schema,
@@ -28,7 +28,8 @@ import { createTriageBulkEntrySessionsController } from './bulkEntrySessionsCont
 import { continueTriagePullRequestReviewV1, prepareTriagePullRequestReviewContinuationV1 } from './pullRequestReviewContinuation.js';
 import { readTriageActionsForSurface } from '../actions/actionsCatalog.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
-import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
+import { mutateTriageAction, readTriageActionButtonLaunchModeV1, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
+import { readTriageActionsProjectionV1 } from '../ui/actions/actionsCommand.js';
 import { parseTriageComposerEntryAttachmentValue, readTriageComposerForgeEvidenceV1 } from '../composer/attachmentValue.js';
 import { ActionDefinitionSummaryV1Schema, PLUGIN_ACTION_INPUT_SCHEMAS, projectSessionSummaryV1 } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema, createActionExecutor, formatQualifiedPluginActionId } from '@happier-dev/protocol/actions';
@@ -190,6 +191,55 @@ function projectOperation(sourceWorkspace = acceptedWorkspace.checkout) {
 }
 
 describe('configured action execution through the shared Session owner', () => {
+    it('keeps an untouched saved Compose row for the shipped Fix button', async () => {
+        const kv = createTestkitAccountKv();
+        const catalog = kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1);
+        const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
+        if (!fix) throw new Error('Expected the shipped Fix action');
+
+        const readButtonMode = async () => {
+            const result = await readTriageActionsForSurface({ v: 1, button: true }, { catalog });
+            const read = readTriageActionsProjectionV1(TriageReadActionsResultV1Schema.parse(result));
+            const action = read.value.actions.find(action => action.actionId === fix.actionId);
+            if (!action) throw new Error('Expected Fix in the mounted catalog');
+            return readTriageActionButtonLaunchModeV1(action, read.kind === 'absent' || read.shippedFix === true);
+        };
+        expect(await readButtonMode()).toBe('start');
+
+        expect(await mutateTriageAction({ catalog, mintActionId: () => 'unused' }, {
+            kind: 'update', expectedRevision: kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
+            actionId: fix.actionId, label: fix.label, enabled: fix.enabled, appliesTo: fix.appliesTo,
+            profileId: fix.profileId, workspaceMode: fix.workspaceMode,
+            target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
+        })).toMatchObject({ status: 'applied' });
+        expect(await readButtonMode()).toBe('review');
+    });
+
+    it('opens the composer for a previously configured Fix without an explicit delivery', async () => {
+        const kv = createTestkitAccountKv();
+        const seeds: unknown[] = [];
+        const host = {
+            version: () => ({ methods: ['openNewSession'] }),
+            openNewSession: async (seed: unknown) => { seeds.push(seed); },
+            executeAction: async (id: string) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return readTriageActionsForSurface(
+                    { v: 1 }, { catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) },
+                );
+                if (id === 'projects.list') return { items: [], truncated: false };
+                throw new Error('Unexpected Action ' + id);
+            },
+        } as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0];
+        const selected = { entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId };
+        const input = parseHandoffInput({ v: 1, handoff: {
+            task: 'fix', configuredActionId: 'fix', context: { kind: 'entry', entry: selected },
+            evidence: [{ kind: 'entry', entry: selected }],
+            sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
+        } });
+        const result = await runTriageConfiguredHandoffV1(host, input.handoff, { entries: [entry], signal: new AbortController().signal });
+        expect(result).toMatchObject({ v: 1, handoff: { kind: 'composed' } });
+        expect(seeds).toHaveLength(1);
+    });
+
     it.each([
         { name: 'split Add instructions', actionId: action.actionId, singleIntent: { kind: 'configured', launchMode: 'review' }, prompt: 'Repair this issue.' },
         { name: 'human-edited orchestration', actionId: 'orchestrate-issue', singleIntent: { kind: 'orchestrate', prompt: 'Coordinate the fix and its verification.' }, prompt: 'Coordinate the fix and its verification.' },
@@ -1887,6 +1937,55 @@ describe('configured action execution through the shared Session owner', () => {
         expect(calls.filter(({ id }) => id === 'action.operations.get')).toHaveLength(family === 'localTerminal' ? 1 : 0);
         expect(calls.filter(({ id }) => id.startsWith('projects.execution.output.'))).toHaveLength(0);
     });
+
+    it.each(['agent_signed_out', 'machine_unavailable', 'approval_required'] as const)(
+        'keeps prepared CI Fix input and sends nothing after %s', async code => {
+            const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
+            const targetKey = buildAgentTargetKeyV2(agentTarget);
+            const send = vi.fn();
+            const spawn = vi.fn(async () => {
+                if (code === 'approval_required') return { kind: 'approval_request_created', artifactId: 'ask-first', actionId: 'session.spawn_new' };
+                if (code === 'machine_unavailable') throw new PluginError({ code, effectAttempted: false });
+                return { type: 'error', code, agentId: 'example', retryable: false };
+            });
+            const host = {
+                version: () => ({ methods: [] }),
+                context: async () => ({ targetedContributions: null }),
+                executeAction: async (id: string) => {
+                    if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{
+                        ...action, actionId: 'fix', workspaceMode: 'repository',
+                    }] };
+                    if (id === 'projects.list') return { items: [{
+                        projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
+                        rootPath: '/workspaces/example', reachable: true, worktrees: [], forge: repository,
+                    }], truncated: false };
+                    if (id === 'agents.backends.list') return { defaultTargetKey: targetKey,
+                        items: [{ targetKey, agentTarget, enabled: true, label: 'Example Agent' }] };
+                    if (id === 'session.spawn_new') return spawn();
+                    if (id === 'session.message.send') return send();
+                    throw new Error('Unexpected Action ' + id);
+                },
+            } as unknown as TestAccountActionContext['ui'];
+            const input = parseHandoffInput({ v: 1, handoff: {
+                task: 'fix', configuredActionId: 'fix', context: { kind: 'repository', repository,
+                    workspace: acceptedWorkspace.checkout },
+                evidence: [{ kind: 'hostedCi', summary: {
+                    repository, selection: { kind: 'run', run: { v: 1, repository, runId: '1' } },
+                    jobs: [], annotations: [], excerpts: [], missing: ['The CI evidence'], ambiguous: [], omitted: [], continuation: null,
+                } }],
+                sessionChoice: { kind: 'new' }, agentChoice: { kind: 'target', targetKey }, delivery: 'send',
+            } });
+            const result = await createTriageRunConfiguredActionHandler()(input, { ui: host,
+                signal: new AbortController().signal } as unknown as TestAccountActionContext);
+            expect(result).toMatchObject({
+                handoff: { kind: 'unavailable', detail: { reason: 'session_start_refused', cause: code } },
+                recovery: { state: { kind: 'handoff', input: { delivery: {
+                    text: expect.any(String), forgeEvidence: { items: [expect.objectContaining({ text: expect.stringContaining('The CI evidence') })] },
+                } } } },
+            });
+            expect(spawn).toHaveBeenCalledOnce();
+            expect(send).not.toHaveBeenCalled();
+        });
 
     it.each([
         { error: null, errorClass: 'PluginError', errorCode: 'action_disabled' },

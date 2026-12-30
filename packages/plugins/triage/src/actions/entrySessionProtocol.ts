@@ -828,6 +828,11 @@ export function projectTriageTaskStartResumeV1(
     };
 }
 
+export function readTriageEntryCreationFailureCodeV1(result: Pick<Extract<TriageStartEntrySessionResultV1, { type: 'creationFailed' }>, 'failureCode' | 'failureCause'>) {
+    const cause = result.failureCause;
+    return cause?.errorCode ?? (cause && 'nativeErrorCode' in cause ? cause.nativeErrorCode : undefined) ?? result.failureCode;
+}
+
 export const TriageStartEntrySessionResultV1Schema: ProtocolComposableSchema<
     TriageStartEntrySessionAuthoredResultV1, TriageStartEntrySessionResultV1
 > = startEntrySessionResult;

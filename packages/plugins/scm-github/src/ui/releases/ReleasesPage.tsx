@@ -409,7 +409,9 @@ function ReleasesBody(
       ...(fields ? { proposedNotes: fields.body } : {}),
     }, choice);
   }, [editor, sessionHelp, newest?.tagName, proposedSelector]);
-  const boundSessionHelp = sessionHelp ? helpWithCurrentFields : undefined;
+  const boundSessionHelp = React.useMemo(() => sessionHelp
+    ? Object.assign(helpWithCurrentFields, { agentLabel: sessionHelp.agentLabel, onButtonMount: sessionHelp.onButtonMount })
+    : undefined, [sessionHelp, helpWithCurrentFields]);
   const mountId = useSurfaceContext().mountId;
   const scope = usePluginUiEphemeralSharedScope();
   // The page's operandless controls. The person's buttons and the mounted Action run this same path and guards.

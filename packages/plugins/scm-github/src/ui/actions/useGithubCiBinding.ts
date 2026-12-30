@@ -32,6 +32,7 @@ export function useGithubCiBindingV1(
     accountLabel?: string | null;
     machineLabel?: string | null;
     fix?: ForgeCiBindingV1['fix'];
+    fixAgentLabel?: string;
   }> = {},
 ): ForgeCiBindingV1 {
   const host = usePluginHostApi();
@@ -79,7 +80,7 @@ export function useGithubCiBindingV1(
         accountChoice,
       },
       account: options.account ?? null,
-      ...(options.fix === undefined ? {} : { fix: options.fix }),
+      ...(options.fix === undefined ? {} : { fix: options.fix, fixAgentLabel: options.fixAgentLabel }),
     }),
     [
       reads,
@@ -89,6 +90,7 @@ export function useGithubCiBindingV1(
       options.machineLabel,
       accountChoice,
       options.fix,
+      options.fixAgentLabel,
     ],
   );
 }

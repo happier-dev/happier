@@ -507,9 +507,56 @@ describe('the mounted Actions page through public Action transport', () => {
     expect(controls.presentation('Re-run failed jobs')).toBeDefined();
     const fix = await fixture.getByRole('button', { name: 'Fix in a session' });
     expect(calls).not.toContain(GITHUB_CI_ACTION_IDS_V1.readFailureContext);
-    expect(calls).not.toContain('actions/read-v1');
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
     await act(async () => { await fixture.press(fix); });
     expect(calls.filter(id => id === 'actions/read-v1' || id === GITHUB_CI_ACTION_IDS_V1.readFailureContext || id === 'sessions/run-configured-v1')).toEqual(['actions/read-v1', GITHUB_CI_ACTION_IDS_V1.readFailureContext, 'sessions/run-configured-v1']);
+  });
+
+  it('reads the Fix agent once when a run fails on the open page', async () => {
+    const attempt = native.run.currentAttempt?.attemptId ?? '1';
+    const initial = createSurfaceContextFixture({ mountId: 'live-run-fix',
+      target: { kind: 'project', projectKey: 'project', repository } });
+    const running = { ...native.run, title: 'Run still in progress',
+      state: { phase: 'running', outcome: null, outcomeBucket: 'pending', nativeLabel: 'in_progress' } };
+    const calls: string[] = [];
+    let failed = false;
+    let fixture!: PluginUiTestkit;
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fixture = await createPluginUiTestkit({
+          identity: { instanceId: 'live-run-fix', mountNonce: 'live-run-fix' },
+          authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+          surface: defineUiSurface(context => <GithubActionsPage context={{ ...context, subPath: `runs/${native.run.ref.runId}/attempts/${attempt}/page` }} />),
+          surfaceContext: initial,
+          adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
+          handlers: { executeAction: async ({ action, input }): Promise<JsonValue> => {
+            const id = typeof action === 'string' ? action : action.localId;
+            calls.push(id);
+            if (id === GITHUB_CI_ACTION_IDS_V1.readRun) return failed ? { kind: 'value', value: native.run }
+              : { kind: 'value', value: running, refreshAfterMs: 1_000 };
+            if (id === 'actions/read-v1') {
+              expect(input).toMatchObject({ button: true });
+              return { v: 1, kind: 'choices', defaultActionId: 'repair-ci', actions: [{ label: 'Repair CI',
+                agentLabel: 'Claude', selection: { configuredActionId: 'repair-ci', sessionChoice: { kind: 'configured' },
+                  agentChoice: { kind: 'configured' }, delivery: 'send' } }] };
+            }
+            return { kind: 'value', value: page };
+          } },
+        });
+      });
+      mounted.push(fixture);
+      await fixture.getByText(running.title);
+      expect(await fixture.queryByRole('button', { name: 'Fix in a session' })).toBeUndefined();
+      expect(calls).not.toContain('actions/read-v1');
+
+      failed = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await fixture.getByRole('button', { name: 'Fix with Claude' });
+      await act(async () => { await fixture.updateSurface({ ...initial, textScale: 1.1 }); });
+      expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
+      expect(calls).not.toContain(GITHUB_CI_ACTION_IDS_V1.readFailureContext);
+    } finally { vi.useRealTimers(); }
   });
 
   it('reads back the workflow itself after enable/disable and updates the selected workflow state', async () => {

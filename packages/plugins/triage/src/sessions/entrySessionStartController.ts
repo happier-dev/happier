@@ -29,9 +29,11 @@ import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
 import { openLinkedSession } from '../sessions/entrySessionOpen.js';
+import type { TriageEntryActionRefusalV1 } from '../ui/header/entryActionControls.js';
 import { readTriageCreationResumeV1, resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import {
     canRetryTriageOutsideTakeV1, projectTriageTaskStartResumeV1,
+    readTriageEntryCreationFailureCodeV1,
     type TriageStartEntrySessionInputV1,
     type TriageStartEntrySessionResultV1,
 } from '../actions/entrySessionProtocol.js';
@@ -146,6 +148,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
      */
     destinationChoice?: 'existingSession';
     launchMode?: 'start' | 'review';
+    fixButton?: true;
     /** The pressed action, whole. Every member of it decides something below. */
     action: TriageActionV1;
     /**
@@ -341,6 +344,9 @@ export type TriageEntrySessionStartControllerV1 = Readonly<{
     takeReviewFormRequest: () => boolean;
     /** Ignored while a press is in flight; otherwise starts exactly one. */
     start: (request: TriageEntrySessionStartRequestV1) => void;
+    resolveAndStart: (
+        resolve: () => Promise<TriageEntryActionRefusalV1 | Readonly<{ kind: 'ready'; request: TriageEntrySessionStartRequestV1 }> | null>,
+    ) => Promise<TriageEntryActionRefusalV1 | null>;
     prepareAction: (request: TriageEntrySessionStartRequestV1, options: Parameters<PluginUiActionControlController['prepare']>[0], session?: ActionSessionAddressV1) => ReturnType<PluginUiActionControlController['prepare']>;
     settleAction: (execution: PluginActionExecution) => void;
     /** Returns to `idle` — for dismissing a settled outcome, never for retrying one. */
@@ -1192,7 +1198,40 @@ export function createTriageEntrySessionStartController(
                     : { kind: 'saved' as const };
                 const chosenAgentNeedsSetup = request.resolvedAgentTarget !== undefined && request.requestedTask === undefined;
                 const authorDraftForStart = action.target.kind === 'reviewStart'
-                    || (!composes && (take !== undefined || chosenAgentNeedsSetup));
+                    || (request.fixButton !== true && !composes && (take !== undefined || chosenAgentNeedsSetup));
+                const compose = async (
+                    placementForDraft = executionPlacement, agentForDraft = explicitAgent, takeForDraft = composerTake ?? take,
+                ) => {
+                    setPhase(CHOOSING);
+                    const taskIntent = composes && isInternalTaskReferenceV1(request.entryRef)
+                        ? readTriageActionIntentV1(action) : undefined;
+                    const taskComposer = taskIntent === 'fix' ? 'instructions' : taskIntent === 'ask' ? 'question' : undefined;
+                    const useTaskDefault = taskComposer === 'instructions' && usesTriageDefaultFixInstructionV1(action)
+                        && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
+                    const seeded = await requestTriageNewSessionAuthoringV1(host, {
+                        entries: [request], linkEntry: request, promptText: useTaskDefault ? null : promptText,
+                        taskComposer, profileId: action.profileId,
+                        ...(takeForDraft !== undefined && 'expectedVersion' in takeForDraft ? { take: takeForDraft } : {}),
+                        actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
+                        ...(request.comparisonDestination === undefined
+                            ? { creationReview: triageSessionCreationReviewV1(action) }
+                            : { comparisonDestination: request.comparisonDestination }),
+                        attachments: request.forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(request.forgeEvidence)],
+                        ...(agentForDraft?.status === 'resolved' ? { agentTarget: agentForDraft.agentTarget } : {}),
+                        ...(request.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: request.teamModelFromSessionId }),
+                        ...(permissionMode === undefined ? {} : { permissionMode }),
+                        checkoutIntent: checkout, placement: placementForDraft, matchedCandidates: placementCandidates, projectQuery,
+                        signal: selectionLifetime.signal,
+                        isCurrent: () => !retired.current,
+                    });
+                    if (retired.current) return;
+                    if (seeded.status === 'seeded' || seeded.status === 'cancelled') authoringResult = seeded.status;
+                    setPhase(seeded.status === 'seeded' || seeded.status === 'cancelled'
+                        ? IDLE
+                        : unavailable(seeded.status === 'refused' ? 'preparedWorkspaceUnsupported' : seeded.status === 'unsupported'
+                            ? 'newSessionUnsupported'
+                            : 'newSessionUnavailable', (seeded.status === 'unavailable' ? seeded.failure : undefined) ?? placement?.failure));
+                };
                 if (crew === undefined && authorDraftForStart && settlement === undefined) {
                     // The host settles the chosen Session setup. This press still
                     // owns the start, Task link and first message.
@@ -1220,37 +1259,7 @@ export function createTriageEntrySessionStartController(
                     // A project opened in the picker was not among the matches read before it.
                     if (draft.project !== undefined) placementCandidates = [draft.project];
                 } else if (crew === undefined && (composes || settlement === undefined)) {
-                    // The host composer owns ordinary Agent authoring and delivery,
-                    // including a Start whose Agent or placement is unsettled.
-                    setPhase(CHOOSING);
-                    const taskIntent = composes && isInternalTaskReferenceV1(request.entryRef)
-                        ? readTriageActionIntentV1(action) : undefined;
-                    const taskComposer = taskIntent === 'fix' ? 'instructions' : taskIntent === 'ask' ? 'question' : undefined;
-                    const useTaskDefault = taskComposer === 'instructions' && usesTriageDefaultFixInstructionV1(action)
-                        && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
-                    const seeded = await requestTriageNewSessionAuthoringV1(host, {
-                        entries: [request], linkEntry: request, promptText: useTaskDefault ? null : promptText,
-                        taskComposer, profileId: action.profileId,
-                        ...(composerTake !== undefined && 'expectedVersion' in composerTake ? { take: composerTake } : {}),
-                        actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
-                        ...(request.comparisonDestination === undefined
-                            ? { creationReview: triageSessionCreationReviewV1(action) }
-                            : { comparisonDestination: request.comparisonDestination }),
-                        attachments: request.forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(request.forgeEvidence)],
-                        ...(explicitAgent?.status === 'resolved' ? { agentTarget: explicitAgent.agentTarget } : {}),
-                        ...(request.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: request.teamModelFromSessionId }),
-                        ...(permissionMode === undefined ? {} : { permissionMode }),
-                        checkoutIntent: checkout, placement: executionPlacement, matchedCandidates: placementCandidates, projectQuery,
-                        signal: selectionLifetime.signal,
-                        isCurrent: () => !retired.current,
-                    });
-                    if (retired.current) return;
-                    if (seeded.status === 'seeded' || seeded.status === 'cancelled') authoringResult = seeded.status;
-                    setPhase(seeded.status === 'seeded' || seeded.status === 'cancelled'
-                        ? IDLE
-                        : unavailable(seeded.status === 'refused' ? 'preparedWorkspaceUnsupported' : seeded.status === 'unsupported'
-                            ? 'newSessionUnsupported'
-                            : 'newSessionUnavailable', (seeded.status === 'unavailable' ? seeded.failure : undefined) ?? placement?.failure));
+                    await compose();
                     return;
                 }
 
@@ -1376,6 +1385,18 @@ export function createTriageEntrySessionStartController(
                 admittedReview = reviewInstructions !== undefined;
                 const result = await submitStart(input, startOptions);
                 if ('kind' in result) { waitForApproval(result.artifactId); return; }
+                const creationFailureCode = result.type === 'creationFailed' ? readTriageEntryCreationFailureCodeV1(result) : undefined;
+                if (request.fixButton === true && destination.destination.kind === 'new'
+                    && result.type === 'creationFailed' && result.committedSessionId === undefined
+                    && (creationFailureCode === 'machine_target_not_current' || creationFailureCode === 'machine_manage_required')) {
+                    const { spawn: { executionTarget, agentTarget }, materialization } = destination.destination;
+                    const directory = materialization.kind === 'reviewWorkspace' ? undefined : materialization.directory;
+                    custody.current = null;
+                    await compose({ ...executionPlacement, executionTarget,
+                        ...(typeof directory === 'string' ? { directory } : {}) },
+                    { status: 'resolved', agentTarget }, take);
+                    return;
+                }
                 await settle(request, input, result, reviewInstructions);
             } catch (error) {
                 if (!retired.current || admittedReview) {
@@ -1387,6 +1408,21 @@ export function createTriageEntrySessionStartController(
                 notify();
             }
         })();
+    };
+
+    const resolveAndStart: TriageEntrySessionStartControllerV1['resolveAndStart'] = async resolve => {
+        if (inFlight.current || retired.current) return null;
+        inFlight.current = true;
+        let resolved: Awaited<ReturnType<typeof resolve>>;
+        try {
+            resolved = await resolve();
+        } finally {
+            inFlight.current = false;
+        }
+        // Transfer synchronously; another press cannot enter between catalog read and start.
+        if (resolved?.kind === 'ready') start(resolved.request);
+        if (!inFlight.current) notify();
+        return resolved?.kind === 'ready' ? null : resolved;
     };
 
     const reset = () => {
@@ -1565,7 +1601,7 @@ export function createTriageEntrySessionStartController(
 
     const readSnapshot = (): TriageEntrySessionStartControllerV1 => Object.freeze({
         phase, review, reviewChooserPhase, setReviewChooserPhase, finishReview,
-        reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, prepareAction, settleAction, configuredResult, reset,
+        reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, resolveAndStart, prepareAction, settleAction, configuredResult, reset,
         ...(authoringResult === undefined ? {} : { authoringResult }),
         pendingOrchestrationPrompt: preparedAction?.singleIntent?.kind === 'orchestrate' && (configuredResult?.recovery !== undefined || configuredOutcomeUnknown)
             ? preparedAction.singleIntent.prompt : custody.current?.input.orchestrate === true

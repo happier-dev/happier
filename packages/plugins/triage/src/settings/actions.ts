@@ -654,6 +654,11 @@ export function readTriageActionLaunchModeV1(action: Pick<TriageActionV1, 'targe
     return action.target.kind === 'reviewStart' || action.target.delivery === 'send' ? 'start' : 'review';
 }
 
+/** Fix's shipped face starts immediately. Configured runs consume the saved delivery. */
+export function readTriageActionButtonLaunchModeV1(action: TriageActionV1, shippedFix: boolean): TriageActionLaunchModeV1 {
+    return shippedFix && action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 ? 'start' : readTriageActionLaunchModeV1(action);
+}
+
 /**
  * The pressed action with the person's chosen launch for this one press, or `null` when that launch is incoherent
  * for it: a start needs a task, and a code review cannot wait in a composer. The stored record is unchanged.
@@ -754,6 +759,7 @@ export const TRIAGE_SEEDED_ACTIONS_V1: TriageActionsCatalogV1 = Object.freeze({
 export type TriageActionsReadV1 = Readonly<{
     kind: 'absent' | 'parsed' | 'unreadable';
     value: TriageActionsCatalogV1;
+    shippedFix?: true;
 }>;
 
 export type TriageActionsRejectionV1 = NonNullable<
@@ -1126,7 +1132,9 @@ function completeTriageActionsV1(
     if (read.kind === 'unreadable') return { kind: 'unreadable', value: { v: 1, actions: [] } };
     if (read.kind === 'absent' && contributed.length === 0) return { kind: 'absent', value: TRIAGE_SEEDED_ACTIONS_V1 };
     return { kind: read.kind, value: { v: 1, actions: withTriageActionAvailabilityV1(
-        appendMissingTriageDefaultActionsV1(read.stored, contributed), contributed) } };
+        appendMissingTriageDefaultActionsV1(read.stored, contributed), contributed) },
+        ...(read.kind === 'parsed' && !read.stored.some(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)
+            ? { shippedFix: true as const } : {}) };
 }
 
 function parseStoredTriageActionsV1(

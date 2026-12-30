@@ -1604,7 +1604,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(invoker.calls).toEqual([]);
     });
 
-    it('composes a Fix press with a competing outside start, quiet links, and replay after a lost reply', async () => {
+    it('arbitrates Fix presses from two mounted views, quiet links, and replay after a lost reply', async () => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
         let scans = 0;
@@ -1669,10 +1669,6 @@ describe('the Session-start Action a mounted header can actually press', () => {
             delivery: { kind: 'send', text: 'Fix the issue.', idempotencyKey: 'first', attachments: [] },
         };
         const take = { kind: 'outside', title: 'The issue' };
-        const second = TriageStartEntrySessionInputV1Schema.parse({ ...start, take,
-            destination: { ...NEW_DESTINATION, creationKey: 'other-creation' },
-            delivery: { ...start.delivery, idempotencyKey: 'second' },
-        });
         const { delivery: _delivery, ...quietStart } = start;
         expect(await handler(TriageStartEntrySessionInputV1Schema.parse({ ...quietStart,
             destination: { ...NEW_DESTINATION, creationKey: 'link-only' },
@@ -1680,36 +1676,33 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(rows.size).toBe(0);
         expect(sent).toEqual([]);
 
-        let firstResult: unknown;
-        let firstInput: TriageStartEntrySessionInputV1 | undefined;
+        const results: unknown[] = [];
+        const inputs: TriageStartEntrySessionInputV1[] = [];
         let pressKey = 0;
-        const controller = createTriageEntrySessionStartController({
+        const controllers = [0, 1].map(index => createTriageEntrySessionStartController({
             executeAction: async (action, input) => {
                 if (typeof action === 'string' || action.localId !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
                     throw new Error('Expected the Fix press to call the registered start Action');
                 }
-                firstInput = TriageStartEntrySessionInputV1Schema.parse(input);
-                firstResult = await handler(firstInput, context);
-                return firstResult;
+                const request = TriageStartEntrySessionInputV1Schema.parse(input);
+                inputs[index] = request;
+                return results[index] = await handler(request, context);
             },
-        } as TriageStartHostV1, { mintCreationKey: () => `press-${++pressKey}` });
-        let competingResult: unknown;
+        } as TriageStartHostV1, { mintCreationKey: () => `press-${++pressKey}` }));
         try {
-            controller.getSnapshot().start({
+            for (const controller of controllers) controller.getSnapshot().start({
                 action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['issue'],
                     profileId: null, workspaceMode: 'reference_only',
                     target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix the issue.' } },
+                fixButton: true,
                 entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: testkitConfiguredInstance().instance,
                 presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The issue', scopeLabel: 'Tracker' }),
                 settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } }, workflowSubject: 'issue',
             });
-            [competingResult] = await Promise.all([
-                handler(second, context),
-                controller.waitForSettled().finally(release),
-            ]);
-        } finally { controller.dispose(); }
-        expect(firstInput).toMatchObject({ take });
-        const results = [firstResult, competingResult];
+            await Promise.all(controllers.map(controller => controller.waitForSettled().finally(release)));
+        } finally { controllers.forEach(controller => controller.dispose()); }
+        expect(inputs).toMatchObject([{ take }, { take }]);
+        expect(spawned.size).toBe(3); // Includes the earlier link-only Session.
         const winner = results.findIndex(result => ['opened', 'linked'].includes((result as { type: string }).type));
         const winningResult = results[winner];
         const loser = results.find(result => (result as { type: string }).type === 'linkPending');
@@ -1728,8 +1721,8 @@ describe('the Session-start Action a mounted header can actually press', () => {
         if (!('taskClaim' in winningStart) || winningStart.taskClaim === undefined) throw new Error('Expected the winning claim');
         const winnerClaim = winningStart.taskClaim;
         // The reply did not reach the caller. Repeat the request without any resume receipt.
-        expect(await handler(winner === 0 ? firstInput : second, context)).toMatchObject({
-            type: winner === 0 ? 'opened' : 'linked', sessionId: winningSessionId,
+        expect(await handler(inputs[winner], context)).toMatchObject({
+            type: 'opened', sessionId: winningSessionId,
             taskClaim: winnerClaim, delivery: 'alreadyAccepted',
         });
         expect([...rows.values()].find(row => row.key === task.key)).toEqual(task);
@@ -1757,6 +1750,46 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(await handler(forgedResume, context)).toMatchObject({ type: 'linkPending', sessionId: unused });
         expect(sent).toHaveLength(2);
     });
+
+    it.each(['machine_target_not_current', 'machine_manage_required'] as const)(
+        'keeps the settled Fix as an unsent draft when launch refuses %s', async code => {
+            const { collections } = createTestkitCorpusCollections();
+            const seeds: unknown[] = [];
+            const nativeActions: unknown[] = [];
+            const context = await createContext(collections, undefined, async (id) => {
+                nativeActions.push(id);
+                if (id !== 'session.spawn_new') throw new Error(`Unexpected native action: ${String(id)}`);
+                return { type: 'error', retryable: false, code: 'spawn_failed',
+                    launchError: { kind: 'launch_error', code, message: 'Machine admission refused' } };
+            });
+            const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+            const entryRef = testkitEntryRef({ kindId: 'pull-request' });
+            const controller = createTriageEntrySessionStartController({
+                executeAction: async (_action, input) => handler(TriageStartEntrySessionInputV1Schema.parse(input), context),
+                version: () => ({ methods: ['openNewSession'] }),
+                openNewSession: async (seed: unknown) => { seeds.push(seed); },
+            } as TriageStartHostV1);
+            try {
+                await controller.getSnapshot().resolveAndStart(async () => ({
+                    kind: 'ready',
+                    request: {
+                        action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['pullRequest'],
+                            profileId: null, workspaceMode: 'reference_only',
+                            target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix this PR.' } },
+                        fixButton: true,
+                        entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: testkitConfiguredInstance().instance,
+                        presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The PR', scopeLabel: 'Tracker' }),
+                        settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } },
+                        workflowSubject: 'pullRequest',
+                    },
+                }));
+                await controller.waitForSettled();
+                expect(nativeActions).toEqual(['session.spawn_new']);
+                expect(seeds).toEqual([expect.objectContaining({ prompt: 'Fix this PR.', agentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                    placement: { kind: 'exactTarget', ...TESTKIT_SPAWN_REQUEST.executionTarget, directory: '/workspaces/example' } })]);
+                expect(await readLinkRows(collections, 'session-a')).toEqual([]);
+            } finally { controller.dispose(); }
+        });
 
     it('never removes a link while starting a Session', async () => {
         // Destructive-by-default guard for the untouched case: the unlink writer

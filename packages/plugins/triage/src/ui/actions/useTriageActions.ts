@@ -55,7 +55,7 @@ export type TriageActionsNoticeV1 = Readonly<{
 }>;
 
 type TriageActionResolutionV1 =
-  | Readonly<{ status: 'resolved'; action: TriageActionV1 }>
+  | Readonly<{ status: 'resolved'; action: TriageActionV1; shippedFix?: boolean }>
   | Readonly<{ status: 'missing' }>
   | Readonly<{ status: 'unavailable'; failure?: PluginError }>;
 
@@ -234,7 +234,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
         });
         return { status: 'missing' };
       }
-      return { status: 'resolved', action };
+      return { status: 'resolved', action, shippedFix: authoritative.kind === 'absent' || authoritative.shippedFix === true };
     } catch (error) {
       setRead(TRIAGE_UNREAD_ACTIONS_V1);
       setRevision(null);

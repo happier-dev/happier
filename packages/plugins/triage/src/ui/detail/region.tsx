@@ -61,7 +61,7 @@ import { readTriageComparisonSource } from './readComparison.js';
 import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../../actions/configuredActionRunProtocol.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
-import { applyTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
+import { applyTriageActionLaunchModeV1, readTriageActionButtonLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/plugin-sdk/sessions';
 import {
@@ -606,8 +606,11 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       return { kind: 'catalogUnavailable' as const, failure: executable.failure };
     }
     // The person's launch for this press (the split's Start now / Add instructions…) over the record's own delivery.
-    const action = request.launchMode === undefined ? executable.action
-      : applyTriageActionLaunchModeV1(executable.action, request.launchMode);
+    const namedAgent = request.action.profileId === executable.action.profileId ? request.fixButton?.agentTarget : undefined;
+    const launchMode = request.fixButton === undefined ? request.launchMode
+      : namedAgent === undefined ? 'review'
+      : readTriageActionButtonLaunchModeV1(executable.action, executable.shippedFix === true);
+    const action = launchMode === undefined ? executable.action : applyTriageActionLaunchModeV1(executable.action, launchMode);
     if (action === null) return { kind: 'missing' as const };
     // The link index's order carries no Session recency. Follow the reader's
     // selected Session, or the most recently active linked Session.
@@ -631,6 +634,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     const startRequest = {
       ...(createdStart === undefined ? {} : { finalOpen: 'suppressed' as const }),
       ...(taskVersion === undefined ? {} : { taskVersion }),
+      ...(request.fixButton === undefined ? {} : { fixButton: true as const }),
+      ...(namedAgent === undefined ? {} : { resolvedAgentTarget: namedAgent }),
       ...(createdStart?.participant.kind === 'agent' ? { resolvedAgentTarget: createdStart.participant.agentTarget } : {}),
       ...(createdStart?.participant.kind === 'crew' ? { crew: {
         crewId: createdStart.participant.crewId,
@@ -670,12 +675,18 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       controller.requestReviewForm();
       return null;
     }
-    const resolved = await resolveStartRequest(request);
-    if (resolved?.kind !== 'ready') return resolved;
-    if (resolved.request.action.target.kind === 'agent' && resolved.request.action.target.delivery === 'send'
-      && planTriageEntryTaskTakeV1(resolved.request.action, resolved.request) === null) return { kind: 'unavailable' as const };
-    startSession.current(resolved.request);
-    return null;
+    return controller.resolveAndStart(async () => {
+      const resolved = await resolveStartRequest(request);
+      if (resolved?.kind !== 'ready') return resolved;
+      if (resolved.request.action.target.kind === 'agent' && resolved.request.action.target.delivery === 'send'
+        && planTriageEntryTaskTakeV1(resolved.request.action, resolved.request) === null) return { kind: 'unavailable' as const };
+      // The page can be replaced during the read. Its present controller then owns the start.
+      if (startSession.current !== controller.start) {
+        startSession.current(resolved.request);
+        return null;
+      }
+      return resolved;
+    });
   }, [controller, pendingReview, props.snapshot, resolveStartRequest]);
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
     if (isInternalTaskReferenceV1(request.entryRef) && planTriageEntryTaskTakeV1(request.action, {

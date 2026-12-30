@@ -50,6 +50,7 @@ import {
 } from '../useForgeCiReads.js';
 import { useForgeCiPagedQueryV1 } from '../useForgeCiPagedQuery.js';
 import type { ForgeCiBindingV1 } from './binding.js';
+import { ForgeCiFixButton } from './ForgeCiFixButton.js';
 import { presentForgeCiStatusV1 } from './ciStatus.js';
 import { useForgeCiNowMsV1 } from './clock.js';
 import {
@@ -526,13 +527,8 @@ function RunControls({
     <Stack gap="small" grow>
       <Row gap="small" align="center" wrap>
         {anyFailed && !running && ci.fix ? (
-          <Button
-            title={t('forgeCi.run.fix', 'Fix in a session')}
-            icon={<Icon name="send" size="small" />}
-            variant="primary"
-            size={size}
-            onPress={() => ci.fix?.({ selection })}
-          />
+          <ForgeCiFixButton fix={ci.fix} target={{ selection }} agentLabel={ci.fixAgentLabel}
+            variant="primary" size={size} />
         ) : null}
         {running && canWrite && cancelControl ? (
           <Action.Control

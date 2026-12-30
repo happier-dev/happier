@@ -32,6 +32,7 @@ import {
   useForgeCiQueryValueV1,
 } from '../useForgeCiReads.js';
 import type { ForgeCiBindingV1 } from './binding.js';
+import { ForgeCiFixButton } from './ForgeCiFixButton.js';
 import { presentForgeCiStatusV1 } from './ciStatus.js';
 import {
   formatForgeCiDurationV1,
@@ -136,15 +137,8 @@ function FailureBlock({
       ) : null}
       <Row gap="small" align="center" wrap>
         {ci.fix ? (
-          <Button
-            title={t('forgeCi.run.fix', 'Fix in a session')}
-            icon={<Icon name="send" size="small" />}
-            variant="primary"
-            size="small"
-            onPress={() =>
-              ci.fix?.({ selection, ...(failed ? { job: failed.ref } : {}) })
-            }
-          />
+          <ForgeCiFixButton fix={ci.fix} target={{ selection, ...(failed ? { job: failed.ref } : {}) }}
+            agentLabel={ci.fixAgentLabel} variant="primary" size="small" />
         ) : null}
         <Button
           title={t('forgeCi.failure.openLog', 'Open log')}

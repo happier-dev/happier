@@ -59,10 +59,10 @@ export type ReleaseSessionHelpIntentV1 =
  * `choice` is the person's pick from the offered configured actions, or `'choose'` to see them all; omitted, the
  * configured default runs. With no default, the result is `{ kind: 'choose', actions }` and nothing is sent.
  */
-export type ReleaseSessionHelpV1 = (intent: ReleaseSessionHelpIntentV1, evidence?: Readonly<{
+export type ReleaseSessionHelpV1 = ((intent: ReleaseSessionHelpIntentV1, evidence?: Readonly<{
   selector: ForgeReleaseActionInputByOperationV1['readNotesContext']['selector'];
   proposedNotes?: string;
-}>, choice?: TriageSessionHandoffSelectionV1 | 'choose') => Promise<unknown>;
+}>, choice?: TriageSessionHandoffSelectionV1 | 'choose') => Promise<unknown>) & Readonly<{ agentLabel?: string; onButtonMount?: () => () => void }>;
 export function isUsableReleaseSessionSelectorV1(
   selector: ForgeReleaseActionInputByOperationV1['readNotesContext']['selector'] | undefined,
 ): selector is NonNullable<typeof selector> {
@@ -97,6 +97,8 @@ export function ReleaseSessionHelpButton(
   const [choices, setChoices] = React.useState<readonly ReleaseSessionChoiceV1[] | null>(null);
   const mounted = React.useRef(true);
   React.useEffect(() => () => { mounted.current = false; }, []);
+  const onButtonMount = props.help?.onButtonMount;
+  React.useEffect(() => onButtonMount?.(), [onButtonMount]);
   if (!props.help) return null;
   const help = props.help;
   const run = (choice?: TriageSessionHandoffSelectionV1 | 'choose') => {
@@ -106,7 +108,11 @@ export function ReleaseSessionHelpButton(
       .catch(() => undefined)
       .finally(() => { if (mounted.current) setBusy(false); });
   };
-  const title = props.intent.kind === 'draft'
+  const title = help.agentLabel !== undefined
+    ? props.intent.kind === 'draft'
+      ? t('plugins.github.releases.session.draftWithAgent', 'Draft with {agent}', { agent: help.agentLabel })
+      : t('plugins.github.releases.session.notesWithAgent', 'Notes help with {agent}', { agent: help.agentLabel })
+    : props.intent.kind === 'draft'
     ? t('plugins.github.releases.session.draft', 'Draft in a session')
     : t('plugins.github.releases.session.notes', 'Notes help in a session');
   return (

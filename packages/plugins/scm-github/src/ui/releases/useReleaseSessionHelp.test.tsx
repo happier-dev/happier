@@ -9,6 +9,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
+import { ReleaseSessionHelpButton } from './ReleaseStory.js';
 import { useReleaseSessionHelpV1 } from './useReleaseSessionHelp.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -55,6 +56,41 @@ async function mount(executeAction: PluginUiTestkitHostHandlers['executeAction']
 }
 
 describe('release session-help consumer', () => {
+  it('reads the release agent only when the help button is present and the host is ready', async () => {
+    const calls: string[] = [];
+    const ready = createSurfaceContextFixture({ machineExecutionReady: true,
+      target: { kind: 'project', projectKey: 'project', repository } });
+    const pending = { ...ready, machineConnectionPending: true, machineExecutionReady: false };
+    let showHelp!: React.Dispatch<React.SetStateAction<boolean>>;
+    function Body({ context }: { context: RenderContext }) {
+      const [visible, setVisible] = React.useState(false);
+      showHelp = setVisible;
+      const help = useReleaseSessionHelpV1(context, { button: true });
+      return <ReleaseSessionHelpButton help={visible ? help : undefined} intent={{ kind: 'draft' }} />;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => { fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'release-agent', mountNonce: 'release-agent' },
+      authorPlugin: { id: 'happier.scm.forge.github', version: '0.0.0' }, surfaceContext: ready,
+      surface: defineUiSurface(context => <Body context={context} />), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { executeAction: async ({ action }) => {
+        calls.push(typeof action === 'string' ? action : action.localId);
+        return { v: 1, kind: 'choices', defaultActionId: selection.configuredActionId,
+          actions: [{ label: 'Draft a release', agentLabel: 'Claude', selection }] };
+      } },
+    }); });
+    try {
+      expect(calls).toEqual([]);
+      await act(async () => { await fixture.updateSurface(pending); });
+      await act(async () => { showHelp(true); });
+      await fixture.getByRole('button', { name: 'Draft in a session' });
+      expect(calls).toEqual([]);
+      await act(async () => { await fixture.updateSurface(ready); });
+      await fixture.getByRole('button', { name: 'Draft with Claude' });
+      expect(calls).toEqual(['actions/read-v1']);
+    } finally { await act(async () => { await fixture.dispose(); }); }
+  });
+
   it.each(refusedHandoffs)('presents an unsuccessful handoff once without replaying it ($code)', async ({ outcome, code, selected, requestId }) => {
     const calls: string[] = [];
     const notices: Array<{ message: string; severity?: string }> = [];

@@ -81,6 +81,7 @@ export type TriageSessionHandoffSelectionV1 = ReturnType<typeof TriageSessionHan
 export const TriageReadSessionHandoffChoicesInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1), projection: defineProtocolLiteral('sessionHandoff'),
     task: handoffTask.optional(),
+    button: defineProtocolLiteral(true).optional(),
     /** The page's own native subject: its records are added to the shared choices and marked `forSubject`. */
     subject: TriageActionSubjectV1Schema.optional(),
     /** An issue Watch uses its admitted source's subjects for automatic delivery. */
@@ -96,6 +97,7 @@ export const TriageSessionHandoffChoicesV1Schema = defineProtocolUnion([
             // translation key of a still-shipped label. Optional only so a newer UI reads an older catalog.
             launchMode: defineProtocolUnion([defineProtocolLiteral('start'), defineProtocolLiteral('review')]).optional(),
             startable: bool.optional(),
+            agentLabel: text.optional(),
             titleKey: text.optional(),
             forSubject: defineProtocolLiteral(true).optional(),
         }, closed)),

@@ -71,8 +71,8 @@ function ResourceRunDetail({ context, selection, url, appPage }: Readonly<{ cont
   const host = usePluginHostApi();
   const t = usePluginTranslation();
   const run = selection.kind === 'run' ? selection.run : selection.attempt.run;
-  const fix = useGithubCiFixV1({ signal: context.signal });
-  const ci = useGithubCiBindingV1(run.repository, { signal: context.signal, fix });
+  const fix = useGithubCiFixV1({ signal: context.signal, button: true });
+  const ci = useGithubCiBindingV1(run.repository, { signal: context.signal, fix, fixAgentLabel: fix.agentLabel });
   // The native detail and fallback subscribe to the same leased read; opening a URL never lists runs.
   const runQuery = useForgeCiQueryV1(ci.reads, 'readRun', { repository: run.repository, runId: run.runId });
   const loadedRun = useForgeCiQueryValueV1(runQuery);

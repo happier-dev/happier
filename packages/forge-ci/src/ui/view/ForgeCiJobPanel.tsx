@@ -54,6 +54,7 @@ import { useForgeCiLogViewerV1 } from '../useForgeCiLogViewer.js';
 import { useForgeCiMountedViewStateV1 } from '../useForgeCiMountedView.js';
 import { useForgeCiQueryStatusV1 } from '../useForgeCiReads.js';
 import type { ForgeCiBindingV1 } from './binding.js';
+import { ForgeCiFixButton } from './ForgeCiFixButton.js';
 import type { ForgeCiReadValueV1 } from '../../runtime/reads.js';
 import { presentForgeCiStatusV1 } from './ciStatus.js';
 import { ForgeCiElapsedText } from './ForgeCiElapsedText.js';
@@ -1078,9 +1079,8 @@ function LogView(
           trailing={(
             <>
               {fixable ? (
-                <Button title={t('forgeCi.run.fix', 'Fix in a session')}
-            icon={<Icon name="send" size="small" />} variant="secondary" size="small"
-                  onPress={() => ci.fix?.({ selection: job.ref.selection, job: job.ref })} />
+                <ForgeCiFixButton fix={fixable} target={{ selection: job.ref.selection, job: job.ref }}
+                  agentLabel={ci.fixAgentLabel} variant="secondary" size="small" />
               ) : null}
               {elapsed === null ? null : <Text variant="meta" tone="secondary" value={formatForgeCiDurationV1(elapsed, locale)} />}
             </>

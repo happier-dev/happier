@@ -662,7 +662,7 @@ describe('the Releases Project page', () => {
     expect(calls.filter(id => id === GITHUB_RELEASE_ACTION_IDS_V1.listReleases)).toHaveLength(1);
   });
 
-  it.each(['draft', 'notes'] as const)('mounts the configured session-help consumer for %s without eager handoff reads', async kind => {
+  it.each(['draft', 'notes'] as const)('names the agent on the session help for %s with one read, and reads no evidence before the press', async kind => {
     const calls: string[] = [];
     const handoffs: JsonValue[] = [];
     const selection = { configuredActionId: 'release-review', sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'compose' } as const;
@@ -684,9 +684,11 @@ describe('the Releases Project page', () => {
         }
         throw new Error(`Unexpected Action ${id}`);
       } });
-    expect(calls).not.toContain('actions/read-v1');
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
+    expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.readNotesContext);
     await act(async () => { await page.press(await page.getByRole('button', { name: kind === 'draft' ? 'Draft in a session' : 'Notes help in a session' })); });
     expect(calls.slice(-3)).toEqual(['actions/read-v1', GITHUB_RELEASE_ACTION_IDS_V1.readNotesContext, 'sessions/run-configured-v1']);
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
     expect(handoffs).toMatchObject([{ handoff: { ...selection, task: 'draftReleaseNotes', evidence: [{ selector: kind === 'draft'
       ? { kind: 'proposed', tagName: 'v0.3.0-rc.5', targetCommitish: 'v0.3', previousTagName: RC4.tagName }
       : { kind: 'existingDraft', releaseId: DRAFT.releaseId } }] } }]);
@@ -1129,8 +1131,11 @@ describe('the Releases Project page', () => {
       new Set([
         GITHUB_RELEASE_ACTION_IDS_V1.listReleases,
         GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease,
+        // The visible session help names its agent.
+        'actions/read-v1',
       ]),
     );
+    expect(calls.filter(id => id === 'actions/read-v1')).toHaveLength(1);
   });
 
   it('shows an observation warning while keeping a confirmed release published', async () => {

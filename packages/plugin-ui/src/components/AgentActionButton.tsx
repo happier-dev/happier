@@ -29,6 +29,8 @@ export type AgentActionButtonProps = Readonly<{
   launchMode: AgentActionLaunchMode;
   /** One launch, in the mode the person chose: the main press passes `launchMode`, the chevron the other one. */
   onLaunch(mode: AgentActionLaunchMode): void;
+  /** Optional main press when the menu still needs explicit launch choices. */
+  onPress?: () => void;
   /** Opens this action's record where it is edited. Without it the chevron offers no Edit row. */
   onEdit?: () => void;
   /** Where else this same action can go (a running Session), as rows right after its two launches. */
@@ -132,9 +134,7 @@ export function AgentActionButton(
         disabled={props.disabled === true || props.launchDisabledReason !== undefined}
         disabledReason={props.launchDisabledReason}
         busy={props.pending === true}
-        onPress={() => {
-          props.onLaunch(props.launchMode);
-        }}
+        onPress={props.onPress ?? (() => props.onLaunch(props.launchMode))}
       />
     </PluginUiBusyLabelContext.Provider>
   );
