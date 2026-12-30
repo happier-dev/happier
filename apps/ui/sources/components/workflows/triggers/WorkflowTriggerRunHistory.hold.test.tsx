@@ -511,10 +511,11 @@ it('states consumption without claiming a start while the occurrence is unread',
   expect(screen.getTextContent()).not.toContain(t('workflows.runState.succeeded'));
 });
 
-it('links a paused Folder Watch warning to the observing Machine on its Home', async () => {
+it('reopens Folder Watch history with the last Run and the offline watcher on its Home', async () => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
   const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { createAnsweredMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
   const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
   const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
   const watcher = { machineId: 'files-machine', pluginId: eventRef.pluginId, materializationId: 'folder-watcher' };
@@ -535,12 +536,34 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   const page = selectWorkflowAutomationListFixture([fixture], {});
   home.answer(serverId, '/v3/automations', { body: page });
   storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+  const machine = createAnsweredMachineFixture({ id: watcher.machineId, active: true, activeAt: Date.now(),
+    metadata: createMachineMetadataFixture({ displayName: 'Files computer' }) });
+  const machineScope = { sourceServerId: serverId, sourceAccountId: 'account-a' };
+  storage.getState().applyMachines([machine], true, machineScope);
+  const run = createWorkflowRunSummaryFixture({
+    id: 'folder-run', ownerAccountId: 'account-a', state: 'succeeded',
+    origin: { kind: 'automation', automationId: 'hourly' },
+  });
+  const lastRun = 'session-work-trigger-history:hourly-disposition:folder-arrival';
+  answerDispositions([{
+    v: 1, id: 'folder-arrival', triggerId, automationId: 'hourly', disposition: 'admitted_ran',
+    observedAt: Date.now() - 60_000, runId: run.id, contentLocked: true,
+  }], [run]);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const warningId = 'session-work-trigger-history:hourly-observation';
-  await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
+  await waitForHomeGovernance(() => expect(screen.findByTestId(lastRun)).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff'));
   expect(screen.findByTestId(`${warningId}-action`)).not.toBeNull();
-  await screen.pressByTestIdAsync(`${warningId}-action`);
+  await screen.unmount();
+
+  storage.getState().applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: machine.activeAt }], machineScope);
+  const reopened = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() => expect(reopened.findByTestId(lastRun)).not.toBeNull());
+  expect(reopened.getTextContent()).toContain(t('workflows.triggers.activity.history.mcpWatcherOffline', {
+    machine: 'Files computer',
+  }));
+  expect(reopened.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff'));
+  await reopened.pressByTestIdAsync(`${warningId}-action`);
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
 });
 

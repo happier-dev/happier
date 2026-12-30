@@ -719,7 +719,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         : undefined;
     const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const observingMachine = useMachinePresenceSummary(sourceHomeId,
-        isMcpEvent && eventTrigger.enabled && automation?.enabled ? observingMachineId : null, read.accountLifetime ?? props.accountLifetime);
+        eventTrigger?.enabled && automation?.enabled ? observingMachineId : null, read.accountLifetime ?? props.accountLifetime);
     const mcpCatalog = useMcpServerCatalogForServer(sourceHomeId, isMcpEvent, sourceScope);
     const { source: mcpSource, unavailable: mcpEventUnavailable } = readMcpTriggerDeclaration(mcpCatalog, isMcpEvent ? eventTrigger : undefined);
     // A computer that may no longer watch the event has nothing left to report it with, so the server's own row says it.
@@ -727,14 +727,18 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const watchingPaused = observingMachine.presenceOnline === false && !mcpEventUnavailable;
     // Settings help an offline watcher only where the event can also arrive by webhook.
     const offersMcpSettings = !watchingPaused || mcpSource?.supportsWebhook === true;
+    const reportedObservationWarning = formatAutomationTriggerObservationWarning(
+        savedTrigger, automation?.enabled, renewalMachineId ? machineNames[renewalMachineId] : undefined,
+    );
     const observationWarning = watchingPaused
         ? joinSentences(t('workflows.triggers.activity.history.mcpWatcherOffline', {
             machine: observingMachine.sentenceName ?? t('machine.thisMachineInSentence'),
-        }), mcpSource?.supportsWebhook === true ? t('workflows.triggers.activity.history.mcpWatcherWebhook') : null)
+        }), mcpSource?.supportsWebhook === true ? t('workflows.triggers.activity.history.mcpWatcherWebhook') : null,
+        reportedObservationWarning)
         : !webhookWarning && mcpEventUnavailable && eventTrigger?.enabled && automation?.enabled
             ? [t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'),
                 formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
-            : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled, renewalMachineId ? machineNames[renewalMachineId] : undefined);
+            : reportedObservationWarning;
     const isCurrentRoute = useEventCallback(() => accountLifetime?.isCurrent() === true);
     const rereadAutomationStatus = React.useCallback(async (signal: AbortSignal) => {
         if (addressedEventLifetime) {
