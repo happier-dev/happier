@@ -16,13 +16,17 @@ import { WorkflowDefinitionImportRequestV1Schema, WorkflowDefinitionImportResult
   WorkflowDefinitionExportRequestV1Schema } from '../../workflows/actionsV1.js';
 import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentJsonV1,
   readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
-import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
+import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, updateWorkflowBlock, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
 import { projectWorkflowDefinitionPreviewV1 } from '../../workflows/workflowStepLabel.js';
 import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../../plugins/contributions/strictJsonValue.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
-import type { WorkflowDefinitionV1, WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
+import { walkWorkflowBlocks, type WorkflowActionFieldBindingV1, type WorkflowActionValueReferenceV1,
+  type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../actionIds.js';
+import { omitLegacyReviewCostOptionV1, omitLegacyReviewReviewerCostOptionV1 } from '../../reviews/reviewStart.js';
+import { isRecord } from '../../inputs/inputRecords.js';
 import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import type { z } from '../../zodRuntimePolicy.js';
@@ -36,7 +40,7 @@ import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactR
 import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '../../workflows/workflowAuthoringEqualityV1.js';
@@ -120,6 +124,70 @@ function normalize(definition: unknown, context?: WorkflowIngressContextV1,
   return validated.normalizedDefinition;
 }
 
+function cleanSavedReviewRoster(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(omitLegacyReviewReviewerCostOptionV1) : value;
+}
+
+function cleanSavedReviewStep(value: unknown): unknown {
+  return isRecord(value) && Array.isArray(value.reviewers)
+    ? { ...value, reviewers: cleanSavedReviewRoster(value.reviewers) } : value;
+}
+
+function cleanSavedReviewRosterMap(
+  value: unknown, clean: (value: unknown, key: string) => unknown,
+): unknown {
+  return isRecord(value)
+    ? Object.fromEntries(Object.entries(value).map(([key, member]) => [key, clean(member, key)])) : value;
+}
+
+function cleanSavedReviewBinding(
+  binding: WorkflowActionFieldBindingV1, clean: (value: unknown) => unknown,
+  cleanMember?: (value: unknown, key: string) => unknown,
+): WorkflowActionFieldBindingV1 {
+  const cleanLiteral = (ref: WorkflowActionValueReferenceV1, normalize: (value: unknown) => unknown): WorkflowActionValueReferenceV1 => {
+    if (ref.kind !== 'literal') return ref;
+    const value = normalize(ref.value);
+    return sameStrictJsonValue(ref.value, value) ? ref : { ...ref, value: projectNativeJsonValueForTransport(value) };
+  };
+  if (cleanMember && binding.kind === 'list') {
+    return { ...binding, items: binding.items.map((item, index) => cleanLiteral(item, value => cleanMember(value, String(index)))) };
+  }
+  if (cleanMember && binding.kind === 'object') {
+    return { ...binding, fields: Object.fromEntries(Object.entries(binding.fields)
+      .map(([key, ref]) => [key, cleanLiteral(ref, value => cleanMember(value, key))])) };
+  }
+  return binding.kind === 'literal' ? cleanLiteral(binding, clean) : binding;
+}
+
+/** Retire fields at the writer so older Workflow editions and frozen Run inputs retain their original bytes. */
+function omitLegacySavedReviewConsent(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  const blocks = [definition.blocks, definition.onRunFailure ?? [], definition.alwaysAtEnd ?? []]
+    .flatMap(list => walkWorkflowBlocks(list));
+  let saved = definition;
+  for (const block of blocks) {
+    if (block.kind !== 'action') continue;
+    if (block.actionId !== REVIEW_START_ACTION_ID_V1 && block.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1) continue;
+    const { costConsent, newRoundCostConsent, ...input } = block.input;
+    const clean = (field: string, normalize: (value: unknown) => unknown, member?: (value: unknown, key: string) => unknown) => {
+      const binding = input[field];
+      if (binding) input[field] = cleanSavedReviewBinding(binding, normalize, member);
+    };
+    if (block.actionId === REVIEW_START_ACTION_ID_V1) {
+      const cleanEngine = (value: unknown, engineId: string) => omitLegacyReviewCostOptionV1(engineId, value);
+      clean('reviewers', cleanSavedReviewRoster, omitLegacyReviewReviewerCostOptionV1);
+      clean('steps', value => Array.isArray(value) ? value.map(cleanSavedReviewStep) : value, cleanSavedReviewStep);
+      clean('engines', value => cleanSavedReviewRosterMap(value, cleanEngine), cleanEngine);
+    } else {
+      clean('reviewer', omitLegacyReviewReviewerCostOptionV1);
+      clean('reviewers', value => cleanSavedReviewRosterMap(value, omitLegacyReviewReviewerCostOptionV1), omitLegacyReviewReviewerCostOptionV1);
+    }
+    if (costConsent !== undefined || newRoundCostConsent !== undefined || !sameStrictJsonValue(block.input, input)) {
+      saved = updateWorkflowBlock(saved, block.id, current => current.kind === 'action' ? { ...current, input } : current);
+    }
+  }
+  return saved;
+}
+
 function savedBy(caller?: DefinitionCaller): WorkflowDefinitionSavedByV1 | undefined {
   return artifactSavedByFromActionContextV1(caller);
 }
@@ -180,10 +248,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
 }>) {
   const normalizeForSave = async (input: Readonly<{ definitionId: string; definition: unknown;
     intendedTriggers?: CreateInput['intendedTriggers'] }>, context?: WorkflowIngressContextV1) => {
-    const { definition, editability } = prepareEditableWorkflowDefinitionV1(normalize(input.definition, context));
+    const { definition: editable, editability } = prepareEditableWorkflowDefinitionV1(normalize(input.definition, context));
     if (editability) throw Object.assign(new Error('workflow_definition_invalid'), {
       code: 'invalid_input', details: { issues: [editability.issue] },
     });
+    const definition = omitLegacySavedReviewConsent(editable);
     if (collectWorkflowTriggerEventReferencesV1(definition).length === 0) return definition;
     if (!params.readWorkflowTriggerEvents) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
     const triggerEvents = await params.readWorkflowTriggerEvents({ workflow: input.definitionId,
@@ -292,7 +361,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         ? { publishedAs: input.metadata.publishedAs }
         : existing.metadata.publishedAs ? { publishedAs: existing.metadata.publishedAs } : {}),
     };
-    if (sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition) && sameStrictJsonValue(existing.metadata, metadata)) return receipt(existing);
+    if (sameWorkflowDefinitionAuthoringContentV1(omitLegacySavedReviewConsent(existing.definition), definition) && sameStrictJsonValue(existing.metadata, metadata)) return receipt(existing);
     if (existing.owner?.kind === 'team') {
       const teamId = existing.owner.teamId;
       const serverId = params.referenceServerId ?? caller?.serverId ?? undefined;

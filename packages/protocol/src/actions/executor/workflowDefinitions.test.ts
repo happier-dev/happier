@@ -87,6 +87,33 @@ describe('Workflow definition Save validation', () => {
       .toMatchObject({ definition: { blocks: grouped.blocks, observationFingerprint: grouped.observationFingerprint } });
   });
 
+  it('stores authored Review options without the retired DeepSec answer', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const reviewer = { kind: 'engine', engineId: 'agent:happier.review.deepsec/deepsec' };
+    const candidate = {
+      version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
+        scope: literal('repository'),
+        instructions: literal('Review the repository.'),
+        costConsent: literal(false),
+        reviewers: { kind: 'list', items: [literal({ ...reviewer, options: { confirmedCostWarning: false, concurrency: 3 } })] },
+        steps: literal([{ kind: 'review', instructions: 'Find defects.', reviewers: [{ ...reviewer, options: { confirmedCostWarning: true, limit: 12 } }] }]),
+      } }],
+    };
+    expect(await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: candidate }, context })).toMatchObject({ definitionId });
+    const body = stored()?.body;
+    expect(body).toEqual(expect.any(String));
+    expect(body).not.toContain('confirmedCostWarning');
+    expect(body).not.toContain('costConsent');
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ definition: { blocks: [{ input: {
+        reviewers: { items: [literal({ ...reviewer, options: { concurrency: 3 } })] },
+        steps: literal([{ kind: 'review', instructions: 'Find defects.', reviewers: [{ ...reviewer, options: { limit: 12 } }] }]),
+      } }] } });
+  });
+
   it('refuses Save after switching an Agent result with a required downstream Action field to Text', async () => {
     const { execute, stored } = harness();
     const context = { surface: 'ui' } as const;

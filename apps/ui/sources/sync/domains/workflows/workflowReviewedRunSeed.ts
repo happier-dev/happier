@@ -1,3 +1,5 @@
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { decodeLegacyReviewStartInput, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type {
     WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
 import type {
@@ -14,6 +16,7 @@ import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './wor
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { workflowDefinitionPromptTitle } from './workflowBlockLabel';
+import { buildWorkflowReviewRecipe } from './workflowReviewRecipe';
 import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
 
 /**
@@ -86,6 +89,25 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
             reasonCode: params.reasonCode,
         }),
     };
+}
+
+/** Saving a composed Review authors a fresh Review start. Run recovery uses the accepted graph. */
+export function buildWorkflowSaveFromRunSeed(params: Parameters<typeof buildWorkflowReviewedRunSeed>[0]): WorkflowReviewedRunSeed {
+    const seed = buildWorkflowReviewedRunSeed(params);
+    const prepare = seed.definition.blocks[0];
+    if (prepare?.kind !== 'action' || prepare.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) return seed;
+    const reviewInput = prepare.input.reviewInput;
+    if (reviewInput?.kind !== 'input' || reviewInput.path?.length) return seed;
+    const parsed = ReviewStartInputSchema.safeParse(decodeLegacyReviewStartInput(seed.inputs[reviewInput.name]));
+    if (!parsed.success) return seed;
+
+    const { reviewRound: _round, reviewReviewerId: _reviewer, reviewRoundSettlement: _settlement,
+        reviewRetryFromRunId: _retry, comparisonId, ...review } = parsed.data;
+    // The selector can capture a fresh comparison. A comparison selected by ID alone remains explicit.
+    const recipe = buildWorkflowReviewRecipe({ ...review,
+        ...(comparisonId !== undefined && (review.source === undefined || prepare.input.comparison === undefined) ? { comparisonId } : {}),
+    });
+    return { ...seed, ...recipe };
 }
 
 const WORKFLOW_REVIEWED_RUN_SEED_KIND = 'happier.workflow-reviewed-run-seed.v1' as const;

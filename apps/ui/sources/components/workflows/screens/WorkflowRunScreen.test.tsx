@@ -27,6 +27,8 @@ import {
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ActionExecuteFailureSchema,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
@@ -255,6 +257,7 @@ const storedRunExecutionSeeds = new Map<string, WorkflowRunExecutionSeedV1>();
 const keyedInvocationProgress = new Map<string, WorkflowProgressEnvelopeV1>();
 const disclosedProgressIds: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+let workflowArtifacts: ReturnType<typeof createArtifactStoreBoundary> | undefined;
 let approvalRequired = false;
 let inlineWorkflow: Readonly<{ id: string; name: string }> | null = null;
 const appliedRuntime = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a', generation: 0 }));
@@ -1173,6 +1176,7 @@ beforeEach(async (context) => {
     heldSourceHeaderRead = undefined;
     sourceHeaderSignal = undefined;
     approvalArtifacts.clear();
+    workflowArtifacts = undefined;
     approvalRequired = false;
     inlineWorkflow = null;
     machinePreparationFailure = undefined;
@@ -1294,6 +1298,10 @@ beforeEach(async (context) => {
             if (approvalRequired && target.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: { 'execution.run.permission.respond': { approvalRequiredSurfaces: ['ui'] } } },
             } }, version: 2 });
+            if (workflowArtifacts && target.pathname.startsWith('/v1/artifacts')) {
+                const answer = workflowArtifacts.handle(target.pathname + target.search, init);
+                if (answer) return answer;
+            }
             if ((approvalRequired || approvalArtifacts.list().length > 0) && target.pathname.startsWith('/v1/artifacts')) {
                 const answer = approvalArtifacts.handle(target.pathname + target.search, init);
                 if (answer) return answer;
@@ -4368,6 +4376,121 @@ describe('WorkflowRunScreen', () => {
         });
         expect(readWorkflowReviewedRunSeed(route.params.reviewedRunSeedId)).toBeNull();
         expect(actionTransport.mock.calls.some(([id]) => id === 'workflow.definition.create')).toBe(false);
+    });
+
+    it('runs a reopened Workflow saved from a completed composed Review', async () => {
+        platformViewport.width = 1440;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        workflowArtifacts = artifacts;
+        const options = { confirmedCostWarning: true, preferredExecutablePath: '/Users/me/bin/deepsec' };
+        const reviewers = [{ kind: 'engine', engineId: 'deepsec', options }, { kind: 'engine', engineId: 'roborev' }];
+        const review = ReviewStartInputSchema.parse({
+            instructions: 'Review the release changes', scope: 'repository', reviewers,
+        });
+        const completed = buildReviewStepsWorkflowV1(review, { reviewId: 'previous-review', roundOrdinal: 1 });
+        // The current builder normalizes new launches. Restore the accepted input an older launch recorded.
+        const acceptedContext = { ...ACCEPTED_CONTEXT, metadata: { title: 'Release Review' }, inputs: {
+            ...completed.inputs, reviewInput: { ...review, newRoundCostConsent: true },
+        } };
+        const screen = await renderRunScreen({ definition: completed.definition, acceptedContext });
+        await screen.pressByTestIdAsync('workflow-run-save-as-workflow');
+        const route = fixtureRecord(routerSpy.push.mock.calls.at(-1)?.[0]);
+        const reviewedRunSeedId = fixtureRecord(route.params).reviewedRunSeedId;
+        if (typeof reviewedRunSeedId !== 'string') throw new Error('Expected the completed Review draft');
+        expect(artifacts.list()).toHaveLength(0);
+
+        await openEditorAfterRouteHydration(screen, { kind: 'new', reviewedRunSeedId });
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
+        const saved = requireDefined(artifacts.list()[0], 'Expected the saved Review');
+        const body = artifacts.readPlainBody(saved.id);
+        expect(body).toEqual(expect.stringContaining('preferredExecutablePath'));
+        expect(body).not.toMatch(/confirmedCostWarning|newRoundCostConsent|previous-review/);
+        await screen.update(<AppPaneProvider key={saved.id}><ModalProvider>
+            <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: saved.id }} />
+        </ModalProvider></AppPaneProvider>);
+        await vi.waitFor(() => expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().name).toBe('Release Review'));
+        const editor = screen.findByType(WorkflowEditorBody).props;
+        await act(async () => { editor.onChangeProjectTarget(ACCEPTED_CONTEXT.workspaceTarget.project); });
+        await act(async () => { editor.onRunNow(); });
+        if (screen.findByTestId('workflow-run-inputs-run')) await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request.source).toMatchObject({ kind: 'inline', sourceArtifactId: saved.id, definition: { blocks: [{
+            kind: 'action', actionId: REVIEW_START_ACTION_ID_V1, input: {
+                reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'deepsec', options: {
+                    preferredExecutablePath: options.preferredExecutablePath,
+                } }, { kind: 'engine', engineId: 'roborev' }] },
+            },
+        }] } });
+        expect(JSON.stringify(request.source)).not.toMatch(/confirmedCostWarning|newRoundCostConsent|previous-review/);
+    });
+
+    it('saves one Workflow from a completed Workflow with an authored Review Action without consent and runs the reopened Workflow', async () => {
+        platformViewport.width = 1440;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        workflowArtifacts = artifacts;
+        const options = { confirmedCostWarning: true, preferredExecutablePath: '/Users/me/bin/deepsec' };
+        const historical = createWorkflowDefinitionFixture({
+            ...DEFINITION,
+            blocks: [{
+                kind: 'action', id: 'start-review', actionId: REVIEW_START_ACTION_ID_V1,
+                input: {
+                    instructions: { kind: 'literal', value: 'Review the release changes' },
+                    scope: { kind: 'literal', value: 'repository' },
+                    reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'deepsec', options }] },
+                },
+            }],
+        });
+        const screen = await renderRunScreen({
+            definition: historical,
+            acceptedContext: { ...ACCEPTED_CONTEXT, metadata: { title: 'Release Review' } },
+        });
+        await screen.pressByTestIdAsync('workflow-run-save-as-workflow');
+        const route = fixtureRecord(routerSpy.push.mock.calls.at(-1)?.[0]);
+        const reviewedRunSeedId = fixtureRecord(route.params).reviewedRunSeedId;
+        if (typeof reviewedRunSeedId !== 'string') throw new Error('Expected the completed Review draft');
+        expect(artifacts.list()).toHaveLength(0);
+
+        await openEditorAfterRouteHydration(screen, { kind: 'new', reviewedRunSeedId });
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
+        const created = requireDefined(artifacts.list()[0], 'Expected the saved Review');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const saved = await getWorkflowDefinition({ definitionId: created.id });
+        expect(saved.metadata.title).toBe('Release Review');
+        expect(saved.definition.blocks[0]).toMatchObject({ input: { reviewers: { value: [{
+            engineId: 'deepsec', options: { preferredExecutablePath: options.preferredExecutablePath },
+        }] } } });
+        expect(JSON.stringify(saved.definition)).not.toContain('confirmedCostWarning');
+
+        const priorDefinitionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const priorHeader = { kind: 'workflow-definition.v1', definitionId: priorDefinitionId,
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Historical Review' } };
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: priorDefinitionId, isDecrypted: true, rawHeader: priorHeader, title: priorHeader.metadata.title,
+            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: historical }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'account-a'));
+
+        for (const [definitionId, expectedDefinition] of [[saved.definitionId, saved.definition], [priorDefinitionId, historical]] as const) {
+            const startCount = runStartCalls().length;
+            await screen.update(<AppPaneProvider key={definitionId}><ModalProvider>
+                <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
+            </ModalProvider></AppPaneProvider>);
+            await vi.waitFor(() => expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks)
+                .toEqual(expectedDefinition.blocks));
+            const editor = screen.findByType(WorkflowEditorBody).props;
+            await act(async () => { editor.onChangeProjectTarget(ACCEPTED_CONTEXT.workspaceTarget.project); });
+            await act(async () => { editor.onRunNow(); });
+            if (screen.findByTestId('workflow-run-inputs-run')) await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(runStartCalls()).toHaveLength(startCount + 1));
+            const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls().at(-1)?.[1]);
+            expect(request.source).toMatchObject({
+                kind: 'inline', sourceArtifactId: definitionId, definition: { blocks: expectedDefinition.blocks },
+            });
+        }
+        expect(artifacts.list()).toHaveLength(2);
     });
 
     it.each(['new-session', 'trigger', 'definition-copy', 'reviewed-run'] as const)('adopts the next %s seed on the same mounted editor', async (kind) => {
