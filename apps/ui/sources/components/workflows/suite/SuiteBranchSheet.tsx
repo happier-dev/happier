@@ -29,7 +29,7 @@ const databaseKey = (database: Pick<SuiteDatabaseChoice, 'environmentId' | 'targ
 function BranchSheet(props: SuiteSheetProps): React.ReactElement {
     const { theme } = useUnistyles();
     const fieldTheme = usePluginUiTheme(theme);
-    const { draftStore, onChange, onClose, sources, testID } = props;
+    const { draftStore, onChange, onClose, recording, sources, testID } = props;
     const [saved] = React.useState(() => { const { data } = readSuiteStartingState(draftStore.get()); return data.kind === 'branch' ? data : null; });
     const [databaseId, setDatabaseId] = React.useState<string | null>(saved && databaseKey(saved.link));
     const [parentId, setParentId] = React.useState<string | undefined>(saved?.link.parentBranchId);
@@ -66,7 +66,7 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
             <RoundButton testID={`${testID}-use`} title={t('workflowSuites.start.useBranch')} disabled={!database || parents.gone || (appSteps !== null && appStepId === null)} onPress={apply} />
         </ModalCardFooterActions>
     );
-    const addApp = () => { onClose(); showSuiteServiceSheet({ draftStore, onChange, sources, testID: `${testID}-app` }, 'beforeAll'); };
+    const addApp = () => { onClose(); showSuiteServiceSheet({ draftStore, onChange, sources, recording, testID: `${testID}-app` }, 'beforeAll'); };
     const glyph = (name: 'database' | 'terminal' | 'git-branch') => <Icon name={name} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
     const scriptField = (
         <FlowSelectField testID={`${testID}-script`} label={t('workflowSuites.start.script')} selectedId={script} leading={script === NO_SCRIPT ? undefined : glyph('terminal')}
