@@ -258,7 +258,7 @@ const runPendingPath = '/v2/sessions/session_1/execution-runs/run_1/pending';
 let emittedStarts: Array<Record<string, unknown>>;
 let reviewTranscriptAvailable = false;
 let countedReviews: unknown[];
-let answerCountReview: unknown;
+let answerCountReview: (input: unknown) => unknown;
 /** Optional real producer behind the Review inventory HTTP boundary. */
 let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>) | undefined;
 /** Every Review start the app relayed to the Machine. Its daemon owns the Review record, people, Workflow and Runs. */
@@ -588,7 +588,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         reviewTranscriptAvailable = false;
         reviewInventoryBoundary = undefined;
         countedReviews = [];
-        answerCountReview = { count: 2, unit: 'slices' };
+        answerCountReview = () => ({ count: 2, unit: 'slices' });
         relayedReviewStarts = [];
         reviewOriginRunSupported = false;
         answerReviewStart = acceptedReviewStart;
@@ -732,8 +732,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             accountId: 'account_1', machineId: 'machine_1', actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
             requesterInvocation: 'none', failure: readActionFailureEnvelope,
             execute: raw => {
-                countedReviews.push(getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(raw));
-                return answerCountReview;
+                const request = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(raw);
+                countedReviews.push(request);
+                return answerCountReview(record(request).input);
             },
         });
         const crewStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
@@ -1648,7 +1649,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             detail: () => t('reviewWalkthrough.start.countFailed') },
         { scenario: 'malformed count', answer: { count: 'two', unit: 'slices' }, detail: () => t('reviewWalkthrough.start.countFailed') },
     ])('counts on demand with the reviewer Agent and model addressed by Start ($scenario)', async ({ answer, detail }) => {
-        answerCountReview = answer;
+        answerCountReview = () => answer;
         backends.deepsec = { available: true, intents: ['review'] };
         reviewProfileIds = { deepsec: 'fixture.engine/review' };
         const runnerAgentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex });
@@ -1677,6 +1678,60 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             input: { cwd: '/repo', options, reviewer: { agentId: 'codex', modelId: 'test-model' } },
         }]));
         await waitFor(() => expect(screen.getTextContent()).toContain(detail()));
+        expect(relayedReviewStarts).toEqual([]);
+    });
+
+    it('retries the DeepSec repository count in the same sheet after clearing an invalid Folder', async () => {
+        const { PLUGIN_MANIFEST: manifest } = await import('../../../../../../../packages/plugins/review-deepsec/src/manifest');
+        const profile = manifest.contributes.executionRunProfiles?.find(item => item.id === 'repository-security-audit');
+        if (!profile?.estimateAction) throw new Error('Expected the DeepSec repository count action');
+        const profileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewProfileIds = { deepsec: profileId };
+        executionRunProfiles = [{ ...profile, id: profileId, compatibleAgents: ['deepsec'],
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' }, available: true }];
+
+        const options = { thinkingLevel: 'high' };
+        const badFolder = '../outside';
+        const refusal = {
+            ok: false, errorCode: 'deepsec_invalid_scan_folder',
+            error: 'DeepSec requires a folder path relative to the repository.',
+        };
+        // At the remote Count boundary an omitted Folder is the whole repository. An empty string is invalid too.
+        answerCountReview = input => record(record(input).options).folder === undefined
+            ? { count: 1, unit: 'files' }
+            : refusal;
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            reviewSelectionProjection: 'composition', onLaunchSelection: vi.fn(),
+            sheet: { onFooterChange: vi.fn(), onCancel: vi.fn() },
+            initialActionInput: { cwd: '/repo', scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'deepsec', options }] } });
+        const engine = agentRows().find(option => option.testID === 'contextual-start-agent:deepsec');
+        if (!engine) throw new Error('Expected the DeepSec reviewer');
+        await screen.pressByTestIdAsync(`contextual-start-change:${engine.id}`);
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        const countId = `review-start-count:${reviewReviewerIdForSelectionV1(0)}`;
+        const fileCount = t('reviewWalkthrough.start.countedFiles', { count: 1 });
+        async function changeFolder(value: string) {
+            const field = screen.findAllByType(HappierTextField).find(node => node.props.label === 'Folder');
+            if (!field) throw new Error('Expected the DeepSec Folder field');
+            await act(async () => field.props.onChangeText(value));
+        }
+
+        await screen.pressByTestIdAsync(countId);
+        await waitFor(() => expect(screen.getTextContent()).toContain(fileCount));
+        await changeFolder(badFolder);
+        await screen.pressByTestIdAsync(countId);
+        await waitFor(() => expect(screen.getTextContent()).toContain(refusal.error));
+        await changeFolder('');
+        await screen.pressByTestIdAsync(countId);
+        await waitFor(() => expect(countedReviews).toHaveLength(3));
+        expect(countedReviews[2]).toMatchObject({
+            action: { pluginId: manifest.id, localId: profile.estimateAction },
+            requiredReadOnly: true, input: { cwd: '/repo' },
+        });
+        expect(record(record(countedReviews[2]).input).options).toEqual(options);
+        await waitFor(() => expect(screen.getTextContent()).toContain(fileCount));
+        expect(screen.getTextContent()).not.toContain(refusal.error);
         expect(relayedReviewStarts).toEqual([]);
     });
 

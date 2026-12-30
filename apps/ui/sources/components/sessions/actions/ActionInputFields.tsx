@@ -256,8 +256,14 @@ export function ActionInputFields(props: Readonly<{
                     && resolveHappierChoiceControl(resolveHappierActionFieldPresentation(field, value, selection), options) === 'segmented';
                 const defaultAboveControl = unsetLabel !== undefined && (readsDefaultBesideControl || (defaultChoice === undefined && segmented));
                 const onChange = (next: unknown) => {
-                    if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
-                    else props.onPatch(patchHappierActionInputPath(props.input, path, next));
+                    if (choiceAction && next === CHOICE_ACTION_VALUE) {
+                        choiceAction.run();
+                        return;
+                    }
+                    const nextValue = widget === 'text' && field.required !== true && field.unsetLabel !== undefined && next === ''
+                        ? undefined
+                        : next;
+                    props.onPatch(patchHappierActionInputPath(props.input, path, nextValue));
                 };
                 const mark = props.presentMarkedOptions ? props.resolveOptionMark?.(field) : undefined;
                 const markedChoiceLoading = mark !== undefined && optionState?.status === 'loading';
