@@ -188,6 +188,7 @@ export type VoiceControlsActionResultById = {
         otherHomes: number;
     } | {
         status: 'confirmation';
+        session?: string | undefined;
     } | {
         status: 'finished';
         sent: number;
@@ -199,6 +200,7 @@ export type VoiceControlsActionResultById = {
         status: 'question';
         question: string;
         privateCount: number;
+        session?: string | undefined;
         replaced?: true | undefined;
     };
     readonly "ui.voice_global.say.start": ActionDtoShape_0106eefeaf39a165;
