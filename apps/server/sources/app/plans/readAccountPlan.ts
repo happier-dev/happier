@@ -184,6 +184,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             overdue: candidate.voiceBillingBlocked || (renews && endsAt !== null && endsAt < now.getTime()),
             ...(source === "polar" && subscriptionId && { subscriptionId }),
             ...(source === "polar" && interval && { interval }),
+            ...(source === "polar" && planCandidates.verified && renews && candidate.nextPlan && { nextPlan: candidate.nextPlan }),
         }];
     });
     const polarPlan = planCandidates?.verified ? effectivePolarContract : undefined;
@@ -219,6 +220,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 renews,
                 ...(polarPlan?.interval && { interval: polarPlan.interval }),
                 ...(renews && polarPlan?.nextInterval && { nextInterval: polarPlan.nextInterval }),
+                ...(renews && polarPlan?.nextPlan && { nextPlan: polarPlan.nextPlan }),
                 graceEndsAt: resolved.graceEndsAt?.getTime() ?? null,
                 // A failed renewal already carries the next period's end while the provider may try again.
                 overdue: renews && endsAt !== null

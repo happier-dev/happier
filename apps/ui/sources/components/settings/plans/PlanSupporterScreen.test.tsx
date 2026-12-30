@@ -2924,6 +2924,38 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it.each(['effective', 'under a Team'] as const)('uses the scheduled offer for a web subscriber %s', async (placement) => {
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500),
+            prices: [price(699), { ...price(6900), interval: 'year' as const }] };
+        const pro = { id: 'pro', name: 'Pro', limits: limits(null, 90, null), prices: [price(1900)] };
+        const subscription = { id: 'plus', name: 'Plus', source: 'polar' as const, interval: 'year' as const,
+            endsAt: Date.UTC(2027, 0, 12), renews: true, overdue: false, nextPlan: { planId: 'pro', interval: 'month' as const } };
+        const response: AccountPlanResponseV1 = {
+            ...freeOnCloud([plus, pro]),
+            ...(placement === 'effective' ? {
+                plan: { ...subscription, via: 'account', graceEndsAt: null },
+            } : {
+                plan: { id: 'pro', name: 'Pro', via: 'team', source: 'team', endsAt: subscription.endsAt,
+                    renews: true, overdue: false, graceEndsAt: null },
+                personalSubscriptions: [subscription],
+            }),
+        };
+        respond = () => Response.json(response);
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        try {
+            if (placement === 'under a Team') expect(screen.findByTestId('plan-manage-personal-web-plus')).toBeTruthy();
+            expect(screen.getTextContent()).toContain(t('planInterval.monthlyFromLine', {
+                date: formatPlanDate(subscription.endsAt), price: '$19',
+            }));
+            expect(screen.getTextContent()).not.toContain(t('planInterval.renewsLine', {
+                date: formatPlanDate(subscription.endsAt), price: '$69',
+            }));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['ios', 'android'] as const)('names plans, the Team and the renewal date without their web prices on %s, and prices them on the web', async (os) => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         const pro = { id: 'pro', name: 'Pro', limits: limits(null, 90, null), prices: [price(1900)] };

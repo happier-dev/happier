@@ -1,5 +1,5 @@
 import { z } from "zod/mini";
-import { PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+import { AccountPlanRenewalTargetV1Schema, PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 import { readKnownAlwaysOnAddOnAccountIds, readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
@@ -10,7 +10,7 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
 import { isProductionStorePlan, isStoreRenewalUnresolved, type readPolarPlanSubscriptionState } from "./billingFacts";
-import type { MappedPolarAccountPlanProduct } from "./polarProductFacts";
+import type { MappedPolarAccountPlanProduct, PolarAccountPlanRenewalFacts } from "./polarProductFacts";
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
 import { forgetSubscriberInTx, type PaidSubscriptionFacts } from "./subscriberPeriods";
@@ -28,6 +28,7 @@ const CandidateSchema = z.object({
     voiceBillingBlocked: z.boolean(),
     interval: z.optional(PlanIntervalV1Schema),
     nextInterval: z.optional(PlanIntervalV1Schema),
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     subscriptionId: z.optional(z.string()),
 });
 
@@ -132,7 +133,7 @@ export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number 
 }
 
 export type DiscoveredPolarAccountProduct = (MappedPolarAccountPlanProduct | Readonly<{ productId: string; planId: null }>)
-    & ReturnType<typeof readPolarPlanSubscriptionState>;
+    & ReturnType<typeof readPolarPlanSubscriptionState> & PolarAccountPlanRenewalFacts;
 
 type PolarAccountDiscovery = Readonly<{
     accounts: Map<string, DiscoveredPolarAccountProduct[]>;
@@ -193,6 +194,8 @@ async function selectDueAccountBillingIds(
             const matches = (currentPolarPlan || storeOrTeamPlan) && products.every(product => product.planId !== null
                 && snapshot?.candidates.some(candidate => candidate.source === "polar"
                     && candidate.planId === product.planId && (candidate.interval ?? "month") === product.interval
+                    && candidate.nextInterval === product.nextInterval
+                    && candidate.nextPlan?.planId === product.nextPlan?.planId && candidate.nextPlan?.interval === product.nextPlan?.interval
                     && (planSource === "team" || (candidate.subscriptionId === product.subscriptionId
                         && candidate.renews === product.renews
                         && candidate.voiceBillingBlocked === product.voiceBillingBlocked))));
@@ -381,6 +384,7 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         voiceBillingBlocked: candidate.voiceBillingBlocked,
         interval: candidate.interval,
         nextInterval: candidate.nextInterval,
+        nextPlan: candidate.nextPlan,
         subscriptionId: candidate.subscriptionId,
     })) });
     if (subscriber) await writeSubscriberTermsInTx(tx, "account", accountId, subscriber.terms, subscriber.paid, subscriber.now);

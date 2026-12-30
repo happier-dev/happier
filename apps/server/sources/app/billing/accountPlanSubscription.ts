@@ -197,7 +197,7 @@ export async function changePolarAccountPlanSubscription(
     const keepsInterval = holdsProduct && effectiveAt === undefined && current.nextInterval !== undefined;
     const targetPlan = config.plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
     const targetPrice = targetPlan?.prices.find(price => price.polarProductId === productId);
-    const alreadyPending = subscription.pending_update?.product_id === productId && effectiveAt === undefined;
+    const alreadyPending = subscription.pending_update?.product_id === productId && effectiveAt !== 'now';
     const changesInterval = !holdsProduct && targetPlan?.id === current.planId && targetPrice?.interval !== current.interval;
     const { renews } = readPolarPlanSubscriptionState(subscription);
     if (reviewedSource) {

@@ -15,7 +15,7 @@ import { log } from "@/utils/logging/log";
 import { LIVE_SUBSCRIPTION_STATUSES, readPolarPlanSubscriptionState } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
-import { listMappedPolarAccountPlanProducts, type MappedPolarAccountPlanProduct } from "./polarProductFacts";
+import { listMappedPolarAccountPlanProducts, readPolarAccountPlanRenewalFacts, type MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds, readNextLocalPlanGrantBoundary, type DiscoveredPolarAccountProduct } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
@@ -150,11 +150,15 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 );
                 if (shouldStop()) return null;
                 for (const subscription of subscriptions) {
-                    const { productId, ownerId } = subscription;
+                    const { productId, ownerId, pendingProductId } = subscription;
                     const product = accountProducts.get(productId);
                     if (product === undefined || !isAccountIdForStorageKey(ownerId)) continue;
                     const products = accounts.get(ownerId) ?? [];
-                    products.push({ ...(product ?? { productId, planId: null }), ...readPolarPlanSubscriptionState(subscription) });
+                    products.push({
+                        ...(product ?? { productId, planId: null }),
+                        ...readPolarPlanSubscriptionState(subscription),
+                        ...(product && pendingProductId && readPolarAccountPlanRenewalFacts(product, accountProducts.get(pendingProductId))),
+                    });
                     accounts.set(ownerId, products);
                 }
             } catch (error) {

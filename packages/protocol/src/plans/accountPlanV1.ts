@@ -47,6 +47,12 @@ export const PLAN_INTERVALS_V1 = ['month', 'year'] as const;
 export const PlanIntervalV1Schema = lazyZodSchema(() => z.enum(PLAN_INTERVALS_V1));
 export type PlanIntervalV1 = z.infer<typeof PlanIntervalV1Schema>;
 
+export const AccountPlanRenewalTargetV1Schema = lazyZodSchema(() => z.object({
+  planId: z.string(),
+  interval: PlanIntervalV1Schema,
+}));
+export type AccountPlanRenewalTargetV1 = z.infer<typeof AccountPlanRenewalTargetV1Schema>;
+
 export const BILLING_PLAN_CHANGE_PATH_V1 = '/v1/billing/plan-switch';
 
 /** The payer and paid term presented when a plan change was confirmed. */
@@ -626,6 +632,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     source: z.nullable(z.string()),
     interval: z.optional(PlanIntervalV1Schema),
     nextInterval: z.optional(PlanIntervalV1Schema),
+    /** A different plan that takes effect at this subscription's next renewal. */
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     /** Epoch ms of the paid period end; null = no end (manual grant). */
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),
@@ -642,6 +650,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     name: z.string(),
     source: z.enum(['app_store', 'play', 'polar']),
     interval: z.optional(PlanIntervalV1Schema),
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),
     overdue: z.boolean(),

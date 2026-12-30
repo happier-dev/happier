@@ -23,7 +23,7 @@ import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarSubscription } from "./polarClient";
 import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
-import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND } from './polarProductFacts';
+import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND, type PolarAccountPlanRenewalFacts } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import { hasRevenueCatPurchaseReceiptInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
@@ -109,10 +109,10 @@ export function isBillingRef(ref: string): boolean {
 
 export type DerivedPlanFacts = Readonly<{
     planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean; voiceBillingBlocked: boolean;
-    interval?: PlanIntervalV1; nextInterval?: PlanIntervalV1;
+    interval?: PlanIntervalV1;
     /** The Polar subscription these facts were read from. */
     subscriptionId?: string;
-}>;
+}> & PolarAccountPlanRenewalFacts;
 
 export type DerivedBillingFacts = Readonly<{
     /** Highest live plan across sources, or null when no plan source is live. */
@@ -194,6 +194,7 @@ export function deriveBillingFacts(input: Readonly<{
             planId: plan.planId, source: "polar", endsAt, ...readPolarPlanSubscriptionState(subscription),
             ...(plan.interval === "year" && { interval: plan.interval }),
             ...(plan.nextInterval && { nextInterval: plan.nextInterval }),
+            ...(plan.nextPlan && { nextPlan: plan.nextPlan }),
         });
     }
 

@@ -499,7 +499,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     // An ended plan is still in the read while its history limits last; the page treats it as over.
     const planStanding = resolveAccountPlanStandingV1(projectedPlan);
     const currentPlan = planStanding.state === 'current' ? planStanding.plan : null;
-    const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
+    const renewalPrices = (renewalPlanId: string | null) =>
+        data?.offers?.plans.find((offer) => offer.id === renewalPlanId)?.prices ?? [];
+    const planPeriod = data?.plan ? formatPlanPeriod(data.plan, renewalPrices(data.plan.nextPlan?.planId ?? planId)) : null;
     // Its receipts and payment details stay with the billing provider after a plan ends.
     const manageablePlan = manageSource !== null;
     const managesEffectivePlan = manageablePlan && projectedPlan?.via === 'account'
@@ -743,7 +745,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 subscription.overdue ? t('planSurface.overdue') : null,
                                 subscription.overdue && subscription.renews
                                     ? null
-                                    : formatPlanPeriod({ ...subscription, via: 'account', graceEndsAt: null }, []),
+                                    : formatPlanPeriod({ ...subscription, via: 'account', graceEndsAt: null },
+                                        subscription.nextPlan ? renewalPrices(subscription.nextPlan.planId) : []),
                             ].filter(Boolean).join(' · ')}
                             onPress={() => void manage(subscription.source, subscription)}
                             testID={`plan-manage-personal-${subscription.source === 'polar' ? 'web' : subscription.source}-${subscription.id}`}

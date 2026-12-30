@@ -375,7 +375,7 @@ export function shownHostedAmount(amountMinor: number, currency: string, locale?
 
 /**
  * Where the person's plan stands: "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price they pay is
- * not shown ({@link shownPlanPrice}) or no longer offered. `prices` are the plan's own offered prices.
+ * not shown ({@link shownPlanPrice}) or no longer offered. `prices` are the renewal plan's offered prices.
  */
 export function formatPlanPeriod(
     plan: NonNullable<AccountPlanResponseV1['plan']>,
@@ -389,7 +389,7 @@ export function formatPlanPeriod(
     const date = formatPlanDate(plan.endsAt);
     if (!plan.renews) return t('planSurface.planEndsLine', { date });
     const interval = plan.interval ?? 'month';
-    const next = plan.nextInterval ?? interval;
+    const next = plan.nextPlan?.interval ?? plan.nextInterval ?? interval;
     // These are hosted offers. Store subscriptions and Team seats have their own billing amounts.
     const offered = plan.via === 'account' && plan.source === 'polar' ? prices.find((price) => price.interval === next) : undefined;
     const price = offered ? shownPlanPrice(offered)?.amount : undefined;

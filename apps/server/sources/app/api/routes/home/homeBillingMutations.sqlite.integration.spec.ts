@@ -1,4 +1,4 @@
-import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from '@happier-dev/protocol/plans/accountPlanV1';
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -8,6 +8,7 @@ import { HomeBillingBulkApplyResultV1Schema, HomeBillingBulkPreviewResultV1Schem
 
 import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
 import { formatUtcUsagePeriod } from "@/app/plans/hostedUsageBucket";
 import { applyUsageGrantsInTx, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE } from "@/app/plans/usageGrants";
@@ -846,7 +847,11 @@ describe("Home billing mutations", () => {
         });
         process.env.POLAR_ACCESS_TOKEN = "test-token";
         const target = await db.account.create({ data: { publicKey: "billing-polar-target", encryptionMode: "plain", plan: "plus", planSource: "polar" } });
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
         let liveProduct = yearlyPlusProduct;
+        let pendingProduct: string | null = null;
+        let endsAt: string | undefined;
+        const productWrites: Array<{ product_id: string; proration_behavior: string }> = [];
         let liveKind = "plus";
         let rejectNextPatch: number | null = null;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
@@ -855,6 +860,7 @@ describe("Home billing mutations", () => {
                 id: "polar-live", status: "active", product_id: liveProduct,
                 recurring_interval: liveProduct === yearlyPlusProduct ? "year" : "month", recurring_interval_count: 1,
                 product: { metadata: { happier_kind: liveKind, happier_interval: liveProduct === yearlyPlusProduct ? "year" : "month" } },
+                current_period_end: endsAt, pending_update: pendingProduct ? { product_id: pendingProduct } : null,
                 metadata: { reference_id: target.id },
             }], pagination: { total_count: 1, max_page: 1 } });
             if (path === "/v1/subscriptions/polar-live" && init?.method === "PATCH") {
@@ -867,7 +873,11 @@ describe("Home billing mutations", () => {
                     return Response.json({ id: "polar-live", status: "active", cancel_at_period_end: true });
                 }
                 const body = JSON.parse(String(init.body));
-                if (body.proration_behavior !== "next_period") {
+                productWrites.push(body);
+                if (body.proration_behavior === "next_period") {
+                    pendingProduct = body.product_id;
+                } else {
+                    pendingProduct = null;
                     liveProduct = body.product_id;
                     liveKind = liveProduct === plusProduct ? "plus" : "pro";
                 }
@@ -905,6 +915,7 @@ describe("Home billing mutations", () => {
         const typed = app.withTypeProvider<ZodTypeProvider>();
         enableAuthentication(typed);
         homeGovernanceRoutes(typed);
+        registerAccountPlanRoute(typed);
         try {
             const owner = await db.account.create({ data: { publicKey: "billing-polar-owner", homeRole: "owner", encryptionMode: "plain" } });
             const other = await db.account.create({ data: { publicKey: "billing-polar-other", homeRole: "member", encryptionMode: "plain" } });
@@ -970,13 +981,66 @@ describe("Home billing mutations", () => {
             expect((await post(ownerToken, { effectiveAt: "now", reviewedSource: await reviewedPayer() })).statusCode).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH")).toBe(true);
             expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
-            const renewal = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
-                headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, planId: "plus", effectiveAt: "renewal", reviewedSource: await reviewedPayer() },
-            });
-            expect(renewal.statusCode).toBe(200);
-            expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
-                && init?.method === "PATCH" && JSON.parse(String(init.body)).proration_behavior === "next_period")).toBe(true);
+            const readPlan = async () => {
+                const response = await app.inject({ url: "/v1/account/plan",
+                    headers: { authorization: `Bearer ${await token(target.id)}` } });
+                expect(response.statusCode, response.body).toBe(200);
+                return AccountPlanResponseV1Schema.parse(response.json()).plan;
+            };
+            const resync = async () => {
+                const response = await app.inject({ method: "POST", url: "/v1/home/billing/resync",
+                    headers: { authorization: `Bearer ${ownerToken}` }, payload: { accountId: target.id } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            expect(await readPlan()).toMatchObject({ id: "pro", renews: true });
+            const request = { planId: "plus", effectiveAt: "renewal", reviewedSource: await reviewedPayer() };
+            // The Home applies the first request, but this client never consumes its response.
+            productWrites.length = 0;
+            const beforeSchedule = (await db.accountChange.findFirstOrThrow({
+                where: { accountId: target.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID },
+            })).cursor;
+            await post(ownerToken, request);
+            expect(pendingProduct).toBe(plusProduct);
+            expect.soft(await readPlan()).toMatchObject({ id: "pro", nextPlan: { planId: "plus", interval: "month" } });
+            const reopened = await app.inject({ method: "POST", url: "/v1/home/billing/people/get",
+                headers: { authorization: `Bearer ${await token(owner.id)}` }, payload: { accountId: target.id } });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect.soft(HomeBillingPersonGetResultV1Schema.parse(reopened.json()).providerPlans)
+                .toMatchObject([{ planId: "pro", nextPlan: { planId: "plus", interval: "month" } }]);
+            const afterSchedule = (await db.accountChange.findFirstOrThrow({
+                where: { accountId: target.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID },
+            })).cursor;
+            expect.soft(afterSchedule).toBeGreaterThan(beforeSchedule);
+            expect((await post(await token(owner.id), request)).statusCode).toBe(200);
+            expect.soft(productWrites).toEqual([{ product_id: plusProduct, proration_behavior: "next_period" }]);
+            expect((await post(ownerToken, { ...request, effectiveAt: "now" })).statusCode).toBe(200);
+            expect(liveProduct).toBe(plusProduct);
+            expect(pendingProduct).toBeNull();
+
+            liveProduct = yearlyPlusProduct;
+            const nextRenewal = Date.now() + 30 * 86_400_000;
+            endsAt = new Date(nextRenewal).toISOString();
+            await resync();
+            expect(await readPlan()).toMatchObject({ id: "plus", interval: "year", endsAt: nextRenewal });
+            // Replace an outstanding same-tier interval switch with the Home's scheduled tier change.
+            pendingProduct = plusProduct;
+            await resync();
+            expect(await readPlan()).toMatchObject({ id: "plus", interval: "year", nextInterval: "month" });
+            expect((await post(ownerToken, { effectiveAt: "renewal", reviewedSource: await reviewedPayer() })).statusCode).toBe(200);
+            expect(pendingProduct).toBe(proProduct);
+            expect.soft(await readPlan()).toMatchObject({ id: "plus", interval: "year", endsAt: nextRenewal,
+                nextPlan: { planId: "pro", interval: "month" } });
+            expect(await readPlan()).not.toHaveProperty("nextInterval");
+            // Polar advances the billed product and period.
+            liveProduct = proProduct;
+            liveKind = "pro";
+            pendingProduct = null;
+            const followingRenewal = nextRenewal + 31 * 86_400_000;
+            endsAt = new Date(followingRenewal).toISOString();
+            await resync();
+            const settled = await readPlan();
+            expect(settled).toMatchObject({ id: "pro", endsAt: followingRenewal });
+            expect(settled).not.toHaveProperty("nextPlan");
             const grant = await db.planGrant.create({ data: {
                 accountId: target.id, planId: "plus", source: "home_admin", startsAt: new Date(),
             } });
@@ -1013,6 +1077,7 @@ describe("Home billing mutations", () => {
             }
         } finally {
             globalThis.fetch = originalFetch;
+            vi.unstubAllEnvs();
             await app.close();
             if (savedConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = savedConfig;

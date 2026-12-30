@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { markBackupVaultAttached, readBackupVaultLapsesInTx } from "@/app/backupVault/lifecycle";
@@ -286,6 +287,8 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
     const store = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const formerTeamMember = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const cases = [
+        { name: "pending applied", before: { status: "active", ending: false }, after: { status: "active", ending: false } },
+        { name: "pending cleared", before: { status: "active", ending: false }, after: { status: "active", ending: false } },
         { name: "cancel", before: { status: "active", ending: false }, after: { status: "active", ending: true } },
         { name: "resume", before: { status: "active", ending: true }, after: { status: "active", ending: false } },
         { name: "payment recovered", before: { status: "past_due", ending: false }, after: { status: "active", ending: false } },
@@ -301,6 +304,9 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
     const states = new Map(subscribers.map(({ account, before }) => [account.id, before]));
     const subscriptionIds = new Map(ids.map(id => [id, randomUUID()]));
     const live = new Map(ids.map(id => [id, plusProductId]));
+    const appliedPending = subscribers.find(({ name }) => name === "pending applied")!.account.id;
+    const clearedPending = subscribers.find(({ name }) => name === "pending cleared")!.account.id;
+    const pending = new Map([[clearedPending, memberProductId]]);
     const storePeriodEnd = new Date(periodEnd.getTime() + DAY_MS);
     const reads: string[] = [];
     let failSubscriberRead = false;
@@ -334,12 +340,20 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
             cancel_at_period_end: states.get(id)?.ending ?? false,
             product_id: live.get(id), recurring_interval: "month", recurring_interval_count: 1,
             current_period_end: periodEnd.toISOString(), metadata: { reference_id: id },
+            pending_update: pending.has(id) ? { product_id: pending.get(id) } : null,
         }));
         return Response.json({ items, pagination: { max_page: failDiscovery && isAccountDiscovery ? 2 : 1, total_count: items.length } });
     };
     const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
     const { createRevenueCatClient } = await import("./revenueCatClient");
     const revenueCat = createRevenueCatClient("fixture", fetchImpl);
+    const { readAccountPlanInTx } = await import("@/app/plans/readAccountPlan");
+    const accountPlan = (accountId: string) => inReadSnapshot(tx => readAccountPlanInTx(tx, {
+        accountId, env: mappedEnv, now: new Date(), bits: { plans: true, supporter: false, hostedVoice: false },
+    })).then(response => response?.plan);
+    const cursor = async (accountId: string) => (await db.accountChange.findFirstOrThrow({
+        where: { accountId, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID },
+    })).cursor;
     const readReturning = () => db.account.findUniqueOrThrow({ where: { id: returning.id } });
     const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
     const { providerPlanCandidatesKeyPrefix } = await import("./providerPlanCandidates");
@@ -351,6 +365,10 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         vi.setSystemTime(at(1));
         for (const id of ids) await reconcileBillingForRef(id, { env: mappedEnv, polar, revenueCat });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd });
+
+        expect(await accountPlan(appliedPending)).not.toHaveProperty("nextPlan");
+        expect.soft(await accountPlan(clearedPending)).toMatchObject({ id: "plus", nextPlan: { planId: "member", interval: "month" } });
+        const before = await Promise.all([appliedPending, clearedPending, current.id].map(cursor));
 
         vi.setSystemTime(at(2));
         live.delete(returning.id);
@@ -383,6 +401,8 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         // Polar changes after the Home has stored this period. No webhook reaches the Home.
         for (const { account, after } of subscribers) states.set(account.id, after);
         subscriptionIds.set(replaced.account.id, randomUUID());
+        pending.set(appliedPending, memberProductId);
+        pending.delete(clearedPending);
         for (const id of [store.id, formerTeamMember.id]) states.set(id, { status: "past_due", ending: true });
         vi.setSystemTime(at(3));
         live.set(returning.id, plusProductId);
@@ -423,6 +443,12 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
             });
         }
         expect(reads.filter(id => [current.id, formerTeamMember.id].includes(id))).toHaveLength(0);
+        expect.soft(await accountPlan(appliedPending)).toMatchObject({ id: "plus", nextPlan: { planId: "member", interval: "month" } });
+        expect(await accountPlan(clearedPending)).not.toHaveProperty("nextPlan");
+        const after = await Promise.all([appliedPending, clearedPending, current.id].map(cursor));
+        expect.soft(after[0]).toBeGreaterThan(before[0]);
+        expect.soft(after[1]).toBeGreaterThan(before[1]);
+        expect(after[2]).toBe(before[2]);
         // The web plan under a Store plan has its own row on Plans.
         await expect(db.account.findUniqueOrThrow({ where: { id: store.id } })).resolves.toMatchObject({
             planSource: "app_store", planEndsAt: storePeriodEnd, planRenews: true,

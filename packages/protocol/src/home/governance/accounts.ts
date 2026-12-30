@@ -6,7 +6,7 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
-import { AccountPlanQuotaV1Schema, BillingPlanChangeSourceV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
+import { AccountPlanQuotaV1Schema, AccountPlanRenewalTargetV1Schema, BillingPlanChangeSourceV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamRoleV1Schema } from '../../teams/team.js';
 import { TeamArtifactCustodyLossV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { HomeAdministrationEventV1Schema, HomeBillingRefundRefusalReasonV1Schema } from './audit.js';
@@ -236,6 +236,8 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
     interval: z.optional(PlanIntervalV1Schema),
+    nextInterval: z.optional(PlanIntervalV1Schema),
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
     renews: z.boolean(),
   })),
