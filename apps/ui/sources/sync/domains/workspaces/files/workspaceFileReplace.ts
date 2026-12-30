@@ -9,7 +9,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCre
 
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { normalizeLocalPathForComparison } from '@/utils/path/resolvePathRelativeToRoot';
@@ -904,7 +904,8 @@ export function useWorkspaceReplace(
   const restore = React.useCallback(
     async (path?: string, inSurface = false, onApprovalPending?: (registration: ActionApprovalContinuation) => void): Promise<WorkspaceReplaceUndoOutcome | null> => {
       const resultState = retainedResult.current;
-      const account = currentAccount.current;
+      const binding = currentAccount.current;
+      const account = binding && !inSurface ? readServerAccountScopeOwnerLifetime(binding) : binding;
       if (!resultState || pendingRestore.current || applyController.current || pendingRestoreApproval.current === resultState.key
         || !account?.isCurrent() || account.scope.accountId !== resultState.options.accountId
         || account.scope.serverId !== resultState.options.serverId) return null;
@@ -1033,7 +1034,8 @@ export function useWorkspaceReplace(
     const restoreSettlement = restoreCompletion ? await restoreCompletion : null;
     const retained = retainedResult.current;
     const target = operation ?? retained;
-    const account = currentAccount.current;
+    const binding = currentAccount.current;
+    const account = binding && readServerAccountScopeOwnerLifetime(binding);
     if (!target || !account?.isCurrent() || account.scope.accountId !== target.options.accountId
       || account.scope.serverId !== target.options.serverId) return null;
     const results = retained?.key === target.key ? retained.results : [];

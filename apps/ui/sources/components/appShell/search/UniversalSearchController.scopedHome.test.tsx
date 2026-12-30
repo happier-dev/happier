@@ -22,7 +22,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -76,6 +76,7 @@ vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { alert: harness.modalAlert } }).module;
 });
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => harness.pathname, params: () => harness.params,
@@ -296,7 +297,7 @@ async function prepareControllerFixture() {
     machineActionRelay = machine ? await createServedMachineActionRelay({
         homes: [{ serverId: HOME_A, serverUrl: homeUrl(HOME_A), serverIdentityId: HOME_A, accountId: 'account-a' },
             { serverId: HOME_B, serverUrl: homeUrl(HOME_B), serverIdentityId: HOME_B, accountId: 'account-1' }],
-        machineIds: ['machine-a', machine.id], actionIds: [FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles],
+        machineIds: ['machine-a', machine.id], actionIds: [FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, 'workspace.files.replace'],
         execute: (actionId, input, target) => fixture.daemonRpc({ method: getActionSpec(actionId).bindings!.rpcMethod!,
             payload: input, serverId: target.serverId, accountId: target.accountId, machineId: target.machineId }),
     }) : null;
@@ -2383,6 +2384,96 @@ describe('UniversalSearchController exact Home scope', () => {
             expect.objectContaining({ label: 'src/clean.ts' }),
         ]) });
     });
+
+    it.each(['before close', 'after close', 'from the notice'] as const)(
+        'shows that both files were restored when Undo all settles %s',
+        async when => {
+            fixture.singleHome = true;
+            fixture.workspaceRefs = [{ id: 'ws-replace', serverId: HOME_B, machineId: 'machine-b', rootPath: '/repo', label: 'Replace project', createdAtMs: 1 }];
+            fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b', active: true } };
+            const paths = ['src/first.ts', 'src/second.ts'];
+            const files = new Map(paths.map(path => [path, 'routeKey()']));
+            const reviewedHash = 'a'.repeat(64);
+            const replacedHash = 'd'.repeat(64);
+            const inverseEdits = [{ startUtf16: 0, deleteLength: 7, insertText: 'routeKey', originalText: 'nextKey' }];
+            const restoreResponse = createDeferred<void>();
+            fixture.daemonRpc.mockImplementation(async ({ method, payload }) => {
+                if (method === RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW) {
+                    return { ok: true, files: paths.map(path => ({ path, hash: reviewedHash, matchCount: 1,
+                        matches: [{ line: 1, column16: 1, length16: 8, text: 'routeKey()', replacedText: 'nextKey()', before: [], after: [] }] })),
+                        skipped: { notText: 0 }, hasMore: false, coverage: 'complete' };
+                }
+                if (method !== RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY) return DEFAULT_MEMORY_SETTINGS;
+                const { operation } = WorkspaceFilesReplaceActionInputSchema.parse(payload);
+                if (operation.kind === 'restore') {
+                    const results = operation.files.map(({ path, edits }) => {
+                        let content = files.get(path)!;
+                        for (const { startUtf16, deleteLength, insertText } of edits) {
+                            content = content.slice(0, startUtf16) + insertText + content.slice(startUtf16 + deleteLength);
+                        }
+                        files.set(path, content);
+                        return { path, status: 'restored', hash: reviewedHash };
+                    });
+                    await restoreResponse.promise;
+                    return { ok: true, results };
+                }
+                return { ok: true, results: operation.files.map(({ path }) => {
+                    files.set(path, files.get(path)!.replace(operation.matcher.query, operation.matcher.replacement));
+                    return { path, status: 'replaced', hash: replacedHash, matchCount: 1, edits: inverseEdits };
+                }) };
+            });
+
+            const [{ UniversalSearchModal }, { Modal }, { ModalProvider }, { PresentationNoticeHost }, { retirePresentationNotice }] =
+                await Promise.all([import('./UniversalSearchModal'), import('@/modal/ModalManager'), import('@/modal/ModalProvider'),
+                    import('@/components/sessions/presentation/PresentationNoticeHost'), import('@/components/sessions/presentation/presentationNotices')]);
+            retirePresentationNotice();
+            try {
+                await prepareControllerFixture();
+                const screen = await renderScreenWithTestkit(<InjectedAuthProvider credentials={{ token: homeBToken() }}>
+                    <ModalProvider><PresentationNoticeHost /></ModalProvider>
+                </InjectedAuthProvider>);
+                await act(async () => { Modal.show({ component: UniversalSearchModal, props: {
+                    commands: [], initialQuery: 'routeKey', initialSource: 'fileContent', initialReplace: true,
+                    initialScope: { accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/repo' },
+                } }); });
+                await act(async () => { screen.changeTextByTestId('universal-search:replace-input', 'nextKey'); });
+                await vi.waitFor(() => expect(screen.findByTestId('replace-apply')?.props.disabled, screen.getTextContent()).toBe(false));
+                await screen.pressByTestIdAsync('replace-apply');
+                await vi.waitFor(() => expect(screen.findByTestId('replace-undo-all')).not.toBeNull());
+                expect([...files.values()]).toEqual(['nextKey()', 'nextKey()']);
+                if (when !== 'from the notice') {
+                    await screen.pressByTestIdAsync('replace-undo-all');
+                    await vi.waitFor(() => expect([...files.values()]).toEqual(['routeKey()', 'routeKey()']));
+                }
+                const undone = t('universalSearch.replace.undoneTitle');
+                if (when === 'before close') {
+                    await act(async () => { restoreResponse.resolve(); });
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(undone));
+                }
+                await screen.pressByTestIdAsync('replace-done');
+                await vi.waitFor(() => expect(screen.findAllByTestId('universal-search-host')).toHaveLength(0));
+                if (when === 'before close') {
+                    expect(screen.findHostByTestId('current-session-presentation-notice')).toBeNull();
+                    return;
+                }
+                if (when === 'from the notice') {
+                    const undo = 'current-session-presentation-notice-undo';
+                    await vi.waitFor(() => expect(screen.findByTestId(undo)).not.toBeNull());
+                    await screen.pressByTestIdAsync(undo);
+                    await vi.waitFor(() => expect([...files.values()]).toEqual(['routeKey()', 'routeKey()']));
+                }
+                await act(async () => { restoreResponse.resolve(); });
+                await vi.waitFor(() => {
+                    const notice = screen.findHostByTestId('current-session-presentation-notice');
+                    expect(notice).not.toBeNull();
+                    expect(screen.getTextContent(notice!)).toContain(undone);
+                });
+            } finally {
+                restoreResponse.resolve();
+                retirePresentationNotice();
+            }
+        },
+    );
 
     it('keeps the reviewed matcher while an invalid regex loads, then shows its error', async () => {
         fixture.singleHome = true;
