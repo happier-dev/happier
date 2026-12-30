@@ -118,7 +118,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     const reconcile = (groupId: string, activeProfileId: string | null) => reconcileConnectedServiceAuthGroupGenerations({
       consumer,
       listCurrentGroups: async () => [{ ...group({ activeProfileId }), groupId }],
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => listSessionGenerationRuntimeTargets(registry.listTargetRegistrations()),
       executionAuthority: 'passive_projection',
       groupScopes: [{ serviceId: 'openai-codex', groupId }],
@@ -186,7 +186,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       await expect(reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget({
         target, consumer,
         listCurrentGroups: async () => [group()],
-        resolveCredentialRevision: () => credentialRevision,
         resolveCredentialBoundary: revisionedCredentialBoundary,
         executionAuthority: 'passive_projection',
         isCurrent: () => registry.isCurrentTargetRegistration(registration),
@@ -239,7 +238,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       await expect(reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget({
         target, consumer,
         listCurrentGroups: async () => [group()],
-        resolveCredentialRevision: () => credentialRevision,
         resolveCredentialBoundary: revisionedCredentialBoundary,
         executionAuthority: 'passive_projection',
         isCurrent: () => registry.isCurrentTargetRegistration(registration),
@@ -262,7 +260,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
         isCurrent = false;
         return [group()];
       },
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => [target],
       isCurrentRuntimeTarget: (candidate) => candidate === target && isCurrent,
       executionAuthority: 'passive_projection',
@@ -453,7 +451,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     const result = await reconcileConnectedServiceAuthGroupGenerations({
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => [],
       executionAuthority: 'passive_projection',
     });
@@ -472,11 +470,39 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     await expect(reconcileConnectedServiceAuthGroupGenerations({
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => [groupTarget()],
       executionAuthority: 'passive_projection',
     })).rejects.toThrow('connected_service_generation_reconciliation_not_acknowledgeable');
     expect(applyCommittedGeneration).toHaveBeenCalledOnce();
+  });
+
+  it('reconciles all pools of a service against the same group projection', async () => {
+    const { consumer, applyCommittedGeneration } = createConsumer();
+    const first = groupTarget('first');
+    const second = {
+      ...groupTarget('second'),
+      activeBindings: [{ ...first.activeBindings[0]!, groupId: 'other' }],
+      connectedServicesBindingsRaw: null,
+    };
+    const listCurrentGroups = vi.fn<() => Promise<ConnectedServiceAuthGroupV1[]>>()
+      .mockResolvedValue([{ ...group(), groupId: 'team' }])
+      .mockResolvedValueOnce([group(), { ...group({ generation: 3 }), groupId: 'other' }]);
+
+    await reconcileConnectedServiceAuthGroupGenerations({
+      consumer,
+      listCurrentGroups,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
+      listRuntimeTargets: () => [first, second],
+      executionAuthority: 'passive_projection',
+    });
+
+    expect(applyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'second',
+      committedGeneration: expect.objectContaining({
+        decisionCommittedTarget: expect.objectContaining({ groupId: 'other', generation: 3 }),
+      }),
+    }));
   });
 
   it('reports the retryable failure of one pool when another pool cannot acknowledge', async () => {
@@ -493,7 +519,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
         if (serviceId === 'openai-codex') throw new Error('group truth unavailable');
         return [{ ...group(), serviceId }];
       },
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => [{
         ...pool,
         activeBindings: [...pool.activeBindings, { ...pool.activeBindings[0]!, serviceId: 'anthropic' }],
@@ -554,7 +580,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     await reconcileConnectedServiceAuthGroupGenerations({
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => targets,
       executionAuthority: 'passive_projection',
     });
@@ -565,7 +591,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     const result = await reconcileConnectedServiceAuthGroupGenerations({
       consumer,
       listCurrentGroups: async () => currentGroups,
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => targets,
       executionAuthority: 'passive_projection',
     });
@@ -587,7 +613,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     await reconcileConnectedServiceAuthGroupGenerations({
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => [],
       executionAuthority: 'passive_projection',
     });
@@ -597,7 +623,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       target: groupTarget('re-registered'),
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
       resolveCredentialBoundary: revisionedCredentialBoundary,
       executionAuthority: 'passive_projection',
     });
@@ -629,7 +654,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       target,
       consumer,
       listCurrentGroups: async () => [],
-      resolveCredentialRevision: () => credentialRevision,
       resolveCredentialBoundary: revisionedCredentialBoundary,
       executionAuthority: 'passive_projection',
     });
@@ -651,7 +675,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       }],
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
       resolveCredentialBoundary: revisionedCredentialBoundary,
       executionAuthority: 'passive_projection',
     });
@@ -686,7 +709,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       }],
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
       resolveCredentialBoundary: revisionedCredentialBoundary,
       executionAuthority: 'passive_projection',
     });
@@ -725,7 +747,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       },
       consumer: applicationConsumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
       resolveCredentialBoundary: revisionedCredentialBoundary,
       executionAuthority: 'passive_projection',
     });
@@ -751,7 +772,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       },
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => null,
       resolveCredentialBoundary: () => ({
         status: 'present',
         revisionSemantics: 'legacy_unfenced',
@@ -798,7 +818,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       }],
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => null,
       resolveCredentialBoundary: () => ({
         status: 'present',
         revisionSemantics: 'legacy_unfenced',
@@ -831,7 +850,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       },
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => null,
       resolveCredentialBoundary: () => ({ status: 'absent' }),
       executionAuthority: 'passive_projection',
     })).resolves.toMatchObject({ acknowledgeable: true, sessionDispositionCount: 1 });
@@ -855,7 +873,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       },
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
       resolveCredentialBoundary: revisionedCredentialBoundary,
       executionAuthority: 'passive_projection',
     });
@@ -900,7 +917,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       },
       consumer,
       listCurrentGroups: async () => [group()],
-      resolveCredentialRevision: () => credentialRevision,
       resolveCredentialBoundary: revisionedCredentialBoundary,
       executionAuthority: 'passive_projection',
     })).rejects.toThrow('connected_service_generation_reconciliation_not_acknowledgeable');
@@ -931,7 +947,7 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     const result = await reconcileConnectedServiceAuthGroupGenerations({
       consumer,
       listCurrentGroups: async () => [agyGroup],
-      resolveCredentialRevision: () => credentialRevision,
+      resolveCredentialBoundary: revisionedCredentialBoundary,
       listRuntimeTargets: () => [agyTarget('same-account', 'lbservers', 4), agyTarget('other-account', 'leeroybrun', 3)],
       executionAuthority: 'runtime_recovery',
     });

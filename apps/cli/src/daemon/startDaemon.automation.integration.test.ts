@@ -3198,13 +3198,26 @@ describe('startDaemon automation wiring (integration)', () => {
   it('delivers a rotated direct credential although an earlier pool session cannot acknowledge', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     harness.setAutoShutdownAfterAutomationStart(false);
-    const credentialRevisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
     const credentialRevisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
     const credentialRevisionC = 'csr_cccccccccccccccccccccc';
+    const activeServerDir = await createTempDir('happier-direct-credential-projection-');
+    const { configuration } = await import('@/configuration');
+    const previousActiveServerDir = configuration.activeServerDir;
+    Object.assign(configuration, { activeServerDir });
+    let run: Promise<void> | null = null;
     try {
-      const { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } = await import(
-        './connectedServices/connectedServiceChildEnvironment'
+      const { buildConnectedServiceCredentialRecord } = await import('@happier-dev/protocol');
+      const { resolveConnectedServiceSelectionHomeDir } = await import(
+        './connectedServices/homes/resolveConnectedServiceHomeDir'
       );
+      const codexAuthFile = join(resolveConnectedServiceSelectionHomeDir({
+        activeServerDir,
+        serviceId: 'openai-codex',
+        agentId: 'codex',
+        fallbackProfileId: 'direct',
+        selection: { kind: 'profile', profileId: 'direct' },
+      }), 'codex-home', 'auth.json');
+      const readMaterializedAccessToken = () => JSON.parse(readFileSync(codexAuthFile, 'utf8')).access_token;
       const { ConnectedServiceRuntimeRegistry } = await import('./connectedServices/runtimeRegistry/registry');
       const { ConnectedServiceRefreshCoordinator } = await import(
         './connectedServices/refresh/ConnectedServiceRefreshCoordinator'
@@ -3228,23 +3241,17 @@ describe('startDaemon automation wiring (integration)', () => {
             },
           },
         });
+        // Recover the durable binding without relying on process environment from the prior daemon.
         this.registerTarget({
           pid: 7411,
           agentId: 'codex',
           sessionId: 'direct-runtime-target',
+          materializationKey: 'direct-runtime-target',
           connectedServicesBindingsRaw: {
             v: 1,
             bindingsByServiceId: {
               'openai-codex': { source: 'connected', selection: 'profile', profileId: 'direct' },
             },
-          },
-          connectedServiceSelectionsEnv: {
-            [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-              kind: 'profile',
-              serviceId: 'openai-codex',
-              profileId: 'direct',
-              credentialRevision: credentialRevisionA,
-            }]),
           },
         });
         return cleanup;
@@ -3254,7 +3261,7 @@ describe('startDaemon automation wiring (integration)', () => {
         'handleExternalCredentialUpdate',
       );
       const { startDaemon } = await import('./startDaemon');
-      const run = startDaemon();
+      run = startDaemon();
       await waitForCondition(
         () => harness.connectedServicesProjectionChangeListeners.length === 2,
         'Expected connected-services projection composition',
@@ -3263,10 +3270,24 @@ describe('startDaemon automation wiring (integration)', () => {
       vi.mocked(callSessionRpc).mockRejectedValue(new Error('runner unreachable'));
       applySpy.mockClear();
       const signal = new AbortController().signal;
-      const project = async (credentialRevision: string) => (
+      const project = async (credentialRevision: string, accessToken: string) => {
+        harness.getConnectedServiceCredentialPlain.mockResolvedValue({
+          revisionSemantics: 'revisioned',
+          credentialRevision,
+          content: {
+            t: 'plain',
+            v: buildConnectedServiceCredentialRecord({
+              now: 1_000, serviceId: 'openai-codex', profileId: 'direct', kind: 'oauth',
+              oauth: {
+                accessToken, refreshToken: 'direct-fixture-refresh', idToken: null,
+                scope: null, tokenType: null, providerAccountId: null, providerEmail: null,
+              },
+            }),
+          },
+        });
         await harness.connectedServicesProjectionChangeListeners[0]?.({
           source: 'startup',
-          executionAuthority: 'passive_projection' as const,
+          executionAuthority: 'passive_projection',
           signal,
           connectedServicesV2: [],
           connectedServiceCredentialRevisionsV1: [{
@@ -3274,20 +3295,22 @@ describe('startDaemon automation wiring (integration)', () => {
             profileId: 'direct',
             credentialRevision,
           }],
-        })
-      );
+        });
+      };
       const poolStillUnacknowledged = 'connected_service_generation_reconciliation_not_acknowledgeable';
 
-      await expect(project(credentialRevisionB)).rejects.toThrow(poolStillUnacknowledged);
+      await expect(project(credentialRevisionB, 'rotation-b')).rejects.toThrow(poolStillUnacknowledged);
+      expect(readMaterializedAccessToken()).toBe('rotation-b');
       expect(applySpy).toHaveBeenCalledTimes(1);
 
       // The pool stays eligible for retry without re-applying the credential that already arrived.
-      await expect(project(credentialRevisionB)).rejects.toThrow(poolStillUnacknowledged);
+      await expect(project(credentialRevisionB, 'rotation-b')).rejects.toThrow(poolStillUnacknowledged);
       expect(applySpy).toHaveBeenCalledTimes(1);
 
-      await expect(project(credentialRevisionC)).rejects.toThrow(poolStillUnacknowledged);
+      await expect(project(credentialRevisionC, 'rotation-c')).rejects.toThrow(poolStillUnacknowledged);
+      expect(readMaterializedAccessToken()).toBe('rotation-c');
       expect(applySpy).toHaveBeenCalledTimes(2);
-      expect(applySpy).toHaveBeenLastCalledWith({
+      expect(applySpy).toHaveBeenLastCalledWith(expect.objectContaining({
         serviceId: 'openai-codex',
         profileId: 'direct',
         credentialBoundary: {
@@ -3296,10 +3319,12 @@ describe('startDaemon automation wiring (integration)', () => {
           credentialRevision: credentialRevisionC,
         },
         executionAuthority: 'passive_projection',
-      });
-      harness.requestShutdown('happier-cli');
-      await run;
+      }));
     } finally {
+      harness.requestShutdown('happier-cli');
+      if (run) await run;
+      Object.assign(configuration, { activeServerDir: previousActiveServerDir });
+      await removeTempDir(activeServerDir);
       exitSpy.mockRestore();
     }
   });
@@ -3458,7 +3483,7 @@ describe('startDaemon automation wiring (integration)', () => {
       await expect(harness.connectedServicesProjectionChangeListeners[0]?.(projection)).resolves.toBeUndefined();
 
       expect(applySpy).toHaveBeenCalledTimes(2);
-      expect(applySpy).toHaveBeenLastCalledWith({
+      expect(applySpy).toHaveBeenLastCalledWith(expect.objectContaining({
         serviceId: 'openai-codex',
         profileId: 'direct',
         credentialBoundary: {
@@ -3467,7 +3492,7 @@ describe('startDaemon automation wiring (integration)', () => {
           credentialRevision: credentialRevisionB,
         },
         executionAuthority: 'passive_projection',
-      });
+      }));
       expect(fetchSessionsPage).not.toHaveBeenCalled();
       harness.requestShutdown('happier-cli');
       await run;
@@ -3915,7 +3940,7 @@ describe('startDaemon automation wiring (integration)', () => {
         environmentVariables: expect.objectContaining({ CLAUDE_CONFIG_DIR: sharedHome }),
       }));
       expect(directApplySpy).toHaveBeenCalledOnce();
-      expect(directApplySpy).toHaveBeenCalledWith({
+      expect(directApplySpy).toHaveBeenCalledWith(expect.objectContaining({
         serviceId: 'openai-codex',
         profileId: 'direct',
         credentialBoundary: {
@@ -3924,7 +3949,7 @@ describe('startDaemon automation wiring (integration)', () => {
           credentialRevision: directDesiredRevision,
         },
         executionAuthority: 'passive_projection',
-      });
+      }));
       expect(harness.writeAccountChangesCursor).toHaveBeenCalledTimes(2);
       expect(harness.writeAccountChangesCursor).toHaveBeenCalledWith('account-f092', 268);
       expect(vi.mocked(callSessionRpc).mock.calls.map(([input]) => input.sessionId).sort()).toEqual([
@@ -4224,7 +4249,7 @@ describe('startDaemon automation wiring (integration)', () => {
       await harness.connectedServicesProjectionChangeListeners[0]?.({ ...projection, source: 'flush-reregistration' });
 
       expect(applySpy, diagnostics()).toHaveBeenCalledOnce();
-      expect(applySpy).toHaveBeenCalledWith({
+      expect(applySpy).toHaveBeenCalledWith(expect.objectContaining({
         serviceId: 'openai-codex',
         profileId: 'direct',
         credentialBoundary: {
@@ -4233,7 +4258,7 @@ describe('startDaemon automation wiring (integration)', () => {
           credentialRevision: credentialRevisionB,
         },
         executionAuthority: 'passive_projection',
-      });
+      }));
       expect(fetchSessionsPage).not.toHaveBeenCalled();
     } finally {
       harness.requestShutdown('happier-cli');
@@ -4364,7 +4389,7 @@ describe('startDaemon automation wiring (integration)', () => {
       await harness.connectedServicesProjectionChangeListeners[0]?.({ ...projection, source: 'identical-deduped' });
 
       expect(applySpy, diagnostics()).toHaveBeenCalledTimes(2);
-      expect(applySpy).toHaveBeenLastCalledWith({
+      expect(applySpy).toHaveBeenLastCalledWith(expect.objectContaining({
         serviceId: 'openai-codex',
         profileId: 'direct',
         credentialBoundary: {
@@ -4373,7 +4398,7 @@ describe('startDaemon automation wiring (integration)', () => {
           credentialRevision: credentialRevisionB,
         },
         executionAuthority: 'passive_projection',
-      });
+      }));
     } finally {
       stoppedStartup.resolve(undefined);
       harness.requestShutdown('happier-cli');

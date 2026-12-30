@@ -542,7 +542,6 @@ describe('Session', () => {
             consumer, executionAuthority: 'passive_projection',
             listCurrentGroups: async () => [{ v: 1, serviceId: 'claude-subscription', groupId: 'team',
               activeProfileId: 'backup', generation: 2 }],
-            resolveCredentialRevision: () => null,
             resolveCredentialBoundary: () => ({ status: 'present', revisionSemantics: 'legacy_unfenced', credentialRevision: null }),
           });
         }

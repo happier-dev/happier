@@ -467,7 +467,9 @@ describe('ConnectedServiceRefreshCoordinator runtime-registry currency', () => {
     });
     const onAuthUpdated = vi.fn(async () => ({ appliedRuntimeIdentityKeys: new Set<string>() }));
     const coordinator = new ConnectedServiceRefreshCoordinator({
-      api: {} as ApiClient,
+      api: {
+        listConnectedServiceProfiles: async () => ({ serviceId: 'antigravity', profiles: [] }),
+      } as unknown as ApiClient,
       credentials: { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
       machineIdProvider: () => 'current-daemon',
       activeServerDir: '/tmp/happier-registry-currency-server',
