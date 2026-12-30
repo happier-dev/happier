@@ -4655,6 +4655,9 @@ describe('Studio tools on a brand-new Work', () => {
         const work = createPricingWork();
         const frameId = Object.keys(work.frames)[0]!;
         let gone = true;
+        const offline = new PluginError({ code: 'target_unavailable', effectAttempted: false });
+        const presentFailure = vi.fn(async () => 'The computer is offline.');
+        let offlineBeforeRead = false;
         const repairs: unknown[] = [];
         const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
             if (id === 'discussion.list') return emptyDiscussions;
@@ -4665,6 +4668,10 @@ describe('Studio tools on a brand-new Work', () => {
                 return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId: 'sent' } };
             }
             if (id !== DESIGN_ACTION_IDS.builtRead) return {};
+            if (offlineBeforeRead && input.projection === 'manifest') {
+                offlineBeforeRead = false;
+                throw offline;
+            }
             return input.picture ? { picture: { data: 'AA==', mime: 'image/png' } } : { number: input.number, ...(input.number === 2 ? { repairs: [...repairs] } : {}), manifest: {
                 v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'agent', accountId: 'me', sessionId: input.number === 2 ? 'make' : 'first' },
                 selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, source: { workFolder: '/work/shop' },
@@ -4678,12 +4685,17 @@ describe('Studio tools on a brand-new Work', () => {
         const openNewSession = vi.fn(async (_draft: unknown) => {});
         const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
-            selfAccountId: 'me', opened, reopen: async () => opened, onStatus,
+            selfAccountId: 'me', opened, reopen: async () => opened, onStatus, presentFailure,
             hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {}, openNewSession } as never }); });
         const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
         const press = async (name: string) => { await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === name)!.click()); await settle(); };
         await settle();
         await press('Built 2');
+        offlineBeforeRead = true;
+        await press('Repair');
+        expect(presentFailure).toHaveBeenCalledWith(offline, expect.any(AbortSignal));
+        expect(host.querySelector('section[aria-label="Built 2"] [role=alert]')?.textContent).toBe('The computer is offline.');
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff)).toHaveLength(0);
         await press('Repair');
         const [message, action] = onStatus.mock.lastCall!;
         expect(message).toBe('The Session that built it can’t be reached.');

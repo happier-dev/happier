@@ -389,7 +389,9 @@ function BuiltVersion(props: PageProps & Readonly<{
                         const on = selected?.id === item.id;
                         const elsewhere = pair && !designBuiltSeen(item, pair.id) ? opened?.pairs.find(({ id }) => id === item.viewId)?.label : undefined;
                         const act = (id: string, operation: (() => Promise<void>) | undefined, text: string, className: string) => operation
-                            ? <button key={id} type="button" className={`dce-btn ${className}`} disabled={Boolean(busy)} aria-busy={busy === `${id}:${item.id}`} onClick={() => void run(`${id}:${item.id}`, operation)}>{text}</button> : null;
+                            ? <button key={id} type="button" className={`dce-btn ${className}`} disabled={Boolean(busy)} aria-busy={busy === `${id}:${item.id}`} onClick={() => void run(`${id}:${item.id}`, operation)}>
+                                {id === 'repair' && busy === `repair:${item.id}` ? <i className="dce-spin" aria-hidden="true" /> : null}{text}
+                            </button> : null;
                         return <li key={item.id} className={on ? 'on' : ''}>
                             <button type="button" className="chg" aria-pressed={on} onClick={() => choose(item)}>
                                 <span className="num">{index + 1}</span><span><b>{item.text}</b>{item.reason ? <em>{item.reason}</em> : null}

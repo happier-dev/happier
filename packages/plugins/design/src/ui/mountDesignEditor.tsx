@@ -1754,7 +1754,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function askBuilder(request: SavedDesignBuildRequest): Promise<string | undefined> {
     // What a person decided is carried out, also when the page closes.
     const { signal } = new AbortController();
-    const result = await builtHandoff(request, { signal });
+    const result = await builtHandoff(request, { signal }).catch(async error => {
+      if (!root || input.signal.aborted) throw error;
+      const fallback = say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.');
+      throw new Error(await failureText(error, fallback, input.presentFailure, input.signal), { cause: error });
+    });
     const shown = root && !input.signal.aborted;
     if (result.kind === 'origin_unavailable') {
       if (shown) input.onStatus(say('plugins.design.built.sessionGone', 'The Session that built it can’t be reached.'), {

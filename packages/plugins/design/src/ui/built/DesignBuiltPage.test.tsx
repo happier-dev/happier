@@ -103,6 +103,22 @@ it('says why an answer was not kept', async () => {
     expect(page.container.querySelector('[role=alert]')?.textContent).toContain('This Home is offline.');
 });
 
+it('shows Repair is in progress immediately and permits another attempt after a refusal', async () => {
+    let refuse!: (error: Error) => void;
+    const onRepair = vi.fn(() => new Promise<void>((_resolve, reject) => { refuse = reject; }));
+    const page = await open({ onRepair }, { initialBuilt: 3 });
+    const button = page.button('Repair') as HTMLButtonElement;
+    await page.press('Repair');
+    expect(button.disabled).toBe(true);
+    expect(button.querySelector('.dce-spin')).not.toBeNull();
+    await page.press('Repair');
+    expect(onRepair).toHaveBeenCalledOnce();
+    await act(async () => refuse(new Error('The computer is offline.')));
+    expect(page.container.querySelector('[role=alert]')?.textContent).toContain('The computer is offline.');
+    expect(button.disabled).toBe(false);
+    expect(button.querySelector('.dce-spin')).toBeNull();
+});
+
 it('offers nothing to decide to somebody who may only look', async () => {
     const page = await open({ onlyLook: true }, { initialBuilt: 3 });
     expect(page.text()).toContain('Only people who can edit this design decide.');
