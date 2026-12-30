@@ -16146,7 +16146,7 @@ Vercel clears the old project on a Team switch and returns
 the target Team. The existing credential record stores the selection.
 
 In 0.3 development, the shared plugin UI icon vocabulary accepts `server`,
-`laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic` and `grid`. They are optional
+`laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic`, `grid`, `calendar`, `image` and `robot`. They are optional
 presentation tokens; surfaces that do not use them keep their earlier marks.
 Load matching Protocol, SDK and app readers on this cut.
 

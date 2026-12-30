@@ -91,6 +91,7 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     grid: 'squares-four',
     calendar: 'calendar',
     image: 'image',
+    robot: 'robot',
 });
 
 describe('resolvePluginUiIconToken', () => {

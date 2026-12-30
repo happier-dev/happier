@@ -110,6 +110,8 @@ export const PLUGIN_UI_ICON_TOKENS_V1 = [
   // When something goes out, and a picture that is not on screen (a queued post's card).
   'calendar',
   'image',
+  // Work that starts by itself.
+  'robot',
 ] as const;
 
 export const PluginUiIconTokenV1Schema = lazyZodSchema(() => z.enum(PLUGIN_UI_ICON_TOKENS_V1));
