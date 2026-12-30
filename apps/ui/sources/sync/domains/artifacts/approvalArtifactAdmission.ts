@@ -57,6 +57,11 @@ export function readApprovalArtifactHeaderReferenceFacts(artifact: DecryptedArti
     return [...references.values()].flatMap(sessions => [...sessions.values()]);
 }
 
+function readApprovalRequestWithOrigin(parsed: ParsedApprovalArtifactBodyV1 | null | undefined) {
+    return parsed?.family === 'target_action' ? parsed.request
+        : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+}
+
 export function collectApprovalLinkedSessionReferences(
     snapshot: Readonly<{ header: NonNullable<DecryptedArtifact['header']>; headerReferences: readonly SessionReferenceFact[] }>,
     parsed?: ParsedApprovalArtifactBodyV1 | null,
@@ -84,8 +89,7 @@ export function collectApprovalLinkedSessionReferences(
         addSessionReference(references, parsed?.family === 'built_in' ? parsed.request.createdBy.sessionId : null,
             readString(snapshot.header.serverIdentityId) ?? readString(snapshot.header.serverId));
     }
-    const requestWithOrigin = parsed?.family === 'target_action' ? parsed.request
-        : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+    const requestWithOrigin = readApprovalRequestWithOrigin(parsed);
     if (requestWithOrigin) {
         const origin = requestWithOrigin.executionOriginV1;
         addSessionReference(references, readApprovalAskingSessionIdV1(requestWithOrigin), origin?.serverIdentityId ?? origin?.serverId);
@@ -330,8 +334,7 @@ export function readFailedApprovalReceiptPlace(artifact: DecryptedArtifact): 'ow
     }
     const admitted = readAdmittedApprovalArtifactBody(artifact);
     if (admitted?.disposition === 'not_presented') return 'superseded_header_facts';
-    const request = admitted?.parsed?.request;
-    const caller = request && 'executionOriginV1' in request ? request.executionOriginV1?.caller.kind : undefined;
+    const caller = readApprovalRequestWithOrigin(admitted?.parsed)?.executionOriginV1?.caller.kind;
     return caller === 'workflowRun' || caller === 'automationRun' ? 'told_by_run' : 'own_row';
 }
 
