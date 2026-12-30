@@ -177,7 +177,7 @@ import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction, type Re
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { explicitExecutionRunReportStop, finishExecutionRun, type ExecutionRunReportArtifacts } from './finishExecutionRun';
-import { isExecutionRunTerminalWorkerUpdateId, shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
+import { shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
 import { abortExecutionRunReportPublication, cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import {
@@ -6065,7 +6065,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             reporting = findExecutionRunReturnSource(this.runs, runId, input.localId, receipt, returnedAnswer);
           }
           const run = this.runs.get(runId);
-          if (!reporting && (action === 'enqueue' || startedWorkReturnAdmitted || isExecutionRunTerminalWorkerUpdateId(localId))
+          if (!reporting && (action === 'enqueue' || startedWorkReturnAdmitted)
             || reporting && (!run || resolveExecutionRunReturnAction(run, this.controllers.get(runId) ?? null).kind !== 'recover_execution_run')) {
             return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
               diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };

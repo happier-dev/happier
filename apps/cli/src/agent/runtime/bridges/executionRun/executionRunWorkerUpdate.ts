@@ -16,7 +16,7 @@ export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): 
   return terminalWorkerUpdatePrefix + terminalEventId;
 }
 
-export const isExecutionRunTerminalWorkerUpdateId = (localId: string): boolean => localId.startsWith(terminalWorkerUpdatePrefix);
+const isExecutionRunTerminalWorkerUpdateId = (localId: string): boolean => localId.startsWith(terminalWorkerUpdatePrefix);
 
 export function readExecutionRunTerminalWorkerUpdateOccurrenceId(localId: string): string | undefined {
   return isExecutionRunTerminalWorkerUpdateId(localId) ? localId.slice(terminalWorkerUpdatePrefix.length) : undefined;
