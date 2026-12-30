@@ -569,12 +569,14 @@ export async function runTailscaleLogin(params: RunTailscaleParams = {}, deps: R
   };
 }
 
+export const TAILSCALE_UP_TIMEOUT_MS = 30_000;
+
 export async function runTailscaleUp(
   params: RunTailscaleParams & Readonly<{ extraArgs?: ReadonlyArray<string> }> = {},
   deps: RunTailscaleDeps = {},
 ): Promise<TailscaleCommandResult> {
   const command = await resolveCommand(params, deps);
-  const timeoutMs = resolveTailscaleCommandTimeoutMs(params, 30_000);
+  const timeoutMs = resolveTailscaleCommandTimeoutMs(params, TAILSCALE_UP_TIMEOUT_MS);
   return await resolveCommandRunner(deps)({
     command,
     args: tailscaleCommandArgs(params, ['up', ...(params.extraArgs ?? [])]),

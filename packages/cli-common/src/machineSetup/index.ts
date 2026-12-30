@@ -77,7 +77,7 @@ function isUnconfirmedNativeProcessStop(error: unknown): boolean {
 }
 
 export interface MachineSetupBackend {
-    observe(step: MachineRecipeStepV1 | MachineRecipeCheckV1): Promise<MachineSetupStepObservationV1>;
+    observe(step: MachineRecipeStepV1 | MachineRecipeCheckV1, phase?: 'verify'): Promise<MachineSetupStepObservationV1>;
     /** Only the native useradd owner can report that this invocation created an account. */
     apply(step: MachineRecipeStepV1, observed?: MachineSetupStepObservationV1): Promise<void | Readonly<{ createdUser: true }>>;
     /** Retire private files owned by this finite invocation, including on cancellation. */
@@ -559,7 +559,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                 }
                 let verified: MachineSetupStepObservationV1;
                 try {
-                    verified = await input.backend.observe(step);
+                    verified = await input.backend.observe(step, 'verify');
                 } catch (error) {
                     if (isUnconfirmedNativeProcessStop(error)) throw error;
                     // The effect already completed; lost verification (including an
