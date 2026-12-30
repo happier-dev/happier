@@ -9,6 +9,7 @@ import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../../pa
 import { findAllHostTestInstances, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -2025,15 +2026,18 @@ describe('workflow library page anatomy', () => {
         const { buildRepeatResultWrite, createRepeatResultForm } = await import('../repeat/repeatResult');
         const sessionId = 'result-session';
         const automationId = 'shop-report-repeat';
-        const artifact = { id: 'report', title: 'Shop report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const artifact: DecryptedArtifact = { id: 'report', title: 'Shop report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const form = createRepeatResultForm({
             result: { artifact, serverId: httpBoundary!.serverId, returnedVersion: 1,
                 returned: { v: 1, at: 1, by: { kind: 'session', id: sessionId } } },
             timezone: 'Europe/Amsterdam',
         });
         const saved = buildRepeatResultWrite({ ...form, then: { ...form.then, prompt: 'Prepare the monthly shop report' } }, { artifact }, sessionId);
-        if (saved?.kind !== 'add' || saved.request.target.kind !== 'inline') throw new Error('Expected the Repeat form to build an inline schedule');
+        if (!saved || saved.kind !== 'add' || 'observationOnly' in saved.request) {
+            throw new Error('Expected the Repeat form to build an executable schedule');
+        }
         const { display, target, trigger } = saved.request;
+        if (!target || target.kind !== 'inline') throw new Error('Expected the Repeat schedule to have an inline workflow');
         const nextRunAt = Date.UTC(new Date().getUTCFullYear() + 1, 4, 4, 7);
         const detail = AutomationDefinitionDetailSchema.parse({
             id: automationId, ...display, enabled: true, workflowDefinitionId: null, scopeSessionId: sessionId,

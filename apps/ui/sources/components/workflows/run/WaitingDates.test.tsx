@@ -15,6 +15,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 // Only Home HTTP/credentials, navigation and paint leave the real path.
@@ -227,15 +228,18 @@ it.each(['account', 'chat Repeat'] as const)('Workflows keeps one next date abov
     const scopeSessionId = chat ? 'chat' : null;
     runs = [queuedDate(waitsSince, { automationScopeSessionId: scopeSessionId })];
     await publishMachines(machine('shop', 'Shop computer', false));
-    const artifact = { id: 'report', title: 'Monthly report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const artifact: DecryptedArtifact = { id: 'report', title: 'Monthly report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const form = createRepeatResultForm({
         result: { artifact, serverId, returnedVersion: 1, returned: { v: 1, at: 1, by: { kind: 'session', id: 'chat' } } },
         timezone: 'UTC',
     });
     const saved = buildRepeatResultWrite({ ...form, then: { ...form.then, prompt: 'Prepare the report' } }, { artifact }, 'chat');
-    if (saved?.kind !== 'add') throw new Error('Expected the Repeat form to build a schedule');
+    if (!saved || saved.kind !== 'add' || 'observationOnly' in saved.request) {
+        throw new Error('Expected the Repeat form to build an executable schedule');
+    }
     const { display, target, trigger } = saved.request;
-    const set = WorkflowTriggerSetV1Schema.parse({ name: display?.name, automationId: 'report', scopeSessionId, revision: 1, enabled: true,
+    if (!display || !target || target.kind !== 'inline') throw new Error('Expected a named Repeat schedule with an inline workflow');
+    const set = WorkflowTriggerSetV1Schema.parse({ name: display.name, automationId: 'report', scopeSessionId, revision: 1, enabled: true,
         health: 'available', target, triggers: [{ ...trigger, id: triggerId, revision: 1, nextRunAt: next,
             createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null }] });
     storage.setState({ workflowTriggerSetsById: { report: set } });
