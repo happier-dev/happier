@@ -923,6 +923,8 @@ test.describe('ui e2e: transcript viewport invariants', () => {
     });
     await openSeededSessionColdAndSettle(page);
     openingTranscript = false;
+    // The series uses a phone viewport to open the transcript. The action rail is wide-layout chrome.
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByTestId('session-action-rail:navigation').click();
     const pane = page.getByTestId('session-transcript-navigation-pane');
     const entries = pane.locator('[data-testid^="session-transcript-navigation-entry:"]');
