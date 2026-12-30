@@ -359,6 +359,8 @@ export const visitorVersions = createVisitorVersionsTranslations({
     stayNowBody: "測試會結束。參與的所有人從下一個頁面起都會看到今天的版本。",
     runsWith: "參與者：{who}。",
     notPublished: "尚未發布",
+    pagesKeptTitle: "部分頁面仍來自 {environment}",
+    pagesKeptBody: "為測試和功能開關修改過的頁面沒能複製。副本仍會從 {environment} 載入它們。如果刪除 {environment}，副本裡就看不到這些頁面了。",
     draftPurpose: "{environment} 的訪客還看不到它。你可以在這裡修改文字。",
     draftTitle: "關於什麼",
     draftSentence: "用一句話說明",

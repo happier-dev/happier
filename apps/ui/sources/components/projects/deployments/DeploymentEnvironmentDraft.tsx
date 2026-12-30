@@ -20,6 +20,7 @@ import { DeploymentCreationReviewFacts, type DeploymentCreationReviewPlan } from
 import { useInStepActionConfirmation } from '@/components/approvals/useInStepActionConfirmation';
 import { describeDeploymentMachineReviewItems, readDeploymentReviewApproval, readDeploymentReviewRailpackSetupMachineId,
   readDeploymentReviewUnsetVariables } from '@/components/approvals/DeploymentReviewApprovalFacts';
+import { Modal } from '@/modal';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import type { DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import { DeploymentPartialProgress } from './DeploymentPartialProgress';
@@ -483,7 +484,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       /** Where a door already chose (a suggested platform); the recommendation owner still decides what is offered. */
       initialTargetKey?: string | null;
       onApprovalRequested: (artifactId: string) => void;
-      onSaved: (environmentId: string, next: Readonly<{ tab?: DeploymentEnvironmentTabV1; projectSourceId: string } & CopyCompletion>) => void;
+      onSaved: (environmentId: string, next: Readonly<{ tab?: DeploymentEnvironmentTabV1; projectSourceId: string }>) => void;
       /** Whether this viewer can link a platform; without it the draft offers machines only. */
       platformAvailable?: boolean;
       /** Optional pre-started platform target declarations shared by the caller (e.g. overlapped with catalog resolution). */
@@ -1055,9 +1056,12 @@ export const DeploymentEnvironmentDraft = React.memo(
     const { actions, onSaved, onApprovalRequested } = props;
     const openSavedEnvironment = (environmentId: string, projectSourceId: string | null | undefined,
       tab?: DeploymentEnvironmentTabV1, pageFilesKeptFromSource?: CopyCompletion['pageFilesKeptFromSource']) => {
-      if (projectSourceId) onSaved(environmentId, { projectSourceId, ...(tab ? { tab } : {}),
-        ...(pageFilesKeptFromSource ? { pageFilesKeptFromSource } : {}) });
-      else checkCreatedEnvironment();
+      if (!projectSourceId) { checkCreatedEnvironment(); return; }
+      onSaved(environmentId, { projectSourceId, ...(tab ? { tab } : {}) });
+      if (pageFilesKeptFromSource && props.copyFrom) {
+        const environment = props.copyFrom.content?.name ?? props.copyFrom.environment.id;
+        Modal.alert(t('visitorVersions.pagesKeptTitle', { environment }), t('visitorVersions.pagesKeptBody', { environment }));
+      }
     };
     const recoveryRevision = partial?.revision;
     const recoveryLifetime = props.lifetime;

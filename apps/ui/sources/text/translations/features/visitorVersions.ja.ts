@@ -359,6 +359,8 @@ export const visitorVersions = createVisitorVersionsTranslations({
     stayNowBody: "テストは終了します。対象の全員が、次のページから現在の版を見ます。",
     runsWith: "対象: {who}",
     notPublished: "まだ公開されていません",
+    pagesKeptTitle: "一部のページはまだ{environment}から読み込まれます",
+    pagesKeptBody: "テストと機能フラグのために変更したページをコピーできませんでした。コピーした環境は、今も{environment}から読み込みます。{environment}を削除すると、コピー側で表示されなくなります。",
     draftPurpose: "{environment}の訪問者にはまだ届いていません。言葉はここで変更できます。",
     draftTitle: "内容",
     draftSentence: "一文で",

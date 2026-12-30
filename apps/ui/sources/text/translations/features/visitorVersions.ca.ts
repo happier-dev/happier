@@ -359,6 +359,8 @@ export const visitorVersions = createVisitorVersionsTranslations({
     stayNowBody: "La prova s’acaba. Totes les persones que hi participen reben la versió actual a partir de la pàgina següent.",
     runsWith: "Es fa amb {who}.",
     notPublished: "Encara sense publicar",
+    pagesKeptTitle: "Algunes pàgines encara venen de {environment}",
+    pagesKeptBody: "Les pàgines canviades per a proves i flags no s’han pogut copiar. La còpia encara les carrega de {environment}. Si elimines {environment}, faltaran a la còpia.",
     draftPurpose: "Els visitants de {environment} encara no ho reben. Aquí en pots canviar les paraules.",
     draftTitle: "De què tracta",
     draftSentence: "En una frase",

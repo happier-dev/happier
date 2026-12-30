@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { act, createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup, teamGroupFixture, teamSummaryFixture, teamCapabilitiesFixture, waitForTestEvent } from '@/dev/testkit';
@@ -1190,6 +1190,9 @@ describe('Environment draft Machine Home', () => {
       }
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const { Modal } = await import('@/modal');
+      const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+      onTestFinished(() => alert.mockRestore());
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
         phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail}
         onApprovalRequested={() => {}} onSaved={(...args) => saved.push(args)} onDiscard={() => {}} />);
@@ -1232,8 +1235,10 @@ describe('Environment draft Machine Home', () => {
       if (outcome !== 'partial' && outcome !== 'adoption' && outcome !== 'database-link') {
         // The review was the question: Create copy answers it, and no second one with the Action's raw input follows.
         if (outcome === 'confirmed' || outcome === 'host-variable' || outcome === 'repository') {
-          await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app',
-            ...(outcome === 'confirmed' ? { pageFilesKeptFromSource: true } : {}) }]]));
+          await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app' }]]));
+          // Pages that stayed behind are said by the first Environment's name: deleting it takes them from the copy.
+          if (outcome === 'confirmed') expect(alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Staging'), expect.stringContaining('Staging'));
+          else expect(alert).not.toHaveBeenCalled();
           expect(creates).toBe(1);
           expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
         } else {

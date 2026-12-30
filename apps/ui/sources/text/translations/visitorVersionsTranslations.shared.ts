@@ -372,6 +372,8 @@ export type VisitorVersionsCopy = Readonly<{
     stayNowBody: string;
     runsWith: string;
     notPublished: string;
+    pagesKeptTitle: string;
+    pagesKeptBody: string;
     draftPurpose: string;
     draftTitle: string;
     draftSentence: string;
@@ -497,6 +499,8 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             keepNowTitle: fillTranslation<{ version: string }>(copy.keepNowTitle),
             keepNowBody: fillTranslation<{ version: string }>(copy.keepNowBody),
             runsWith: fillTranslation<{ who: string }>(copy.runsWith),
+            pagesKeptTitle: fillTranslation<{ environment: string }>(copy.pagesKeptTitle),
+            pagesKeptBody: fillTranslation<{ environment: string }>(copy.pagesKeptBody),
             draftPurpose: fillTranslation<{ environment: string }>(copy.draftPurpose),
             unchanged: fillTranslation<{ count: number }>(copy.unchanged),
             daysGone: fillTranslation<{ gone: string | number; all: string | number }>(copy.daysGone),

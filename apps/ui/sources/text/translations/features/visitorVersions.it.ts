@@ -359,6 +359,8 @@ export const visitorVersions = createVisitorVersionsTranslations({
     stayNowBody: "Il test finisce. Tutte le persone coinvolte ricevono la versione di oggi dalla loro prossima pagina.",
     runsWith: "Si svolge con {who}.",
     notPublished: "Non ancora pubblicato",
+    pagesKeptTitle: "Alcune pagine arrivano ancora da {environment}",
+    pagesKeptBody: "Le pagine modificate per test e flag non sono state copiate. La copia le carica ancora da {environment}. Se elimini {environment}, nella copia mancheranno.",
     draftPurpose: "I visitatori di {environment} non lo ricevono ancora. Qui puoi cambiarne le parole.",
     draftTitle: "Di cosa si tratta",
     draftSentence: "In una frase",

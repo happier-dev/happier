@@ -303,6 +303,10 @@ details; this list is the overview.
   who published when. This holds for encrypted Accounts too. A change's title, its description and drafts you
   haven't published stay in a sealed Artifact. The Home can't read the name of an encrypted Domain, so the
   person who publishes names the allowed address.
+  To count a test on its end date, the Home also keeps the event and property names of the goal and the limits,
+  and the numbers of the result. A filter value, such as `plan = pro`, is only accepted when the Accounts of the
+  owner and of the person who starts the test are Plain. If one of them turns on encryption, the Home removes
+  that counting plan and cancels the count.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
   states it needs to route work, including an Agent's own conversation id in
   diagnostics. In 0.2, remote diagnostics enabled by the person could include
