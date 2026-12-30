@@ -1585,38 +1585,80 @@ describe('First-class Discussions service (SQLite)', () => {
             request: { participant: { kind: 'session', sessionId: session.id } } })).toMatchObject({ ok: true });
         const { socket, machine } = await publisherSocket(owner.id, session.id);
         const request = postRequest('One trusted occurrence');
-        const publish = async () => {
+        const author = { id: session.id, socket };
+        const publish = async (input: Readonly<{
+            toolCallId: string; runId?: string; body?: typeof request; publisher?: typeof author;
+        }>) => {
+            const { toolCallId, runId = 'original-run', body = request, publisher = author } = input;
             let response: unknown;
-            await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)({ v: 1, sessionId: session.id, discussionId, request },
-                (value: unknown) => { response = value; });
+            await getSocketHandler(publisher.socket, DISCUSSION_AGENT_POST_EVENT_V1)(
+                { v: 1, sessionId: publisher.id, discussionId, request: body, runId, toolCallId },
+                (value: unknown) => { response = value; },
+            );
             return DiscussionAgentPostResponseV1Schema.parse(response);
         };
-        const replies = await Promise.all([publish(), publish()]);
+        const originalInvocation = { toolCallId: 'original-invocation' };
+        const nextInvocation = { toolCallId: 'next-invocation' };
+        const replies = await Promise.all([publish(originalInvocation), publish(originalInvocation)]);
         expect(replies).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
         if (!replies[0].ok || !replies[1].ok) throw new Error('Trusted append was not admitted');
-        expect(replies[1].value.message.id).toBe(replies[0].value.message.id);
-        expect(replies[0].value.message).toMatchObject({ seq: 2, localId: request.localId,
-            producerV1: { kind: 'agent', sessionId: session.id } });
+        const original = replies[0].value.message;
+        expect(replies[1].value.message.id).toBe(original.id);
+        const producer = { kind: 'agent', sessionId: session.id, runId: 'original-run', ...originalInvocation };
+        expect(original).toMatchObject({ seq: 2, localId: request.localId, producerV1: producer });
+        const retried = await publish(nextInvocation);
+        if (!retried.ok) throw new Error(retried.error);
+        expect(retried.value.message).toMatchObject({ id: original.id, seq: original.seq, producerV1: producer });
+        expect(await publish({ ...nextInvocation, body: { ...postRequest('Different content'), localId: request.localId } }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
+        expect(await publish({ ...nextInvocation, runId: 'different-run' }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
+        const other = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant: { kind: 'session', sessionId: other.id } } })).toMatchObject({ ok: true });
+        const otherPublisher = await publisherSocket(owner.id, other.id);
+        expect(await publish({ ...nextInvocation, publisher: { id: other.id, socket: otherPublisher.socket } }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
         expect(await db.discussion.findUniqueOrThrow({ where: { id: discussionId } })).toMatchObject({ messageSeq: 2 });
         await db.accessKey.deleteMany({ where: { accountId: owner.id, machineId: machine.id, sessionId: session.id } });
-        expect(await publish()).toMatchObject({ ok: false, error: 'discussion_post_denied' });
+        expect(await publish(originalInvocation)).toMatchObject({ ok: false, error: 'discussion_post_denied' });
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
     });
-    it('atomically creates an Agent first post from actual Session custody and retains producer retry equality without enrolling it', async () => {
+    it('reuses an Agent Session’s first quote when the same Discussion creation comes from a later turn', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const other = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
-        const request = createRequest();
-        const producer = { v: 1 as const, kind: 'agent' as const, sessionId: session.id, toolCallId: 'create-tool' };
+        const quotedMessage = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1,
+            messageRole: 'agent', content: { t: 'plain', v: { text: 'Hello' } } } });
+        const request = createRequest({ anchor: { kind: 'session', sessionId: session.id, messageId: quotedMessage.id } });
+        const { socket } = await publisherSocket(owner.id, session.id);
+        // Every ask comes from the turn it was made in.
+        const turnOf = (toolCallId: string) => ({ via: 'action' as const, sourceSessionId: session.id, sourceTurnId: `${toolCallId}-turn` });
+        await db.sessionTurn.createMany({ data: ['first-invocation', 'next-invocation'].map(toolCallId => ({ sessionId: session.id,
+            turnId: turnOf(toolCallId).sourceTurnId, status: 'completed', startedAt: 1n, updatedAt: 2n })) });
+        const publish = async (toolCallId: string, body = request) => {
+            let response: unknown;
+            await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)(
+                { v: 1, operation: 'create', sessionId: session.id, request: body, toolCallId, sourceSession: turnOf(toolCallId) },
+                (value: unknown) => { response = value; },
+            );
+            return DiscussionAgentPublisherResponseV1Schema.parse(response);
+        };
+        const producer = { v: 1 as const, kind: 'agent' as const, sessionId: session.id, toolCallId: 'first-invocation', sourceSession: turnOf('first-invocation') };
         const input = { authentication, actorAccountId: owner.id, request, producer };
-        const result = await createDiscussion(input);
+        const result = await publish(producer.toolCallId);
         expect(result).toMatchObject({ ok: true, value: { firstMessage: { seq: 1, producerV1: producer }, discussion: { messageSeq: 1 } } });
-        if (!result.ok) throw new Error(result.error);
+        if (!result.ok || !('firstMessage' in result.value)) throw new Error('Discussion creation did not return its first quote');
         const discussionId = result.value.discussion.id;
+        expect(await publish('next-invocation')).toMatchObject({ ok: true, value: {
+            discussion: { id: discussionId, messageSeq: 1 },
+            firstMessage: { id: result.value.firstMessage.id, producerV1: producer },
+        } });
+        expect(await publish('next-invocation', { ...request, titleContent: { t: 'plain', v: { v: 1, title: 'Different title' } } }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
         expect(await db.discussionParticipant.count({ where: { discussionId } })).toBe(0);
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(1);
-        expect(await createDiscussion(input)).toMatchObject({ ok: true, value: { firstMessage: { id: result.value.firstMessage.id, producerV1: producer } } });
-        expect(await createDiscussion({ ...input, producer: { ...producer, sessionId: other.id } })).toEqual({ ok: false, error: 'discussion_idempotency_conflict' });
+        expect(await createDiscussion({ ...input, producer: { ...producer, sessionId: other.id, sourceSession: { ...producer.sourceSession, sourceSessionId: other.id } } })).toEqual({ ok: false, error: 'discussion_idempotency_conflict' });
         expect(await createDiscussion({ authentication, actorAccountId: owner.id, request })).toEqual({ ok: false, error: 'discussion_idempotency_conflict' });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         expect(await createDiscussion({ ...input, actorAccountId: outsider.id, request: createRequest() })).toEqual({ ok: false, error: 'discussion_post_denied' });

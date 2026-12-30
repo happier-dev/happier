@@ -128,7 +128,14 @@ function equalEvidence(stored: unknown, next: SessionMutationEqualityEvidenceV1)
 function equalProducer(stored: unknown, next: DiscussionProducerV1 | undefined): boolean {
     if (stored == null) return next === undefined;
     const parsed = DiscussionProducerV1StoredSchema.safeParse(stored);
-    return next !== undefined && parsed.success && isDeepStrictEqual(parsed.data, next);
+    if (!parsed.success || next === undefined) return false;
+    if (parsed.data.kind === 'agent' && next.kind === 'agent') {
+        // The Session can ask again in a new tool call or a later turn. The stored message keeps its original attribution.
+        const { toolCallId: _storedToolCallId, sourceSession: _storedTurn, ...storedProducer } = parsed.data;
+        const { toolCallId: _nextToolCallId, sourceSession: _nextTurn, ...nextProducer } = next;
+        return isDeepStrictEqual(storedProducer, nextProducer);
+    }
+    return isDeepStrictEqual(parsed.data, next);
 }
 
 async function readMessageByLocalIdInTx(tx: Tx, discussionId: string, localId: string) {
