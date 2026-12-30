@@ -726,7 +726,7 @@ describe('core e2e: External Sessions native history', () => {
     if (!accountScope) throw new Error('Expected the daemon fixture to resolve its operation Account.');
     const daemonEnv = {
       ...process.env,
-      ...buildPreAttestedExternalSessionLiveEnv(),
+      ...buildPreAttestedExternalSessionLiveEnv({ HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: '' }),
       CI: '1',
       HAPPIER_HOME_DIR: daemonHomeDir,
       HAPPIER_SERVER_URL: proxy.baseUrl,
