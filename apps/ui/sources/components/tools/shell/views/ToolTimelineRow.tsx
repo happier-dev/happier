@@ -99,6 +99,7 @@ type ToolTimelineRowProps = {
         canApprovePermissions: boolean;
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
         machineOffline?: boolean;
+        processLost?: boolean;
         machinePowerWord?: string;
     };
 };
