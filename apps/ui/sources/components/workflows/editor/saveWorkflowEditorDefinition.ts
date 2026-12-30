@@ -49,7 +49,7 @@ export async function saveMountedWorkflowDraft(accountLifetime: ServerAccountSco
         parseResult: parseMountedWorkflowDraftMutation });
 }
 
-/** The editor and the in-place sentence retain the same create bytes until acknowledged. */
+/** The editor and the in-place sentence replay the same Create request after an uncertain result. */
 export async function saveWorkflowEditorDefinition(params: Readonly<{
     draft: WorkflowEditorDraft;
     description: string;
@@ -108,10 +108,10 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
             definitionId: storeBundle && !params.copying ? draft.draftId : await allocateWorkflowDefinitionId(accountLifetime, params.owner, options.signal),
             definition,
             metadata: { ...metadata, ...(draft.storeCopy === undefined || saved !== null ? {} : { storeCopy: draft.storeCopy }) }, ...intended, ...(params.owner ? { owner: params.owner } : {}) }, draft, description };
-        params.retainCreate(retained);
         let result;
         let accepted: Pick<PendingWorkflowDefinitionCreate, 'draft' | 'description'> = retained;
         if (storeBundle) {
+            params.retainCreate(retained);
             const actionId = WORKFLOW_STORE_ACTION_IDS_V1.adopt;
             const { source, memberIds, promptIds } = storeBundle;
             const { definitionId, definition, metadata: { title, description } } = retained.input;
@@ -145,7 +145,18 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
                 };
             }
         } else {
-            result = await createWorkflowDefinition({ ...retained.input, ...options });
+            const firstAttempt = params.pendingCreate === null;
+            try {
+                result = await createWorkflowDefinition({ ...retained.input, ...options,
+                    ...(firstAttempt ? { onRequestValidated: () => params.retainCreate(retained) } : {}),
+                });
+            } catch (error) {
+                // A no-effect refusal on replay cannot settle the earlier uncertain Create.
+                if (firstAttempt && error instanceof WorkflowActionError && error.actionFailure?.effectAttempted === false) {
+                    params.retainCreate(null);
+                }
+                throw error;
+            }
         }
         if (!params.copying && retained.input.metadata?.storeCopy) params.onStoreCopySaved?.();
         if (!params.isCurrent()) return null;

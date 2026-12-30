@@ -364,7 +364,7 @@ async function prepareWorkflowReadingInputsForSave(
     const selected = id ? await readDefinition?.(id, context, caller) : undefined;
     caller?.signal?.throwIfAborted();
     if (!selected || selected.id !== id) {
-      throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: {
+      throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', effectAttempted: false, details: {
         code: 'target_unavailable', reason: 'selection_unavailable',
         issues: [{ code: 'target_unavailable', path: '/input/source/inputs', blockId: block.id, severity: 'error',
           message: 'Select a Machine that has this reading action installed.' }],

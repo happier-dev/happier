@@ -201,6 +201,7 @@ export async function createWorkflowDefinition(params: Readonly<{
     owner?: WorkflowDefinitionCreateRequestV1['owner'];
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    onRequestValidated?: () => void;
 }> & WorkflowActionOperation): Promise<WorkflowDefinitionCreateResultV1> {
     const input = WorkflowDefinitionCreateRequestV1Schema.parse({
         ...(params.definitionId === undefined ? {} : { definitionId: params.definitionId }),
@@ -210,6 +211,7 @@ export async function createWorkflowDefinition(params: Readonly<{
         ...(params.schedule === undefined ? {} : { schedule: params.schedule }),
         ...(params.owner === undefined ? {} : { owner: params.owner }),
     });
+    params.onRequestValidated?.();
     return callDefinitionAction({
         actionId: 'workflow.definition.create',
         input,

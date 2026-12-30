@@ -48,7 +48,7 @@ import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/de
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
@@ -814,6 +814,56 @@ describe('unresolved editor create identity (FIX194)', () => {
         expect(editorAutomations.creates).toEqual([]);
     });
 
+    it('saves and reopens a corrected draft after the missing reading Action refuses Create', async () => {
+        const title = 'Corrected reading recovery';
+        const reading = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
+            kind: 'action', id: 'preview', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+            input: {
+                source: { kind: 'literal', value: { action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+                    inputs: { depot: 'east' }, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window' } },
+                previewTo: { kind: 'literal', value: 7_000_000_000 },
+                kind: { kind: 'literal', value: 'threshold' }, seasonality: { kind: 'literal', value: 'none' },
+                direction: { kind: 'literal', value: 'above' }, threshold: { kind: 'literal', value: 25 },
+            },
+        }] });
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: title, definition: reading });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} />);
+
+        expect(await save()).toMatchObject({ status: 'refused', reason: 'target_unavailable' });
+        expect(createdRows()).toEqual([]);
+        expect(definitionActions.create).not.toHaveBeenCalled();
+
+        const wait = { kind: 'wait', id: 'continue', document: { text: 'Continue manually', references: [], attachments: [] } } satisfies WorkflowEditorDraft['blocks'][number];
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), blocks: [wait] }));
+        await screen.pressByTestIdAsync('workflow-editor-save-retry');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
+
+        expect(definitionActions.create).toHaveBeenCalledTimes(1);
+        expect(definitionActions.update).not.toHaveBeenCalled();
+        const id = createdDefinitionId();
+        expect(createdRows().map(row => row.id)).toEqual([id]);
+        expect((await expectStored(id, title)).definition.blocks).toMatchObject([wait]);
+        await screen.unmount();
+        await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: id }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().blocks).toMatchObject([wait]));
+    });
+
+    it('saves a named draft after refusing a whitespace-only title', async () => {
+        await renderScreen(<WorkflowEditorHostScreen source={newSource('   ')} />);
+        expect(await save()).toMatchObject({ status: 'refused' });
+        expect(createdRows()).toEqual([]);
+        expect(definitionActions.create).not.toHaveBeenCalled();
+
+        const title = 'Named after refusal';
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: title }));
+        expect(await save()).toMatchObject({ status: 'applied' });
+        expect(definitionActions.create).toHaveBeenCalledTimes(1);
+        expect(definitionActions.update).not.toHaveBeenCalled();
+        const id = createdDefinitionId();
+        expect(createdRows().map(row => row.id)).toEqual([id]);
+        await expectStored(id, title);
+    });
+
     it.each(['Save', 'Copy'] as const)('%s retries a committed POST after failed recovery reads with exactly one new Artifact', async kind => {
         await renderScreen(<WorkflowEditorHostScreen source={kind === 'Copy'
             ? { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } : newSource()} />);
@@ -856,6 +906,7 @@ describe('unresolved editor create identity (FIX194)', () => {
         loseArtifactCreateAcknowledgement = true;
         if (kind === 'Copy') await copy(); else await save();
         const id = createdDefinitionId();
+        const originalRequest = definitionActions.create.mock.lastCall?.[0];
         const original = readBodyProps()!.draftStore.get();
         await act(async () => {
             readBodyProps()!.onChange({ ...original, name: 'Edited while uncertain', blocks: original.blocks.map(block => block.kind === 'step'
@@ -864,6 +915,7 @@ describe('unresolved editor create identity (FIX194)', () => {
         });
         refuseArtifactRead = false;
         expect(await save()).toMatchObject({ status: 'applied' });
+        expect(definitionActions.create.mock.calls.map(([request]) => request)).toEqual([originalRequest, originalRequest]);
         expect(createdRows().map(row => row.id)).toEqual([id]);
         const stored = await expectStored(id, 'Edited while uncertain');
         expect(stored.metadata.description).toBe('New description after uncertain save');
