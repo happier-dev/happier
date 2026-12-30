@@ -16,6 +16,7 @@ const CHANGE: PlanVersionChange = {
     gone: names('gone', ['When the bank says no', 'Never take money twice', 'Keep no card numbers', 'Payment on a phone', 'Somebody tries stolen cards']),
     goesOn: names('stays', ['Pay by card', 'Pay from the bank', 'Pay later', 'Thank-you page', 'Emails in two languages']),
     rearranged: 3,
+    picture: [],
 };
 const STATES: Readonly<Record<string, PlanTaskSaveState>> = {
     unsaved: { kind: 'unsaved' },
@@ -29,7 +30,7 @@ const STATES: Readonly<Record<string, PlanTaskSaveState>> = {
     comparing: { kind: 'changed', look: 'reading' },
     notCompared: { kind: 'changed', look: 'failed' },
     change: { kind: 'changed', change: CHANGE },
-    changeAgain: { kind: 'changed', change: { ...CHANGE, added: CHANGE.added.slice(0, 1), addedPhases: ['Look back'], goesOn: [], rearranged: 0, readAgain: true, keeps: names('keeps', ['Never take money twice']) } },
+    changeAgain: { kind: 'changed', change: { ...CHANGE, added: CHANGE.added.slice(0, 1), addedPhases: ['Look back'], goesOn: [], rearranged: 0, readAgain: { began: [], goneBefore: CHANGE.gone.length }, keeps: names('keeps', ['Never take money twice']) } },
     deleted: { kind: 'deleted' },
 };
 const STEPS: readonly PlanCardStep[] = [
@@ -64,7 +65,7 @@ export function PlanTaskSaveSpecimen(props: Readonly<{ scene: string | null }>) 
                                 onEdit: noop,
                                 onDecline: noop,
                             }}
-                            tasks={<PlanTaskSave state={state} count={3} titles={['Sale page', 'Email', 'Help article']} onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop} onUseNewVersion={noop} onLeaveChange={noop} testID={`save-${scene}`} />}
+                            tasks={<PlanTaskSave state={state} count={3} titles={['Sale page', 'Email', 'Help article']} onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop} testID={`save-${scene}`} />}
                         />
                     </View>
                 );

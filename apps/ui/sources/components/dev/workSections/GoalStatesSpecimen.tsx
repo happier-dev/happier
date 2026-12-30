@@ -130,7 +130,9 @@ export function GoalStatesSpecimen() {
 }
 
 function GoalCard({ state }: Readonly<{ state: (typeof STATES)[number] }>) {
-  const [drafts, setDrafts] = React.useState(CONDITIONS.map(({ id, name, target }) => ({ id, name, target, proof: id === 'offer' ? 'person' as const : 'self' as const })));
+  const [drafts, setDrafts] = React.useState<readonly SessionGoalConditionDraft[]>(() =>
+    CONDITIONS.map(({ id, name, target }) => ({ id, name, target, proof: id === 'offer' ? 'person' : 'self' })),
+  );
   const [objective, setObjective] = React.useState(state.goal?.title ?? '');
   return (
     <SessionGoalControlContent

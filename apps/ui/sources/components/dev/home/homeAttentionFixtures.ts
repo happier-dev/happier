@@ -21,7 +21,7 @@ export function createHomeAttentionFixture(scene: HomeAttentionFixtureScene, now
         ? buildHomeQuestionFacts({ serverId: QUESTION_FIXTURE_HOME, sessionId: id }, 'specimen-account', session, request) : null;
     const attention = {
         question: facts ? { ...facts, leadTitle: facts.leadId ? source.sessionsById[facts.leadId]?.metadata?.name ?? null : null,
-            open: noop, phase: 'idle' as const, answeredElsewhere: false, error: null, answer: noop, retry: noop, check: noop } : null,
+            open: noop, phase: 'idle' as const, waitsForResume: false, answeredElsewhere: false, error: null, answer: noop, retry: noop, check: noop } : null,
         otherCount: scene === 'question' ? 3 : 0,
         incomplete: false,
     };
