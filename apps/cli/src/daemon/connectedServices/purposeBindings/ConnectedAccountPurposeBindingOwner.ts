@@ -680,19 +680,40 @@ function bindingOutOfScope(): PluginError {
 type BindingUnavailableReason = 'subject_absent' | 'subject_retired' | 'purpose_unauthorized'
   | 'scope_unauthorized' | 'target_unavailable' | 'unselected';
 
-function unavailableBinding(input: Readonly<{ requireSelected?: true }>, reasonCode: BindingUnavailableReason): null {
-  if (input.requireSelected) throw new PluginError({
+type UnavailableBindingTarget = Readonly<{
+  kind: QualifiedConnectedAccountPurposeBindingTargetV1['kind'];
+  service: PluginContributionIdentityV1;
+}>;
+
+// Which selection failed stays beside the error: its details are part of public Action answers.
+const unavailableBindingTargets = new WeakMap<object, UnavailableBindingTarget>();
+
+function unavailableBinding(
+  input: Readonly<{ requireSelected?: true }>,
+  reasonCode: BindingUnavailableReason,
+  target?: QualifiedConnectedAccountPurposeBindingTargetV1,
+): null {
+  if (!input.requireSelected) return null;
+  const error = new PluginError({
     code: 'plugin_connected_account_binding_unavailable',
     message: 'Connected Account binding is unavailable',
     details: { reasonCode },
   });
-  return null;
+  if (target) unavailableBindingTargets.set(error, {
+    kind: target.kind,
+    service: target.kind === 'account' ? target.account.service : target.service,
+  });
+  throw error;
 }
 
 export function readUnavailableBindingReason(error: unknown): unknown {
   return isPluginError(error) && error.code === 'plugin_connected_account_binding_unavailable'
     && error.details !== null && typeof error.details === 'object'
     ? Reflect.get(error.details, 'reasonCode') : undefined;
+}
+
+export function readUnavailableBindingTarget(error: unknown): UnavailableBindingTarget | undefined {
+  return error !== null && typeof error === 'object' ? unavailableBindingTargets.get(error) : undefined;
 }
 
 /**
@@ -1376,12 +1397,12 @@ export function createConnectedAccountPurposeBindingOwner(
         // An unavailable admitted target is still selected. Native open must surface
         // the refusal instead of interpreting it as permission to use a machine login.
         if (sessionBinding.admittedSession && !input.requireSelected) throw connectedAccountUnavailable();
-        return unavailableBinding(input, 'target_unavailable');
+        return unavailableBinding(input, 'target_unavailable', target);
       }
       assertResolvedTargetMatchesIntent(target, resolved);
       if (retainedSelection && !pickPoolAccount && !sameResolvedTarget({ target, resolved }, {
         target: retainedSelection.binding.target, resolved: retainedSelection.resolved,
-      })) return unavailableBinding(input, 'target_unavailable');
+      })) return unavailableBinding(input, 'target_unavailable', target);
       return { target, resolved, directMaterialOrigin: null,
         ...(sessionBinding.admittedSession ? { admittedSession: true as const } : {}) };
     }
@@ -1410,14 +1431,14 @@ export function createConnectedAccountPurposeBindingOwner(
     if (!resolved) {
       // An observation reports the recorded selection as absent; it does not
       // retry the same Pool lookup or seek a usable replacement member.
-      if (input.observationOnly) return unavailableBinding(input, 'target_unavailable');
+      if (input.observationOnly) return unavailableBinding(input, 'target_unavailable', target);
       const revalidatedTarget = readPurposeBinding(
         publishedCatalog ?? await runConnectedAccountBindingStage('account_purpose_read', () => dependencies.store.read(input.signal, { published: true })),
         purpose,
       );
       input.signal.throwIfAborted();
       if (!revalidatedTarget || targetKey(revalidatedTarget) !== targetKey(target)) {
-        return unavailableBinding(input, 'target_unavailable');
+        return unavailableBinding(input, 'target_unavailable', target);
       }
       const revalidatedResolved = await runConnectedAccountBindingStage('target_resolution', () => dependencies.resolveTarget(
         revalidatedTarget,
@@ -1430,7 +1451,7 @@ export function createConnectedAccountPurposeBindingOwner(
         return { target: revalidatedTarget, resolved: revalidatedResolved, directMaterialOrigin: null };
       }
       // Unavailable credential truth does not clear the user's standing selection.
-      return unavailableBinding(input, 'target_unavailable');
+      return unavailableBinding(input, 'target_unavailable', target);
     }
     assertResolvedTargetMatchesIntent(target, resolved);
     return { target, resolved, directMaterialOrigin: null };

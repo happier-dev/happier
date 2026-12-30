@@ -1,4 +1,5 @@
 import { readPersonalConnectedAccountMachineRefusal } from '../connectedAccountMachinePlacement';
+import { readUnavailableBindingTarget } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { groupHasEnabledMember } from './groupHasEnabledMember';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -11,7 +12,7 @@ import { ConnectedAccountServiceKeySchema, ConnectedServiceBindingsV2IngressSche
 import { ConnectedServiceCredentialRevisionV1Schema, isConnectedServiceCredentialHealthStatusReconnectRequired, isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceUxDiagnosticV1, ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceMaterializationIdentityV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 
 import type { CatalogAgentId, ConnectedServiceResumeContinuityDiagnostics } from '@/agent/catalog/types';
@@ -1861,22 +1862,33 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     for (const serviceId of changedServiceIds) {
       const next = nextByServiceId.get(serviceId);
       if (!next) continue;
-      const runtimeAuthSelection = await maybeMaterializeRuntimeAuthSelection({
-        materializeRuntimeAuthSelection: input.materializeRuntimeAuthSelection,
-        tracked: null,
-        cwd: inactive.cwd,
-        persistedSessionMetadata: inactive.metadata,
-        sessionId: input.request.sessionId,
-        agentId: inactiveAgentId,
-        serviceId,
-        previous: previousByServiceId.get(serviceId) ?? null,
-        next,
-        previousBindings,
-        normalizedBindings: normalized.normalized,
-        groupMetadataByServiceId: normalized.groupMetadataByServiceId,
-        mode: input.dryRun ? 'preflight' : 'apply',
-        runtimeAuthApplyReason: input.runtimeAuthApplyReason ?? switchReason,
-      });
+      let runtimeAuthSelection: unknown;
+      try {
+        runtimeAuthSelection = await maybeMaterializeRuntimeAuthSelection({
+          materializeRuntimeAuthSelection: input.materializeRuntimeAuthSelection,
+          tracked: null,
+          cwd: inactive.cwd,
+          persistedSessionMetadata: inactive.metadata,
+          sessionId: input.request.sessionId,
+          agentId: inactiveAgentId,
+          serviceId,
+          previous: previousByServiceId.get(serviceId) ?? null,
+          next,
+          previousBindings,
+          normalizedBindings: normalized.normalized,
+          groupMetadataByServiceId: normalized.groupMetadataByServiceId,
+          mode: input.dryRun ? 'preflight' : 'apply',
+          runtimeAuthApplyReason: input.runtimeAuthApplyReason ?? switchReason,
+        });
+      } catch (error) {
+        const target = readUnavailableBindingTarget(error);
+        if (!target) throw error;
+        return failureResult(target.kind === 'group' ? 'group_missing' : 'profile_missing', {
+          serviceId: buildQualifiedPluginContributionKey(target.service),
+          failurePhase: 'materialization',
+          diagnosticSource,
+        });
+      }
       const blockingMaterializationDiagnostics = readRuntimeAuthSelectionBlockingMaterializationDiagnostics(runtimeAuthSelection);
       if (blockingMaterializationDiagnostics.length > 0) {
         return buildRuntimeAuthMaterializationFailureResult({

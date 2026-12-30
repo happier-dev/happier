@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -9,6 +9,7 @@ import {
   ConnectedServiceMaterializationIdentityV1Schema,
   ConnectedServiceAuthGroupPolicyV1Schema,
   BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
+  PluginConnectedAccountAuthenticationV2Schema,
   QualifiedConnectedAccountGroupV4Schema,
   QualifiedConnectedAccountListResponseV4Schema,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
@@ -21,6 +22,7 @@ import {
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { CODEX_PLUGIN } from '@happier-dev/plugins-codex/manifest';
+import { FX_PLUGIN } from '../../../../../../packages/plugins/fx/src/manifest.js';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -52,10 +54,12 @@ import type { ConnectedServiceQualifiedAuthGroupApi } from '../resolveConnectedS
 import { resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 import type { ConnectedServiceProviderRuntimeAuthAdapter } from '../runtimeAuth/types';
 import type { ApiClient } from '@/api/api';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveConnectedServiceHomeDir } from '../homes/resolveConnectedServiceHomeDir';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { validateConnectedServiceGroupMutationCurrentness } from '../accountGroups/generation/validateGroupMutationCurrentness';
+import { createPurposeTargetResolver } from '../purposeBindings/resolveTarget';
 import { canResumeFromMaterializedState } from '../stateSharing/canResumeFromMaterializedState';
 import { materializeSessionConnectedServiceRuntimeAuthSelection } from './materializeSessionConnectedServiceRuntimeAuthSelection';
 import { resolveTrackedConnectedServiceSwitchContinuityContext } from './resolveTrackedConnectedServiceSwitchContinuityContext';
@@ -73,13 +77,6 @@ import { resolveSharedStateRequiredSwitchContinuity } from './sharedStateContinu
 import { commitConnectedServiceAccountSwitchSessionEvent } from '../runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import type { DaemonSessionMutationCustody } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { resolveTrackedSessionRunnerActivity } from '@/daemon/sessionRunnerRuntime/resolveRuntimeState';
-
-let catalogRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
-beforeAll(async () => {
-  catalogRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini', 'happier.agent.muse'] } });
-});
-afterAll(async () => { await catalogRuntime?.dispose(); });
 
 async function readCodexRuntimeAuthAdapterRegistration() {
   let captured: unknown;
@@ -402,6 +399,12 @@ function expectMaterializationIdentity(value: unknown): ConnectedServiceMaterial
 }
 
 describe('switchSessionConnectedServiceAuth', () => {
+  let catalogRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+  beforeAll(async () => {
+    catalogRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini', 'happier.agent.muse'] } });
+  });
+  afterAll(async () => { await catalogRuntime?.dispose(); });
   it.each([{ profiles: ['backup'] }, { profiles: ['alternate', 'backup'] }])(
     'keeps the active Codex answer on its original account when choosing $profiles',
     async ({ profiles }) => {
@@ -1153,7 +1156,34 @@ describe('switchSessionConnectedServiceAuth', () => {
       transport.mockRestore(); signalBoundary.mockRestore();
     }
   });
-  it('preflights an inactive account change against its actual target without writing credentials or metadata', async () => {
+  it('selects restart rematerialization when switching a stopped Gemini Session between profiles', async () => {
+    const serviceId = 'happier.agent.gemini/gemini-account';
+    const profiles = (profileId: string): ConnectedServiceBindingsV2 => ({
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId } },
+    });
+    const result = await switchSessionConnectedServiceAuth({
+      core: createCore(), getChildren: () => [],
+      resolveInactiveSession: async () => ({ agentId: 'gemini', connectedServices: profiles('work') }),
+      api: {
+        listConnectedServiceProfiles: async () => ({ serviceId, profiles: [{ profileId: 'backup', status: 'connected' }] }),
+        getConnectedServiceAuthGroup: async () => null,
+      },
+      resolveContinuity: input => resolveSessionConnectedServiceSwitchContinuity({
+        sessionId: input.sessionId, agentId: input.agentId, serviceId: input.serviceId,
+        previousBinding: input.previous, nextBinding: input.next, tracked: input.tracked,
+        fromBindingsRaw: input.previousBindings, toBindings: input.normalizedBindings, accountSettings: null,
+      }),
+      restartSession: async () => { throw new Error('An inactive switch cannot restart a runner'); },
+      hotApply: async () => { throw new Error('An inactive switch cannot hot apply'); },
+      registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+      request: { sessionId: 'stopped', agentId: 'gemini', bindings: profiles('backup') },
+    });
+    expect(result).toMatchObject({
+      ok: true, action: 'metadata_updated', continuityByServiceId: { [serviceId]: 'restart_rematerialize' },
+    });
+  });
+
+  it.each(['preflight', 'profile', 'group'] as const)('checks the actual inactive account target without writing credentials or metadata (%s)', async (scenario) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-inactive-target-preflight-'));
     const unexpectedAccountBoundary = async (): Promise<never> => { throw new Error('Inactive preflight must not write account state or credentials'); };
     const purposeOwner = createConnectedAccountPurposeBindingOwner({
@@ -1161,7 +1191,9 @@ describe('switchSessionConnectedServiceAuth', () => {
       selectTarget: unexpectedAccountBoundary,
       projectTargetAccounts: unexpectedAccountBoundary,
       assertTargetAccountMaterializable: unexpectedAccountBoundary,
-      resolveTarget: async target => target.kind === 'account'
+      resolveTarget: scenario !== 'preflight' ? createPurposeTargetResolver({
+        available: true, resolveService: async () => null, listAccounts: unexpectedAccountBoundary,
+      }) : async target => target.kind === 'account'
         ? { displayName: target.account.accountId, account: target.account }
         : { displayName: target.groupId, account: { service: target.service, accountId: 'backup' } },
       materializeAccount: unexpectedAccountBoundary,
@@ -1171,11 +1203,17 @@ describe('switchSessionConnectedServiceAuth', () => {
     const vendorResumeId = '019c1234-1234-7123-8123-123456789abc';
     const serviceId = 'happier.agent.codex/openai-codex';
     const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-    const nextBindings = codexBindings('next');
+    const pool = group({ serviceId: 'openai-codex', activeProfileId: 'next', members: [{
+      ...group().members[0], serviceId: 'openai-codex', profileId: 'next',
+    }] });
+    const nextBindings: ConnectedServiceBindingsV2 = scenario === 'group'
+      ? { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId: pool.groupId } } }
+      : codexBindings('next');
     const accountApi = { getAccountEncryptionMode: async () => 'plain' as const,
-      getConnectedServiceAuthGroup: async () => null,
+      getConnectedServiceAuthGroup: async () => scenario === 'group' ? pool : null,
       listConnectedServiceProfiles: async () => ({ serviceId: 'openai-codex' as const,
         profiles: [{ profileId: 'next', status: 'connected' as const }] }) };
+    const credentials = { token: 'synthetic-account-token', encryption: null };
     const transport = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
       ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'next' },
       authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
@@ -1194,12 +1232,16 @@ describe('switchSessionConnectedServiceAuth', () => {
       const persistSessionBindings = vi.fn();
       const result = await switchSessionConnectedServiceAuth({
         core: createConnectedServiceSessionAuthSwitchCore({ locks: new ConnectedServiceSessionAuthSwitchLockRegistry() }),
-        dryRun: true, getChildren: () => [], api: accountApi,
+        dryRun: scenario === 'preflight', getChildren: () => [], api: accountApi,
         resolveInactiveSession: async () => ({ agentId: 'codex', connectedServices: codexBindings('old'),
           connectedServiceMaterializationIdentityV1: materializationIdentity, vendorResumeId, cwd: root,
           metadata: { path: root, runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { providerSessionId: vendorResumeId } } } }),
         materializeRuntimeAuthSelection: async (input) => await materializeSessionConnectedServiceRuntimeAuthSelection({
-          credentials: { token: 'synthetic-account-token', encryption: null }, api: accountApi as unknown as ApiClient,
+          credentials, api: accountApi as unknown as ApiClient,
+          validateGroupMutationCurrentness: input => validateConnectedServiceGroupMutationCurrentness({
+            input, credentials, api: accountApi,
+            readGroup: async () => ({ activeConnectedAccountId: pool.activeProfileId, generation: pool.generation }),
+          }),
           activeServerDir: root, baseDir: join(root, 'materialized'), input,
           connectedAccountsOwner: purposeOwner, activatePurposeBindings: purposeOwner.activatePurposeBindings,
           processEnv: { HOME: join(root, 'empty-native-home') },
@@ -1225,7 +1267,14 @@ describe('switchSessionConnectedServiceAuth', () => {
         hotApply: async () => { throw new Error('inactive preflight cannot hot-apply'); },
         request: { sessionId: 'inactive', agentId: 'happier.agent.codex/codex', bindings: nextBindings },
       });
-      expect(result).toMatchObject({ ok: true, action: 'metadata_updated' });
+      if (scenario === 'preflight') {
+        expect(result).toMatchObject({ ok: true, action: 'metadata_updated' });
+      } else {
+        expect(SessionConnectedServiceAuthSwitchReceiptSchema.parse(result)).toMatchObject({
+          ok: false, errorCode: scenario === 'group' ? 'group_missing' : 'profile_missing',
+          serviceId, diagnostics: { failurePhase: 'materialization' },
+        });
+      }
       expect(persistSessionBindings).not.toHaveBeenCalled();
       expect(runtimeTargets.getBySessionId('inactive')).toBeNull();
       expect(await stat(join(target, 'auth.json')).catch(() => null)).toBeNull();
@@ -6314,5 +6363,104 @@ describe('switchSessionConnectedServiceAuth', () => {
       normalizedBindings: codexBindings('bot'),
     }));
     expect(tracked.spawnOptions?.connectedServices).toEqual(codexBindings('bot'));
+  });
+});
+
+describe('stopped FX session switching', () => {
+  it('refuses a stopped FX switch for the unusable pool even when the first login is available', async () => {
+    const fxAssets = Object.fromEntries(await Promise.all((FX_PLUGIN.manifest.contributes.resources ?? []).flatMap(resource =>
+      resource.kind === 'asset' && typeof resource.path === 'string'
+        ? [readFile(join(import.meta.dirname, '../../../../../../packages/plugins/fx', resource.path)).then(contents => [resource.path, contents] as const)]
+        : [])));
+    const fxRuntime = await createAuthoredAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController,
+      plugins: [{
+        manifest: FX_PLUGIN.manifest, replaceExisting: true,
+        files: { '.happier-plugin-build/daemon.js': 'export function activate() {}',
+          '.happier-plugin-build/agent/runtime/factory.js': 'export function createFxAgentRuntime() {} export const fxExternalSessionsContribution = {};', ...fxAssets },
+        instantiateCommittedModule: () => ({ activate: FX_PLUGIN.activate }),
+      }],
+    });
+    onTestFinished(() => fxRuntime.dispose());
+    const root = await mkdtemp(join(tmpdir(), 'happier-inactive-fx-pool-'));
+    onTestFinished(async () => { await rm(root, { force: true, recursive: true }); });
+    const unexpectedWrite = async (): Promise<never> => { throw new Error('A refused switch must not write'); };
+    const fxAgent = fxRuntime.registry.contributes.agents.find(agent =>
+      agent.identity?.pluginId === FX_PLUGIN.manifest.id && agent.identity.localId === 'fx');
+    if (!fxAgent) throw new Error('The authored FX Agent was not admitted');
+    const loginServiceId = 'happier.agent.codex/openai-codex';
+    const poolServiceId = 'happier.voice.openai/openai';
+    const pool = group({ serviceId: 'openai', members: [{ ...group().members[0], serviceId: 'openai' }] });
+    const api = {
+      getAccountEncryptionMode: async () => 'plain' as const,
+      getConnectedServiceAuthGroup: async () => pool,
+      listConnectedServiceProfiles: async ({ serviceId }: { serviceId: string }) => ({
+        serviceId, profiles: [{ profileId: serviceId === 'openai' ? pool.activeProfileId! : 'next', status: 'connected' as const }],
+      }),
+    };
+    const inventory = qualifiedAuthGroupApiFromLegacyTestApi(api);
+    const qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi = {
+      ...inventory,
+      async listAccounts({ service }) {
+        const listed = await inventory.listAccounts({ service });
+        return { ...listed, accounts: listed.accounts.map(profile => service.localId === 'openai'
+          ? { ...profile, expiresAt: 1 } : { ...profile, authenticationModeId: 'oauth' }) };
+      },
+    };
+    const authentication = PluginConnectedAccountAuthenticationV2Schema.parse({
+      defaultModeId: 'oauth',
+      modes: ['oauth', 'api-key'].map(id => ({
+        id, kind: 'manual', outcomeReconciliation: 'none',
+        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
+      })),
+    });
+    const purposeOwner = createConnectedAccountPurposeBindingOwner({
+      store: { read: unexpectedWrite, update: unexpectedWrite, subscribe: () => ({ dispose() {} }) },
+      selectTarget: unexpectedWrite,
+      projectTargetAccounts: unexpectedWrite,
+      assertTargetAccountMaterializable: unexpectedWrite,
+      materializeAccount: unexpectedWrite,
+      resolveTarget: createPurposeTargetResolver({
+        available: true,
+        resolveService: async service => ({ service, authentication }),
+        readGroup: ref => qualifiedConnectedAccountApi.readGroup(ref),
+        listAccounts: async service => (await qualifiedConnectedAccountApi.listAccounts({ service })).accounts,
+      }),
+    });
+    const transport = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'next' },
+        authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        configurationRevision: null,
+        content: { t: 'plain', v: { v: 1, values: { accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh' } } },
+        metadata: { scopes: [] },
+      }),
+    });
+    onTestFinished(() => { transport.mockRestore(); });
+    const persistSessionBindings = vi.fn(unexpectedWrite);
+    const registerHotApplyTargets = vi.fn();
+    const emitSessionEvent = vi.fn();
+    const result = await switchSessionConnectedServiceAuth({
+      core: createCore(), getChildren: () => [], api, qualifiedConnectedAccountApi,
+      resolveInactiveSession: async () => ({ agentId: fxAgent.id, connectedServices: codexBindings('old'), cwd: root }),
+      materializeRuntimeAuthSelection: input => materializeSessionConnectedServiceRuntimeAuthSelection({
+        credentials: { token: 'synthetic-account-token', encryption: null }, api: api as unknown as ApiClient,
+        activeServerDir: root, baseDir: join(root, 'materialized'), input,
+        connectedAccountsOwner: purposeOwner, activatePurposeBindings: purposeOwner.activatePurposeBindings,
+        processEnv: { HOME: join(root, 'empty-native-home') },
+      }),
+      persistSessionBindings, registerHotApplyTargets, emitSessionEvent,
+      resolveContinuity: unexpectedWrite, restartSession: unexpectedWrite, hotApply: unexpectedWrite,
+      request: { sessionId: 'inactive-fx', agentId: fxAgent.id, bindings: { v: 2, bindingsByServiceId: {
+        [loginServiceId]: { source: 'connected', selection: 'profile', profileId: 'next' },
+        [poolServiceId]: { source: 'connected', selection: 'group', groupId: pool.groupId },
+      } } },
+    });
+    expect(persistSessionBindings).not.toHaveBeenCalled();
+    expect(registerHotApplyTargets).not.toHaveBeenCalled();
+    expect(emitSessionEvent).not.toHaveBeenCalled();
+    expect(SessionConnectedServiceAuthSwitchReceiptSchema.parse(result)).toMatchObject({
+      ok: false, errorCode: 'group_missing', serviceId: poolServiceId, diagnostics: { failurePhase: 'materialization' },
+    });
   });
 });
