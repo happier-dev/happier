@@ -29,6 +29,7 @@ import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { createPluginSurfaceHostedFileHead, type PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
 import { readPluginSurfaceFileViewerHostPurpose } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
@@ -78,6 +79,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 
 import { DetailsSurfaceFallback } from './DetailsSurfaceFallback';
+import { usePluginDetailsViewerSelection, type PluginDetailsViewerChoiceModel } from './pluginDetailsViewerChoice';
 import type {
     DetailsSurfaceHostCallbacksV1,
     DetailsSurfaceRenderInputV1,
@@ -92,6 +94,8 @@ import {
     createPluginDetailsDestinationTab,
     type PluginDetailsDestinationResourceV1,
 } from '../workspace/pluginDetailsDestinationResource';
+
+export type { PluginDetailsViewerChoiceModel } from './pluginDetailsViewerChoice';
 export {
     PLUGIN_DETAILS_DESTINATION_RESOURCE_KIND,
     PluginDetailsDestinationResourceV1Schema,
@@ -139,6 +143,7 @@ type DetailsFilePageBody = NonNullable<BoundPluginSurfaceBinding['openableConten
 
 /** The parts a host page places around, or beside, the viewer it opened. */
 export type PluginDetailsFilePageRender = Readonly<{
+    viewerChoiceMenu?: PluginDetailsViewerChoiceModel;
     viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput: PluginUiLaunchInputV1 }>, key?: string, withFileHead?: boolean) => React.ReactNode;
     head?: PluginSurfaceHostedFileHead;
     frame: (header: React.ReactNode, body: React.ReactNode) => React.ReactNode;
@@ -200,27 +205,6 @@ export type PluginDetailsPaneLaunch = Readonly<{
 }>;
 
 type PluginDetailsLaunchHandoff = PluginDetailsDestinationLaunch | PluginDetailsPaneLaunch;
-
-export type PluginDetailsViewerChoice = Readonly<{
-    /** `builtin` or the canonical `openableContentViewer:*` projection id. */
-    id: string;
-    label: string;
-    /** Bounded plugin attribution or availability state shown below the label. */
-    detail?: string;
-    selected: boolean;
-    /** Retained unavailable preferences stay visible but cannot be selected. */
-    disabled?: boolean;
-}>;
-
-/**
- * A candidate model owned by the file-opening owner. This Details
- * module owns only the fixed chrome and pending interaction state; it neither
- * ranks viewers nor persists a preference or a file identity.
- */
-export type PluginDetailsViewerChoiceModel = Readonly<{
-    candidates: readonly PluginDetailsViewerChoice[];
-    selectCandidate: (candidateId: string) => Promise<void>;
-}>;
 
 export type PluginDetailsDestinationFallback = Readonly<{
     kind: 'unresolved' | 'unavailable';
@@ -1150,23 +1134,8 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
     const styles = viewerChoiceStylesheet;
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
-    const [pending, setPending] = React.useState(false);
+    const { pending, selectCandidate } = usePluginDetailsViewerSelection(props.model);
     const tabRefs = React.useRef(new Map<string, HappierFocusable>());
-
-    const selectCandidate = React.useCallback((candidate: PluginDetailsViewerChoice) => {
-        if (pending || candidate.disabled === true || candidate.selected) return;
-        setPending(true);
-        let operation: Promise<void>;
-        try {
-            operation = props.model.selectCandidate(candidate.id);
-        } catch {
-            setPending(false);
-            return;
-        }
-        void operation.catch(() => undefined).finally(() => {
-            setPending(false);
-        });
-    }, [pending, props.model]);
 
     // Returns whether the key was a tab-selection key: the shared pressable then consumes the event.
     const handleTabKeyDown = React.useCallback((candidateIndex: number, key: string): boolean => {
@@ -1331,6 +1300,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     renderFallback: (fallback: PluginDetailsDestinationFallback) => React.ReactNode;
 }>): React.ReactElement {
     const scope = React.useContext(PluginDetailsDestinationLaunchScopeContext);
+    const surfaceSize = useSurfaceStateSize();
     const targetNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
     const fallbackOpenSurface = usePluginDetailsDestinationOpenSurfaceHandler({
         targetKind: props.targetKind,
@@ -1517,13 +1487,16 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
             </FloatingChromeClearedFrame>
         </PluginSurfaceFocusEligibilityProvider>
     );
+    const viewerChoiceMenu = surfaceSize === 'phone' ? viewerChoice ?? undefined : undefined;
     const frame: PluginDetailsFilePageRender['frame'] = (header, body) => (
-        <PluginDetailsDestinationSurfaceFrame header={header} viewerChoice={viewerChoice}>{body}</PluginDetailsDestinationSurfaceFrame>
+        <PluginDetailsDestinationSurfaceFrame header={header} viewerChoice={header && viewerChoiceMenu ? null : viewerChoice}>
+            {body}
+        </PluginDetailsDestinationSurfaceFrame>
     );
     if (launch?.renderFrame) {
         let page: React.ReactNode = null;
         try {
-            page = launch.renderFrame(context, { viewer, frame, head: fileHead });
+            page = launch.renderFrame(context, { viewer, frame, viewerChoiceMenu, head: fileHead });
         } catch {
             // The viewer remains available if its optional host chrome fails.
         }

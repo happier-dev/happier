@@ -16,6 +16,7 @@ import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useFileViewCommands } from './useFileViewCommands';
 import type { FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import type { OpenedWorkspaceFileEdition } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import { usePluginDetailsViewerChoiceMenu, type PluginDetailsViewerChoiceModel } from '@/components/appShell/panes/details/surfaces/pluginDetailsViewerChoice';
 
 import type { PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
 
@@ -37,6 +38,7 @@ export function FilePagePluginViewerHeader(
     workspaceRefId?: string | null;
     targetKind?: 'session' | 'project';
     activityFact?: React.ReactNode;
+    viewerChoiceMenu?: PluginDetailsViewerChoiceModel;
     head?: PluginSurfaceHostedFileHead;
     /** Text files: leave the viewer for the built-in editor. */
     onEdit?: () => void;
@@ -111,7 +113,8 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
   const { share, size, machineReachable, unavailableReason, fileDetails } = props;
   const head = React.useSyncExternalStore(props.head?.subscribe ?? watchNothing, props.head?.read ?? readNoHead, readNoHead);
   const hostedHead = head && props.head ? { head, press: props.head.press } : undefined;
-  const menuActions = useRetainedMenuActions(buildFilePageMenuActions(
+  const viewerMenu = usePluginDetailsViewerChoiceMenu(props.viewerChoiceMenu);
+  const menuActions = useRetainedMenuActions([...buildFilePageMenuActions(
     {
       machineReachable,
       unavailableReason,
@@ -139,7 +142,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
     },
     size === 'phone' ? 'phone' : 'page',
     { details: fileDetails, downloadBusy: share.busy, hostedHead, connectedEditors: props.connectedEditors },
-  ));
+  ), ...viewerMenu]);
   const fileName = props.filePath.split('/').pop() ?? props.filePath;
   return (
     <FilePageHeader

@@ -19,6 +19,7 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces/types';
 import { readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -116,12 +117,12 @@ function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectio
     const renderer = createPluginDetailsDestinationSurfaceRenderer({ targetKind: 'project', projection: props.projection,
         mount: { ...fixture.scope, projectId: scope.workspaceRefId, platform: props.platform, formFactor: props.formFactor,
             projectionPhase: 'current', projectionInteractionEnabled: true } });
-    return <PluginDetailsDestinationLaunchScope>{renderer.canRender(details) ? renderer.render(details) : (
+    return <SurfaceStateSizeProvider size={props.formFactor === 'phone' ? 'phone' : 'details'}><PluginDetailsDestinationLaunchScope>{renderer.canRender(details) ? renderer.render(details) : (
         <WorkspaceFileDetailsView targetKind="project" workspaceRefId={scope.workspaceRefId}
             scopeId="project:installed-viewers" scope={fixture.scope} filePath="notes.txt" sessionIdForAugmentation={null} initialView={props.launchTab ? readWorkspaceFileLinkView(tab.resource) : props.initialView}
             openableContentViewer={{ targetKind: 'project', projection: props.projection, platform: props.platform,
                 scopedLaunchFacts: { ...fixture.scope, interactionEnabled: true }, details }} />
-    )}</PluginDetailsDestinationLaunchScope>;
+    )}</PluginDetailsDestinationLaunchScope></SurfaceStateSizeProvider>;
 }
 beforeEach(async () => {
     standardCleanup();
@@ -426,13 +427,21 @@ describe('SVG File page preview dispatch', () => {
         applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
             id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
         const screen = await fixture.render(<ModalProvider><InstalledViewerFileHost projection={installedViewerProjection(platform)} platform={platform} formFactor={formFactor} /></ModalProvider>);
-        const lastChoice = 'plugin-details-viewer-choice:openableContentViewer:com.external.viewer-11:text';
+        const firstChoice = 'openableContentViewer:com.external.viewer-01:text';
+        const lastChoice = 'openableContentViewer:com.external.viewer-11:text';
+        const choiceTestId = (id: string) => formFactor === 'phone' ? `file-menu-viewer:${id}` : `plugin-details-viewer-choice:${id}`;
+        const openViewerChoices = async () => {
+            if (formFactor !== 'phone') return;
+            expect(screen.findByTestId(`plugin-details-viewer-choice:${firstChoice}`)).toBeNull();
+            await screen.pressByTestIdAsync('file-details-header.menu.trigger');
+        };
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-01:text'), screen.getTextContent()).not.toBeNull());
+            await openViewerChoices();
+            await vi.waitFor(() => expect(screen.findByTestId(choiceTestId(firstChoice)), screen.getTextContent()).not.toBeNull());
             // A real matching contribution beyond the old cap must be offered, not merely kept in a catalog.
-            expect(screen.findByTestId(lastChoice)).not.toBeNull();
-            await vi.waitFor(() => expect(screen.findByTestId(lastChoice)?.props.disabled).not.toBe(true));
-            await screen.pressByTestIdAsync(lastChoice);
+            expect(screen.findByTestId(choiceTestId(lastChoice))).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId(choiceTestId(lastChoice))?.props.disabled).not.toBe(true));
+            await screen.pressByTestIdAsync(choiceTestId(lastChoice));
             await vi.waitFor(() => expect(fixture.storage.getState().settings.workspaceFileViewerPreferencesV1,
                 JSON.stringify({ settingsRequests, settingsVersion: fixture.storage.getState().settingsVersion,
                     settingsScope: fixture.storage.getState().settingsScope, text: screen.getTextContent() })).toMatchObject({
@@ -499,9 +508,13 @@ describe('SVG File page preview dispatch', () => {
             await act(async () => { screen.findByType(FilePageHeader).props.edit.onPress(); });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 11 mounted'));
             expect(await readSelectedFile(true)).toMatchObject({ status: 'ready', content: { kind: 'utf8', text: 'plain notes\n' } });
-            await screen.pressByTestIdAsync('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-10:text');
+            await openViewerChoices();
+            const otherChoice = choiceTestId('openableContentViewer:com.external.viewer-10:text');
+            await vi.waitFor(() => expect(screen.findByTestId(otherChoice), screen.getTextContent()).not.toBeNull());
+            await screen.pressByTestIdAsync(otherChoice);
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 10 mounted'));
-            await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
+            await openViewerChoices();
+            await screen.pressByTestIdAsync(choiceTestId('builtin'));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('plain notes'));
             expect(screen.getTextContent()).not.toContain('External viewer 11 mounted');
             expect(settingsWrites.map(write => write.expectedVersion)).toEqual([0, 1, 2]);

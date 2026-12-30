@@ -2358,6 +2358,7 @@ function createHostedWebFixturePackage(input: Readonly<{
     mountedRender?: boolean;
     designStudio?: boolean;
     quickPreview?: boolean;
+    workspaceFile?: boolean;
 }> = {}) {
     const pluginId = input.pluginId ?? 'acme.encrypted-web';
     const version = input.version ?? '1.2.3';
@@ -2387,12 +2388,13 @@ function createHostedWebFixturePackage(input: Readonly<{
                             renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
                             requiredHostMethods: input.daemonAction ? ['executeAction'] : [],
                             ...(input.mountedRender ? { mountedRender: true } : {}) },
-                            ...(previewGraph ? [{ id: 'preview', kind: 'reactNative', artifact: previewGraph.artifactId }] : [])],
+                            ...(previewGraph ? [{ id: 'preview', kind: 'reactNative', artifact: previewGraph.artifactId,
+                                ...(input.workspaceFile ? { requiredHostMethods: ['statOpenableContent'] } : {}) }] : [])],
                         views: input.designStudio
                             ? designPlacements.filter(view => view.id === DESIGN_STUDIO_ID || view.id === DESIGN_HOME_ID)
                                 .map(view => ({ ...view, renderer: 'panel' }))
                             : [{ id: 'encrypted-page', container: previewGraph ? 'detailsTab' : 'appPage', title: 'Encrypted page',
-                                target: { kind: 'app' }, renderer: 'panel', ...(previewGraph ? { fallbackRenderers: ['preview'] } : {}) }] } } });
+                                target: { kind: input.workspaceFile ? 'session' : 'app' }, renderer: 'panel', ...(previewGraph ? { fallbackRenderers: ['preview'] } : {}) }] } } });
     return { pluginId, version, marker, files, graph, previewGraph, releaseManifest };
 }
 
@@ -2430,6 +2432,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     mountedRender?: boolean;
     designStudio?: boolean;
     quickPreview?: boolean;
+    workspaceFile?: boolean;
     corruptBytes?: boolean;
     hostedWebEnabled?: boolean;
     daemonOnly?: boolean;
@@ -2526,7 +2529,10 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         pluginId, version, sourceClass: 'versionedArchive', portableRelease: true,
         archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
         uiArtifacts: [{ contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier,
-            platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange }],
+            platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange },
+            ...(input.workspaceFile && previewGraph ? [{ contributionId: 'preview', artifactId: previewGraph.artifactId,
+                tier: previewGraph.tier, platform: 'web' as const, artifactDigest: previewGraph.digest,
+                hostUiApiRange: previewGraph.hostUiApiRange }] : [])],
         enabled: true, trustState: 'trusted', observedAt: 1,
     });
     const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
@@ -2578,8 +2584,9 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     let currentIntentRead: ReturnType<typeof PluginAccountAvailabilityIntentReadResponseV1Schema.parse> | undefined;
     const publish = (state: 'enabled' | 'disabled' | 'withdrawn' = 'enabled',
         withDaemon = input.daemonOnly && !input.deferMachine, machineId = materialization.machineId,
-        accountHosted = !input.daemonOnly && !input.bundled) => {
-        const publishedMaterialization = machineId === materialization.machineId ? materialization : { ...materialization, machineId };
+        accountHosted = !input.daemonOnly && !input.bundled, additionalMachines: readonly string[] = []) => {
+        const publishedMaterializations = withDaemon ? [machineId, ...additionalMachines].map(id =>
+            id === materialization.machineId ? materialization : { ...materialization, machineId: id }) : [];
         const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: cursor++,
             hostingCapability: !accountHosted && !input.bundled ? { enabled: false }
                 : { enabled: true, maxArtifactBytes: 1024 * 1024, maxAccountBytes: 2 * 1024 * 1024 },
@@ -2595,9 +2602,9 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         });
         currentIntentRead = response;
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: response.availabilityCursor,
-            intentReads: [{ pluginId, response }], materializations: withDaemon ? [publishedMaterialization] : [],
-            snapshots: withDaemon ? [{ serverIdentityId: publishedMaterialization.serverIdentityId,
-                machineId: publishedMaterialization.machineId, materializations: [publishedMaterialization] }] : [] } });
+            intentReads: [{ pluginId, response }], materializations: publishedMaterializations,
+            snapshots: publishedMaterializations.map(materialization => ({ serverIdentityId: materialization.serverIdentityId,
+                machineId: materialization.machineId, materializations: [materialization] })) } });
         return response;
     };
     const { readPluginUiAccountExecutableOrigin } = await import('@/components/plugins/reactNative/executableModuleHost');
@@ -2722,7 +2729,7 @@ async function mountEncryptedAccountHostedWeb(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
     observeProjection = false,
-    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath?: string; retainedVisible?: boolean;
+    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath?: string; retainedVisible?: boolean; sessionId?: string;
         binding?: { openableContent: PluginSurfaceOpenableContentBinding } }>,
     platform: 'web' | 'desktop' = 'web',
 ) {
@@ -2777,14 +2784,16 @@ async function mountEncryptedAccountHostedWeb(
 async function publishEncryptedHostedWebMachineProjection(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     machineId = fixture.materialization.machineId,
+    additionalMachines: readonly string[] = [],
 ) {
     const scope = pluginSurfaceAccountLifetime.value!.scope;
     const { storage } = await import('@/sync/domains/state/storage');
     await act(async () => {
-        storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId,
-            machine: { active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now() } })], false,
-        { sourceServerId: scope.serverId });
-        fixture.publish('enabled', true, machineId);
+        storage.getState().applyMachines([machineId, ...additionalMachines].map(id => createHydratedPlainMachineFixture({
+            id, accountId: scope.accountId,
+            machine: { active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now() },
+        })), false, { sourceServerId: scope.serverId });
+        fixture.publish('enabled', true, machineId, undefined, additionalMachines);
     });
     const published = readPluginAccountAvailability(scope).readAccountUiProjection()!;
     const { unionPluginUiProjections, mergeInstalledPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
@@ -9148,6 +9157,42 @@ describe('PluginSurfacePlacementHost', () => {
                 }, surfaceFixtureDiagnostics(screen, fixture.pluginId)).toEqual({ issuedAccountFrame: false, frames: 1 }));
                 await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
                 expect(screen.findByTestId('file-quick-preview')).toBeNull();
+            } finally { await screen.unmount(); }
+        });
+
+        it('shows a single computer choice for a file throughout quick preview and live adoption', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({
+                accountEncryptionMode: 'plain', quickPreview: true, daemonAction: true, workspaceFile: true,
+            });
+            reactNativeSurfaceRuntime.enabled = true;
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
+            };
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+                mountInstanceKey: 'file-viewer',
+                sessionId: 'file-session',
+                binding: { openableContent: {
+                    ref: { kind: 'artifact', handle: 'opened-viewer' },
+                    stat: async () => ({ status: 'unavailable' }),
+                    read: async () => ({ status: 'unavailable' }),
+                } },
+            });
+            const computerRows = () => screen.findAllHostsByTestId('plugin-surface-execution.chip');
+            try {
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await vi.waitFor(() => expect(screen.findByTestId('file-quick-preview'),
+                    `${surfaceFixtureDiagnostics(screen, fixture.pluginId)}\n${screen.getTextContent()}`).toBeTruthy());
+                expect(computerRows()).toHaveLength(0);
+
+                const projection = await publishEncryptedHostedWebMachineProjection(fixture,
+                    fixture.materialization.machineId, ['machine_a']);
+                await screen.update(screen.renderSurface(projection));
+                await vi.waitFor(() => expect(computerRows()).toHaveLength(1));
+                expect(screen.findByTestId('file-quick-preview')).not.toBeNull();
+
+                await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+                expect(screen.findByTestId('file-quick-preview')).toBeNull();
+                expect(computerRows()).toHaveLength(1);
             } finally { await screen.unmount(); }
         });
 

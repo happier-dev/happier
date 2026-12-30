@@ -155,6 +155,8 @@ import {
     type PluginDetailsFilePageRender,
     type PluginDetailsViewerChoiceModel,
 } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
+import { usePluginDetailsViewerChoiceMenu } from '@/components/appShell/panes/details/surfaces/pluginDetailsViewerChoice';
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { createWorkspaceFileOpenableContentBinding, deriveWorkspaceFileOpenableContentKind, readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { resolvePluginSurfaceTarget, usePluginSurfaceInstallationId, usePluginSurfaceProjectContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
@@ -446,7 +448,9 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     onPathViewerUnavailable: () => void;
     selectBuiltinViewer: (viewer: 'default' | 'text') => void;
     onRevealInFilesTree?: (path: string) => void;
-}>): React.ReactElement | null {
+    renderHeader: (viewerMenu?: readonly PageHeaderMenuAction[]) => React.ReactElement;
+}>): React.ReactElement {
+    const phone = useSurfaceStateSize() === 'phone';
     const viewerPreferences = useSetting('workspaceFileViewerPreferencesV1');
     const settingsReady = useSettingsReady();
     const accountScope = useActiveServerAccountScope(props.scope?.serverId ?? null);
@@ -537,6 +541,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         const renderPage = (activityFact?: React.ReactNode) => (
             <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
             activityFact={activityFact} head={render.head}
+            viewerChoiceMenu={render.viewerChoiceMenu}
             renderPage={chrome => connectedOffice && binding && host ? <WorkspaceConnectedEditor
                 key={context.details.tab.key}
                 binding={binding} scope={scope} host={host} sessionId={props.sessionId}
@@ -717,24 +722,26 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         stage,
     ]);
 
-    if (!host || !choiceModel || choiceModel.selected.kind === 'plugin') return null;
     // One entry point per choice (lab FV2b): while the built-in view shows, its binary identity card carries the quiet
-    // "Open as text" link, so the band does not repeat it; once the text shows, the band is the way back to Default.
-    const bandModel = choiceModel.selected.kind === 'text' ? choiceModel
+    // "Open as text" link, so the desktop band leaves it there until text has opened.
+    const chromeModel = phone || choiceModel.selected.kind === 'text' ? choiceModel
         : { ...choiceModel, choices: choiceModel.choices.filter((choice) => choice.kind !== 'text') };
-    // A choice of one is no choice: the band appears only when the file has another way to open (FV2b, gap 18).
-    if (bandModel.choices.length < 2) return null;
-    const viewerChoice = createWorkspaceFileViewerChoiceChromeModel({
-        model: bandModel,
-        projection: host.projection,
-        selectedPluginViewerId: null,
-        // Default only writes the Account preference when a plugin viewer could own the file; otherwise it is the tab's.
-        canSelect: settingsReady || !hasViewerDemand,
-        selectCandidate,
-        details: host.details,
-        localizePluginText,
-    });
-    return <PluginDetailsViewerChoiceChrome model={viewerChoice} />;
+    const viewerChoice = host && choiceModel.selected.kind !== 'plugin' && chromeModel.choices.length > 1
+        ? createWorkspaceFileViewerChoiceChromeModel({
+            model: chromeModel,
+            projection: host.projection,
+            selectedPluginViewerId: null,
+            // Default only writes the Account preference when a plugin viewer could own the file; otherwise it is the tab's.
+            canSelect: settingsReady || !hasViewerDemand,
+            selectCandidate,
+            details: host.details,
+            localizePluginText,
+        }) : null;
+    const viewerMenu = usePluginDetailsViewerChoiceMenu(phone ? viewerChoice : null);
+    return <>
+        {props.renderHeader(viewerMenu)}
+        {!phone && viewerChoice ? <PluginDetailsViewerChoiceChrome model={viewerChoice} /> : null}
+    </>;
 }
 
 type WorkspaceFileDetailsPersistedDraft = WorkspaceFileEditorDraft;
@@ -1962,6 +1969,74 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             ) : null}
         </View>
     );
+    const renderHeader = (viewerMenu?: readonly PageHeaderMenuAction[]) => (
+        <FilePageHeader
+            // The Code page's own bar already names the file and its folders (until it hosts this header).
+            fileName={fileName}
+            filePath={filePath}
+            breadcrumbRoot={props.breadcrumbRoot}
+            onOpenFolder={openFolder}
+            writing={deleted ? null : editorAttribution.writing}
+            attribution={deleted ? null : editorAttribution.agentName || attributionUpdatedAt !== null ? {
+                agentName: editorAttribution.agentName,
+                requesterName: editorAttribution.requesterName,
+                updatedAt: attributionUpdatedAt,
+            } : null}
+            deletion={deleted ? {
+                agentName: editorAttribution.agentName,
+                at: editorAttribution.updatedAt,
+                onRestore: changesReview.menuChanges.discardAll,
+            } : null}
+            statusPill={deleted ? { label: t('detailsSurface.file.statusDeleted') } : null}
+            modes={headerModel.modes}
+            find={pageFind}
+            expand={pageExpand}
+            accessory={pdfBody && !phonePage ? (
+                <PdfZoomMenu testID="file-pdf-zoom" zoom={pdfZoom} percent={null} onZoomChange={pdfControl.onZoomChange} />
+            ) : null}
+            edit={pageEditControl}
+            menuActions={viewerMenu?.length ? [...menuActions, ...viewerMenu] : menuActions}
+            // PDF Find only borrows the toolbar's edge, so the header stays as it was (lab FV5fp: ⋯ only).
+            toolbarBelow={toolbarSeat}
+            displayMode={displayMode}
+            onDisplayMode={onDisplayMode}
+            diffMode={diffMode}
+            onDiffMode={setDiffMode}
+            hasPendingDelta={hasPendingDelta}
+            hasIncludedDelta={hasIncludedDelta}
+            isUntrackedFile={fileEntry?.kind === 'untracked'}
+            scmWriteEnabled={scmWriteEnabled && Boolean(scope)}
+            includeExcludeEnabled={includeExcludeEnabled && Boolean(scope)}
+            virtualSelectionEnabled={virtualSelectionEnabled && Boolean(scope)}
+            isSelectedForCommit={isSelectedForCommit}
+            lineSelectionEnabled={lineSelectionEnabled && Boolean(scope)}
+            lineSelectionActive={commitSelectionModeActive}
+            rangeSelectionActive={rangeSelectionActive}
+            // Review comments land on lines: a picture or a PDF body has none to comment on.
+            reviewCommentsEnabled={reviewCommentsEnabled && !showsViewerBody}
+            commentModeActive={reviewCommentModeActive}
+            selectedLineCount={commitSelectionModeActive ? selectedLineKeys.size : 0}
+            isApplyingStage={isApplyingStage}
+            inFlightScmOperation={inFlightScmOperation}
+            onStageFile={onStageFile}
+            onUnstageFile={onUnstageFile}
+            onApplySelectedLines={onApplySelectedLines}
+            onClearSelection={onClearSelection}
+            onStartRangeSelection={onStartRangeSelection}
+            onToggleCommentMode={onToggleReviewCommentMode}
+            fileEditorEnabled={editorSurfaceEnabled && !isBinaryFile && !deleted}
+            isEditingFile={isEditorSelected}
+            editor={editorHeader}
+            onStartEditingFile={requestStartEditingFile}
+            onCancelEditingFile={cancelEditingFile}
+            onSaveEditingFile={saveFileEdits}
+            statusLabel={headerStatusLabel}
+            diffStat={headerDiffStat}
+            summaryFacts={headerSummaryFacts}
+            providerFacts={codeIntelligence.headerFacts}
+            notice={headerNotice}
+        />
+    );
     return (
         <FloatingChromeClearedFrame
             ref={findFocusRoot}
@@ -1974,74 +2049,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     ...(constrainWidth ? { maxWidth: layout.maxWidth, alignSelf: 'center' } : { maxWidth: '100%' }),
                 }}
             >
-                <FilePageHeader
-                    // The Code page's own bar already names the file and its folders (until it hosts this header).
-                    fileName={fileName}
-                    filePath={filePath}
-                    breadcrumbRoot={props.breadcrumbRoot}
-                    onOpenFolder={openFolder}
-                    writing={deleted ? null : editorAttribution.writing}
-                    attribution={deleted ? null : editorAttribution.agentName || attributionUpdatedAt !== null ? {
-                        agentName: editorAttribution.agentName,
-                        requesterName: editorAttribution.requesterName,
-                        updatedAt: attributionUpdatedAt,
-                    } : null}
-                    deletion={deleted ? {
-                        agentName: editorAttribution.agentName,
-                        at: editorAttribution.updatedAt,
-                        onRestore: changesReview.menuChanges.discardAll,
-                    } : null}
-                    statusPill={deleted ? { label: t('detailsSurface.file.statusDeleted') } : null}
-                    modes={headerModel.modes}
-                    find={pageFind}
-                    expand={pageExpand}
-                    accessory={pdfBody && !phonePage ? (
-                        <PdfZoomMenu testID="file-pdf-zoom" zoom={pdfZoom} percent={null} onZoomChange={pdfControl.onZoomChange} />
-                    ) : null}
-                    edit={pageEditControl}
-                    menuActions={menuActions}
-                    // PDF Find only borrows the toolbar's edge, so the header stays as it was (lab FV5fp: ⋯ only).
-                    toolbarBelow={toolbarSeat}
-                    displayMode={displayMode}
-                    onDisplayMode={onDisplayMode}
-                    diffMode={diffMode}
-                    onDiffMode={setDiffMode}
-                    hasPendingDelta={hasPendingDelta}
-                    hasIncludedDelta={hasIncludedDelta}
-                    isUntrackedFile={fileEntry?.kind === 'untracked'}
-                    scmWriteEnabled={scmWriteEnabled && Boolean(scope)}
-                    includeExcludeEnabled={includeExcludeEnabled && Boolean(scope)}
-                    virtualSelectionEnabled={virtualSelectionEnabled && Boolean(scope)}
-                    isSelectedForCommit={isSelectedForCommit}
-                    lineSelectionEnabled={lineSelectionEnabled && Boolean(scope)}
-                    lineSelectionActive={commitSelectionModeActive}
-                    rangeSelectionActive={rangeSelectionActive}
-                    // Review comments land on lines: a picture or a PDF body has none to comment on.
-                    reviewCommentsEnabled={reviewCommentsEnabled && !showsViewerBody}
-                    commentModeActive={reviewCommentModeActive}
-                    selectedLineCount={commitSelectionModeActive ? selectedLineKeys.size : 0}
-                    isApplyingStage={isApplyingStage}
-                    inFlightScmOperation={inFlightScmOperation}
-                    onStageFile={onStageFile}
-                    onUnstageFile={onUnstageFile}
-                    onApplySelectedLines={onApplySelectedLines}
-                    onClearSelection={onClearSelection}
-                    onStartRangeSelection={onStartRangeSelection}
-                    onToggleCommentMode={onToggleReviewCommentMode}
-                    fileEditorEnabled={editorSurfaceEnabled && !isBinaryFile && !deleted}
-                    isEditingFile={isEditorSelected}
-                    editor={editorHeader}
-                    onStartEditingFile={requestStartEditingFile}
-                    onCancelEditingFile={cancelEditingFile}
-                    onSaveEditingFile={saveFileEdits}
-                    statusLabel={headerStatusLabel}
-                    diffStat={headerDiffStat}
-                    summaryFacts={headerSummaryFacts}
-                    providerFacts={codeIntelligence.headerFacts}
-                    notice={headerNotice}
-                />
                 {isActive && props.openableContentViewer && openableContentViewerEligible ? (
                     <WorkspaceFileOpenableContentViewerControls
+                        renderHeader={renderHeader}
                         sessionId={sessionId} workspaceRefId={props.workspaceRefId}
                         scope={scope}
                         filePath={filePath}
@@ -2059,7 +2069,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         requestEdit={requestEditFromViewer}
                         onRevealInFilesTree={props.onRevealInFilesTree}
                     />
-                ) : null}
+                ) : renderHeader()}
                 {props.reviewCommentsBinding?.notice}
             </View>
 

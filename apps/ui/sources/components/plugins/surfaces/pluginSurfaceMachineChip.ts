@@ -1,5 +1,23 @@
 import type { PluginUiInlineSurfaceRoleV1 } from '@happier-dev/protocol/plugins/ui';
+import { arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { createContext } from 'react';
+import {
+    getPluginExecutionOriginCandidateOrigin,
+    isPluginMachineExecutionOriginCandidateSelectable,
+    type PluginExecutionOriginCandidateV1,
+} from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+
+/** More than one selectable origin can still belong to the same computer. */
+export function hasPluginSurfaceMachineChoice(candidates: readonly PluginExecutionOriginCandidateV1[]): boolean {
+    let firstTarget: ReturnType<typeof getPluginMachineExecutionRouting> | undefined;
+    for (const candidate of candidates) {
+        if (!isPluginMachineExecutionOriginCandidateSelectable(candidate)) continue;
+        const target = getPluginMachineExecutionRouting(getPluginExecutionOriginCandidateOrigin(candidate));
+        if (firstTarget && !arePluginMachineExecutionRoutingsEqual(target, firstTarget)) return true;
+        firstTarget = target;
+    }
+    return false;
+}
 
 /**
  * The plugin whose surface the pane scope's side column presents (it draws that plugin's Run-on chip), or `null`

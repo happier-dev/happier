@@ -7,7 +7,7 @@ import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
 import { PluginCompanionOpenedFromContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 import { resolveQualifiedPluginPageArtifact } from '@/components/plugins/pages/pluginPages';
-import { PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
+import { hasPluginSurfaceMachineChoice, PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
 import { readCurrentPluginUiRendererProjection, resolveBundledPluginUiRendererArtifact } from '@/sync/domains/plugins/availability/bundledPluginUiRendererArtifact';
 import { isPluginPageFromOwnComputer } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { useSupporterRingsForHome } from '@/components/account/useSupporterRingsForHome';
@@ -2103,6 +2103,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     /** The route owner's existing staged open, projected without its private authority. */
     launch?: PluginPageLaunchOpen;
     joinedArtifact?: HostedJoinedArtifact;
+    /** A quick preview in a hosted File page shares the enclosing renderer's machine chrome. */
+    machineChromeOwnedByParent?: boolean;
     /** Persisted widget egress choice, intersected with the installed renderer ceiling. */
     guestNetworkOverride?: UiSurfaceNetworkRequestV1;
     /** Resolver-stamped ephemeral instance identity; absent for legacy singleton mounts. */
@@ -2334,7 +2336,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     // scope, and Details beside its own plugin's side column leaves the chip there; every other placement draws it here.
     const pageOwnsMachineChip = pluginSurfacePageOwnsMachineChip(props.descriptor,
         React.useContext(PluginCompanionOpenedFromContext) !== null, props.inlineMount?.role,
-        React.useContext(PluginSideColumnPluginContext));
+        React.useContext(PluginSideColumnPluginContext)) || props.machineChromeOwnedByParent === true;
     const glanceNeedsMachineChoice = widgetGlance && machineDemand !== 'data';
     const mayShowExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
         && !pageOwnsMachineChip
@@ -2457,7 +2459,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Machines that are all off come back by themselves and Retry starts none: their page starts a stopped one, or adds one.
     const everyMachineOff = homeMachineAvailability.kind === 'unreachable';
     // With every computer off there is nothing to choose either, and the glance already says so.
+    const fileViewerHostPurpose = readPluginSurfaceFileViewerHostPurpose(props.binding);
+    const mountedFileViewer = fileViewerHostPurpose !== undefined;
     const showsExecutionOriginSelector = mayShowExecutionOriginSelector
+        && (!mountedFileViewer || hasPluginSurfaceMachineChoice(pluginExecution.selection.candidates))
         && (!glanceNeedsMachineChoice || (pluginExecution.selection.candidates.length > 1 && !everyMachineOff));
     const openMachines = React.useMemo(() => ({
         label: t('connectedServicesSettings.emptyAction'),
@@ -2889,7 +2894,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             binding: selectedSurfaceBinding,
             platform: surfacePlatform,
             formFactor: runtimeFormFactor,
-            hostPurpose: readPluginSurfaceFileViewerHostPurpose(props.binding),
+            hostPurpose: fileViewerHostPurpose,
         })
         : false;
     // Resource admission is a fact of the exact selected surface member. Do not
@@ -3413,7 +3418,6 @@ function PluginSurfaceHostMount(props: Readonly<(
     const mountedComposerPublisherCapable = props.binding?.openableContent === undefined
         && mountedComposerOwner !== null
         && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' || renderer.kind === 'hostedHtml');
-    const mountedFileViewer = readPluginSurfaceFileViewerHostPurpose(props.binding) !== undefined;
     const createMountedComposerHostApiHandlers = React.useCallback((input: Readonly<{
         isCurrent: () => boolean;
     }>) => {
@@ -4603,6 +4607,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     const previewMount = resolveNextRendererMount(props, 'reactNative');
                     return previewMount && <PluginSurfaceHostMount {...props}
                         targetedMount={undefined} composerMount={undefined} ephemeralMount={undefined}
+                        machineChromeOwnedByParent={mountedFileViewer && (pageOwnsMachineChip || mayShowExecutionOriginSelector)}
                         {...previewMount} onCodeFromOtherComputer={undefined} />;
                 }
                 : undefined;
