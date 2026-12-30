@@ -111,4 +111,9 @@ const sectionHTML = ({ name, id, was, html, more }) => (name === 'map'
   ? `<section class="map" id="${id}" aria-labelledby="${id}-h">${anchors(was)}<div class="page">${homeTreeHTML()}<p class="sc__more map__more">${link('/features', 'Browse all features')} ${link('/use-cases', 'See what people do with it')}</p></div></section>`
   : `<section class="sc sc--${name}" id="${id}" data-scene="${name}" aria-labelledby="${id}-h">${anchors(was)}${light(html({ id, more }))}</section>`);
 
-export const scenesHTML = () => `<div class="scenes">${SCENES.map(sectionHTML).join('\n')}\n${faqHTML()}</div>`;
+/** The first screens' look comes with the page's head (R11HomePage). What stands further down brings its styles along, right before it:
+ *  a stylesheet in the body holds back only what follows it, so a phone shows the opening without waiting for forty scenes. */
+const styles = (file) => `<link rel="stylesheet" href="/r11/styles/home/${file}.css">`;
+const LATER = 'goal';
+
+export const scenesHTML = () => `<div class="scenes">${SCENES.map((s) => `${s.name === LATER ? styles('later') : ''}${s.css ? styles(s.name) : ''}${sectionHTML(s)}`).join('\n')}\n${faqHTML()}</div>`;

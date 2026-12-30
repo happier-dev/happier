@@ -20,7 +20,7 @@ export const html = ({ id, more }) => `${head({ id, more, h2: 'Three designs. Pi
 
 export function mount(el) {
   const cards = [...el.querySelectorAll('.ds__c')], panel = el.querySelector('.ds__k'), code = panel.querySelector('pre'), state = panel.querySelector('em');
-  let pick = -1, at = 0, turn = 0, shown = '';
+  let pick = -1, at = -1.6, turn = 0, shown = ''; // the first one is picked soon after you arrive
   function write(n) {
     let left = n; const name = DESIGNS[pick][0].toLowerCase();
     code.replaceChildren(...CODE.map(([kind, text]) => { const s = text.replace('NAME', name), part = document.createElement(kind ? 'i' : 'span'); if (kind) part.className = kind; part.textContent = s.slice(0, Math.max(0, left)); left -= s.length; return part; }));
@@ -29,10 +29,10 @@ export function mount(el) {
   function choose(i) { pick = i; at = scene.t; press(cards, i); cards.forEach((c, k) => { c.classList.toggle('is-on', k === i); c.classList.toggle('is-off', i >= 0 && k !== i); c.inert = i >= 0 && k !== i; }); panel.classList.toggle('is-on', i >= 0); }
   const scene = timeline({ el, still: 20, frame(t) {
     if (!STILL && !el.querySelector('.ds').contains(document.activeElement)) { // it shows itself until somebody takes over
-      if (pick < 0 && t - at > 4) choose([2, 1, 0][turn++ % 3]); else if (pick >= 0 && t - at > 8.5) choose(-1);
+      if (pick < 0 && t - at > 2.3) choose([2, 1, 0][turn++ % 3]); else if (pick >= 0 && t - at > 6) choose(-1);
     }
     if (pick < 0) return;
-    const n = Math.floor(LENGTH * (STILL ? 1 : clamp((t - at - 0.6) / 3))), key = `${pick}|${n}`; if (key !== shown) { shown = key; write(n); }
+    const n = Math.floor(LENGTH * (STILL ? 1 : clamp((t - at - 0.35) / 1.9))), key = `${pick}|${n}`; if (key !== shown) { shown = key; write(n); }
   } });
   cards.forEach((c, i) => { c.onclick = () => { choose(pick === i ? -1 : i); scene.redraw(); }; });
 }

@@ -25,8 +25,8 @@ export function mount(el) {
   const own = () => look(isDark() ? 0 : 1); own(); onTheme(() => { if (!mine) own(); }); if (STILL) flip(switches[2], false);
   looks.forEach((b, i) => { b.onclick = () => { mine = true; look(i); }; }); switches.forEach((b) => { b.onclick = () => { mine = true; flip(b, b.getAttribute('aria-checked') !== 'true'); }; });
   timeline({ el, still: 9, frame(t) {
-    typed(ask, ASK, (t - 0.6) / 1.5); podcast.classList.toggle('is-gone', t < 2.7); content.style.opacity = ease((t - 2.9) / 0.4); episodes.forEach((x, i) => fadeUp(x, ease((t - 3.2 - i * 0.16) / 0.4)));
-    const now = STILL || mine || t < 6 ? 0 : 1 + Math.floor((t - 6) / 2.2); if (!now || now === step) return; // untouched, it tries every look and switches one page off and on
+    typed(ask, ASK, (t + 0.2) / 1.1); podcast.classList.toggle('is-gone', t < 1.1); content.style.opacity = ease((t - 1.2) / 0.4); episodes.forEach((x, i) => fadeUp(x, ease((t - 1.35 - i * 0.12) / 0.4)));
+    const now = STILL || mine || t < 3.2 ? 0 : 1 + Math.floor((t - 3.2) / 1.9); if (!now || now === step) return; // untouched, it tries every look and switches one page off and on
     step = now; const k = (now - 1) % 7; if (k < 5) look([2, 3, 4, 1, 0][k]); else flip(switches[2], k === 6);
   } });
 }

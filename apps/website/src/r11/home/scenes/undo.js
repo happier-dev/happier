@@ -65,7 +65,7 @@ export function mount(el) {
     },
     frame(c, t, dt) {
       // By itself: a jump, the mess, a moment to look at it, and back it goes. A press takes over.
-      since += dt; if (!STILL && !held && ((want && since > 5.6) || (!want && since > (landed ? 4.6 : 0.9)))) turn(1 - want);
+      since += dt; if (!STILL && !held && ((want && since > 5.6) || (!want && since > (landed ? 4.6 : 0.35)))) turn(1 - want);
       if (!STILL && held && since > 14) held = false;
       const jump = want ? clamp(since / 0.42) : 1, go = want ? since > 0.4 : since > 0.12, was = out;
       if (!STILL && go) out = want ? Math.min(1, out + dt / 1.5 * lerp(1.7, 0.55, out)) : Math.max(0, out - dt / 1.25 * lerp(0.5, 1.5, 1 - out));

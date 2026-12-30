@@ -35,21 +35,24 @@ export const html = ({ id, more }) => `${head({ id, more, h2: 'Love your termina
 <i class="tl__d">~/shop</i></span></span>${rows(OUT, 'span')}${rows(AFTER, 'span', 'a')}<span class="tl__c" data-t="1.7"><i class="tl__r"></i>❯ <span data-ask></span><u></u><i class="tl__r"></i><i class="tl__y">  ⏵⏵ auto mode on</i> <i class="tl__d">(shift+tab to cycle) · ← for agents</i></span></pre></div>
     <div class="tl__ph">${phone}</div></div>`;
 
+/** The command is typed when you arrive, and Claude opens. */
+const SOON = 1.5;
+
 export function mount(el) {
   const root = el.querySelector('.tl'), cmd = el.querySelector('[data-cmd]'), ask = el.querySelector('[data-ask]'), draft = el.querySelector('.tl-p__in p'), send = el.querySelector('button'), feed = el.querySelector('.tl-p__feed'), screen = el.querySelector('.tl__s');
-  const first = [...el.querySelectorAll('[data-t]')], after = [...el.querySelectorAll('[data-at]')]; let t = STILL ? 9 : 0, sent = STILL ? -1 : 0, waits = 0;
+  const first = [...el.querySelectorAll('[data-t]')], after = [...el.querySelectorAll('[data-at]')]; let t = STILL ? 9 : SOON, sent = STILL ? -1 : 0, waits = 0;
   const show = (node, on) => { if (node.hidden === on) { node.hidden = !on; if (on) { feed.scrollTop = feed.scrollHeight; screen.scrollTop = screen.scrollHeight; } } };
   function paint() {
     const s = sent > 0 ? t - sent : -1; typed(cmd, CMD, (t - 0.4) / 0.9);
     first.forEach((n) => show(n, t >= +n.dataset.t)); after.forEach((n) => show(n, s >= +n.dataset.at));
     // The prompt: what you type, and later what your phone types for you.
-    if (s < 0) typed(ask, t < 3.1 ? ASK : '', (t - 2) / 0.95); else typed(ask, s < 1.1 ? MORE : '', (s - 0.15) / 0.6);
+    if (s < 0) typed(ask, t < 3.1 ? ASK : '', (t - 1.8) / 1); else typed(ask, s < 1.1 ? MORE : '', (s - 0.15) / 0.6);
     typed(draft, s < 0 ? MORE : '', (t - 6.6) / 0.7); root.dataset.on = t < 1.7 ? 'cmd' : 'claude'; root.toggleAttribute('data-ready', t > 7.4 && s < 0); send.disabled = t < 7.4 || s >= 0;
   }
   send.onclick = () => { sent = t; if (STILL) t += 9; paint(); };
   timeline({ el: root, frame(_, dt) {
     t += dt; if (!STILL && !sent && t > 7.4) { waits += dt; if (waits > 3.2 && !root.querySelector('.tl__ph:hover')) sent = t; }
-    if (sent > 0 && t - sent > 10 && !STILL) { t = sent = waits = 0; feed.scrollTop = screen.scrollTop = 0; }
+    if (sent > 0 && t - sent > 10 && !STILL) { t = SOON; sent = waits = 0; feed.scrollTop = screen.scrollTop = 0; }
     paint();
   } });
   if (STILL) screen.scrollTop = screen.scrollHeight;

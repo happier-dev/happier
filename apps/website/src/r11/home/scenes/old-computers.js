@@ -48,7 +48,7 @@ const SAYS = [[0.5, 'You.', 62], [1.5, 'And you.', 62], [2.7, 'And… you.', -62
 const PICKED = { 3: 0.6, 4: 1.6 }, ALLIN = 5.15, END = 9, LOOK = [[2.9, 'other'], [3.3, 'back'], [4.25, ''], [4.95, 'down']];
 export function mount(el) {
   const all = [...el.querySelectorAll('button.yd__c')], captain = el.querySelector('.yd__cap'), say = el.querySelector('.yd__say'), button = el.querySelector('.yd__do button');
-  let clock = STILL ? END : 0, early = new Set();
+  let clock = STILL ? END : 0.35, early = new Set();
   const flag = (node, name, on) => { if (node.hasAttribute(name) !== on) node.toggleAttribute(name, on); };
   const attr = (node, name, v) => { if (node.getAttribute(name) !== v) node.setAttribute(name, v); };
   function paint() {

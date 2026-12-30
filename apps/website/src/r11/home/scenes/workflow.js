@@ -2,7 +2,7 @@
 import { head, mark } from '../../scenes/markup.js';
 import { STILL, clamp, colour, ease, hash, ink, isDark, outExpo, run, set } from '../../scenes/scene.js';
 
-const N = 240, T = { go: 0.4, end: 13.5 };
+const N = 240, T = { go: -1.2, end: 12 };
 const STEPS = [['claude', 'Find', 'Claude lists every screen'], ['codex', 'Change', 'Codex and Claude, side by side'], ['antigravity', 'Check', 'Antigravity compares each one']];
 
 export const html = ({ id, more }) => `${head({ id, more, h2: 'Too big for one agent?<br>Make it a workflow.', p: 'Say what you want. Your agent plans the steps, a whole team of agents runs them side by side, and another one checks every result.' })}

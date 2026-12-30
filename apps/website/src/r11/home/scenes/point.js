@@ -30,7 +30,7 @@ export function mount(el) {
   const q = (s) => el.querySelector(s), stage = q('.itch__s'), bear = q('.itch__bear'), face = q('.itch__f'), ears = q('.itch__e'), no = q('.itch__no'), yes = q('.itch__yes'), tail = q('.itch__tail'), rope = q('.itch__rope'), man = q('.itch__m'), stick = q('.itch__stick'), legs = q('.itch__legs'), bug = q('.itch__bug'), feet = q('.itch__6'), dust = q('.itch__dust'), back = q('.itch__b'), mark = q('.itch__at'), mouse = q('.itch__c'), say = q('.itch__say');
   // Read once and again after a resize: asking for it in every frame would make the browser lay the page out each time.
   let wide = innerWidth; addEventListener('resize', () => { wide = innerWidth; });
-  let began = 0, turn = 0, spot = ITCH[0], pos = null, vx = 0, mine = false, scene;
+  let began = -0.75, /* the first scratch is already on its way */ turn = 0, spot = ITCH[0], pos = null, vx = 0, mine = false, scene;
   const scale = () => (wide < 700 ? 0.8 : 1), small = () => wide < 700, next = () => { turn++; const [x, y] = ITCH[turn % ITCH.length]; spot = small() ? [clamp(x, -130, 140), y] : [x, y]; };
   function frame(t, dt) {
     const z = scale();

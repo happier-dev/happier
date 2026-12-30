@@ -14,10 +14,10 @@ export const html = ({ id, more }) => `<div class="rv sc__two">${head({ id, more
 export function mount(el) {
   const was = el.querySelector('.rv__was'), fix = el.querySelector('.rv__fix'), [finding, reply] = el.querySelectorAll('.rv__n'), yes = el.querySelector('.rv__y button'), state = el.querySelector('.rv__y span'); let approved = 0;
   const scene = timeline({ el, still: 7, frame(t) {
-    if (!STILL && t > (approved ? approved + 4 : 15)) { scene.t = 0; approved = 0; return; }
-    const show = (n, from) => fadeUp(n, ease((t - from) / 0.5), 8); show(finding, 1.6); show(fix, 4); show(reply, 4.8);
-    was.classList.toggle('is-old', t > 4); was.classList.toggle('is-hit', t > 1.6 && t < 4); yes.disabled = t < 5.4 || !!approved;
-    set(state, approved ? 'Merged.' : t < 1.6 ? 'Claude is reading…' : t < 5.4 ? '1 finding' : '1 finding, fixed');
+    if (!STILL && t > (approved ? approved + 3.5 : 11)) { scene.t = 0; approved = 0; return; }
+    const show = (n, from) => fadeUp(n, ease((t - from) / 0.5), 8); show(finding, 0.5); show(fix, 2.4); show(reply, 3.1);
+    was.classList.toggle('is-old', t > 2.4); was.classList.toggle('is-hit', t > 0.5 && t < 2.4); yes.disabled = t < 3.7 || !!approved;
+    set(state, approved ? 'Merged.' : t < 0.5 ? 'Claude is reading…' : t < 3.7 ? '1 finding' : '1 finding, fixed');
   } });
   yes.onclick = () => { approved = scene.t; scene.redraw(); };
 }

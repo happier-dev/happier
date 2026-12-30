@@ -99,7 +99,7 @@ export function mount(el) {
     frame(c, t, dt) {
       since += dt; const L = LOOK[isDark() ? 'dark' : 'light'];
       if (!STILL) {
-        if (state === 'calm') { if (since > 4.2) look(); } else if (state === 'fall') { if (since > 5.6) { things.forEach((q) => { q.from = [q.x, q.y, q.a]; }); to('tidy'); } }
+        if (state === 'calm') { if (since > 3) look(); } else if (state === 'fall') { if (since > 5.6) { things.forEach((q) => { q.from = [q.x, q.y, q.a]; }); to('tidy'); } }
         else if (state === 'tidy') { if (since > 2.5) to('done'); } else if (since > 4.6) { fill(); to('calm'); }
       }
       const s = since;
