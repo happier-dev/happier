@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HappierWorkDisclosureLine, HappierWorkSummary, PIECE_GROUP_ORDER, PieceMark } from '@happier-dev/plugin-ui/presentation';
+import { HappierWorkDisclosureLine, HappierWorkSummary, joinHappierFacts, PIECE_GROUP_ORDER, PieceMark, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
-import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+import { describePieceGroup, describePieceState, PIECE_COLUMNS, pieceColumn } from '@/components/work/status/workStatusBuckets';
+import { WORK_STATUS_WORKING_SPINNER_VARIANT } from '@/components/work/status/workStatusTreatment';
 import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { t } from '@/text';
@@ -15,9 +17,9 @@ import { indexWorkItems, readPieceWorkers } from './workBoardEntries';
 import { presentWorkItem, WorkRowShell } from './WorkItemRow';
 import type { WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
-import { describeWorkPieces } from './WorkShowFilter';
 import { WorkSection } from './WorkSection';
 import { useOptionalWorkSelection } from './workSelection';
+import { renderWorkTime } from './workTime';
 
 /** Who is on a piece: whoever works on it now in full, the others standing back. */
 export function WorkPieceAgentMark(props: Readonly<{ piece: WorkPiece; worker: WorkItem; size: number }>) {
@@ -46,8 +48,13 @@ function findAskingWorker(piece: WorkPiece, workers: readonly WorkItem[]): WorkI
     return workers.find(worker => worker.key !== piece.assignedKey && isWorkStatusNeedsYou(worker.status));
 }
 
-/** What goes on with a piece: what it waits for, or from whoever is on it now: what is asked, the step it is at, or that agent's own name. */
+/** What a piece says under its name: that it failed or could start where its column says less, then what goes on with it. */
 export function describePieceWork(piece: WorkPiece, workers: readonly WorkItem[]): string | null {
+    return joinHappierFacts(describePieceState(piece.group), describePieceDoing(piece, workers)) || null;
+}
+
+/** What goes on with a piece: what it waits for, or from whoever is on it now: what is asked, the step it is at, or that agent's own name. */
+function describePieceDoing(piece: WorkPiece, workers: readonly WorkItem[]): string | null {
     if (piece.waitsFor) {
         const { title: name, more } = piece.waitsFor;
         return more === 0 ? t('sessionWork.pieces.waitsFor', { name }) : t('sessionWork.pieces.waitsForMore', { name, count: more });
@@ -83,58 +90,79 @@ const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     const theme = useWorkTheme();
     const label = describePieceForReaders(piece, workers);
     const doing = describePieceWork(piece, workers);
+    const column = pieceColumn(piece.group);
+    const working = column === 'working';
+    const time = renderWorkTime(piece.group, workers[0]);
+    const byline = doing === null && workers.length === 0 ? null : { asFacts: true, text: doing ?? '', leading: workers.length === 0 ? null : (
+        <View style={styles.agents}>
+            {workers.slice(0, SHOWN_AGENTS).map(worker => <WorkPieceAgentMark key={worker.key} piece={piece} worker={worker} size={14} />)}
+        </View>
+    ) };
     const selection = useOptionalWorkSelection();
     const selecting = selection?.selecting === true;
     return (
         <WorkRowShell testID={`session-work-piece:${piece.key}`} accessibilityLabel={label}
             selected={selecting && selection.keys.has(piece.key)}
             onPress={() => { if (selecting) selection.toggle(piece.key); else onOpen(piece, workers); }}
-            trailingAccessory={workers.length === 0 ? undefined : (
-                <View style={styles.agents} accessible={false} importantForAccessibility="no-hide-descendants">
-                    {workers.slice(0, SHOWN_AGENTS).map(worker => <WorkPieceAgentMark key={worker.key} piece={piece} worker={worker} size={16} />)}
+            trailingAccessory={time === null && !working ? undefined : (
+                <View style={styles.end} accessible={false} importantForAccessibility="no-hide-descendants">
+                    {time}
+                    {working ? <ActivitySpinner size={12} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} color={theme.colors.secondaryText} /> : null}
                 </View>
             )}>
             <HappierWorkSummary title={piece.title} phase={piece.group === 'needs_you' ? 'attention' : 'finished'} attentionMark={false}
-                mark={<View style={styles.mark}><PieceMark state={piece.group} size={14} theme={theme} /></View>}
-                facts={doing === null ? NO_FACTS : [doing]} accessibilityLabel={label} theme={theme} host={WORK_HOST}
-                trailingState={{ word: describePieceGroup(piece.group), tone: piece.group === 'needs_you' ? 'attention' : piece.group === 'failed' ? 'danger' : 'neutral' }} />
+                quiet={column === 'waiting'} facts={NO_FACTS} accessibilityLabel={label} theme={theme} host={WORK_HOST}
+                mark={<View style={byline === null ? null : styles.betweenLines}><PieceMark state={piece.group} size={16} theme={theme} /></View>}
+                byline={byline} />
         </WorkRowShell>
     );
 });
 
-/** The job's pieces in the List: first what needs the person and what moves, then the rest, a short start of each long tail. */
+/** The job's pieces in the List, in the groups the Board has as columns: the first of each, and how many more there are. */
 export const WorkPieceSection = React.memo(function WorkPieceSection(props: Readonly<{
     projection: WorkProjection; onOpenItem: (item: WorkItem) => void;
 }>) {
     const { projection } = props;
-    const theme = useWorkTheme();
     const open = useOpenWorkPiece(props.onOpenItem);
-    const [shown, setShown] = React.useState(FIRST_ROWS);
+    // What went wrong and what could start stand before the others of their group.
     const pieces = React.useMemo(() => PIECE_GROUP_ORDER.flatMap(group => projection.pieces.filter(piece => piece.group === group)), [projection.pieces]);
     const itemByKey = React.useMemo(() => indexWorkItems(projection), [projection]);
+    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open} />)}</>;
+});
+
+function WorkPieceGroup(props: Readonly<{
+    column: PieceGroup; pieces: readonly WorkPiece[]; itemByKey: ReadonlyMap<string, WorkItem>;
+    onOpen: (piece: WorkPiece, workers: readonly WorkItem[]) => void;
+}>) {
+    const { column, itemByKey } = props;
+    const theme = useWorkTheme();
+    const [shown, setShown] = React.useState(FIRST_ROWS);
+    const pieces = props.pieces.filter(({ group }) => pieceColumn(group) === column);
     if (pieces.length === 0) return null;
     const rest = pieces.length - shown;
     return (
-        <WorkSection testID="session-work-piece-section" title={describeWorkPieces(projection.pieces)} count={pieces.length} countMode="quiet">
-            {pieces.slice(0, shown).map(piece => <WorkPieceRow key={piece.key} piece={piece} workers={readPieceWorkers(piece, itemByKey)} onOpen={open} />)}
+        <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} count={pieces.length} countMode="quiet">
+            {pieces.slice(0, shown).map(piece => <WorkPieceRow key={piece.key} piece={piece} workers={readPieceWorkers(piece, itemByKey)} onOpen={props.onOpen} />)}
             {rest > 0 ? (
-                <HappierWorkDisclosureLine testID="session-work-piece-section-more" label={t('sessionWork.showMore', { count: Math.min(rest, MORE_ROWS) })}
+                <HappierWorkDisclosureLine testID={`session-work-piece-section-more:${column}`} label={t('sessionWork.showMore', { count: Math.min(rest, MORE_ROWS) })}
                     onPress={() => setShown(count => count + MORE_ROWS)} theme={theme} host={WORK_HOST} />
             ) : null}
         </WorkSection>
     );
-});
+}
 
 const NO_FACTS: readonly string[] = Object.freeze([]);
 const SHOWN_AGENTS = 3;
 const SHOWN_MARKS = 24;
-const FIRST_ROWS = 12;
+const FIRST_ROWS = 6;
 const MORE_ROWS = 40;
 
 const styles = StyleSheet.create((theme) => ({
     standsBack: { opacity: 0.45 },
-    agents: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    agents: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+    end: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     marks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 3 },
     moreMarks: { color: theme.colors.text.secondary },
-    mark: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
+    // The mark belongs to both lines; its column stands at the first.
+    betweenLines: { top: 10 },
 }));

@@ -402,8 +402,13 @@ export type HappierWorkSummaryProps = Readonly<{
    * for the line, they truncate before it does, like a title's tail.
    */
   factsTail?: ReactNode;
-  /** Who it involves, one muted line under the facts ("Ana asked you"); its avatar leads it. */
-  byline?: Readonly<{ text: string; leading?: ReactNode }> | null;
+  /**
+   * Who it involves, one muted line under the facts ("Ana asked you"); its avatar leads it. `asFacts`: the
+   * line is what goes on, with the marks of who is on it, in the ink of the facts it stands in for.
+   */
+  byline?: Readonly<{ text: string; leading?: ReactNode; asFacts?: boolean }> | null;
+  /** Nobody has begun it: its title steps back behind the rows that move. */
+  quiet?: boolean;
   /** A short date at the trailing edge ("2h"); omitted while live. */
   trailingTime?: ReactNode;
   /** Something here has not been seen yet: the title reads strong (a Session row's unread weight) without an amber dot. */
@@ -452,7 +457,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
   const titleTailStart = props.titleTailStart ?? 0;
   const titleHead = titleTailStart > 0 ? props.title.slice(0, titleTailStart).trimEnd() : '';
   const titleTail = titleHead.length > 0 ? props.title.slice(titleTailStart) : '';
-  const titleColor = { color: theme.colors.text };
+  const titleColor = { color: props.quiet === true ? theme.colors.secondaryText : theme.colors.text };
   const density = props.density ?? 'pane';
   const roles = TEXT_ROLES[density];
   const attentionMark = props.attentionMark !== false;
@@ -588,7 +593,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
         {props.byline ? (
           <View style={BYLINE_STYLE} testID={testID ? `${testID}:byline` : undefined}>
             {props.byline.leading ?? null}
-            <Text role={roles.line} numberOfLines={1} style={[BYLINE_TEXT_STYLE, { color: theme.colors.mutedText }]}>{props.byline.text}</Text>
+            <Text role={roles.line} numberOfLines={1} style={[BYLINE_TEXT_STYLE, { color: props.byline.asFacts === true ? theme.colors.secondaryText : theme.colors.mutedText }]}>{props.byline.text}</Text>
           </View>
         ) : null}
       </HappierCollectionRowMain>

@@ -60,7 +60,9 @@ describe('the items of a Run on its page', () => {
         const at = (word: string) => text.indexOf(word);
         expect(at('workStatus.pieces.needs_you')).toBeLessThan(at('Espresso cup, chalk'));
         expect(at('Espresso cup, chalk')).toBeLessThan(at('workStatus.pieces.working'));
-        expect(at('workflows.runState.failed')).toBeLessThan(at('Espresso cup, sea'));
+        // It didn't come about and nobody goes on with it: it stopped, and its card says that it failed.
+        expect(at('workStatus.pieces.stopped')).toBeLessThan(at('Espresso cup, sea'));
+        expect(at('Espresso cup, sea')).toBeLessThan(at('workflows.invocationState.failed'));
         await screen.pressByTestIdAsync('workflow-run-items-card:1');
         expect(onOpenItem).toHaveBeenCalledWith('item-1-write');
     });

@@ -33,8 +33,10 @@ describe('SessionWorkBoard', () => {
         const onOpenItem = vi.fn();
         const screen = await renderScreen(<SessionWorkBoard projection={projection} layout="stacked" onOpenItem={onOpenItem} />);
         const text = () => screen.getTextContent();
-        expect(['workStatus.pieces.needs_you', 'workStatus.pieces.working', 'workflows.runState.failed'].map(word => text().indexOf(word)).every(index => index >= 0)).toBe(true);
+        expect(['workStatus.pieces.needs_you', 'workStatus.pieces.working', 'workStatus.pieces.waiting'].map(word => text().indexOf(word)).every(index => index >= 0)).toBe(true);
         expect(text()).not.toContain('workStatus.pieces.done');
+        // What failed waits like the rest; its own card says that it failed.
+        expect(screen.getTextContent(screen.findHostByTestId('session-work-board:column:waiting')!)).toMatch(/broke.*failed/);
 
         const asks = projection.agents.find(item => item.title === 'asks')!;
         await pressTestInstanceAsync(screen.findByTestId(`session-work-board-card:${asks.key}`)!);
@@ -92,9 +94,9 @@ describe('SessionWorkBoard', () => {
         const overview = screen.getTextContent(screen.findHostByTestId('session-work-overview')!);
         // Four of seven are done; the one that failed is not among them.
         expect(overview).toContain('4');
-        expect(screen.findHostByTestId('session-work-board:column:waiting')).not.toBeNull();
+        expect(screen.findHostByTestId('session-work-board:column:ready_for_review')).not.toBeNull();
         await resize(360);
-        expect(screen.findHostByTestId('session-work-board:column:waiting')).toBeNull();
+        expect(screen.findHostByTestId('session-work-board:column:ready_for_review')).toBeNull();
         expect(screen.findHostByTestId('session-work-board:column:needs_you')).not.toBeNull();
         await screen.unmount();
     }, 180_000);

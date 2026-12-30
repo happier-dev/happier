@@ -9,7 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { t } from '@/text';
 
-import { renderWorkTime } from './SessionWorkBoard';
+import { renderWorkTime } from './workTime';
 import { presentWorkItem } from './WorkItemRow';
 import { WorkPieceMarks } from './WorkPieceRow';
 import { useWorkSelection } from './workSelection';

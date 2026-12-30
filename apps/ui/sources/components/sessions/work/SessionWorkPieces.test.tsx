@@ -105,6 +105,8 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(order.every(index => index >= 0)).toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
         const pictures = projection.pieces.find(({ title }) => title === 'Pictures')!;
+        const group = (column: string) => screen.getTextContent(screen.findHostByTestId(`session-work-piece-section:${column}`)!);
+        expect([group('needs_you').includes('Checkout'), group('working').includes('Basket'), group('done').includes('Pictures')]).toEqual([true, true, true]);
         await pressTestInstanceAsync(screen.findByTestId(`session-work-piece:${pictures.key}`)!);
         expect(routerPush).toHaveBeenCalledWith('/tasks/Pictures');
         await screen.unmount();
@@ -220,7 +222,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
             agentEntries: [agent('writer', 'running')],
             pieceSources: [
                 waits('Receipt', ['Checkout', 'Basket']), waits('Checkout', ['Prices', 'Basket']),
-                task('Pictures', 'unstarted'), task('Basket', 'started', ['writer']), task('Prices', 'completed'),
+                { ...task('Pictures', 'unstarted'), classification: { state: 'unstarted', readiness: { ready: true } } }, task('Basket', 'started', ['writer']), task('Prices', 'completed'),
             ],
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
         });
@@ -229,7 +231,10 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(piece('Checkout').waitsFor).toEqual({ title: 'Basket', more: 0 });
         expect(piece('Receipt').waitsFor).toEqual({ title: 'Checkout', more: 1 });
         const list = await renderScreen(<WorkPieceSection projection={projection} onOpenItem={() => {}} />);
-        expect(list.getTextContent()).toContain('sessionWork.pieces.waitsFor');
+        // What could start stands with what waits, before it, and says so.
+        const waiting = list.getTextContent(list.findHostByTestId('session-work-piece-section:waiting')!);
+        expect(waiting).toContain('sessionWork.pieces.waitsFor');
+        expect(waiting).toMatch(/Pictures (workStatus\.pieces\.can_start|Can start) Receipt/);
         await list.unmount();
 
         const flow = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={() => {}} />);

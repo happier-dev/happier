@@ -9,7 +9,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
-import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+import { describePieceGroup, PIECE_COLUMNS, pieceColumn } from '@/components/work/status/workStatusBuckets';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { t } from '@/text';
 
@@ -18,6 +18,8 @@ export type PieceGroupBoardPart = Readonly<{ key: string; title: string; mark?: 
 export type PieceGroupBoardEntry = Readonly<{
     key: string;
     group: PieceGroup;
+    /** The column it stands in where that isn't the one of its group (what failed in a Run that is over doesn't wait). */
+    column?: PieceGroup;
     /** An agent that belongs to no piece, beside the pieces: the column's number leaves it out and says it in words. */
     aside?: boolean;
 }>;
@@ -35,6 +37,7 @@ type Row<Entry> = Readonly<{
 
 const keyOf = (row: Readonly<{ key: string }>) => row.key;
 const groupOf = (row: Readonly<{ group: PieceGroup }>) => row.group;
+const columnOf = (entry: PieceGroupBoardEntry) => entry.column ?? pieceColumn(entry.group);
 const passThroughScroller = (children: React.ReactNode) => <>{children}</>;
 /** These keep their column while nobody is in them; the other groups have one only while there is something in it. */
 const LASTING_GROUPS: ReadonlySet<PieceGroup> = new Set(['needs_you', 'working', 'waiting', 'ready_for_review', 'done']);
@@ -129,8 +132,8 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     const layout = props.layout === 'tabs' && entries.length < TABS_MIN ? 'stacked' : props.layout;
     const theme = useWorkTheme();
     const windowHeight = useWindowDimensions().height;
-    const occupied = PIECE_GROUP_ORDER.filter((group) => entries.some((entry) => entry.group === group));
-    const lasting = PIECE_GROUP_ORDER.filter((group) => LASTING_GROUPS.has(group) || occupied.includes(group));
+    const occupied = PIECE_COLUMNS.filter((group) => entries.some((entry) => columnOf(entry) === group));
+    const lasting = PIECE_COLUMNS.filter((group) => LASTING_GROUPS.has(group) || occupied.includes(group));
     const keepsEmpty = layout === 'columns';
     const [chosenTab, setTab] = React.useState<PieceGroup | null>(null);
     const tab = layout !== 'tabs' ? null : chosenTab !== null && occupied.includes(chosenTab) ? chosenTab : occupied[0] ?? null;
@@ -140,18 +143,20 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     const only = tab ?? column;
     const rows = React.useMemo(() => {
         const byGroup = new Map<PieceGroup, Entry[]>();
-        for (const entry of entries) {
-            const members = byGroup.get(entry.group);
+        // What went wrong and what could start stand before the others of their column.
+        for (const group of PIECE_GROUP_ORDER) for (const entry of entries) {
+            if (entry.group !== group) continue;
+            const members = byGroup.get(columnOf(entry));
             if (members) members.push(entry);
-            else byGroup.set(entry.group, [entry]);
+            else byGroup.set(columnOf(entry), [entry]);
         }
         const countByPart = new Map(groupByPart(entries.filter(({ aside }) => aside !== true), partOf).map(({ part, entries: all }) => [part?.key ?? '', all.length]));
         return [...byGroup].flatMap(([group, members]) => only !== null && group !== only ? [] : layOutColumn(group, members, partOf, only !== null, key => countByPart.get(key) ?? 0, readAtMs));
     }, [entries, only, partOf, readAtMs]);
     const shownGroups = (only !== null ? [only] : keepsEmpty ? lasting : occupied).join(' ');
     const groups = React.useMemo((): HappierCollectionGrouping<Row<Entry>> => ({
-        axis: PIECE_GROUP_ORDER.filter((group) => shownGroups.split(' ').includes(group)).map((group): HappierCollectionGroup => {
-            const members = entries.filter((entry) => entry.group === group);
+        axis: PIECE_COLUMNS.filter((group) => shownGroups.split(' ').includes(group)).map((group): HappierCollectionGroup => {
+            const members = entries.filter((entry) => columnOf(entry) === group);
             const aside = members.filter((entry) => entry.aside === true).length;
             return {
                 key: group,
@@ -221,7 +226,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                     <SegmentedTabBar presentation="plain" segmentSizing="content" testIDPrefix={`${props.testID}-tab`}
                         accessibilityLabel={props.accessibilityLabel ?? t('sessionWork.view.board')}
                         tabs={occupied.map((group) => {
-                            const members = entries.filter((entry) => entry.group === group);
+                            const members = entries.filter((entry) => columnOf(entry) === group);
                             const count = String(members.filter(({ aside }) => aside !== true).length || members.length);
                             return group === 'needs_you' ? { id: group, label: describePieceGroup(group), count, countTone: 'warning' as const }
                                 : { id: group, label: `${describePieceGroup(group)} ${count}` };
@@ -234,7 +239,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                     <RoundButton size="small" display="secondary" title={t('sessionWork.board.allColumns')} testID={`${props.testID}-all-columns`}
                         icon={<Icon name="arrow-left" size={14} />} onPress={() => setColumn(null)} />
                     <Text variant="body" emphasis="semiBold" accessibilityRole="header">{describePieceGroup(column)}</Text>
-                    <Text variant="body" style={styles.quiet}>{entries.filter((entry) => entry.group === column).length}</Text>
+                    <Text variant="body" style={styles.quiet}>{entries.filter((entry) => columnOf(entry) === column).length}</Text>
                 </View>
             )}
             <View testID={`${props.testID}-scope`} style={[layout === 'columns' ? styles.columns : tab !== null ? styles.underTabs : null, layout === 'columns' && !wide ? styles.ruled : null, height === undefined ? null : { height }]}>

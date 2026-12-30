@@ -25,7 +25,7 @@ export function workflowGoesOverItems(definition: WorkflowDefinitionV1 | null, f
 }
 
 type ItemStatus = ReturnType<typeof resolveWorkflowFlowOccurrenceStatus>;
-type ItemEntry = Readonly<{ key: string; group: PieceGroup; title: string; item: WorkflowRunItem | null; status: ItemStatus | null }>;
+type ItemEntry = Readonly<{ key: string; group: PieceGroup; column?: PieceGroup; title: string; item: WorkflowRunItem | null; status: ItemStatus | null }>;
 
 /** Items nobody read yet are unknown; once the whole history is here, what has no record never started. */
 type MissingItems = 'unread' | 'waiting' | 'stopped';
@@ -89,7 +89,7 @@ function WorkflowRunItemGroupView(props: Readonly<{
             if (item === null) return { key: String(index), group: missing === 'stopped' ? 'stopped' : 'waiting', title, item, status: null };
             const status = resolveWorkflowFlowOccurrenceStatus({ lifecycle: item.lifecycle === 'running' ? item.stepLifecycle ?? item.lifecycle : item.lifecycle },
                 (item.stepNodeId === null ? undefined : flowProjection?.nodesById.get(item.stepNodeId)?.kind) ?? 'step', invocationStatusContext);
-            return { key: String(index), group: groupItem(item, status), title, item, status };
+            return { key: String(index), group: groupItem(item, status), ...(item.lifecycle === 'failed' ? { column: 'stopped' as const } : {}), title, item, status };
         });
     }, [flowProjection, group, invocationStatusContext, missing]);
     // An unread item is in the picture and in no column: nobody here knows which one it belongs in.
@@ -126,7 +126,7 @@ function WorkflowRunItemGroupView(props: Readonly<{
                 const node = nodeId == null ? undefined : flowProjection?.nodesById.get(nodeId);
                 const mark = nodeId == null ? null : agentMarkForNode({ nodeId, blockId: node?.blockId ?? nodeId });
                 const word = entry.group === 'working' ? null : stateWord(entry);
-                const own = word === null || word === describePieceGroup(entry.group) ? null
+                const own = word === null || (entry.column === undefined && word === describePieceGroup(entry.group)) ? null
                     : <HappierWorkStatusWord tone={entry.status?.tone ?? 'neutral'} theme={theme}>{word}</HappierWorkStatusWord>;
                 if (mark === null && own === null && !node?.label) return null;
                 return <>
