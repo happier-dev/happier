@@ -481,10 +481,24 @@ describe('resolveSessionViewConnectionStatus', () => {
                     pendingQueue: { line: null, countText: '2 queued' },
                 })).toEqual({
                     text: 'Thinking · 2 queued',
+                    working: { word: 'Thinking', sinceMs: null },
                     color: 'status-color',
                     dotColor: 'dot-color',
                     isPulsing: true,
                 });
+            });
+
+            it('says since when the Agent works, from the turn\'s own start, and only while it works', () => {
+                const working = { ...baseInput, sessionStatusState: 'thinking' as const, sessionStatusText: 'Working…', turnStartedAtMs: 5_000 };
+                expect(resolveSessionViewConnectionStatus({ ...working, pendingQueue: { line: null, countText: '2 queued' } }))
+                    .toMatchObject({ text: 'Working · 2 queued', working: { word: 'Working', sinceMs: 5_000 } });
+                // No known start: the word keeps its ellipsis and nothing counts.
+                expect(resolveSessionViewConnectionStatus({ ...working, turnStartedAtMs: null }))
+                    .toMatchObject({ text: 'Working…', working: { word: 'Working…', sinceMs: null } });
+                expect(resolveSessionViewConnectionStatus({ ...working, sessionStatusState: 'permission_required', sessionStatusText: 'Permission required' })?.working)
+                    .toBeUndefined();
+                expect(resolveSessionViewConnectionStatus({ ...working, connectedServicesRestartState: {
+                    status: 'restarting', attemptId: 'manual-auth-switch:1', reason: 'manual_auth_switch', startedAtMs: 1_000 } })?.working).toBeUndefined();
             });
 
             it('carries the inactive cause\'s explanation as the line\'s detail instead of a card', () => {

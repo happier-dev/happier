@@ -19,6 +19,8 @@ export type SessionViewConnectionStatus = Pick<SessionInstrumentStripConnectionS
     transitionKey?: 'warning' | 'stopped' | 'waking';
     /** The longer explanation behind a short line, read on hover/focus and by assistive tech. */
     detail?: string;
+    /** The Agent works on a turn: the word that opens `text`, and when the turn started where that is known. */
+    working?: Readonly<{ word: string; sinceMs: number | null }>;
     /** The line carries a reason the person must read whole: it wraps instead of cutting off. */
     wrapText?: boolean;
     wrapAction?: boolean;
@@ -147,6 +149,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** The canonical presented Session state (`presentSessionAwarenessV1`). */
     sessionStatusState: SessionAwarenessPresentationStateV1;
     sessionStatusText: string;
+    /** When the turn in progress started (`readSessionTurnStartedAtMs`), the fact every elapsed clock reads. */
+    turnStartedAtMs?: number | null;
     nextRetryAtMs?: number;
     /** Recovery for the Cloud reading refusal shown by the working status. */
     cloudSignInAction?: SessionInstrumentStripLineAction & Readonly<{ detail?: string }>;
@@ -359,11 +363,18 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     const retryCountdown = input.nextRetryAtMs !== undefined && !restartActive && !input.sessionStatusResuming
         && !wakeOnMessageText && !inactiveStatusText && !notAnsweringText;
     const statusDetails = [lastTurnFailureText, queueCountText, peerPayer].filter(Boolean);
+    // Only the ordinary working status turns the ring; a restart, a countdown or a missing sign-in keeps its own line.
+    const works = input.sessionStatusState === 'thinking' && statusText === input.sessionStatusText && !restartActive
+        && !input.sessionStatusResuming && !retryCountdown && !input.cloudSignInAction;
+    const sinceMs = works ? input.turnStartedAtMs ?? null : null;
+    // "Working…" reads "Working · 1m 12s" once the time follows it.
+    const leadText = sinceMs === null ? statusText : statusText.replace(/\s*(?:…|\.{3})$/u, '');
     return {
+        ...(works ? { working: { word: leadText, sinceMs } } : {}),
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
         // and resuming speaks alone: the resume is what delivers the queue.
         text: restartActive || input.sessionStatusResuming ? statusText
-            : [statusText, ...statusDetails].filter(Boolean).join(' · '),
+            : [leadText, ...statusDetails].filter(Boolean).join(' · '),
         ...(retryCountdown ? {
             nextRetryAtMs: input.nextRetryAtMs,
             ...(statusDetails.length ? { retryStatusSuffix: ` · ${statusDetails.join(' · ')}` } : {}),

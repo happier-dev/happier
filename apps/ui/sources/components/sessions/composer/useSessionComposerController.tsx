@@ -172,6 +172,7 @@ import { V2SessionRecordSchema, type V2SessionRecord } from "@happier-dev/protoc
 import { SPAWN_SESSION_ERROR_CODES } from "@happier-dev/protocol/spawnSession";
 import { useEventCallback } from "@/hooks/ui/useEventCallback";
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { readSessionTurnStartedAtMs } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { Modal } from "@/modal";
 import { openMachinePairingHelp } from "@/components/machines/add/openMachinePairingHelp";
@@ -6967,6 +6968,7 @@ export function useSessionComposerController({
             sessionStatusResuming,
             sessionStatusState: sessionStatus.state,
             sessionStatusText: sessionStatus.statusText,
+            turnStartedAtMs: readSessionTurnStartedAtMs(session),
             nextRetryAtMs: sessionStatus.nextRetryAtMs,
             cloudSignInAction,
             waitingForRunSetupAnswer: sessionStatus.waitingForRunSetupAnswer,

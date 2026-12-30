@@ -5,7 +5,11 @@ import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withDelay,
 import { useUnistyles } from 'react-native-unistyles';
 
 import { INSTRUMENT_DURATIONS, staggerDelayForIndex, useMotionPreferences } from '@/components/instrument';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { StatusDot } from '@/components/ui/status/StatusDot';
+import { WORK_STATUS_WORKING_SPINNER_VARIANT } from '@/components/work/status/workStatusTreatment';
+import { formatTranscriptNavigationDuration } from '@/components/sessions/transcript/navigation/transcriptNavigationTimeFormat';
+import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateSummaryTextStyleContext } from '@/components/ui/surfaces/surfaceStateSize';
@@ -82,9 +86,20 @@ export type SessionInstrumentStripConnectionStatus = Readonly<{
     countdownTo?: number;
     nextRetryAtMs?: number;
     retryStatusSuffix?: string;
+    /**
+     * The Agent works: the turning ring takes the dot's place. `word` opens `text`; the turn's time, when its start is
+     * known, follows it in its own ticking leaf ("Working · 1m 12s · 2 queued").
+     */
+    working?: Readonly<{ word: string; sinceMs: number | null }>;
     /** The line's moment (the guard's warning, stopped, waking); a change cross-fades the line (plan 50 GM). */
     transitionKey?: string;
 }>;
+
+/** The turn's length after the working word; nothing in its first second. */
+function WorkingTime(props: Readonly<{ sinceMs: number }>) {
+    const duration = formatTranscriptNavigationDuration(useElapsedTime(props.sinceMs) * 1_000);
+    return duration === null ? null : <>{` · ${duration}`}</>;
+}
 
 /** A line with a detail keeps its short text in place and offers the detail through the shared tooltip. */
 function wrapConnectionDetail(line: React.ReactElement, status: SessionInstrumentStripConnectionStatus): React.ReactElement {
@@ -436,12 +451,16 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     style={[instrumentStripStyles.connectionGroup, statusTakesRow ? instrumentStripStyles.connectionGroupStacked : null,
                         wrapsAction ? instrumentStripStyles.connectionGroupWrapping : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
-                    <StatusDot
-                        color={props.connectionStatus.dotColor}
-                        isPulsing={props.connectionStatus.isPulsing}
-                        size={6}
-                        style={instrumentStripStyles.connectionDot}
-                    />
+                    {props.connectionStatus.working ? (
+                        <ActivitySpinner size={12} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} color={props.connectionStatus.color} />
+                    ) : (
+                        <StatusDot
+                            color={props.connectionStatus.dotColor}
+                            isPulsing={props.connectionStatus.isPulsing}
+                            size={6}
+                            style={instrumentStripStyles.connectionDot}
+                        />
+                    )}
                     {wrapConnectionDetail(
                         <Text
                             testID="agent-input-connection-status-text"
@@ -457,7 +476,13 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             // Stacked at accessibility sizes or when the action needs its full explanation, let it wrap.
                             numberOfLines={lineStacks || props.connectionStatus.wrapText ? undefined : 1}
                         >
-                            {props.connectionStatus.nextRetryAtMs === undefined ? props.connectionStatus.text : (
+                            {props.connectionStatus.working && props.connectionStatus.working.sinceMs !== null ? (
+                                <>
+                                    {props.connectionStatus.working.word}
+                                    <WorkingTime sinceMs={props.connectionStatus.working.sinceMs} />
+                                    {props.connectionStatus.text.slice(props.connectionStatus.working.word.length)}
+                                </>
+                            ) : props.connectionStatus.nextRetryAtMs === undefined ? props.connectionStatus.text : (
                                 <RetryStatusText nextRetryAtMs={props.connectionStatus.nextRetryAtMs}
                                     fallback={props.connectionStatus.text} suffix={props.connectionStatus.retryStatusSuffix} />
                             )}

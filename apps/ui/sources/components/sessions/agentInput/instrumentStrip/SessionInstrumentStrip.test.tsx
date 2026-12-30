@@ -87,6 +87,7 @@ vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
 vi.mock('@/text', () => ({ t: (key: string, params?: { percent?: number }) =>
     key === 'agentInput.context.remaining' ? `${params?.percent}% left` : key }));
 
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SessionInstrumentStrip } from './SessionInstrumentStrip';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -199,6 +200,16 @@ describe('SessionInstrumentStrip', () => {
             Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
             dimensions.mockRestore();
         }
+    });
+
+    it('turns a ring and counts the turn while the Agent works (lab presets-crews-final)', () => {
+        const status = { text: 'Working · 2 queued', color: '#555', dotColor: '#555', working: { word: 'Working', sinceMs: Date.now() - 72_000 } };
+        act(() => { tree = create(<SessionInstrumentStrip connectionStatus={status} />); });
+        const line = tree!.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'agent-input-connection-status-text')[0]!;
+        const text = (node: typeof line): string => node.children.map(child => typeof child === 'string' ? child : text(child)).join('');
+        expect(text(line)).toMatch(/^Working · .+ · 2 queued$/u);
+        expect(tree!.root.findAllByType(ActivitySpinner)).toHaveLength(1);
+        expect(tree!.root.findAll((n) => n.type === ('StatusDot' as never))).toHaveLength(0);
     });
 
     it('ends the guard warning line with its countdown and offers Keep running in the same row', () => {
