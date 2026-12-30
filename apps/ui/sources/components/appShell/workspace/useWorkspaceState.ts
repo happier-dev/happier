@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { forgetClosedTabScroll } from '@/components/ui/lists/pageScrollMemory';
 import { readKnownApprovalInstanceSubject } from '../destinations/compactAppDestinationCatalog';
 import { useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
 import type { WorkspaceAction, WorkspaceTab, WorkspaceState } from './workspaceState';
@@ -123,7 +124,8 @@ export function useWorkspaceState(input: Readonly<{
     const applySharedRecord = React.useCallback((record: SharedWorkspaceTabs) => {
         if (!isReady || currentScopeRef.current !== scopeKey) return;
         const retainedState = stateRef.current;
-        update(reconcileWorkspaceSyncedTabs(retainedState, record), retainedState);
+        const next = update(reconcileWorkspaceSyncedTabs(retainedState, record), retainedState);
+        if (next) forgetClosedTabScroll(retainedState, next);
     }, [isReady, update, scopeKey]);
 
     const getState = React.useCallback(() => isRestored ? stateRef.current : fallbackState, [fallbackState, isRestored]);

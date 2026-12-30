@@ -106,7 +106,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
 
     const isIOS = Platform.OS === 'ios';
     const isWeb = Platform.OS === 'web';
-    const { onScroll, onLayout, onContentSizeChange, scrollEventThrottle, ...restScrollViewProps } = scrollViewProps;
+    const { onScroll, onScrollBeginDrag, onLayout, onContentSizeChange, scrollEventThrottle, ...restScrollViewProps } = scrollViewProps;
     const page = usePageScroller({
         presentation,
         pageNoticeActive,
@@ -114,6 +114,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
         horizontal: scrollViewProps.horizontal === true,
         scrollRef: internalRef as React.RefObject<PageScrollTarget | null>,
         onScroll,
+        onScrollBeginDrag,
         onLayout,
         onContentSizeChange,
         onWheel,

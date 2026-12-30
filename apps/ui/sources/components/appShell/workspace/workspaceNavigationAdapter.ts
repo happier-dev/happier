@@ -1,3 +1,4 @@
+import { forgetClosedTabScroll, forgetPageScroll } from '@/components/ui/lists/pageScrollMemory';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { CompactAppDestination, DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { hrefForDestinationRef, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
@@ -157,7 +158,7 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     let state = reduceWorkspaceState(before, { type: 'promoteTab', tabId });
     const copy = createWorkspaceNavigationAdapter({ ...input, getState: () => state,
         dispatch: action => { state = reduceWorkspaceState(state, action); },
-        transport: { commit: () => {} }, onChange: () => {}, prepareOpen: undefined });
+        transport: { commit: () => {} }, onChange: () => {}, prepareOpen: undefined }, false);
     const moved = move({ ...copy, openHref: (href, options, ...rest) => copy.openHref(href, { ...options, onOpened: undefined }, ...rest) }, () => state);
     if (moved === false) return 'unavailable';
     const kept = state.tabs[tabId];
@@ -174,7 +175,19 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     return 'departed';
 }
 
-export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapterInput) {
+export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapterInput, rememberPageScroll = true) {
+    const input = rememberPageScroll ? {
+        ...owner,
+        dispatch: (action: WorkspaceAction) => {
+            const before = owner.getState();
+            owner.dispatch(action);
+            forgetClosedTabScroll(before, owner.getState());
+        },
+    } : owner;
+    const forgetFreshTarget = (before: WorkspaceState, { tabId, target }: WorkspaceNavigationEntry) => {
+        const previous = before.tabs[tabId]?.target;
+        if (rememberPageScroll && (!previous || !sameDestinationRef(previous, target))) forgetPageScroll(tabId, target);
+    };
     let history = createWorkspaceNavigationHistory();
     let sectionPathname: string | null = null;
     const resolveOpenTarget = (href: string): DestinationRef | null => {
@@ -566,6 +579,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
                 }
             }
             const opened = focusedEntry();
+            forgetFreshTarget(state, opened);
             finishOpen?.(opened);
             if (backTarget) {
                 const backPath = hrefForDestinationRef(input.getCatalog(), backTarget);
@@ -605,6 +619,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             input.dispatch({ type: 'reopenTab', tabId: entry.tab.id,
                 ...(singleton?.type === 'activateTab' ? { reuseTabId: singleton.tabId } : {}),
             });
+            forgetFreshTarget(state, focusedEntry());
             visit();
             return true;
         },
@@ -627,6 +642,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             const target = { ...tab.target, params };
             if (sameDestinationRef(target, tab.target)) return;
             input.dispatch({ type: 'setTarget', tabId, target });
+            if (rememberPageScroll && historyMode === 'push') forgetPageScroll(tabId, target);
             if (focusedEntry().tabId === tabId) {
                 const current = history.entries[history.index];
                 const replace = historyMode !== 'push';
