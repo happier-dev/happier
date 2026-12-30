@@ -378,8 +378,11 @@ describe('Session-owned question answer return', () => {
         } } });
         const content = pending.at(-1)?.content;
         if (content?.t !== 'plain') throw new Error('Expected the plain Account answer envelope');
-        expect(content.v).toMatchObject({ content: { text: JSON.stringify({ requestId: 'question',
-            question: { questions }, context: { mode: 'wait', lasting: false }, answers }) } });
+        expect(content.v).toMatchObject({ content: { text: expect.any(String) } });
+        const answerText = (content.v.content as { text: string }).text;
+        expect(JSON.parse(answerText)).toEqual({ requestId: 'question',
+            question: { questions }, context: { mode: 'wait', lasting: false }, answers,
+            reportsOccurrence: { kind: 'question_answer', requestId: 'question', createdAt: 1 } });
         expect(content.v).not.toHaveProperty('meta.happierInputRequestV1.returnedAnswer.senderSessionId');
         expect(content.v).toMatchObject({ meta: { happierInputRequestV1: { returnedAnswer: {
             answeredBy: { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'carol-answerer' } },
