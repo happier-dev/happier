@@ -25,7 +25,7 @@ export function readAcceptedLimitedTokenReviewWorkflow(context: ActionExecutorCo
 
 export function readAcceptedSealedReviewWorkflow(context: ActionExecutorContext) {
   const binding = readAcceptedLimitedTokenReviewWorkflow(context);
-  if (binding?.accountEncryptionMode === 'e2ee') return binding;
+  return binding?.accountEncryptionMode === 'e2ee' ? binding : undefined;
 }
 
 export function isAcceptedWorkflowRunAuthorization(authorization: object): boolean {
