@@ -15,9 +15,9 @@
 /* Everybody else. */
 .sc--said .sd__r { min-width: 0; overflow: clip; overflow-clip-margin: 2px; touch-action: pan-y; cursor: grab; -webkit-mask: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); mask: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); }
 /* The rows' own heights, kept until their words arrive, so nothing moves. */
-.sc--said .sd__r { --h1: 195px; --h2: 173px; min-height: var(--h1); }
+.sc--said .sd__r { --h1: 195px; --h2: 173px; --h3: 168px; min-height: var(--h1); }
 .sc--said .sd__r:nth-of-type(3) { min-height: var(--h2); }
-.sc--said .sd__r:nth-of-type(4) { min-height: 168px; }
+.sc--said .sd__r:nth-of-type(4) { min-height: var(--h3); }
 .sc--said .sd__r:active { cursor: grabbing; }
 .sc--said .sd__in { display: flex; align-items: stretch; gap: 16px; width: max-content; margin: 0; padding: 1px 0; list-style: none; will-change: transform; user-select: none; }
 .sc--said .sd__in .said { flex: none; width: max-content; min-width: 260px; max-width: 372px; }
@@ -29,6 +29,6 @@
 .sc--said .sd__do [hidden] { display: none; }
 .sc--said .sd__stop[aria-pressed="false"] .sd__go, .sc--said .sd__stop[aria-pressed="true"] .sd__ii { display: none; }
 @media (max-width: 1019px) { .sc--said .sd__front { grid-template-columns: minmax(0, 560px); justify-content: center; gap: 34px; } }
-@media (max-width: 819px) { .sc--said .sd__r { --h1: 255px; --h2: 230px; } .sc--said .sd__front { margin-bottom: 38px; } .sc--said .sd__in .said.said { max-width: 310px; } }
+@media (max-width: 819px) { .sc--said .sd__r { --h1: 255px; --h2: 230px; --h3: 211px; } .sc--said .sd__front { margin-bottom: 38px; } .sc--said .sd__in .said.said { max-width: 310px; } }
 /* Nothing moves: every row is pulled along by hand. */
 .sc--said .sd[data-still] .sd__r { overflow-x: auto; touch-action: auto; }

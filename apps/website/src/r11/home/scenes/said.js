@@ -9,9 +9,9 @@ const FRONT = ['k394', 'theo', 'commute'];
 /** Three rows, each with a mix of languages and lengths. They come with this module, when the scene is near (like the larger drawings, html.js): the page
  *  keeps their place, and all of them stand in /community's own HTML, for search engines and for a page without JavaScript. */
 const ROWS = [
-  ['hhh', 'lantictac', 'romain', 'brophion', 'camping', 'hazem', 'walking', 'daily', 'haselmond'],
-  ['louis', 'train', 'selfhost', 'fellows', 'yannik', 'inception', 'mcp', 'will', 'oneplace'],
-  ['unraid', 'switching', 'krzysztof', 'k394switch', 'tinker', 'minakoto', 'loveit', 'jacob'],
+  ['hhh', 'lantictac', 'serge', 'romain', 'brophion', 'camping', 'hazem', 'walking', 'daily', 'haselmond'],
+  ['louis', 'train', 'selfhost', 'fellows', 'yannik', 'away', 'mcp', 'will', 'oneplace'],
+  ['unraid', 'switching', 'krzysztof', 'k394switch', 'pete', 'tinker', 'minakoto', 'loveit', 'jacob'],
 ];
 const PAUSE = '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path class="sd__ii" d="M3 2h3v10H3zM8 2h3v10H8z"/><path class="sd__go" d="M3 1.500l9 5.500-9 5.500z"/></svg>';
 
