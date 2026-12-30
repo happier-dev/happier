@@ -552,6 +552,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             sessionId={props.sessionId} workspaceRefId={props.workspaceRefId} targetKind={host?.targetKind}
             onRevealInFilesTree={onRevealInFilesTree}
             readOpenedEdition={binding?.readOpenedEdition}
+            watchOpenedEdition={binding?.watchOpenedEdition}
             onOpenLatest={binding?.readOpenedEdition && originalBuiltinTab && originalBuiltinTabState ? () => {
                 context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });

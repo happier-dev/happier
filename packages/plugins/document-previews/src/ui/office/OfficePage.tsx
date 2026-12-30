@@ -104,11 +104,13 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     // A copy of a kept letter goes back whole, also with what was changed in it before this.
     const keptFrom = review?.change?.source.kind === 'workspaceFile' ? review.change.source.keptFrom : undefined;
     const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
-    const typed = useOfficeTypingState(ready && !review ? office.typing : null);
+    const { computerAway } = office;
+    const typeable = useOfficeTypingState(ready && !review ? office.typing : null);
+    const typed = computerAway ? null : typeable;
     const { typing } = office;
     const find = ready ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
-    const hostedHead = useOfficeHead(context.hostApi, typing, typed, review !== null, find ? () => {
+    const hostedHead = useOfficeHead(context.hostApi, typing, typed, review !== null, computerAway, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
     } : undefined);
@@ -122,10 +124,10 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     useEffect(() => {
         if (editing && typed?.phase.kind === 'ready' && pointed) void typing?.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph));
         // Only a new selection moves the field; the state it leads to must not.
-    }, [pointed, editing !== null]);
+    }, [pointed, typeable?.editing != null]);
 
     const add = async () => {
-        if (!pointed || content.status !== 'ready') return;
+        if (computerAway || !pointed || content.status !== 'ready') return;
         const label = officePlaceWords(copy, pointed.place, pointed.kind, pointed.paragraph);
         setMessage({ of: pointed, adding: true, status: null });
         const host = context.hostApi;
@@ -205,7 +207,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                     actions={!narrow && typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type',
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
-                    status={current?.status} onAdd={file.readOnlySnapshot ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
+                    status={current?.status} onAdd={computerAway || file.readOnlySnapshot ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
                         void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
                     }} onDismiss={dismiss} />
             </div>
@@ -221,7 +223,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
         {file.format === 'docx' && !paragraph && office.earlierVersionGone ? <p className="office-note">{copy('word.gone')}</p> : null}
         {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={!hostedHead} /> : null}
-        {review ? <OfficeChangeCard key={review.change?.changeId} review={review}
+        {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={review}
             head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
             notes={paragraph ? [
                 ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')]

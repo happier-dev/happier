@@ -659,6 +659,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
                 signal,
             );
             if (readResult === CANCELLED) return { status: 'cancelled' };
+            if (!readResult.success) return { status: 'unavailable', ...(readResult.errorCode ? { errorCode: readResult.errorCode } : {}) };
 
             const after = await statMetadata(signal);
             if (after.status === 'unavailable') return { status: 'unavailable', ...(after.errorCode ? { errorCode: after.errorCode } : {}) };
@@ -668,7 +669,6 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             if (readyAfter.sizeBytes > request.maxBytes) {
                 return { status: 'tooLarge', sizeBytes: readyAfter.sizeBytes };
             }
-            if (!readResult.success) return { status: 'unavailable', ...(readResult.errorCode ? { errorCode: readResult.errorCode } : {}) };
 
             const bytes = decodeBase64(readResult.content, 'base64');
             if (bytes.byteLength > request.maxBytes) {
@@ -698,8 +698,10 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
                 content,
                 revision: readyAfter.revision,
             };
-        } catch {
-            return signal?.aborted ? { status: 'cancelled' } : { status: 'unavailable' };
+        } catch (error) {
+            if (signal?.aborted) return { status: 'cancelled' };
+            const errorCode = readTransferFailureCode(error);
+            return { status: 'unavailable', ...(errorCode ? { errorCode } : {}) };
         }
     };
 

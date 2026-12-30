@@ -9,16 +9,17 @@ export function useOfficeHead(
     typing: OfficeTyping | null,
     state: OfficeTypingState | null,
     review: boolean,
+    computerAway: boolean,
     openFind?: () => void,
 ): boolean {
-    const mode: HostedFileHead['mode'] | null = review ? 'asks'
+    const mode: HostedFileHead['mode'] | null = computerAway ? 'view' : review ? 'asks'
         : !state ? openFind ? 'view' : null
         : state.phase.kind === 'saving' ? 'saving'
         : state.phase.kind !== 'ready' && hasTypingSeat(state) ? 'asks'
         : state.editing ? 'editing' : 'view';
     const unsaved = (mode === 'editing' || mode === 'saving') && !!state?.drafts.length;
     const canFind = mode === 'view' && openFind !== undefined;
-    const canEdit = mode === 'view' && state !== null;
+    const canEdit = mode === 'view' && state !== null && !computerAway;
     const head = useMemo<HostedFileHead | null>(() => mode && {
         mode,
         ...(canEdit ? { edit: true } : {}),

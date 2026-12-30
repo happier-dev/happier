@@ -52,6 +52,7 @@ export function FilePagePluginViewerHeader(
     onEdit?: () => void;
     onRevealInFilesTree?: (path: string) => void;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
+    watchOpenedEdition?: (listener: () => void) => () => void;
     onOpenLatest?: () => void;
     renderPage?: (chrome: Readonly<{
       header: (editors: readonly FilePageConnectedEditorReview[], savedInEditorAt?: number | null) => React.ReactNode;
@@ -59,6 +60,8 @@ export function FilePagePluginViewerHeader(
     }>) => React.ReactNode;
   }>,
 ) {
+  const hasCachedContent = React.useSyncExternalStore(props.watchOpenedEdition ?? watchNothing,
+    () => props.readOpenedEdition?.() != null, () => false);
   const reachability = useCheckoutReachability(props.scope);
   const accountScope = useActiveServerAccountScope(
     props.scope.serverId ?? null,
@@ -122,7 +125,7 @@ export function FilePagePluginViewerHeader(
   const header = (connectedEditors: readonly FilePageConnectedEditorReview[], savedInEditorAt: number | null = null) => <FilePagePluginHeaderChrome
     machineMenuAction={machineMenuAction}
     {...props} sizeBytes={sizeBytes} connectedEditors={connectedEditors} savedInEditorAt={savedInEditorAt} share={share} edit={requestEdit} size={size}
-    machineReachable={machineReachable} unavailableReason={unavailableReason} fileDetails={fileDetails} />;
+    machineReachable={machineReachable} unavailableReason={unavailableReason} hasCachedContent={hasCachedContent} fileDetails={fileDetails} />;
   return props.renderPage
     ? <PluginMachineExecutionChipFitContext.Provider value={machineChipFit}>
         {props.renderPage({ header, download: () => { void share.download?.(); } })}
@@ -139,6 +142,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
   size: ReturnType<typeof useSurfaceStateSize>;
   machineReachable: boolean;
   unavailableReason: string;
+  hasCachedContent: boolean;
   fileDetails: ReturnType<typeof useFilePageDetailsActions>;
 }>) {
   const { share, size, machineReachable, unavailableReason, fileDetails } = props;
@@ -150,7 +154,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
     {
       machineReachable,
       unavailableReason,
-      hasCachedContent: false,
+      hasCachedContent: props.hasCachedContent,
       platform:
         Platform.OS === 'ios' || Platform.OS === 'android'
           ? Platform.OS

@@ -302,6 +302,7 @@ export { buildTranscriptAnnotationPresentationV1 } from './transcriptAnnotation.
 export { classifyAcceptedDeploymentObservationFailureV1 } from './deployment.js';
 export { computeCanonicalDomainSeparatedDigest } from '../identity.js';
 export { computeSha256HexDigest } from '../identity.js';
+export { isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1 } from './openableContent.js';
 export { createCanonicalJsonSigningInput } from '../identity.js';
 export { createPortablePathCollisionRegistry } from './portablePaths.js';
 export { createProtocolStoredReadSchema } from './protocolFacade.js';

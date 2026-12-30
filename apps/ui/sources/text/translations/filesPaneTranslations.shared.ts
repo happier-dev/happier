@@ -169,6 +169,9 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorOpenInYours: string;
         connectedEditorQuestion: string;
         connectedEditorGoesThere: string;
+        computerOff: (params: { machine: string }) => string;
+        computerOffRead: string;
+        computerOffWaits: string;
         connectedEditorSend: string;
         connectedEditorFrame: (params: Readonly<{ name: string; editor: string }>) => string;
         connectedEditorOpening: (params: Readonly<{ editor: string }>) => string;
@@ -450,6 +453,9 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorOpenInYours: "Open in your document editor…",
             connectedEditorQuestion: "Open it in your document editor?",
             connectedEditorGoesThere: "This one file goes there, and comes back when you save.",
+            computerOff: ({ machine }) => machine + " is off.",
+            computerOffRead: "You can read, share and download.",
+            computerOffWaits: "The file is on that computer. It opens here by itself when the computer is back.",
             connectedEditorSend: "Send it and open",
             connectedEditorFrame: ({ name, editor }) => name + ", open in " + editor,
             connectedEditorOpening: ({ editor }) => "Opening in " + editor + "…",

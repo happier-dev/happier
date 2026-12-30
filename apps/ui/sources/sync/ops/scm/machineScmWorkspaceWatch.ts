@@ -1,10 +1,16 @@
 import { isRpcMethodNotFoundResult, RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { isMachineTransferReachabilityFailureCodeV1, readMachineRequestReachabilityFailureCodeV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ScmWorkspaceWatchResponseSchema, type ScmWorkspaceWatchRequest, type ScmWorkspaceWatchResponse,
     type ScmWorkspaceWatchUnavailable } from '@happier-dev/protocol/scm';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { resolveMachineReachability, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { storage } from '@/sync/domains/state/storage';
+import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { captureMachineWatchAccount, subscribeMachineWatchRecovery } from './subscribeMachineWatchRecovery';
 
 export type MachineScmWorkspaceWatch = Readonly<{ dispose(): void }>;
@@ -43,7 +49,7 @@ export function watchMachineScmWorkspaceChanges(machineId: string, options: Read
         } catch (error) {
             const failure = readMachineDaemonRpcFailureEnvelope(error);
             return { status: 'unavailable', reason: {
-                code: readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                code: readMachineRequestReachabilityFailureCodeV1(error) ?? readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                     ? error.code : 'watch_request_failed'),
                 message: error instanceof Error ? error.message : 'Workspace watch request failed',
                 ...(failure?.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
@@ -87,18 +93,58 @@ export function followMachineScmWorkspaceChanges(machineId: string, options: Rea
     directory: string;
     onChange(): void;
 }>): () => void {
+    const account = captureMachineWatchAccount(options.serverId);
+    const readUnreachable = () => {
+        const row = resolveServerScopedMachine(storage.getState(), options.serverId, machineId);
+        return row !== null && row !== undefined && resolveMachineReachability(account?.scope, row) === 'unreachable';
+    };
+    let machineAway = readUnreachable();
+    let reportedAway = machineAway;
     let watch: MachineScmWorkspaceWatch | undefined;
     /** Ready, or still being answered: nothing to open again. */
     let standing = false;
+    const reportAway = () => {
+        if (reportedAway) return;
+        reportedAway = true;
+        options.onChange();
+    };
     const open = (missedChanges: boolean) => {
+        if (machineAway || account?.isCurrent() === false) return;
         watch?.dispose();
         standing = true;
         watch = watchMachineScmWorkspaceChanges(machineId, { ...options,
-            onReady: () => { if (missedChanges) options.onChange(); },
-            onUnavailable: () => { standing = false; } });
+            onReady: () => {
+                const changed = missedChanges || reportedAway;
+                reportedAway = false;
+                if (changed) options.onChange();
+            },
+            onUnavailable: reason => {
+                standing = false;
+                if (readMachineRequestReachabilityFailureCodeV1(reason) || isMachineTransferReachabilityFailureCodeV1(reason.code)) {
+                    reportAway();
+                } else if (reportedAway) {
+                    // The computer answered, only not with a watch: what was open can be read again.
+                    reportedAway = false;
+                    options.onChange();
+                }
+            } });
     };
-    open(false);
+    const updateReachability = () => {
+        if (account?.isCurrent() === false) return;
+        const nextAway = readUnreachable();
+        if (nextAway === machineAway) return;
+        machineAway = nextAway;
+        if (!machineAway) { open(true); return; }
+        watch?.dispose();
+        standing = false;
+        reportAway();
+    };
+    const stopRequests = account ? subscribeMachineRequestReachability(updateReachability, { scope: account.scope, machineId }) : undefined;
+    const stopPresence = subscribeMachineUpdates((serverId, machineIds) => {
+        if (machineIds.includes(machineId) && areServerProfileIdentifiersEquivalent(options.serverId, serverId)) updateReachability();
+    });
     const stopRecovery = subscribeMachineWatchRecovery({ machineId, serverId: options.serverId,
-        account: captureMachineWatchAccount(options.serverId), hasReadyWatch: () => standing }, () => { open(true); });
-    return () => { stopRecovery(); watch?.dispose(); };
+        account, hasReadyWatch: () => standing }, () => { open(true); });
+    open(false);
+    return () => { stopRequests?.(); stopPresence(); stopRecovery(); watch?.dispose(); };
 }

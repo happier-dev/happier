@@ -451,6 +451,67 @@ it('keeps SCM workspace observation parked, delivers changes and native failure 
     });
 });
 
+it('notifies open workspace bindings on Machine loss and lets both bindings stat on recovery', async () => {
+    const { createWorkspaceFileOpenableContentBinding } = await import('@/components/plugins/surfaces/pluginSurfaceOpenableContent');
+    await withMachineHome(async home => {
+        const method = RPC_METHODS.SCM_WORKSPACE_WATCH;
+        let online = true;
+        const publish = async (active: boolean) => {
+            online = active;
+            const machine = createMachineFixture({
+                id: 'shared-machine', active, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain',
+            });
+            const wire = createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine });
+            homes.answer(home.serverId, '/v1/machines/shared-machine', { body: { machine: wire } });
+            await publishMachineInventoryForTest({ serverId: home.serverId, accountId: 'owner' }, [{ ...machine, access: wire.access }]);
+        };
+        home.setAnswer(async call => {
+            if (call.method === RPC_METHODS.STAT_FILE) {
+                if (!online) {
+                    call.refuse('target_unavailable');
+                    return;
+                }
+                await call.reply({ success: true, exists: true, kind: 'file', sizeBytes: 4, modifiedMs: 1, contentHash: 'ab'.repeat(32) });
+            }
+            if (call.method === method && !(call.params as { observationOnly?: boolean; sinceRevision?: number }).observationOnly
+                && (call.params as { sinceRevision?: number }).sinceRevision === undefined) {
+                await call.reply({ status: 'ready', revision: 1 });
+            }
+        });
+        const bind = () => createWorkspaceFileOpenableContentBinding({
+            target: { machineId: 'shared-machine', serverId: home.serverId, rootPath: '/workspace' },
+            filePath: 'prices.xlsx',
+            retainOpenedEdition: true,
+        });
+        const binding = bind();
+        const onChange = vi.fn(() => binding.stat!());
+        const stop = binding.watch!(onChange);
+        let stopFresh: (() => void) | undefined;
+        try {
+            expect(await binding.stat!()).toMatchObject({ status: 'ready' });
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+
+            await publish(false);
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+            expect(await onChange.mock.results[0]!.value).toMatchObject({ status: 'unavailable', errorCode: 'target_unavailable' });
+            await publish(false);
+            expect(onChange).toHaveBeenCalledTimes(1);
+
+            const fresh = bind();
+            expect(await fresh.stat!()).toMatchObject({ status: 'unavailable', errorCode: 'target_unavailable' });
+            const onFreshChange = vi.fn(() => fresh.stat!());
+            stopFresh = fresh.watch!(onFreshChange);
+            await publish(true);
+            await vi.waitFor(() => {
+                expect(onChange).toHaveBeenCalledTimes(2);
+                expect(onFreshChange).toHaveBeenCalledTimes(1);
+            });
+            expect(await onChange.mock.results[1]!.value).toMatchObject({ status: 'ready' });
+            expect(await onFreshChange.mock.results[0]!.value).toMatchObject({ status: 'ready' });
+        } finally { stopFresh?.(); stop(); }
+    });
+});
+
 it('keeps following a workspace after its daemon was replaced and reports the change it may have missed', async () => {
     const { followMachineScmWorkspaceChanges } = await import('@/sync/ops/scm/machineScmWorkspaceWatch');
     await withMachineHome(async home => {

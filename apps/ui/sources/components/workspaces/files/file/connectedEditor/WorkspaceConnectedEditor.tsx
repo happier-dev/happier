@@ -19,6 +19,8 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 
+import { useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachabilityModel';
+import { OfficeComputerAwayLine, OfficeComputerAwayState } from '../OfficeComputerAway';
 import { showFilePageConnectedEditorReview, type FilePageConnectedEditorReview } from '../FilePageHeader';
 import { useConnectedOfficeEditor, type ConnectedOfficeEditorSelection } from '../useConnectedOfficeEditor';
 import { ConnectedEditorPresenter } from './ConnectedEditorPresenter';
@@ -75,6 +77,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const origin = requester && readParentOrigin(requester.scope.serverId);
     const opened = React.useSyncExternalStore(binding.watchOpenedEdition ?? noSubscription, binding.readOpenedEdition ?? noEdition, noEdition);
     const edition = opened && { revision: revisionFromWorkspaceStat(opened.bytes.byteLength, opened.sha256), sha256: opened.sha256 };
+    const reachability = useCheckoutReachability(scope);
     const choices = useConnectedOfficeEditorConnections(source && requester ? requester.scope : null);
     const editor = useConnectedOfficeEditor(requester && edition && origin && source ? {
         ...requester.scope, machineId: source.machineId, source, edition, parentOrigin: origin,
@@ -113,8 +116,12 @@ export function WorkspaceConnectedEditor(props: Readonly<{
                 void editor.open(connection);
             },
         })) : [];
+    const away = reachability.unreachable;
+    // A file that wasn't open yet starts by itself once its computer is back. A removed computer keeps nothing on the page.
+    const waits = away && binding.readOpenedEdition !== undefined && (opened === null || reachability.gone);
     const ordinary = (notice: React.ReactNode) => render.frame(
-        <>{chrome.header(reviews, savedAt)}{notice}</>, render.viewer(undefined, String(viewerEpoch), true),
+        <>{chrome.header(reviews, savedAt)}{away && !waits && !reachability.gone ? <OfficeComputerAwayLine computer={reachability.machineName} /> : null}{notice}</>,
+        waits ? <OfficeComputerAwayState reachability={reachability} /> : render.viewer(undefined, String(viewerEpoch), true),
     );
     const recoveryNotice = recover.error && <ConnectedEditorNewsLine news={{ kind: 'notSaved' }}
         onTryAgain={() => {}} onDownload={chrome.download} />;

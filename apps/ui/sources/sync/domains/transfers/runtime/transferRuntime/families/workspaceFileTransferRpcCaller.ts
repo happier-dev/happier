@@ -1,3 +1,4 @@
+import { readMachineRequestReachabilityFailureCodeV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { resolveMachineRpcAvailabilityFailure } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -53,7 +54,7 @@ export function createWorkspaceFileTransferRpcCaller(params: Readonly<{
                 return {
                     success: false,
                     error: availability?.error ?? (error instanceof Error ? error.message : 'Workspace transfer RPC failed'),
-                    errorCode: availability?.errorCode ?? readTransferFailureCode(error),
+                    errorCode: readMachineRequestReachabilityFailureCodeV1(error) ?? availability?.errorCode ?? readTransferFailureCode(error),
                 } as unknown as TResponse;
             }
         },

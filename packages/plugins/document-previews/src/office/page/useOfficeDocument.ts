@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
+import { computeSha256HexDigest, isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { OpenableContentRef, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { previewOffice } from '../../formats/office.js';
@@ -51,6 +51,7 @@ type Review = {
     busy: boolean;
 };
 const empty = {
+    computerAway: false,
     content: { status: 'loading' } as Content,
     viewer: { status: 'loading' } as Viewer,
     selection: null as OfficeSelection | null,
@@ -95,11 +96,23 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
         let observedSha256: string | undefined;
         let opening: Promise<void> | undefined;
         let dirty = false;
+        let computerAway = false;
         let actionPending = false;
         setState(empty);
 
         function publish(patch: Partial<typeof empty> | ((previous: typeof empty) => Partial<typeof empty>)) {
             if (!signal.aborted) setState(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }));
+        }
+
+        function setComputerAway(away: boolean) {
+            if (computerAway === away) return;
+            computerAway = away;
+            publish({ computerAway });
+        }
+
+        function lostWorkspaceConnection(code: string | undefined): boolean {
+            return file.source.kind === 'workspaceFile' && revision !== undefined
+                && (isMachineRequestReachabilityFailureV1({ code }) || isMachineTransferReachabilityFailureCodeV1(code));
         }
 
         function closeTyping() {
@@ -141,7 +154,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
         }
 
         async function inspectReview(requested: string | undefined) {
-            if (signal.aborted || file.readOnlySnapshot) return;
+            if (signal.aborted || file.readOnlySnapshot || computerAway) return;
             const artifact = file.source.kind === 'artifact';
             if (artifact && (!file.inspectArtifactReview || !file.change || file.change.after.sha256 !== observedSha256)) return;
             const previous = changeId;
@@ -153,6 +166,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                     ...(inspectedSha256 ? { observedSha256: inspectedSha256 } : {}),
                 }, { signal }));
                 if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
+                if (computerAway || (result.kind === 'review' && result.state === 'could_not_check'
+                    && lostWorkspaceConnection(result.code))) return;
                 if (result.kind === 'no_review') {
                     publish({ settledEarlierVersionGone: result.notices?.includes('earlier_version_gone') === true });
                     changeId = undefined;
@@ -187,9 +202,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                 showReview({ ...result, change, index, busy: actionPending });
             } catch (error) {
                 if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
+                const code = documentFailureCode(error, 'office_review_unavailable');
+                if (computerAway || lostWorkspaceConnection(code)) return;
                 changeId = selectedChange ?? previous;
-                showReview({ ...review, state: 'could_not_check', index: review?.index ?? 0,
-                    code: documentFailureCode(error, 'office_review_unavailable'), busy: actionPending });
+                showReview({ ...review, state: 'could_not_check', index: review?.index ?? 0, code, busy: actionPending });
             }
         }
 
@@ -197,6 +213,11 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
             const result = await readDocumentBytes(host, openedRef, signal,
                 observed => observed === revision || typing?.fileChanged(observed) === true);
             if (signal.aborted) return;
+            if (result.status === 'unavailable' && lostWorkspaceConnection(result.code)) {
+                setComputerAway(true);
+                return;
+            }
+            setComputerAway(false);
             if (result.status === 'unchanged') return inspectReview(requested ?? changeId);
             if (result.status !== 'ready') {
                 if (typing?.get().drafts.length) return;
@@ -253,7 +274,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                     typingEdition = new AbortController();
                     typing = createOfficeTyping({ ...edition, adapter: { ...adapter, read: adapter.read, following: adapter.following },
                         host, ref: openedRef, locale: options.current.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,
-                        signal: typingEdition.signal, onOpened: adoptTypedEdition });
+                        signal: typingEdition.signal, canWrite: () => !computerAway, onOpened: adoptTypedEdition });
                 }
                 publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
                 showReview(review);
@@ -293,7 +314,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                 if (before === review) showReview({ ...before, index });
             },
             async operate(kind) {
-                if (!changeId || !review || actionPending) return;
+                if (computerAway || !changeId || !review || actionPending) return;
                 if (kind === 'undo' && (review.state !== 'prepared' || review.change?.notices.includes('earlier_version_gone'))) return;
                 if (kind === 'applyAgain' && review.state !== 'original') return;
                 const requested = changeId;
@@ -314,6 +335,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                     await refresh();
                     if (review?.change?.changeId === requested) {
                         const code = documentFailureCode(error, 'office_edit_unavailable');
+                        if (lostWorkspaceConnection(code)) return;
                         const change = review.change;
                         if (kind === 'undo' && file.source.kind === 'artifact' && code === 'not_found'
                             && !change.notices.includes('earlier_version_gone')) {

@@ -182,6 +182,34 @@ async function setup() {
     };
 }
 
+it('keeps the opened workbook and its review during an outage and opens the next edition on recovery', async () => {
+    const page = await setup();
+    page.action.mockResolvedValue({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    const selection = { kind: 'cells', place: places[0], rects: [], cells: [{ ref: 'B4', value: 12, text: '12' }] } as const;
+    await page.select(selection);
+    const opened = page.view();
+
+    page.action.mockResolvedValue({ kind: 'review', state: 'could_not_check', code: 'machine_offline' });
+    page.stat.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'machine_offline' });
+    await page.changeFile();
+    expect(page.view()).toMatchObject({ computerAway: true });
+    expect(page.view().content).toBe(opened.content);
+    expect(page.view().review).toBe(opened.review);
+    expect(page.view().selection).toEqual(selection);
+    expect(page.open).toHaveBeenCalledTimes(1);
+
+    page.action.mockResolvedValue({ kind: 'no_review' });
+    page.setBytes(workbookWithValue('13'));
+    await page.changeFile();
+    await settle(() => expect(page.view()).toMatchObject({ computerAway: false, content: { status: 'ready', revision: 'rev2' } }));
+
+    page.stat.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'permission_denied' });
+    await page.changeFile();
+    expect(page.view().content.status).toBe('failed');
+});
+
 async function settle(assertion: () => void) {
     await vi.waitFor(async () => { await act(async () => {}); assertion(); });
 }

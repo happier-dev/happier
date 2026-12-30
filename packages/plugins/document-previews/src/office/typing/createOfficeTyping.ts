@@ -37,6 +37,7 @@ export type CreateOfficeTypingOptions = Edition & {
     host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'saveOpenableContent'>;
     locale: string;
     signal?: AbortSignal;
+    canWrite?: () => boolean;
     /** A locally adopted edition. The page can reuse these bytes for its quick preview. */
     onOpened?: (edition: Edition) => void;
 };
@@ -69,7 +70,7 @@ function rebaseParagraph(place: Extract<OfficePlace, { format: 'docx' }>, text: 
 const ready = { kind: 'ready' } as const;
 const changed = { kind: 'changed', reviewing: false } as const;
 
-export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, onOpened }: CreateOfficeTypingOptions): OfficeTyping {
+export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened }: CreateOfficeTypingOptions): OfficeTyping {
     let opened = { bytes, revision, ref };
     let originalDraftBytes: Uint8Array | undefined;
     let comparison: Comparison | undefined;
@@ -237,7 +238,11 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
     }
 
     async function submit(attempt: Attempt) {
-        if (!host.saveOpenableContent) return;
+        if (canWrite?.() === false || !host.saveOpenableContent) {
+            // The computer went off after the press: the changes stay, ready to be saved when it is back.
+            if (state.phase.kind === 'saving') publish({ phase: ready });
+            return;
+        }
         publish({ phase: { kind: 'saving' } });
         let result: OpenableContentSaveResult;
         try {
@@ -327,7 +332,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         },
         begin(place, label) {
             return enqueue(async () => {
-                if (!state.canSave || !editablePhase()) return;
+                if (canWrite?.() === false || !state.canSave || !editablePhase()) return;
                 active = undefined;
                 if (!place) {
                     publish({ editing: { place: null, editable: null }, phase: ready });
@@ -341,7 +346,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             });
         },
         type(text) {
-            if (!active || !editablePhase() || signal?.aborted) return;
+            if (canWrite?.() === false || !active || !editablePhase() || signal?.aborted) return;
             const target = active;
             const { place, base, label } = target;
             const key = keyOf(place);

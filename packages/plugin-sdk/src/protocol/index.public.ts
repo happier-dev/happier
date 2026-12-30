@@ -4,7 +4,7 @@
  * Cross-plugin contribution authoring lives on the sibling `/contributions`
  * entrypoint so the two public owners remain disjoint.
  */
-export { revisionFromWorkspaceStat } from './openableContent.js';
+export { isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, revisionFromWorkspaceStat } from './openableContent.js';
 export { DesignLintResultV1Schema } from './designLintReport.js';
 export { HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema } from './hostedDataViews.js';
 export {
