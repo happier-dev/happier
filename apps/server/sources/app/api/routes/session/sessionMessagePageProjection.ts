@@ -634,7 +634,7 @@ export function projectSessionMessagePage(input: Readonly<{
                 : hasMore
                     || publicationBlocked
                     || externalShareableSnapshot?.publicationBlockedFromSeq !== undefined
-                    || externalShareableSnapshot?.turnSettlementBlockedFromSeq !== undefined,
+                    || (afterSeq !== undefined && externalShareableSnapshot?.turnSettlementBlockedFromSeq !== undefined),
             nextBeforeSeq: sessionListPreviewProjection ? null : nextBeforeSeq,
             nextAfterSeq: sessionListPreviewProjection ? null : nextAfterSeq,
             ...(externalShareableProjection ? { publicationBlocked, externalShareableSnapshot } : {}),

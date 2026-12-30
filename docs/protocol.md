@@ -564,6 +564,10 @@ An `externalShareableV1` message page includes its transaction witnesses in
 the 2 MiB response budget. When that budget shortens a page, continue from its
 `nextAfterSeq` or `nextBeforeSeq`. If the first row and its required witnesses
 cannot fit, the route returns `503 session_transcript_stored_content_unavailable`.
+The turn-settlement witness stops the forward external transcript from consuming
+unsettled content. Forward pages can report `hasMore: true` while waiting for
+settlement. On backward pages, a settlement witness alone does not add another
+page.
 
 UI sockets with purpose `sync` or `concurrent-server-cache` replace their own current
 content demand through `session-consumption-replace`:
