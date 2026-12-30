@@ -590,7 +590,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       }
       if (enrolled) {
         // A cold computer reads and writes no Session record at the Home. Only this daemon can have started this Session.
-        const stopped = await stopDaemonSession(sessionId).catch(() => null);
+        const stopped = await stopDaemonSession(sessionId, { stopIntent: 'lifecycle_control' }).catch(() => null);
         return stopped && (stopped.status === 'not_found' || stopped.status !== 'not_sent' && isTerminalHostPhysicallyRetiredStopResult(stopped))
           ? { kind: 'cancelled', code: 'workflow_startup_session_stopped', execution: { kind: 'session_ready', sessionId } }
           : { kind: 'unresolved', code: 'workflow_startup_session_stop_unconfirmed' };
@@ -599,9 +599,9 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       // receipt. Never use the interrupted claim's observation signal here.
       const stopped = await requestSessionStop({ credentials: params.credentials, idOrPrefix: sessionId,
         stopIntent: 'lifecycle_control',
-        // Only the guest can read which computer runs the Session. Its id proves that this one started it for this step.
+        // The held Run proves this exact Session was started here. Preserve lifecycle intent at loopback.
         ...(heldRun ? { localOwningMachineStop: { machineId: params.machineId, stop: async (id: string) => {
-          const result = await stopDaemonSession(id);
+          const result = await stopDaemonSession(id, { stopIntent: 'lifecycle_control' });
           return result.status === 'not_sent' ? { status: 'not_found' as const } : result;
         } } } : {}) });
       if (!stopped.ok || stopped.sessionId !== sessionId || !isSessionStopConfirmed(stopped)) {

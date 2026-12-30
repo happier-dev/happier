@@ -33,6 +33,7 @@ import type {
 } from './agentRuntime/foregroundAdmissionContract';
 import type { ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, RestartAllSessionRunnersRequestV1, RestartAllSessionRunnersResultV1, RestartSessionRunnerRequestV1, RestartSessionRunnerRequestV2, RestartSessionRunnerResultV1, SessionRunnerRestartModeV1, SessionMetadataPublisherPreconditionV1, SshTunnelEnsureRequest, SshTunnelEnsureResponse, SshTunnelListResponse, SshTunnelMutationResponse, SshTunnelProbeResponse, SessionUsageLimitRecoveryResumePromptModeV1, SpawnSessionNonceResolution } from '@happier-dev/protocol';
 import type { StopSessionResult } from './sessions/stopSessionContract';
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { ProviderAccountUsageAdoptionV1 } from './connectedServices/accountUsage/adoption';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from './connectedServices/daemonAuthBridgeTypes';
 import type {
@@ -648,11 +649,15 @@ export async function notifyDaemonProviderAccountUsageAdoption(
 
 export async function stopDaemonSession(
   sessionId: string,
-  options: DaemonControlRequestOptions = {},
+  options: DaemonControlRequestOptions & { stopIntent?: SessionStopIntent } = {},
 ): Promise<StopSessionResult | typeof DAEMON_CONTROL_NOT_SENT_NO_DAEMON> {
   const { StopSessionResultSchema } = await import('./sessions/stopSessionContract');
-  const result: unknown = await daemonPost('/stop-session', { sessionId }, {
-    ...options,
+  const { stopIntent, ...requestOptions } = options;
+  const result: unknown = await daemonPost('/stop-session', {
+    sessionId,
+    ...(stopIntent === 'lifecycle_control' ? { stopIntent } : {}),
+  }, {
+    ...requestOptions,
     allowLocalSessionControl: true,
     reportNoDaemonBeforeDispatch: true,
   });

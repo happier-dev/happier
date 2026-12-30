@@ -4671,7 +4671,8 @@ export function createDaemonControlApp({
   typed.post('/stop-session', {
     schema: {
       body: z.object({
-        sessionId: z.string()
+        sessionId: z.string(),
+        stopIntent: z.optional(z.literal('lifecycle_control')),
       }),
       response: {
         200: StopSessionResultSchema,
@@ -4680,12 +4681,11 @@ export function createDaemonControlApp({
     },
     preHandler: requireAuth,
   }, async (request, reply) => {
-    const { sessionId } = request.body;
-
+    const { sessionId, stopIntent = 'explicit_stop' } = request.body;
     logger.debug(`[CONTROL SERVER] Stop session request: ${sessionId}`);
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     try {
-      return await lifetime.run(() => stopSession(sessionId, 'explicit_stop', lifetime.signal));
+      return await lifetime.run(() => stopSession(sessionId, stopIntent, lifetime.signal));
     } finally { lifetime.dispose(); }
   });
 

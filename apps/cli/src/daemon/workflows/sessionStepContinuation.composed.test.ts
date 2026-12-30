@@ -81,15 +81,17 @@ import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessio
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { signOwnInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
-import { hashProcessCommand, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, readKeptScopedSession, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { reopenEndedScopedSession, reopenWaitingScopedSessions } from '@/daemon/sessions/reopenScopedSession';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { bindHeldWorkflowRun, writeDaemonState } from '@/persistence';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import * as daemonControl from '@/daemon/controlClient';
+import { startDaemonSessionControlRuntime } from '@/daemon/startup/startDaemonSessionControlRuntime';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
-import { createStopSession } from '@/daemon/sessions/stopSession';
 import type { TrackedSession } from '@/daemon/types';
 import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -1010,7 +1012,8 @@ describe('a guest Workflow step on a restricted computer', () => {
     ['plain', 'stop during second wait'], ['e2ee', 'stop during second wait'], ['plain', 'native reader'], ['plain', 'quota probe'], ['e2ee', 'quota probe'],
     ['plain', 'native reader after second wait'],
     ['e2ee', 'stop queued later input'], ['e2ee', 'stop accepted later input'],
-    ['e2ee', 'stop before input is stored'],
+    ['e2ee', 'stop before input is stored'], ['e2ee', 'stop before input is stored on a signed-in computer'],
+    ['e2ee', 'stop with the first input waiting'],
     ['plain', 'refused before acceptance'], ['e2ee', 'refused before acceptance'],
     ['plain', 'renewed sign-in'], ['e2ee', 'renewed sign-in'],
     ['plain', 'reply before report'], ['e2ee', 'reply before report'],
@@ -1069,6 +1072,12 @@ describe('a guest Workflow step on a restricted computer', () => {
       }));
       const token = await auth.createToken(owner.id, { restrictedMachine: { v: 1, homeId, machineId, installationId } },
         { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+      const signedInComputer = phase === 'stop before input is stored on a signed-in computer';
+      const firstInputWaiting = phase === 'stop with the first input waiting';
+      const stopBeforeInput = signedInComputer || firstInputWaiting || phase === 'stop before input is stored';
+      const runToken = signedInComputer
+        ? await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })
+        : token;
       const workflow = { purpose: 'invocation' as const, runId: randomUUID(), invocationRecordId: randomUUID() };
       const stopLaterInput = phase === 'stop queued later input' || phase === 'stop accepted later input';
       const restartsAfterSecondWait = phase === 'native reader after second wait';
@@ -1078,7 +1087,7 @@ describe('a guest Workflow step on a restricted computer', () => {
       const requestId = `workflow:${workflow.runId}:${creationRecordId}`;
       const runKey = randomBytes(32);
       const sessionId = deriveHeldWorkflowStepSessionId(runKey, requestId);
-      const credentials = bindHeldWorkflowRun({ token, encryption: null }, {
+      const credentials = bindHeldWorkflowRun({ token: runToken, encryption: null }, {
         runId: workflow.runId,
         requesterAccountId: guest.id,
         birth: { runDataKey: encodeBase64(runKey), dataEncryptionKey: 'unused',
@@ -1147,7 +1156,7 @@ describe('a guest Workflow step on a restricted computer', () => {
         await db.accessKey.create({ data: { accountId: guest.id, machineId, sessionId, data: 'plain-fixture' } });
       }
       const trackingKey = mintSessionTrackingKey();
-      const runner = phase === 'stop before input is stored'
+      const runner = stopBeforeInput
         ? spawnInlineNodeTestProcess("process.send('ready'); setInterval(() => {}, 1000)", { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
         : undefined;
       const runnerExited = runner && once(runner, 'exit');
@@ -1158,35 +1167,85 @@ describe('a guest Workflow step on a restricted computer', () => {
         });
         await once(runner, 'message');
       }
+      const scopedSessionRequester = {
+        attribution: { accountId: guest.id, serverId: homeId, machineId, installationId }, homeServerIdentityId: homeId, start,
+        ...(mode === 'e2ee' ? { sessionKeyDigest: digestScopedSessionKey(sessionId, sessionKey) } : {}),
+      };
+      const readRunnerIdentity = runner?.pid ? await readProcessIdentityByPid(runner.pid) : null;
+      if (runner && !readRunnerIdentity) throw new Error('Expected the startup runner identity');
+      const runnerIdentity = readRunnerIdentity ? {
+        startedBy: 'daemon' as const,
+        processStartTimeMs: readRunnerIdentity.processStartTimeMs,
+        processCommandHash: hashProcessCommand(readRunnerIdentity.command),
+      } : undefined;
       await writeSessionMarker({
         trackingKey, pid: runner?.pid ?? process.pid, happySessionId: sessionId,
         respawn: { version: 1, directory: '/repo' },
-        scopedSessionRequester: {
-          attribution: { accountId: guest.id, serverId: homeId, machineId, installationId }, homeServerIdentityId: homeId, start,
-          ...(mode === 'e2ee' ? { sessionKeyDigest: digestScopedSessionKey(sessionId, sessionKey) } : {}),
-        },
+        scopedSessionRequester,
+        ...runnerIdentity,
       });
       const originalId = deriveWorkflowSessionInputLocalIdV2(workflow);
+      const enqueueOriginalInput = async () => {
+        const homeSocket = Object.assign(createAuthenticatedFakeSocket({ data: {
+          clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId,
+          authAuthority: 'account_automation',
+        } }), { handshake: { auth: { token } } });
+        registerSessionPendingEnqueueHandler(owner.id, homeSocket as unknown as Socket, 1, {
+          restrictedInstallationOnly: true,
+        });
+        const clientSocket = createFakeSocket({
+          timeout: () => ({ emitWithAck: (event: string, payload: unknown) =>
+            new Promise(resolve => { void getSocketHandler(homeSocket, event)(payload, resolve); }) }),
+        });
+        const machineEnqueues: Pick<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0], 'request' | 'options'>[] = [];
+        const machineAdmissionTransport = (request: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['request'],
+          options?: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['options']) => {
+          machineEnqueues.push({ request, options });
+          return enqueueSessionPendingByMachineOnSocket({
+            socket: clientSocket as unknown as NonNullable<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['socket']>,
+            machineId, readInstallation: () => installation, request, options,
+          });
+        };
+        return await enqueueWorkflowSessionInput({
+          credentials, sessionId, workflow, targetMachineId: machineId, text: stopLaterInput ? 'Do the second job' : 'Do the first job',
+          machineAdmissionTransport,
+        });
+      };
       if (runner && runnerExited) {
         const pid = runner.pid!;
-        const identity = await readProcessIdentityByPid(pid);
-        if (!identity) throw new Error('Expected the startup runner identity');
-        const tracked: TrackedSession = { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', childProcess: runner,
-          processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(identity.command) };
-        const stop = createStopSession({
-          trackedSessionsByKey: new Map([[trackingKey, tracked]]),
-          waitForTrackedRunnersExit: async () => { await runnerExited; return true; },
+        const tracked: TrackedSession = { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
+          childProcess: runner, ...runnerIdentity, scopedSessionRequester };
+        const daemonCredentials = { token: signedInComputer
+          ? await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })
+          : token, encryption: null };
+        const daemonSessionMutationCustody = createDaemonSessionMutationCustody({ credentials: daemonCredentials });
+        onTestFinished(async () => await daemonSessionMutationCustody.close());
+        const startControl = (trackedSessionsByKey: Map<typeof trackingKey, TrackedSession>) => startDaemonSessionControlRuntime({
+          machineId, serverId: configuration.activeServerId, serverBaseUrl: origin, externalActionAccountId: owner.id,
+          credentials: daemonCredentials, api: {} as never, daemonSessionMutationCustody,
+          connectedServicesMaterializationBaseDir: join(homeDir, 'connected-services'),
+          getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+          trackedSessionsByKey,
+          spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+          getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+          connectedServicesRestartRequestedSessions: new Set(),
+          startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+          beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {},
+          processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0' },
         });
-        const controlToken = randomUUID();
-        const control = createDaemonControlApp({ machineId, controlToken, getChildren: () => [tracked],
-          stopSession: id => stop(id), spawnSession: async () => { throw new Error('Stop starts nothing'); },
-          requestShutdown: () => {}, onHappySessionWebhook: () => {},
-        });
-        onTestFinished(async () => await control.close());
-        await control.listen({ host: '127.0.0.1', port: 0 });
-        const address = control.server.address();
-        if (!address || typeof address === 'string') throw new Error('Expected the local daemon control port');
-        writeDaemonState({ pid: process.pid, httpPort: address.port, controlToken, startedAt: Date.now(), startedWithCliVersion: 'test' });
+        const control = await startControl(new Map([[trackingKey, tracked]]));
+        let runningControl = control;
+        onTestFinished(async () => await runningControl.stopControlServer());
+        const inputWhere = { sessionId_localId: { sessionId, localId: originalId } };
+        if (firstInputWaiting) {
+          expect(await enqueueOriginalInput()).toMatchObject({ status: 'accepted', localId: originalId });
+          expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: inputWhere })).toMatchObject({ status: 'queued' });
+          expect(await db.sessionMessage.findUnique({ where: inputWhere })).toBeNull();
+        }
+        writeDaemonState({ pid: process.pid, httpPort: control.controlPort, controlToken: control.controlToken,
+          startedAt: Date.now(), startedWithCliVersion: 'test' });
+        const stop = vi.spyOn(daemonControl, 'stopDaemonSession');
+        onTestFinished(() => { stop.mockRestore(); });
 
         const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
         const operation: ActionOperationSnapshotV1 = { version: 1, operationId: randomUUID(), revision: 3, actionId, requestId,
@@ -1208,35 +1267,45 @@ describe('a guest Workflow step on a restricted computer', () => {
           terminalParent: true, cancellationRequested: true,
         });
         expect(requests).toContainEqual({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/${encodeURIComponent(originalId)}/discard`,
-          status: 404, signed: true });
+          status: firstInputWaiting ? 200 : 404, signed: !signedInComputer });
+        await expect(stop.mock.results[0]?.value).resolves.toEqual({ status: 'stopped' });
         expect(outcome).toEqual({ kind: 'cancelled', code: 'workflow_startup_session_stopped', execution: { kind: 'session_ready', sessionId } });
         expect(runner.exitCode !== null || runner.signalCode !== null).toBe(true);
+        // Home has not published the Session's exit. The local exit receipt still settles the step.
+        await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true } }))
+          .resolves.toEqual({ active: true });
+        if (firstInputWaiting) {
+          expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: inputWhere })).toMatchObject({
+            status: 'discarded', discardedReason: 'session_input_cancelled',
+          });
+          expect(await db.sessionMessage.findUnique({ where: inputWhere })).toBeNull();
+          const kept = await readKeptScopedSession(sessionId);
+          expect(kept?.sessionId).toBe(sessionId);
+          expect(kept?.personStoppedAt).toBeUndefined();
+
+          const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId }));
+          const recoveryHost = { token: daemonCredentials.token, serverId: configuration.activeServerId,
+            serverHttpBaseUrl: origin, machineId, spawnSession };
+          // Let the Home publish the dead runner's inactive projection, as it
+          // can do after the exact exit receipt has settled the Run.
+          await db.session.update({ where: { id: sessionId }, data: { active: false } });
+          await reopenEndedScopedSession(recoveryHost, sessionId);
+          const wakeEvidence = requests.filter(request => request.method === 'GET' && request.status === 200
+            && request.url === `/v2/sessions/${sessionId}/pending`);
+          expect(wakeEvidence).not.toHaveLength(0);
+          expect(spawnSession).not.toHaveBeenCalled();
+
+          await control.stopControlServer();
+          runningControl = await startControl(new Map());
+          const readsBeforeRestart = requests.length;
+          await reopenWaitingScopedSessions(recoveryHost);
+          expect(requests.slice(readsBeforeRestart)).toContainEqual({ method: 'GET', url: `/v2/sessions/${sessionId}`,
+            status: 200, signed: true });
+          expect(spawnSession).not.toHaveBeenCalled();
+        }
         return;
       }
-      const homeSocket = Object.assign(createAuthenticatedFakeSocket({ data: {
-        clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId,
-        authAuthority: 'account_automation',
-      } }), { handshake: { auth: { token } } });
-      registerSessionPendingEnqueueHandler(owner.id, homeSocket as unknown as Socket, 1, {
-        restrictedInstallationOnly: true,
-      });
-      const clientSocket = createFakeSocket({
-        timeout: () => ({ emitWithAck: (event: string, payload: unknown) =>
-          new Promise(resolve => { void getSocketHandler(homeSocket, event)(payload, resolve); }) }),
-      });
-      const machineEnqueues: Pick<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0], 'request' | 'options'>[] = [];
-      const machineAdmissionTransport = (request: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['request'],
-        options?: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['options']) => {
-        machineEnqueues.push({ request, options });
-        return enqueueSessionPendingByMachineOnSocket({
-          socket: clientSocket as unknown as NonNullable<Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['socket']>,
-          machineId, readInstallation: () => installation, request, options,
-        });
-      };
-      const originalAdmission = await enqueueWorkflowSessionInput({
-        credentials, sessionId, workflow, targetMachineId: machineId, text: stopLaterInput ? 'Do the second job' : 'Do the first job',
-        machineAdmissionTransport,
-      });
+      const originalAdmission = await enqueueOriginalInput();
       expect(originalAdmission, JSON.stringify({ originalAdmission, requests })).toMatchObject({ status: 'accepted', localId: originalId });
 
       const binding = { accountId: guest.id, sessionId, machineId };

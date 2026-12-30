@@ -1,3 +1,18 @@
+import { once } from 'node:events';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { startDaemonSessionControlRuntime } from '@/daemon/startup/startDaemonSessionControlRuntime';
+import { readProcessIdentityByPid } from '@/daemon/processIdentity';
+import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { writeDaemonState } from '@/persistence';
+import { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
+import { registerSessionArchiveRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionArchiveRoutes';
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { zstdCompressSync } from 'node:zlib';
@@ -765,4 +780,127 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       expect((await census()).targets).toEqual([]);
     } finally { restore(); await app.close(); }
   });
+  it('keeps a local Session closed after Archive and starts it for the next message after Unarchive', async ({ onTestFinished }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-local-archive-'));
+    const origin = 'http://archive-home.test';
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    reloadConfiguration();
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const token = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+    const credentials = { token, encryption: null };
+    const { installationId } = await installationStore.readOrCreateInstallationIdentity();
+    const homeId = await getOrCreateServerIdentityId();
+    const machineId = randomUUID();
+    const sessionId = randomUUID();
+    const target = { homeId, accountId: owner.id, sessionId, machineId, installationId };
+    await db.machine.create({ data: {
+      id: machineId, accountId: owner.id, installationId, active: true,
+      metadata: encodePlainMachineStoredContent({ host: 'archive', platform: 'linux', happyCliVersion: 'test',
+        homeDir: directory, happyHomeDir: directory }),
+      dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+      operationProtocolCapabilitiesRevision: 1,
+    } });
+    const metadata = createTestMetadata({ machineId, path: directory, flavor: 'codex', codexSessionId: randomUUID(),
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } });
+    await db.session.create({ data: { id: sessionId, accountId: owner.id, tag: randomUUID(), active: true,
+      encryptionMode: 'plain', metadata: JSON.stringify(metadata), runtimeMachineTarget: target } });
+    expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+      accountId: owner.id, sessionId, machineId, data: MACHINE_PLAIN_DATA_KEY_MARKER,
+    }))).toMatchObject({ ok: true });
+    await updateMachineRegistration(current => ({ ...current, accountId: owner.id, machineId, confirmedByServer: true }));
+
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    registerSessionArchiveRoutes(app); registerSessionListingRoutes(app); registerSessionPatchRoute(app);
+    registerAccountEncryptionRoutes(app); sessionPendingRoutes(app); featuresRoutes(app);
+    await app.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    onTestFinished(async () => { restoreHttp(); await app.close(); });
+    const rpc = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(
+      markRpcRequestDisposition(new Error('Machine RPC did not dispatch'), 'notSent'));
+    onTestFinished(() => { rpc.mockRestore(); });
+
+    const runner = spawnInlineNodeTestProcess("process.send('ready'); setInterval(() => {}, 1000)", { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(runner, 'exit');
+    onTestFinished(async () => {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGKILL');
+      await exited;
+    });
+    await once(runner, 'message');
+    const pid = runner.pid;
+    const identity = pid ? await readProcessIdentityByPid(pid) : null;
+    if (!pid || !identity) throw new Error('Expected the local Session runner identity');
+    const trackingKey = mintSessionTrackingKey();
+    const custody = createDaemonSessionMutationCustody({ credentials });
+    onTestFinished(async () => await custody.close());
+    const control = await startDaemonSessionControlRuntime({
+      machineId, serverId: configuration.activeServerId, serverBaseUrl: origin, externalActionAccountId: owner.id,
+      credentials, api: {} as never, daemonSessionMutationCustody: custody,
+      connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
+      getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+      trackedSessionsByKey: new Map([[trackingKey, { trackingKey, pid, startedBy: 'daemon', happySessionId: sessionId,
+        childProcess: runner, processStartTimeMs: identity.processStartTimeMs,
+        processCommandHash: hashProcessCommand(identity.command),
+        happySessionMetadataFromLocalWebhook: metadata, spawnOptions: { directory, existingSessionId: sessionId } }]]),
+      spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+      getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+      connectedServicesRestartRequestedSessions: new Set(),
+      startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+      beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0' },
+    });
+    onTestFinished(async () => await control.stopControlServer());
+    writeDaemonState({ pid: process.pid, httpPort: control.controlPort, controlToken: control.controlToken,
+      startedAt: Date.now(), startedWithCliVersion: 'test' });
+    const publishExit = exited.then(async ([code, signal]) => {
+      await control.onChildExited(pid, { reason: 'process-exited', code, signal });
+      // Session transport publishes the child exit to Home.
+      await db.session.update({ where: { id: sessionId }, data: { active: false } });
+    });
+    const startFor = vi.fn(async (_options: SpawnSessionOptions) => ({ type: 'success' as const, sessionId }));
+    const outcomes: Awaited<ReturnType<typeof activatePendingInactiveSession>>[] = [];
+    const recovery = createPendingSessionActivationRecovery({ token, activate: async input => {
+      if (input.sessionId !== sessionId) return;
+      outcomes.push(await activatePendingInactiveSession({ ...input, credentials, machineId,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
+        spawnSessionForInternalResume: startFor,
+      }));
+    }, warn: (_message, _input, error) => { throw error; } });
+    const enqueue = async (localId: string) => await enqueuePendingQueueV2MessageViaHttp({ token, sessionId,
+      executionAuthority: 'present_user',
+      body: { localId, messageRole: 'user', targetMachineId: machineId, requestedAction: { v: 1, kind: 'enqueue' },
+        resumeWhenAvailable: true, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Continue.' } } } },
+    });
+    await runWithServerHttpBaseUrl(origin, async () => {
+      const first = randomUUID();
+      expect(await enqueue(first)).toMatchObject({ didWrite: true });
+      expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: first } } }))
+        .toMatchObject({ status: 'queued' });
+      await expect(setSessionArchivedState({ credentials, sessionId, archived: true }))
+        .resolves.toMatchObject({ ok: true, archivedAt: expect.any(Number) });
+      await publishExit;
+      expect(rpc).toHaveBeenCalled();
+      const archived = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+      expect(archived).toMatchObject({ active: false, archivedAt: expect.any(Date) });
+      expect(JSON.parse(archived.metadata)).not.toHaveProperty('sessionExplicitStopV1');
+      await recovery.recoverAfterConnect();
+      expect(startFor).not.toHaveBeenCalled();
+
+      await expect(setSessionArchivedState({ credentials, sessionId, archived: false }))
+        .resolves.toMatchObject({ ok: true, archivedAt: null });
+      const next = randomUUID();
+      expect(await enqueue(next)).toMatchObject({ didWrite: true });
+      expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } }))
+        .toMatchObject({ pendingActivationStatus: 'waiting', pendingActivationRequestId: next });
+      await recovery.recoverAfterConnect();
+      expect(outcomes.at(-1)).toMatchObject({ status: 'activated' });
+      expect(startFor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: sessionId }), expect.anything());
+    });
+  }, 30_000);
+
 });

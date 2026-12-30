@@ -259,10 +259,11 @@ describe('requestSessionStop', () => {
   });
 
   it.each([
-    { disposition: 'notSent', reason: null },
-    { disposition: 'outcomeUnknown', reason: 'transport_ambiguous' },
-    { disposition: 'receiver reply', reason: 'runner_signal_incomplete' },
-  ] as const)('uses the owning local Machine only when the RPC disposition proves no dispatch ($disposition)', async ({ disposition, reason }) => {
+    { disposition: 'notSent', reason: null, stopIntent: 'explicit_stop' },
+    { disposition: 'notSent', reason: null, stopIntent: 'lifecycle_control' },
+    { disposition: 'outcomeUnknown', reason: 'transport_ambiguous', stopIntent: 'explicit_stop' },
+    { disposition: 'receiver reply', reason: 'runner_signal_incomplete', stopIntent: 'explicit_stop' },
+  ] as const)('uses the owning local Machine only when the RPC disposition proves no dispatch ($disposition, $stopIntent)', async ({ disposition, reason, stopIntent }) => {
     const sessionId = 'sess_caller_local_machine';
     const machineId = 'machine-caller-local';
     await updateMachineRegistration(() => ({ machineId }));
@@ -278,11 +279,15 @@ describe('requestSessionStop', () => {
     listSessionMarkersMock.mockResolvedValue([]);
 
     const { requestSessionStop } = await import('./requestSessionStop');
-    const result = await requestSessionStop({ stopIntent: 'explicit_stop',
+    const result = await requestSessionStop({ stopIntent,
       credentials: { token: 'token_test', encryption: null }, idOrPrefix: sessionId });
     if (disposition === 'notSent') {
       expect(result).toMatchObject({ ok: true, sessionId, stopped: true });
-      expect(stopDaemonSessionMock).toHaveBeenCalledWith(sessionId);
+      if (stopIntent === 'lifecycle_control') {
+        expect(stopDaemonSessionMock).toHaveBeenCalledWith(sessionId, { stopIntent });
+      } else {
+        expect(stopDaemonSessionMock).toHaveBeenCalledWith(sessionId);
+      }
     } else {
       expect(result).toMatchObject({ ok: true, sessionId, stopped: false,
         stopOutcome: { status: 'physical_stop_unconfirmed', reason } });

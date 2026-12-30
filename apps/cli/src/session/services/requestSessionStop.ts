@@ -575,6 +575,11 @@ export async function requestSessionStop(params: Readonly<{
           return { ...physicalStopResult.result, ok: true };
         }
         if (physicalStopResult.status === 'stopped') {
+          // Held startup recovery on the owning Machine has the exact runner's exit receipt.
+          // Its Home projection can lag that receipt, including while the first input is still unaccepted.
+          if (localStop && params.credentials.heldWorkflowRun) {
+            return { ok: true, sessionId: resolved.sessionId, stopped: true };
+          }
           phase = 'observe_inactive';
           const sessionInactive = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.inactive_projection', () => readSessionInactive({
             token: params.credentials.token,
@@ -624,8 +629,9 @@ export async function requestSessionStop(params: Readonly<{
     let physicalStopResult: StopSessionAttemptResult;
     phase = 'stop_local_daemon';
     try {
-      const daemonResult = signal
-        ? await stopDaemonSession(resolved.sessionId, { signal })
+      const daemonResult = params.stopIntent === 'lifecycle_control'
+        ? await stopDaemonSession(resolved.sessionId, { stopIntent: params.stopIntent, ...(signal ? { signal } : {}) })
+        : signal ? await stopDaemonSession(resolved.sessionId, { signal })
         : await stopDaemonSession(resolved.sessionId);
       physicalStopResult = daemonResult.status === 'not_sent' ? { status: 'not_found' } : daemonResult;
     } catch (error) {
