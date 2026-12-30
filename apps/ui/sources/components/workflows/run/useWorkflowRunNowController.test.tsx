@@ -685,7 +685,7 @@ describe('useWorkflowRunNowController', () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source,
         project: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId, projectFiles: { kind: 'none' } } } });
     });
-    expect(resolves).toEqual([expect.objectContaining({ poolId, purpose: 'session' })]);
+    expect(resolves).toEqual([expect.objectContaining({ poolId, purpose: 'workflow' })]);
     expect(executeMock).toHaveBeenCalledTimes(1);
     expect(executeMock.mock.calls[0]?.[0].target).toEqual({ kind: 'machine', machineId: 'machine-1',
       project: { machineId: 'machine-1', directory: '~', sessionPlacement: { kind: 'machine',
@@ -1206,26 +1206,12 @@ describe('useWorkflowRunNowController', () => {
     expect(made).toHaveLength(0);
     await hook.unmount();
   });
-  it.each([['restricted', 'managedMachines.creation.poolComputersRestricted'], ['full', 'machinePools.resolveMaximumReached']] as const)(
-    'says why a full Pool can\'t use its own computers again (%s access)', async (accessClass, message) => {
+  it("says that a full Pool may start no more computers", async () => {
     const { press, made, poolA, hook } = await openHomeThatMakesComputers();
-    expect(await press(poolA, 'starts')).toBe('machine-1');
-    const computer = createMachineFixture({ id: 'machine-1', accessClass });
-    storage.setState({ machines: { [computer.id]: computer }, machineListByServerId: { [homeA]: [computer] }, machinePoolListByServerId: { [homeA]: [{
-      pool: { id: poolA.poolId, name: 'Pool', description: null, revision: 1, createdAt: 1, updatedAt: 1, members: [
-        { presetId: 'setup-a', priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 1, machines: [{ machineId: 'machine-1', state: 'connected' }] }] },
-      availability: { state: 'known', connectedCount: 1, enabledCount: 1 } }] } });
-    Object.assign(made[0]!.row, { homeCreation: undefined, custodianAccountId: 'account-b', enrollmentAccountId: 'account-a',
-      controller: { machineId: 'their-computer', installationId: 'their-installation' } });
-    homes.answer(homeA, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [made[0]!.answer().body] } }) });
     homes.answer(homeA, 'POST /v1/machines/pools/resolve', { body: { kind: 'unavailable', poolId: poolA.poolId, reason: 'maximum_reached' } });
-    expect(await press(poolA, 'starts', '00000000-0000-4000-8000-0000000000c1')).toBe(
-      accessClass === 'restricted' ? 'machine-1' : null);
-    expect(executeMock).not.toHaveBeenCalled();
-    expect(hook.getCurrent().refusal?.message, JSON.stringify(hook.getCurrent().refusal)).toBe(message);
-    expect(hook.getCurrent().refusal?.machineLink?.target ?? null).toEqual(
-      accessClass === 'restricted' ? { serverId: homeA, machineId: 'machine-1' } : null);
-    expect(made).toHaveLength(1);
+    expect(await press(poolA, 'starts')).toBeNull();
+    expect(hook.getCurrent().refusal?.message, JSON.stringify(hook.getCurrent().refusal)).toBe('machinePools.resolveMaximumReached');
+    expect(made).toHaveLength(0);
     await hook.unmount();
   });
   it('names the reason when the Pool itself is gone', async () => {

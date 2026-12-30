@@ -112,8 +112,6 @@ export type WorkflowComputerRefusalDetails = Readonly<{
     startsWithoutAccountKey?: true;
     machine?: Readonly<{ serverId: string; machineId: string }>;
 }>;
-/** A Pool at its maximum: whether some of its computers take work again with full access. */
-export type WorkflowFullPoolDetails = Readonly<{ restrictedComputers?: boolean; machine?: Readonly<{ serverId: string; machineId: string }> }>;
 
 type WorkflowProblemShape = Readonly<{
     titleKey?: TranslationKeyNoParams;
@@ -648,7 +646,7 @@ function resolveWorkflowProblemCopy(
     if (error instanceof WorkflowActionError && error.rawCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) return present(null, UNAVAILABLE_TARGET);
     // A cloud computer that couldn't be made for the Run keeps its own reason.
     const creation = error instanceof WorkflowActionError && error.rawCode !== null
-        ? describeMachinePoolRefusal(error.rawCode, error.rawDetails as WorkflowFullPoolDetails | undefined)
+        ? describeMachinePoolRefusal(error.rawCode)
             ?? presentSessionStartupFailureCause(error.rawCode) ?? describeComputerNotReady(error.rawCode) : undefined;
     return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}), ...(machineLink ? { machineLink } : {}) };
 }
@@ -660,9 +658,9 @@ function describeComputerNotReady(code: string): string | undefined {
 }
 
 /** The Pool's own answer, never the limit of a preset in it. */
-function describeMachinePoolRefusal(code: string, details?: WorkflowFullPoolDetails): string | undefined {
+function describeMachinePoolRefusal(code: string): string | undefined {
     return code === 'pool_not_found' ? t('machinePools.poolNotFound')
-        : code === 'maximum_reached' ? describeMachinePoolUnavailable({ reason: code, restrictedComputers: details?.restrictedComputers }) : undefined;
+        : code === 'maximum_reached' ? describeMachinePoolUnavailable({ reason: code }) : undefined;
 }
 
 /** A known private-read reason from the metadata owner uses the same presentation as an Action failure. */
