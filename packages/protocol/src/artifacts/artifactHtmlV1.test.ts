@@ -238,6 +238,18 @@ describe('Artifact HTML bundle V1', () => {
     expect(imports[entry![1]!]).toContain(contentBase64);
   });
 
+  it.each(['\u2028', '\u2029'])('keeps the name of a page script on one line when its path holds a line separator', separator => {
+    const input = artifactHtmlBundleFromBodyV1(`<script type="module" src="a${separator}alert(1).js"></script>`);
+    input.files[`a${separator}alert(1).js`] = { mime: 'text/javascript', contentBase64: encodeBase64(new TextEncoder().encode('start();')) };
+
+    const html = buildArtifactHtmlDocumentV1(input, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
+
+    const script = /data:text\/javascript;base64,([^"]+)/u.exec(html)![1]!;
+    expect(Buffer.from(script, 'base64').toString('utf8').split(/[\n\r\u2028\u2029]/u)).toEqual([
+      'start();', `//# sourceURL=https://happier-bundle.invalid/a${encodeURIComponent(separator)}alert(1).js`,
+    ]);
+  });
+
   it('lets a verified plugin defer an optional bare dynamic import to the browser', () => {
     const makeBundle = (source: string, importMap = '') => {
       const input = artifactHtmlBundleFromBodyV1(`${importMap}<script type="module" src="main.js"></script>`);
