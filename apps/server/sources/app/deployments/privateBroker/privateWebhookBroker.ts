@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { openPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
@@ -43,7 +44,7 @@ export async function readPrivateWebhookVerifierEntry(store: Pick<Store, 'readEn
 
 type SignedEvidence = NonNullable<ReturnType<typeof verifyPluginWebhookEvidenceV1>>;
 type EventDispatch = (reference: BrokerWebhookVerifierReferenceV1, permission: BrokerPermissionRefV1,
-    event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence, now: number) => Promise<BrokerEventWorkflowTriggerV1 | void>;
+    event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence, now: number) => Promise<BrokerEventWorkflowTriggerV1 | ActionExecuteFailure | void>;
 
 export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>,
     settings: BrokerEntryKeyring & Readonly<{ brokerId: string;
@@ -129,8 +130,9 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
             const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
             if (event) {
                 for (const permission of eventPermissions) {
-                    const trigger = await dispatch(reference, permission, event, evidence, now.getTime());
-                    if (trigger) workflowTriggers.push(trigger);
+                    const outcome = await dispatch(reference, permission, event, evidence, now.getTime());
+                    if (outcome && 'ok' in outcome) return reply.code(503).send(outcome);
+                    if (outcome) workflowTriggers.push(outcome);
                 }
             }
             return { ok: true, ...evidence, workflowTriggers };

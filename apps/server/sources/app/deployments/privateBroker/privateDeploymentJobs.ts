@@ -147,10 +147,15 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         });
         if (!effect.success || !await platformTargetSupportsRole(effect.data.target, 'deploy')) return;
         const admitted = Promise.withResolvers<void>();
+        let admissionFailure: ReturnType<typeof brokerUnavailable> | undefined;
         const finished = runConsumedPrivateBrokerOperation({
             store, operationId, digest, signal, success: brokerDeploymentEffectResultV1,
             consume: () => store.consumeJobEntries(digests, operationId, digest, { permissionResourceId }),
-            readOutcome: () => store.readOutcome(operationId), preInvocationFailure: brokerUnavailable,
+            readOutcome: () => store.readOutcome(operationId),
+            preInvocationFailure: () => {
+                admissionFailure = brokerUnavailable();
+                return admissionFailure;
+            },
             run: entries => {
                 admitted.resolve();
                 return runEffect(effect.data, entries.find(entry => matchesSavedSecretPin(entry, credential.resourceId)
@@ -161,6 +166,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         activeWebhookEffects.add(finished);
         // The consume is durable by the time ingress acknowledges. Settlement stays with the Broker.
         await Promise.race([admitted.promise, finished]);
+        return admissionFailure;
     }
 
     async function deploy(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
