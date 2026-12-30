@@ -12275,6 +12275,20 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.sourcesUnavailable'
     | 'plugins.triage.tasks.started'
     | 'plugins.triage.tasks.statusDropUnavailable'
+    | 'plugins.triage.tasks.steps.added'
+    | 'plugins.triage.tasks.steps.agentReturned'
+    | 'plugins.triage.tasks.steps.agentTook'
+    | 'plugins.triage.tasks.steps.asked'
+    | 'plugins.triage.tasks.steps.askedYou'
+    | 'plugins.triage.tasks.steps.done'
+    | 'plugins.triage.tasks.steps.earlier'
+    | 'plugins.triage.tasks.steps.returned'
+    | 'plugins.triage.tasks.steps.took'
+    | 'plugins.triage.tasks.steps.wasAsked'
+    | 'plugins.triage.tasks.steps.youAdded'
+    | 'plugins.triage.tasks.steps.youAsked'
+    | 'plugins.triage.tasks.steps.youTook'
+    | 'plugins.triage.tasks.steps.youWereAsked'
     | 'plugins.triage.tasks.taskTitle'
     | 'plugins.triage.tasks.thisWeek'
     | 'plugins.triage.tasks.title'
@@ -24876,6 +24890,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.sourcesUnavailable",
   "plugins.triage.tasks.started",
   "plugins.triage.tasks.statusDropUnavailable",
+  "plugins.triage.tasks.steps.added",
+  "plugins.triage.tasks.steps.agentReturned",
+  "plugins.triage.tasks.steps.agentTook",
+  "plugins.triage.tasks.steps.asked",
+  "plugins.triage.tasks.steps.askedYou",
+  "plugins.triage.tasks.steps.done",
+  "plugins.triage.tasks.steps.earlier",
+  "plugins.triage.tasks.steps.returned",
+  "plugins.triage.tasks.steps.took",
+  "plugins.triage.tasks.steps.wasAsked",
+  "plugins.triage.tasks.steps.youAdded",
+  "plugins.triage.tasks.steps.youAsked",
+  "plugins.triage.tasks.steps.youTook",
+  "plugins.triage.tasks.steps.youWereAsked",
   "plugins.triage.tasks.taskTitle",
   "plugins.triage.tasks.thisWeek",
   "plugins.triage.tasks.title",
