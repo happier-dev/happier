@@ -7823,6 +7823,10 @@ describe('WorkflowEditorHostScreen composition', () => {
             if (!lifetime) throw new Error('Expected the active capture Account');
             const entry = prepareWorkflowCaptureEditorEntry(reviewed, lifetime);
             if (!entry) throw new Error('Expected the capture editor handoff');
+            // The editor names the captured Agent input after its step; everything else stays as reviewed.
+            const opened = { ...reviewed.definition!, inputs: reviewed.definition!.inputs.map(input => input.inputType?.hostType !== 'agentParticipant' ? input
+                : { ...input, presentation: { ...input.presentation, title: 'workflows.start.capture.session.agentFor(number=1)' } }) };
+            expect(opened).not.toEqual(reviewed.definition);
             const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new',
                 definitionDraftSeedId: entry.params.definitionDraftSeedId }} />);
             await selectMachine();
@@ -7831,12 +7835,12 @@ describe('WorkflowEditorHostScreen composition', () => {
                 expect(readBodyProps()?.authoringFacts?.contextualDefaultAgentTarget).toBeTruthy();
             });
             const { buildWorkflowDefinitionCandidate } = await import('@/sync/domains/workflows/workflowAuthoring');
-            expect(buildWorkflowDefinitionCandidate(readBodyProps()!.draftStore.get())).toEqual(reviewed.definition);
+            expect(buildWorkflowDefinitionCandidate(readBodyProps()!.draftStore.get())).toEqual(opened);
             await saveDirectlyFromUi();
-            expect(definitionActions.create.mock.calls.at(-1)?.[0].definition).toEqual(reviewed.definition);
+            expect(definitionActions.create.mock.calls.at(-1)?.[0].definition).toEqual(opened);
             const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
             const reopened = await getWorkflowDefinition({ definitionId: createdDefinitionId() });
-            expect(reopened.definition).toEqual(reviewed.definition);
+            expect(reopened.definition).toEqual(opened);
             await screen.unmount();
         });
 
