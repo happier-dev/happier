@@ -1,6 +1,7 @@
 import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedSecretReferenceV1.js';
+import { PluginIdSchema } from '../../pluginId.js';
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
 import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
@@ -17,6 +18,12 @@ export const PluginUiResourceIntentV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type PluginUiResourceIntentV1 = ReturnType<typeof PluginUiResourceIntentV1Schema.parse>;
 
+/** A structural position is interpreted only by the file viewer's plugin. */
+export const PluginUiFilePositionV1Schema = defineProtocolObject({
+  pluginId: PluginIdSchema,
+  position: defineProtocolJsonValue(),
+}, { policy: 'closed' });
+
 /** Exact checkout file intent shared by host navigation and workspace Action admission. */
 export const PluginUiWorkspaceFileResourceIntentV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('workspace_file'),
@@ -24,6 +31,7 @@ export const PluginUiWorkspaceFileResourceIntentV1Schema = defineProtocolObject(
     machineId: defineProtocolString({ minLength: 1 }),
     path: defineProtocolString({ minLength: 1 }),
     viewer: defineProtocolLiteral('text').optional(),
+    filePosition: PluginUiFilePositionV1Schema.optional(),
   }, { policy: 'closed' });
 
 /** Host navigation extends provider URL intents without widening provider lookup inputs. */

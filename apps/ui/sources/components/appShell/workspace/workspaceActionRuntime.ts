@@ -4,7 +4,7 @@ import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionI
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { workspaceActionFailure, type WorkspaceActionOutcome } from './workspaceActions';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -50,12 +50,15 @@ export function resolveWorkspaceUiActionOutcome(result: Readonly<{ ok: true } | 
 }
 
 /** Human menus and shortcuts enter Action policy before reaching the admitted mounted transport. */
-export async function executeWorkspaceUiAction(request: Readonly<{ actionId: WorkspaceActionId | 'session.open' | 'desktop.windows.open'; input: unknown; signal?: AbortSignal }>, openApproval: (href: Href) => void, failureSubject?: string): Promise<ActionExecuteResult> {
+export async function executeWorkspaceUiAction(request: Readonly<{ actionId: WorkspaceActionId | 'session.open' | 'desktop.windows.open'; input: unknown; signal?: AbortSignal }>, openApproval: (href: Href) => void, failureSubject?: string, sourceLifetime?: ActiveServerAccountScopeLifetime): Promise<ActionExecuteResult> {
     const unavailableMessage = () => failureSubject
         ? t('pluginSurfaces.state.namedUnavailable', { name: failureSubject })
         : t('common.unavailable');
-    const lifetime = captureActiveServerAccountScopeCurrentness();
-    let scope = getActiveServerAccountScope();
+    const lifetime = sourceLifetime ?? captureActiveServerAccountScopeCurrentness();
+    if (sourceLifetime && !sourceLifetime.isCurrent()) {
+        return { ok: false, errorCode: 'action_cancelled', error: 'action_cancelled' };
+    }
+    let scope = sourceLifetime?.scope ?? getActiveServerAccountScope();
     try {
         const sessionHome = request.actionId === SESSION_OPEN_ACTION_ID_V1
             ? getActionSpec(SESSION_OPEN_ACTION_ID_V1).invocationServerIdForInput?.(request.input) : undefined;

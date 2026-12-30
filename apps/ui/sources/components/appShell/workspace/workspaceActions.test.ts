@@ -23,7 +23,11 @@ vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
 });
 
 describe('workspace Action intent adapter', () => {
-    it('opens a structured raw file for the admitted requester and refuses a different Account', async () => {
+    const filePosition = { pluginId: 'happier.document-previews', position: { format: 'xlsx', sheet: 'Prices', range: 'B6' } };
+    it.each([
+        { path: 'work.json', view: { viewer: 'text' }, params: { fileViewer: 'text' } },
+        { path: 'work.xlsx', view: { filePosition }, params: { filePosition: JSON.stringify(filePosition) } },
+    ])('opens $path for the admitted requester and refuses a different Account', async ({ path, view, params }) => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const before = storage.getState();
@@ -38,7 +42,7 @@ describe('workspace Action intent adapter', () => {
             createId: () => 'raw', onChange: () => {} });
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null,
             createId: () => 'raw', owner: { ...scope, accountId: 'installed-custodian', layoutId: 'main' } });
-        const resource = { kind: 'workspace_file', workspaceId: 'checkout', machineId: 'machine', path: 'work.json', viewer: 'text' };
+        const resource = { kind: 'workspace_file', workspaceId: 'checkout', machineId: 'machine', path, ...view };
         try {
             expect(await execute('workspace.tabs.open', { resource }, { surface: 'ui', authority: 'present_user',
                 serverId: scope.serverId, runtimeAccountId: 'other' })).toMatchObject({ ok: false });
@@ -46,7 +50,7 @@ describe('workspace Action intent adapter', () => {
             expect(await execute('workspace.tabs.open', { resource }, { surface: 'ui', authority: 'present_user',
                 serverId: scope.serverId, runtimeAccountId: scope.accountId })).toEqual({ ok: true });
             expect(state.tabs.raw.target).toMatchObject({ kind: 'project', params: {
-                workspaceRefId: 'checkout', serverId: scope.serverId, initialFile: 'work.json', fileViewer: 'text', fileView: 'view',
+                workspaceRefId: 'checkout', serverId: scope.serverId, initialFile: path, fileView: 'view', ...params,
             } });
         } finally { storage.setState(before, true); }
     });

@@ -1,5 +1,6 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { PluginUiWorkspaceFileResourceIntentV1Schema } from '../../plugins/contributions/ui/resourceLinks.js';
 import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 
@@ -125,6 +126,7 @@ export const ComposerAttachmentAuthorPresentationV1Schema = lazyZodSchema(() => 
   tone: z.optional(z.enum(PluginUiToneV1Schema.options.filter((value): value is Exclude<(typeof PluginUiToneV1Schema.options)[number], 'accent'> => !(['accent'] as readonly string[]).includes(value)))),
   /** Immutable source link admitted with the display facts; never a plugin value lookup in history. */
   source: z.optional(SessionMessageRefV1Schema),
+  openFile: z.optional(asProtocolZod(PluginUiWorkspaceFileResourceIntentV1Schema)),
 }));
 export type ComposerAttachmentAuthorPresentationV1 = DeepReadonly<
   z.infer<typeof ComposerAttachmentAuthorPresentationV1Schema>

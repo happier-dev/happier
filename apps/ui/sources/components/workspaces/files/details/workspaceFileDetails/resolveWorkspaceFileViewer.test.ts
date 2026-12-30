@@ -267,6 +267,19 @@ describe('resolveWorkspaceFileViewer', () => {
         expect(model.choices).not.toContainEqual(expect.objectContaining({ kind: 'plugin', candidate: expect.objectContaining({ candidate: snapshot }) }));
     });
 
+    it('opens a file position in its admitted viewer despite a saved built-in preference', () => {
+        const addressedViewer = candidate({ pluginId: 'example.notes', viewer: viewer({ id: 'notes', extensions: ['.md'] }) });
+        const input = {
+            metadata: markdownMetadata,
+            preferences: preferences({ 'extension:.md': { kind: 'builtin' } }),
+            filePosition: { pluginId: 'example.notes', position: { section: 'references' } },
+        } as const;
+        expect(resolveWorkspaceFileViewerChoiceModel({ ...input, availablePluginViewers: [addressedViewer] }).selected)
+            .toMatchObject({ kind: 'plugin', candidate: { candidate: addressedViewer } });
+        expect(resolveWorkspaceFileViewerChoiceModel({ ...input, availablePluginViewers: [] }).selected)
+            .toEqual({ kind: 'builtin' });
+    });
+
     it('offers a tab-local built-in text alternative without changing the Account preference', () => {
         const stored = preferences({});
         const model = resolveWorkspaceFileViewerChoiceModel({

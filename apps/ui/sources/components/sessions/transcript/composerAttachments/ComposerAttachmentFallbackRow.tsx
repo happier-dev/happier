@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -32,20 +32,20 @@ function accessibleAttachmentLabel(attachment: TranscriptComposerAttachment): st
 }
 
 /**
- * Immutable host-only fallback for admitted composer attachments in transcript
- * history. This deliberately consumes no attachment value, catalog, renderer,
- * plugin action, or live availability state.
+ * The transcript row owns the immutable label and can include a display from
+ * the Session's admitted renderer catalog.
  */
 export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachmentFallbackRowProps) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const transcript = useOptionalSessionTranscriptSource();
 
-    if (props.attachments.length === 0) return null;
+    if (!props.attachments.some(attachment => !attachment.inline || attachment.display?.content != null)) return null;
 
     return (
         <View style={styles.row}>
             {props.attachments.map((attachment) => {
+                if (attachment.inline && attachment.display?.content == null) return null;
                 const testID = `transcript-composer-attachment:${props.messageId}:${attachment.instanceId}`;
                 const source = attachment.source;
                 if (source) {
@@ -70,15 +70,17 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
                         </View>
                     );
                 }
+                const Container = attachment.display?.onPress ? Pressable : View;
                 return (
-                    <View
+                    <Container
                         key={attachment.instanceId}
                         testID={testID}
-                        accessibilityRole="text"
+                        accessibilityRole={attachment.display?.onPress ? 'button' : 'text'}
                         accessibilityLabel={accessibleAttachmentLabel(attachment)}
                         style={styles.attachment}
+                        {...(attachment.display?.onPress ? { onPress: attachment.display.onPress } : {})}
                     >
-                        <StatusPill
+                        {attachment.inline ? null : <StatusPill
                             variant={resolveStatusPillVariant(attachment.tone)}
                             label={attachment.label}
                             labelVariant="phrase"
@@ -91,11 +93,12 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
                                 />
                             )}
                             accessibilityLabel={accessibleAttachmentLabel(attachment)}
-                        />
-                        {attachment.description ? (
+                        />}
+                        {!attachment.inline && attachment.description ? (
                             <Text style={styles.description}>{attachment.description}</Text>
                         ) : null}
-                    </View>
+                        {attachment.display?.content}
+                    </Container>
                 );
             })}
         </View>

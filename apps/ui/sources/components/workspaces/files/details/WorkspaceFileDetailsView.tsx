@@ -138,7 +138,7 @@ import { selectWorkspaceFilePaneFacts, useWorkspaceFileView } from './workspaceF
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { resolveFilePageHeaderModel } from '../file/filePageModel';
 import { registerFileViewActionOwner, type FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
-import type { WorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
+import { readWorkspaceFileLinkView, type WorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import type { UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { buildWorkspacePreviewIdentity } from '@/components/ui/media/buildWorkspacePreviewIdentity';
 import { buildWorkspaceFileReferenceAnchorKey } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
@@ -370,6 +370,9 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
     const pathSelected = input.selected.match.selector === 'relativePath';
     if (!pathSelected && !input.binding) return false;
     const selectedPluginViewerId = input.selected.candidate.entry.id;
+    const filePosition = readWorkspaceFileLinkView(input.originalBuiltinTab.resource).filePosition;
+    const selectedPosition = filePosition?.pluginId === input.selected.candidate.placement.pluginId
+        ? filePosition.position : undefined;
     const receipt = input.stage({
         placement: input.selected.candidate.placement,
         targetKind: input.host.targetKind,
@@ -379,7 +382,10 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
         input: pathSelected ? undefined : input.binding?.ref,
         binding: pathSelected ? Object.freeze({ openableWorkspaceFile: Object.freeze({
             target: workspaceFileSystemTargetFromScope(input.scope), path: input.filePath.replaceAll('\\', '/'),
-        }) }) : Object.freeze({ openableContent: input.binding ?? undefined }),
+        }) }) : Object.freeze({
+            openableContent: input.binding ?? undefined,
+            ...(selectedPosition === undefined ? {} : { fileViewerPosition: selectedPosition }),
+        }),
         viewerChoice: (context) => createWorkspaceFileViewerChoiceChromeModel({
             model: input.model,
             projection: input.host.projection,
@@ -498,6 +504,11 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     const viewerMetadata = stat?.status === 'ready' ? stat : filenameMetadata;
     const metadataSource = stat?.status === 'ready' ? 'snapshot' : 'filename';
     const viewerCandidates = hasSnapshotDemand && stat === null ? EMPTY_WORKSPACE_FILE_VIEWER_CANDIDATES : candidates;
+    const originalBuiltinTabState = host?.details.tab ?? null;
+    const originalBuiltinTab = React.useMemo(() => (
+        originalBuiltinTabState ? toBuiltinDetailsTab(originalBuiltinTabState) : null
+    ), [originalBuiltinTabState]);
+    const filePosition = React.useMemo(() => readWorkspaceFileLinkView(originalBuiltinTab?.resource).filePosition, [originalBuiltinTab]);
     const choiceModel = React.useMemo(() => (
             resolveWorkspaceFileViewerChoiceModel({
                 metadata: viewerMetadata,
@@ -507,12 +518,9 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                 projection: host?.projection,
                 pathMatches,
                 builtinViewer: props.builtinViewer,
+                filePosition,
             })
-    ), [host?.projection, metadataSource, pathMatches, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
-    const originalBuiltinTabState = host?.details.tab ?? null;
-    const originalBuiltinTab = React.useMemo(() => (
-        originalBuiltinTabState ? toBuiltinDetailsTab(originalBuiltinTabState) : null
-    ), [originalBuiltinTabState]);
+    ), [filePosition, host?.projection, metadataSource, pathMatches, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
     const scope = props.scope;
     const textContent = stat?.status === 'ready' && stat.contentClass === 'text';
     const sizeBytes = stat?.status === 'ready' ? stat.sizeBytes : null;

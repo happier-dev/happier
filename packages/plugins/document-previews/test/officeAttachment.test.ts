@@ -81,7 +81,16 @@ test('addresses two places independently and reopens the remaining sent attachme
         instanceId: 'selected-b6', attachment: { pluginId: manifest.id, localId: 'office-selection' },
         key: b!.key, value: b!.value, presentation: { ...b!.presentation, typeLabel: 'Office selection' },
     })));
-    expect(reopened).toMatchObject({ presentation: { label: 'Prices B6' }, value: second });
+    expect(reopened).toMatchObject({
+        presentation: {
+            label: 'Prices B6',
+            openFile: {
+                kind: 'workspace_file', workspaceId: 'riverbank', machineId: 'machine', path: 'prices.xlsx',
+                filePosition: { pluginId: manifest.id, position: second.address.place },
+            },
+        },
+        value: second,
+    });
     const result = await resolveForDispatch!({ sessionId: ref.sessionId, localId: 'office-selection', attachments: [reopened] }, {} as never);
     expect(result.attachments).toEqual([{ instanceId: 'selected-b6', status: 'ready', data: second, context: expect.stringContaining('Prices B6') }]);
     expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining(JSON.stringify(second.address)) });

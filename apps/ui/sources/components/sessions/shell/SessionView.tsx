@@ -231,6 +231,7 @@ import { SessionViewRouteLoading } from "@/components/sessions/shell/SessionView
 import { SurfaceStateCard } from "@/components/ui/surfaces/SurfaceStateCard";
 import { Icon, ICON_SIZE } from "@/components/ui/icons/Icon";
 import { useSessionComposerController, SessionAuthRecoveryBanner } from "@/components/sessions/composer/useSessionComposerController";
+import { TranscriptComposerAttachmentDisplayContext } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import type { SessionComposerModel, SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
@@ -2331,12 +2332,14 @@ function SessionViewLoadedContent({ ownsComposerSeat, ...props }: Omit<React.Com
     // neither the controller nor the loaded frame.
     const presence = useSessionSurfacePresenceSignal();
     const seat = React.useContext(SessionComposerSeatContext);
-    const { composer, view, visibleUsageLimitFailure } = useSessionComposerController({ ...props, presence, ownsComposerSeat, readComposerSeatCurrent: seat.get });
+    const { composer, view, visibleUsageLimitFailure, renderPostedAttachmentSurface } = useSessionComposerController({ ...props, presence, ownsComposerSeat, readComposerSeatCurrent: seat.get });
     return <SessionComposerModelContext.Provider value={composer}>
         <PermissionComposerPlacementContext.Provider value={composer.permissionComposer ?? NO_PERMISSION_COMPOSER}>
             <SessionManagedRunContext.Provider value={composer.managedRun ?? null}>
                 <VisibleUsageLimitFailureContext.Provider value={visibleUsageLimitFailure}>
-                    <SessionViewLoadedFrame {...props} {...view} />
+                    <TranscriptComposerAttachmentDisplayContext.Provider value={renderPostedAttachmentSurface}>
+                        <SessionViewLoadedFrame {...props} {...view} />
+                    </TranscriptComposerAttachmentDisplayContext.Provider>
                 </VisibleUsageLimitFailureContext.Provider>
             </SessionManagedRunContext.Provider>
         </PermissionComposerPlacementContext.Provider>

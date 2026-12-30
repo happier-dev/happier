@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
@@ -6,6 +6,7 @@ import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page
 import { hasTypingSeat, useOfficeTypingState } from '../../office/typing/useOfficeTyping.js';
 import type { OfficeRect, OfficeSelection } from '../../office/viewer/adapter.js';
 import { DocumentPreviewContents } from '../DocumentPreview.js';
+import { OfficePlaceSchema } from '../../office/address.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeChangeCard } from './OfficeChangeCard.js';
 import { OfficeParts } from './OfficeParts.js';
@@ -54,6 +55,19 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const pointed = selection && selection !== dismissed ? selection : null;
     const current = message && message.of === selection ? message : null;
     const ready = viewer.status === 'ready';
+    const initialPlace = useMemo(() => {
+        const input = context.launchInput;
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !('fileViewerPosition' in input)) return null;
+        const parsed = OfficePlaceSchema.safeParse(input.fileViewerPosition);
+        return parsed.success && parsed.data.format === file.format ? parsed.data : null;
+    }, [context.launchInput, file.format]);
+    const openedPlace = useRef<typeof initialPlace>(null);
+    const goTo = office.goTo;
+    useEffect(() => {
+        if (!ready || !initialPlace || initialPlace === openedPlace.current) return;
+        openedPlace.current = initialPlace;
+        void goTo(initialPlace).catch(() => undefined);
+    }, [goTo, initialPlace, ready]);
     const seat = useMemo(() => pointed && container && !narrow ? selectionSeat(pointed, container) : undefined, [container, narrow, pointed]);
 
     // A change that waits is answered first; until then nobody types over it.

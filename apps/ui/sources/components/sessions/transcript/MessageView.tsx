@@ -69,7 +69,7 @@ import { StructuredReferencesRow } from '@/components/sessions/transcript/refere
 import { useMessageInlineReferences } from '@/components/sessions/transcript/references/useMessageInlineReferences';
 import { ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
 import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
-import { useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
+import { TranscriptComposerAttachmentDisplayContext, useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useTranscriptMotion } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
 import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import { ThinkingTimelineRow } from '@/components/sessions/transcript/thinking/ThinkingTimelineRow';
@@ -1216,7 +1216,17 @@ function UserTextBlock(props: {
     ? findSourceRanges?.map(structuredReferenceProjection.projectFindRange)
     : findSourceRanges, [findSourceRanges, structuredReferenceProjection]);
   const structuredReferences = structuredReferenceProjection.row;
-  const composerAttachments = useMessageComposerAttachments(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline);
+  const renderPostedAttachment = React.useContext(TranscriptComposerAttachmentDisplayContext);
+  const { sessionId: sourceSessionId, serverId: sourceServerId } = transcriptSource;
+  const renderComposerAttachment = React.useMemo(() => renderPostedAttachment ? (
+    (instance: Parameters<typeof renderPostedAttachment>[0]) => renderPostedAttachment(instance, {
+      sessionId: sourceSessionId, serverId: sourceServerId, canOpenFiles: canOpenWorkspaceFileLinks,
+    })
+  ) : undefined, [canOpenWorkspaceFileLinks, renderPostedAttachment, sourceServerId, sourceSessionId]);
+  const composerAttachments = useMessageComposerAttachments(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline, renderComposerAttachment);
+  const openInlineComposerAttachment = React.useCallback((id: string) => {
+    composerAttachments.find(attachment => attachment.instanceId === id)?.display?.onPress?.();
+  }, [composerAttachments]);
   const composerExpressions = useMessageComposerExpressions(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline);
   // D5: a message composed with inline references shows its pictures numbered above the text and
   // its chips in place; a legacy (0.2) message keeps today's composition. The queued row decides it
@@ -1229,6 +1239,7 @@ function UserTextBlock(props: {
     pictures: inlinePictureKeys,
     serverId: props.serverId,
     openPath: handleOpenAttachmentPath,
+    openComposerAttachment: openInlineComposerAttachment,
   });
 
   const handleOptionPress = useSuggestedReplyPress(props.canSendMessages && sourceCanSendMessages, transcriptSource.actions);

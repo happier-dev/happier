@@ -26,6 +26,7 @@ import type {
     PluginUiProjectionModel,
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
+import type { WorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import {
     readPluginUiAccountExecutableOrigin,
     readPluginUiContributionOrigin,
@@ -191,6 +192,7 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
     projection?: PluginUiProjectionModel | null;
     pathMatches?: readonly WorkspaceFileViewerMatch[];
     builtinViewer?: 'default' | 'text';
+    filePosition?: WorkspaceFileLinkView['filePosition'];
 }>): WorkspaceFileViewerChoiceModel {
     const pathMatches = input.pathMatches ?? resolveWorkspaceFilePathViewerMatches(input.availablePluginViewers, input.metadata);
     const matchingCandidates = pathMatches.length > 0 ? pathMatches : input.availablePluginViewers
@@ -224,6 +226,10 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
     });
 
     if (input.builtinViewer === 'text') return createModel({ kind: 'text' });
+    if (input.filePosition && input.builtinViewer === undefined) {
+        const addressedViewer = matchingCandidates.find(({ identity }) => identity.pluginId === input.filePosition?.pluginId);
+        if (addressedViewer) return createModel({ kind: 'plugin', candidate: addressedViewer });
+    }
     const [pathViewer] = pathMatches;
     if (pathViewer) return createModel(input.builtinViewer === 'default'
         ? { kind: 'builtin' }

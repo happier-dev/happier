@@ -104,6 +104,7 @@ export type ComposerPluginSurfaceProps = Readonly<{
     openSurface?: PluginSurfaceOpenHandler;
     fallback?: React.ReactNode;
     statusStrip?: boolean;
+    readOnly?: boolean;
 }>;
 
 /**
@@ -155,13 +156,13 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
         [catalogKey, mountKey],
     );
     const composer = mount?.mount.composer ?? null;
-    const subscribeComposerAdmission = React.useCallback((notify: () => void) => composer
+    const subscribeComposerAdmission = React.useCallback((notify: () => void) => composer && !props.readOnly
         ? subscribeComposerPresentationTarget(composer, notify, { includePersistentSession: false })
-        : () => {}, [composer]);
+        : () => {}, [composer, props.readOnly]);
     const readComposerAdmission = React.useCallback(() => composer !== null
         && props.parentLifetime.isCurrent()
-        && isScopedMountedComposerPresentationTargetReady(composer, props.scope),
-    [composer, props.parentLifetime, props.scope]);
+        && (props.readOnly || isScopedMountedComposerPresentationTargetReady(composer, props.scope)),
+    [composer, props.parentLifetime, props.readOnly, props.scope]);
     const composerReady = React.useSyncExternalStore(subscribeComposerAdmission, readComposerAdmission, readComposerAdmission);
     const publisherRef = React.useRef<PluginSurfaceComposerSubscriptionPublisher | null>(null);
     const publishComposerSnapshot = React.useCallback((event: Readonly<{
@@ -205,14 +206,14 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
         publisherCapable,
     ]);
     const openSurface = props.openSurface;
-    const binding = React.useMemo(() => mount
+    const binding = React.useMemo(() => mount && !props.readOnly
         ? Object.freeze({
             mountedComposer: mount.mount.composer,
             createMountedHostApiHandlers,
             ...(openSurface === undefined ? {} : { openSurface }),
         })
         : undefined,
-    [createMountedHostApiHandlers, mount, openSurface]);
+    [createMountedHostApiHandlers, mount, openSurface, props.readOnly]);
     const setComposerSubscriptionPublisher = React.useCallback((publisher: PluginSurfaceComposerSubscriptionPublisher | undefined): void => {
         publisherRef.current = publisher ?? null;
     }, []);
@@ -248,7 +249,7 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
                 fallback: props.fallback,
                 statusStrip: props.statusStrip,
                 ...(binding === undefined ? {} : { binding }),
-                ...(publisherCapable ? { setComposerSubscriptionPublisher } : {}),
+                ...(publisherCapable && !props.readOnly ? { setComposerSubscriptionPublisher } : {}),
             }}
             machineId={props.machineId}
             serverId={props.serverId}
@@ -260,7 +261,7 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
             // into the sandboxed iframe instead of the native Artifact path.
             platform={resolveLocalServicePreviewPlatform()}
             channel="internal"
-            projectionInteractionEnabled
+            projectionInteractionEnabled={!props.readOnly}
         />
     );
 }

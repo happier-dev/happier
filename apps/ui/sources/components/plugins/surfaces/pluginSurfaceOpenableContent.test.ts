@@ -80,7 +80,8 @@ describe('plugin surface openable content', () => {
             target: { ...TARGET, rootPath },
             filePath: 'selected.xlsx',
         });
-        const launch = readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, pageCodeForeign: false });
+        const fileViewerPosition = { format: 'xlsx', sheet: 'Prices', range: 'B4:B9' };
+        const launch = readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, fileViewerPosition, pageCodeForeign: false });
         const { kind, handle } = launch;
         const mounted = createPluginSurfaceOpenableContentHandlers({ binding: {
             ...binding,
@@ -91,9 +92,10 @@ describe('plugin surface openable content', () => {
         expect(launch).toEqual({
             ...binding.ref,
             ref: binding.ref,
+            fileViewerPosition,
             workspaceFile: { workspaceId: 'my-checkout', machineId: TARGET.machineId, path: rootPath + '/selected.xlsx' },
         });
-        expect(readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, pageCodeForeign: true })).toEqual(binding.ref);
+        expect(readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, fileViewerPosition, pageCodeForeign: true })).toEqual(binding.ref);
     });
 
     it('observes the mounted file only and releases that observation', async () => {

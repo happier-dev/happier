@@ -10526,7 +10526,7 @@ export function useSessionComposerController({
     const visibleUsageLimitFailure = hasComposerInput && visibleUsageLimitRecoveryPresentation && sessionRuntimeStatusSource.lastRuntimeIssue
         ? readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(sessionRuntimeStatusSource.lastRuntimeIssue))
         : null;
-    return { composer, visibleUsageLimitFailure, view: {
+    return { composer, visibleUsageLimitFailure, renderPostedAttachmentSurface: composerPluginPresentation.renderPostedAttachmentSurface, view: {
         companionAddress,
         ownerMetadata,
         machineId,

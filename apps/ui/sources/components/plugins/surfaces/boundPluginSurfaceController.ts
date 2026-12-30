@@ -452,6 +452,7 @@ export type BoundPluginSurfaceBinding = Readonly<{
     scopeActionOwner?: import('@/sync/ops/actions/scopeActionFamily').MountedScopeActionOwner;
     /** EU-5a: the placement's own destination selector. Absent → uninstalled. */
     openSurface?: PluginSurfaceOpenHandler;
+    fileViewerPosition?: PluginUiJsonValueV1;
     resourceNavigation?: import('@/utils/url/openResource').OpenResourceContext['navigation'];
     /** Happier-owned semantic navigation to Connected Accounts. */
     openConnectedAccounts?: PluginOpenConnectedAccountsHandler;

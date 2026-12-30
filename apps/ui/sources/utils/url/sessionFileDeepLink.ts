@@ -32,7 +32,7 @@ function firstString(value: unknown): string | null {
     return null;
 }
 
-export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'viewer' | 'blame' | 'rootPath'> & { openAs?: 'preview' | 'pinned' }>;
+export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'viewer' | 'blame' | 'rootPath' | 'filePosition'> & { openAs?: 'preview' | 'pinned' }>;
 
 export type CapturedFileReviewContext = Readonly<{ reviewId: string; roundOrdinal: number }>;
 
@@ -71,6 +71,15 @@ export function readCapturedFileWorkspace(value: unknown): Extract<WorkspaceAddr
     }
 }
 
+function readFilePositionParam(value: unknown): WorkspaceFileOpenInput['filePosition'] {
+    const encoded = firstString(value);
+    if (!encoded) return undefined;
+    try {
+        const parsed = WorkspaceFileOpenInputSchema.shape.filePosition.safeParse(JSON.parse(encoded));
+        return parsed.success ? parsed.data : undefined;
+    } catch { return undefined; }
+}
+
 /** URL launch fields share the Action's view validator; unknown intent stays absent. */
 export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkView {
     if (!params || typeof params !== 'object' || Array.isArray(params)) return {};
@@ -79,9 +88,11 @@ export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkVie
     const viewer = WorkspaceFileOpenInputSchema.shape.viewer.safeParse(firstString(record.fileViewer) ?? undefined);
     const blame = typeof record.blame === 'boolean' ? record.blame : firstString(record.blame);
     const openAs = firstString(record.fileOpenAs);
+    const filePosition = readFilePositionParam(record.filePosition);
     const rootPath = WorkspaceFileOpenInputSchema.shape.rootPath.safeParse(firstString(record.rootPath) ?? undefined);
     return {
         ...(rootPath.success && rootPath.data ? { rootPath: rootPath.data } : {}),
+        ...(filePosition ? { filePosition } : {}),
         ...(mode.success && mode.data ? { view: mode.data } : {}),
         ...(viewer.success && viewer.data ? { viewer: viewer.data } : {}),
         ...(typeof blame === 'boolean' ? { blame } : blame === '1' || blame === '0' ? { blame: blame === '1' } : {}),
@@ -121,6 +132,7 @@ export function buildWorkspaceFileLink(input: WorkspaceFileOpenInput): string {
         ...(input.changesScope ? serializeScmReviewTarget({ comparison: fileChangesComparisonOfScope(input.changesScope) }) : {}),
         ...(input.view ? { fileView: input.view } : {}),
         ...(input.viewer ? { fileViewer: input.viewer } : {}),
+        ...(input.filePosition ? { filePosition: JSON.stringify(input.filePosition) } : {}),
         ...(input.blame === undefined ? {} : { blame: input.blame ? '1' : '0' }),
     };
     const source = input.anchorSource ?? (input.anchor?.kind === 'diffLine' ? 'diff' : 'file');

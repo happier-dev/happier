@@ -74,6 +74,7 @@ export function resolveWorkspaceFileResource(resource: Extract<PluginUiHostOpenR
   const file = WorkspaceFileOpenInputSchema.safeParse({
     target: { kind: 'project', workspaceRefId: id, serverId, machineId, rootPath },
     path: resource.path, view: 'view', ...(resource.viewer ? { viewer: resource.viewer } : {}),
+    ...(resource.filePosition ? { filePosition: resource.filePosition } : {}),
   });
   return file.success ? file.data : null;
 }

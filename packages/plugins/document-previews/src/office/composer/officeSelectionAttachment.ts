@@ -9,10 +9,11 @@ import {
     defineProtocolObject as object,
     defineProtocolString as string,
 } from '@happier-dev/plugin-sdk/protocol';
+import type { ComposerAttachmentAuthorPresentationV1, PluginUiJsonValueV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { OfficeAddressSchema, type OfficeAddress } from '../address.js';
 import { OfficeCellExcerptSchema } from '../contracts.js';
-import { OFFICE_ACTION_IDS } from '../officeActionIds.js';
+import { DOCUMENT_PREVIEWS_PLUGIN_ID, OFFICE_ACTION_IDS } from '../officeActionIds.js';
 
 export const OFFICE_SELECTION_ATTACHMENT_LOCAL_ID = 'office-selection';
 export const OFFICE_SELECTION_RENDERER_ID = 'office-selection-cutout';
@@ -26,8 +27,21 @@ export const OfficeSelectionAttachmentValueSchema = object({
 
 export type OfficeSelectionAttachmentValue = ReturnType<typeof OfficeSelectionAttachmentValueSchema.parse>;
 
-export function describeOfficeSelection(address: OfficeAddress) {
-    return { label: address.label };
+export function describeOfficeSelection(address: OfficeAddress): ComposerAttachmentAuthorPresentationV1 {
+    const { source, place } = address;
+    if (source.kind !== 'workspaceFile') return { label: address.label };
+    const position: PluginUiJsonValueV1 = place.format === 'docx'
+        ? { format: place.format, paragraph: place.paragraph, text: '' }
+        : place.format === 'pptx'
+            ? { format: place.format, slide: place.slide, ...(place.shapeId === undefined ? {} : { shapeId: place.shapeId }) }
+            : { format: place.format, sheet: place.sheet, range: place.range };
+    return {
+        label: address.label,
+        openFile: {
+            kind: 'workspace_file', workspaceId: source.workspaceId, machineId: source.machineId, path: source.path,
+            filePosition: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, position },
+        },
+    };
 }
 
 async function resolveOfficeSelections(

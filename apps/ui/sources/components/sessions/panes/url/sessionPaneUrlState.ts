@@ -62,7 +62,7 @@ export type SessionPaneUrlDetailsTarget =
 export const SESSION_PANE_URL_PARAM_KEYS = [
     'right', 'bottom', 'details', 'path', 'sha', 'terminalInstanceId', 'terminalPaneInstanceKey', 'discussionId', 'machineId', 'boardItemId',
     'comparison', 'area', 'comparisonId', 'scmResultId', 'scmResultCwd', 'turnId', 'checkpointReceiptId', 'evidence', 'head', 'base', 'baseOid', 'headOid', 'commit', 'parent', 'view', 'explain', 'pullRequest', 'evidenceSessionId',
-    'fileView', 'fileViewer', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope',
+    'fileView', 'fileViewer', 'filePosition', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope',
     ...FILE_TARGET_ANCHOR_PARAM_KEYS,
 ] as const;
 export type SessionPaneUrlParamKey = (typeof SESSION_PANE_URL_PARAM_KEYS)[number];
@@ -255,6 +255,7 @@ export function serializeSessionPaneUrlState(state: SessionPaneUrlState): Record
         if (state.details.anchor) Object.assign(out, serializeFileTargetAnchor(state.details.anchor, state.details.anchorSource));
         if (state.details.view) out.fileView = state.details.view;
         if (state.details.viewer) out.fileViewer = state.details.viewer;
+        if (state.details.filePosition) out.filePosition = JSON.stringify(state.details.filePosition);
         if (state.details.blame !== undefined) out.blame = state.details.blame ? '1' : '0';
         if (state.details.openAs) out.fileOpenAs = state.details.openAs;
         if (state.details.changes) Object.assign(out, serializeScmReviewTarget({ comparison: state.details.changes }));
@@ -443,6 +444,7 @@ export function createSessionPaneDetailsTab(
                     ...(target.rootPath ? { rootPath: target.rootPath } : {}),
                     ...(target.view ? { view: target.view } : {}),
                     ...(target.viewer ? { viewer: target.viewer } : {}),
+                    ...(target.filePosition ? { filePosition: target.filePosition } : {}),
                     ...(target.blame === undefined ? {} : { blame: target.blame }),
                     ...(target.openAs ? { openAs: target.openAs } : {}),
                 });

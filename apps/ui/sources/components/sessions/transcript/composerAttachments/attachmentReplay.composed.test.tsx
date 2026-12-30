@@ -4,6 +4,7 @@ import type { ComposerAttachmentViewV1 } from '@happier-dev/protocol/runtime/inp
 
 import { renderScreen } from '@/dev/testkit';
 import { buildComposerSnapshotStructuredInputMetaOverrides } from '../../composer/composerScopeAdapters';
+import { resolveMessageStructuredReferences } from '../references/messageStructuredReferences';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -13,6 +14,64 @@ const { ComposerAttachmentFallbackRow } = await import('./ComposerAttachmentFall
 const { resolveMessageComposerAttachments } = await import('./messageComposerAttachments');
 
 describe('persisted composer attachment replay', () => {
+    it('replays a placed file attachment once and leaves its existing inline label available', async () => {
+        const text = 'Check [Prices, B6](happier-ref:attachment:selection-b6)';
+        const attachment: ComposerAttachmentViewV1 = {
+            v: 1, instanceId: 'selection-b6', key: 'b6',
+            attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+            value: { cells: [{ ref: 'B6', text: '€24' }] },
+            presentation: {
+                label: 'Prices, B6', typeLabel: 'Office selection',
+                openFile: { kind: 'workspace_file', machineId: 'machine-1', workspaceId: 'workspace-1', path: 'Prices.xlsx',
+                    filePosition: { pluginId: 'happier.document-previews', position: { range: 'B6' } } },
+            },
+            availability: { status: 'ready' },
+        };
+        const meta = JSON.parse(JSON.stringify(buildComposerSnapshotStructuredInputMetaOverrides({ text, references: [], attachments: [attachment] })));
+        const { inline } = resolveMessageStructuredReferences({ text, meta });
+        expect(inline.get('attachment:selection-b6')?.label).toBe('Prices, B6');
+        const open = vi.fn();
+        const attachments = resolveMessageComposerAttachments(meta, inline, () => ({ content: <div>€24</div>, onPress: open }));
+        const mounted = await renderScreen(<ComposerAttachmentFallbackRow messageId="sent" attachments={attachments} />);
+        expect(mounted.getTextContent()).toContain('€24');
+        expect(mounted.getTextContent()).not.toContain('Prices, B6');
+        await mounted.pressByTestIdAsync('transcript-composer-attachment:sent:selection-b6');
+        expect(open).toHaveBeenCalledOnce();
+        await mounted.unmount();
+        const fallback = resolveMessageComposerAttachments(meta, inline, () => ({ content: null, onPress: open }));
+        expect(fallback[0]?.display?.onPress).toBe(open);
+        const unavailable = await renderScreen(<ComposerAttachmentFallbackRow messageId="sent" attachments={fallback} />);
+        expect(unavailable.findByTestId('transcript-composer-attachment:sent:selection-b6')).toBeNull();
+        await unavailable.unmount();
+    });
+
+    it('offers the submitted instance to the admitted display and keeps its fallback label', async () => {
+        const address = { place: { kind: 'cells', sheet: 'Prices', range: 'B6' } };
+        const attachment: ComposerAttachmentViewV1 = {
+            v: 1, instanceId: 'selection-b6', key: 'b6',
+            attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+            value: { address, cells: [{ ref: 'B6', name: 'Porcelain', text: '€24', value: 24 }] },
+            presentation: { label: 'Prices, B6', typeLabel: 'Office selection' },
+            availability: { status: 'ready' },
+        };
+        const metadata = JSON.parse(JSON.stringify(buildComposerSnapshotStructuredInputMetaOverrides({
+            text: 'Adjust this price', references: [], attachments: [attachment],
+        })));
+        const open = vi.fn();
+        const attachments = resolveMessageComposerAttachments(metadata, undefined, instance => {
+            expect(instance.value).toEqual(attachment.value);
+            return { content: <div>Porcelain €24</div>, onPress: () => open(instance.value) };
+        });
+        const mounted = await renderScreen(<ComposerAttachmentFallbackRow messageId="sent" attachments={attachments} />);
+        expect(mounted.getTextContent()).toContain('Prices, B6');
+        expect(mounted.getTextContent()).toContain('Porcelain €24');
+        await mounted.pressByTestIdAsync('transcript-composer-attachment:sent:selection-b6');
+        expect(open).toHaveBeenCalledWith(attachment.value);
+        await mounted.unmount();
+        const fallback = resolveMessageComposerAttachments(metadata);
+        expect(JSON.stringify(fallback)).not.toContain('Porcelain');
+    });
+
     it('replays submitted Triage presentation after a JSON reload and remount without live plugin services', async () => {
         const attachment: ComposerAttachmentViewV1 = {
             v: 1,

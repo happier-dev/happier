@@ -9,7 +9,7 @@ import { FindOptionsSchema } from './findActionSpecs.js';
 import { WorkspaceAnchorV1Schema } from '../workspace/anchors/v1.js';
 import { WorkspaceFileOpenOptionsV1Schema } from '../workspaces/workspaceFileOpenOptionsV1.js';
 import { FileChangesScopeSchema } from '../scm/fileChangesScope.js';
-import { PluginUiResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
+import { PluginUiResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema, PluginUiFilePositionV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 export type WorkspaceActionId = typeof WORKSPACE_ACTION_IDS[number];
 
@@ -56,6 +56,7 @@ export const WorkspaceFileOpenInputSchema = lazyZodSchema(() => z.strictObject({
   viewer: WorkspaceFileOpenOptionsV1Schema.shape.viewer,
   blame: WorkspaceFileOpenOptionsV1Schema.shape.blame,
   changesScope: z.optional(FileChangesScopeSchema),
+  filePosition: z.optional(asProtocolZod(PluginUiFilePositionV1Schema)),
 }));
 export type WorkspaceFileTarget = z.infer<typeof WorkspaceFileTargetSchema>;
 export type WorkspaceFileOpenInput = z.infer<typeof WorkspaceFileOpenInputSchema>;

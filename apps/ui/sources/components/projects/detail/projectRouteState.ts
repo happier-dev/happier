@@ -268,7 +268,7 @@ export function normalizeProjectDetailsSourceSurface(value: unknown): ProjectDet
 export function serializeProjectInitialResource(resource: ProjectInitialResource | null,
     previousResource?: ProjectInitialResource | null): Record<string, string | undefined> {
     const params: Record<string, string | undefined> = { initialFile: undefined, initialCommit: undefined,
-        rootPath: undefined, fileView: undefined, fileViewer: undefined, blame: undefined, fileOpenAs: undefined };
+        rootPath: undefined, fileView: undefined, fileViewer: undefined, filePosition: undefined, blame: undefined, fileOpenAs: undefined };
     for (const key of FILE_TARGET_ANCHOR_PARAM_KEYS) params[key] = undefined;
     // A standalone comparisonId is Project context. Only a parsed file comparison owns
     // these selector fields; let its canonical serializer name what must be withdrawn.

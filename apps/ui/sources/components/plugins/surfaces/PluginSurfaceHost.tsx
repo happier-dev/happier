@@ -2767,6 +2767,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const rawLaunchInput = props.launch === undefined ? props.launchInput : props.launch.input;
     const stagedWorkspaceFile = props.binding?.openableWorkspaceFile;
     const mountedContent = props.binding?.openableContent;
+    const fileViewerPosition = props.binding?.fileViewerPosition;
     const mountedWorkspaceFile = stagedWorkspaceFile ?? mountedContent?.workspaceFile;
     // The bound file and the checkout are both selected by the host.
     const stagedWorkspaceFileTarget = mountedWorkspaceFile && resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined;
@@ -2784,12 +2785,13 @@ function PluginSurfaceHostMount(props: Readonly<(
                 target: stagedWorkspaceFileTarget,
                 account: stagedWorkspaceFileAccount,
                 binding: mountedContent,
+                fileViewerPosition,
                 pageCodeForeign,
             });
         }
         return rawLaunchInput === undefined ? undefined
             : cloneStrictPluginJsonValue(rawLaunchInput, 'surface.launchInput') as PluginUiLaunchInputV1;
-    }, [rawLaunchInput, mountedContent, pageCodeForeign, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget]);
+    }, [rawLaunchInput, mountedContent, fileViewerPosition, pageCodeForeign, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget]);
     const ordinaryLaunch = React.useMemo<RenderContext['launch']>(() => props.launch === undefined ? undefined
         : Object.freeze({ kind: 'explicit', ...(ordinaryLaunchInput === undefined ? {} : { input: ordinaryLaunchInput }) }),
     [ordinaryLaunchInput, props.launch]);

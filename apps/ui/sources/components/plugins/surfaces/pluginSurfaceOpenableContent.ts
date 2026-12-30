@@ -142,12 +142,18 @@ export function readMountedOpaqueWorkspaceFileViewerLaunch(input: Readonly<{
     target?: PluginUiHostApiSurfaceTargetV1;
     account?: ServerAccountScope;
     binding: PluginSurfaceOpenableContentBinding;
+    fileViewerPosition?: PluginUiJsonValueV1;
     pageCodeForeign: boolean;
 }>) {
     const { target, account, binding, pageCodeForeign } = input;
     if (pageCodeForeign) return binding.ref;
     const checkout = readMountedWorkspaceFileViewerLaunch({ target, account, file: binding.workspaceFile, allowNestedRoot: true });
-    return checkout ? Object.freeze({ ...binding.ref, ref: binding.ref, ...checkout }) : binding.ref;
+    return checkout ? Object.freeze({
+        ...binding.ref,
+        ref: binding.ref,
+        ...checkout,
+        ...(input.fileViewerPosition === undefined ? {} : { fileViewerPosition: input.fileViewerPosition }),
+    }) : binding.ref;
 }
 
 /** Give the Workbench the file selected by the mounted Files view. */
