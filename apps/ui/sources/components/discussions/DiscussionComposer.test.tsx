@@ -477,11 +477,21 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
 
         // The line beside Send asks for a mention only while To doesn't already say who answers.
         const to = { targets: [], selectedIds: [], selectedRecipients: [], removedRecipients: [], toggle: () => {}, clear: () => {} };
-        for (const [summaryDetail, shown] of [[undefined, true], ['asks Checkout analyst', false], ['asks no agent', false]] as const) {
-            const page = await render(<Harness recipients={{ ...to, summaryDetail }} />);
+        // The empty field and that line follow the same resolved recipient as To.
+        const everyone = composer().placeholder;
+        for (const [resolved, hint, named] of [
+            [{}, true, false], [{ checkedIds: ['nobody'] }, true, false],
+            [{ checkedIds: ['nobody'], summaryDetail: 'asks no agent' }, false, false],
+            [{ checkedIds: ['session:a'], summaryDetail: 'asks Checkout analyst' }, false, false],
+            [{ checkedIds: ['session:a'], summaryNames: 'Checkout analyst' }, false, true],
+            [{ checkedIds: ['account:b'], summaryNames: 'Pasqual' }, true, true],
+        ] as const) {
+            const page = await render(<Harness recipients={{ ...to, ...resolved }} />);
             const root = page.root.findAll(node => node.props.testID === 'session-discussion-composer-root' && node.props.onLayout)[0]!;
             await act(async () => { root.props.onLayout({ nativeEvent: { layout: { width: 900 } } }); });
-            expect(page.findByTestId('session-discussion-composer-hint') !== null, String(summaryDetail)).toBe(shown);
+            expect(page.findByTestId('session-discussion-composer-hint') !== null, JSON.stringify(resolved)).toBe(hint);
+            expect(composer().placeholder !== everyone, JSON.stringify(resolved)).toBe(named);
+            expect(composer().inputAccessibilityLabel).toBe(composer().placeholder);
         }
     });
 

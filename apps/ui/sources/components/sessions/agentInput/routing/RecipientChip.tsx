@@ -73,9 +73,12 @@ export function resolveRecipientMultiSelectLabel(model: Pick<RecipientMultiSelec
 /** "To: <names>" for a resolved choice; none is everyone. */
 export function resolveRecipientNamesLabel(labels: readonly string[]): string {
     if (labels.length === 0) return t('session.participants.cardTo', { label: t('session.participants.everyone') });
-    const label = labels.length <= 2 ? labels.join(', ')
+    return t('session.participants.cardTo', { label: joinRecipientNames(labels) });
+}
+
+export function joinRecipientNames(labels: readonly string[]): string {
+    return labels.length <= 2 ? labels.join(', ')
         : t('session.collaboration.discussion.controls.recipientsMore', { first: labels[0]!, count: labels.length - 1 });
-    return t('session.participants.cardTo', { label });
 }
 
 const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRecipientChipProps) {

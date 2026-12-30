@@ -54,7 +54,7 @@ import { DiscussionComposerMount } from './DiscussionComposerMount';
 import { DiscussionComposerPluginContributions } from './DiscussionComposerPluginContributions';
 import { createMentionActionChip } from '@/components/sessions/agentInput/definitions/createMentionActionChip';
 import { createRecipientMultiSelectActionChip } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
-import type { DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
+import { readDiscussionAddressing, type DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
 import type { RecipientMultiSelectModel } from '@/components/sessions/agentInput/routing/recipientMultiSelectModel';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
@@ -516,7 +516,6 @@ export function DiscussionComposer(props: Readonly<{
         } finally { if (sending.current === attempt) sending.current = null; }
     }, [accountLifetime, disabled, externalComment, getDraftsSnapshot, onSendProp, prepareSubmission, presenceTarget, prepareParticipantMentions, props.discussionId, scope.accountId, scope.serverId, settleSubmission, write]);
 
-    const placeholder = externalComment?.placeholder ?? props.placeholder ?? t('session.collaboration.discussion.messagePlaceholder');
     // `@` as a control and the one-line addressing rule beside send (lab T2-A): the trigger is written into
     // the document and the field focused, so the composer's own suggestions open on it.
     const focusRequestRef = React.useRef<(() => void) | null>(null);
@@ -549,6 +548,9 @@ export function DiscussionComposer(props: Readonly<{
     const pageChips = props.extraActionChips;
     const recipients = React.useMemo(() => props.recipients?.withMentions?.(composerMentions) ?? props.recipients,
         [composerMentions, props.recipients]);
+    const addressing = readDiscussionAddressing(recipients);
+    const placeholder = externalComment?.placeholder ?? props.placeholder ?? (addressing.namedLabel === null
+        ? t('session.collaboration.discussion.messagePlaceholder') : t('session.collaboration.discussion.controls.writeTo', { name: addressing.namedLabel }));
     const attachChip = React.useMemo(() => createAttachmentActionChip({
         onPickFile: () => openAttachmentFilePickerFiles(filePickerRef.current),
         onPickImage: () => openAttachmentFilePickerImages(filePickerRef.current),
@@ -601,8 +603,8 @@ export function DiscussionComposer(props: Readonly<{
     // A new Discussion's page says how addressing works itself, so the line beside send is for a running thread.
     // A host's own placeholder already tells the person how to address someone.
     const documentPanel = props.panelPresentation === 'document';
-    // To already says who answers (the default, or nobody); the line would contradict it.
-    const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined || recipients?.summaryDetail !== undefined ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
+    // To already says who answers (a named agent, the default, or nobody); the line would contradict it.
+    const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined || addressing.agentDecided ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
     const externalDraftHasPrivateContent = hasEntryDrafts || attachments.agentInputAttachments.length > 0;
     const { onCarriesMaterialChange } = props;
     React.useEffect(() => { onCarriesMaterialChange?.(externalDraftHasPrivateContent); }, [externalDraftHasPrivateContent, onCarriesMaterialChange]);

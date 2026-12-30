@@ -6,7 +6,7 @@ import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useDiscussionDraft } from './useDiscussionDraft';
 import { t } from '@/text';
-import { useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
+import { readDiscussionAddressing, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
 
 afterEach(() => { standardCleanup(); resetSessionDraftRepositoryForTests(); });
 
@@ -127,6 +127,7 @@ describe('Discussion recipient chip model', () => {
         // Reply and text mentions are one choice for the label and the menu.
         await hook.rerender({ roster: roster(session('claude'), session('codex')), replyingTo: 'claude' });
         expect.soft(now().summaryLabel).toContain('claude');
+        expect.soft(readDiscussionAddressing(now())).toEqual({ namedLabel: 'claude', agentDecided: true });
         expect.soft(now().checkedIds).toEqual(['session:claude']);
         expect(now().summaryDetail).toBeUndefined();
         await hook.rerender({ roster: roster(session('claude', 'when_mentioned'), session('codex')), replyingTo: 'claude' });
@@ -152,6 +153,7 @@ describe('Discussion recipient chip model', () => {
         const mentioned = now().withMentions(hook.getCurrent().draft.mentions);
         expect.soft(mentioned.checkedIds).toEqual(['session:codex']);
         expect.soft(mentioned.summaryLabel).toContain('codex');
+        expect.soft(readDiscussionAddressing(mentioned)).toEqual({ namedLabel: 'codex', agentDecided: true });
         act(() => hook.getCurrent().draft.setComposer({ text: '', mentions: [] }));
         const passage = { ref: { kind: 'doc' as const, artifactId: 'source', serverId: scope.serverId },
             revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 6 }, quote: 'source' };

@@ -8,7 +8,7 @@ import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussio
 import type { DiscussionSessionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { discussionParticipantCanAnswerReplyV1, discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussions/participants';
 import { RECIPIENT_NOBODY_ID } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
-import { resolveRecipientNamesLabel } from '@/components/sessions/agentInput/routing/RecipientChip';
+import { joinRecipientNames, resolveRecipientNamesLabel } from '@/components/sessions/agentInput/routing/RecipientChip';
 import { t } from '@/text';
 import { prepareDiscussionContentForRecipients, readDiscussionMentionParticipant } from './discussionComposerDocument';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
@@ -16,6 +16,17 @@ import type { ComposerStructuredInputMention } from '@/components/sessions/agent
 export function discussionRecipientKey(participant: DiscussionParticipantRefV1): string {
     return participant.kind === 'account' ? `account:${participant.accountId}` : `session:${participant.sessionId}`;
 }
+
+/** What the empty field and the line beside Send say, read from the same resolved recipients as To. */
+export function readDiscussionAddressing(recipients: Pick<RecipientMultiSelectModel<unknown>, 'checkedIds' | 'summaryNames' | 'summaryDetail'> | undefined):
+Readonly<{ namedLabel: string | null; agentDecided: boolean }> {
+    const named = (recipients?.checkedIds ?? []).filter(id => id !== RECIPIENT_NOBODY_ID);
+    const detail = recipients?.summaryDetail;
+    return { namedLabel: recipients?.summaryNames ?? null,
+        agentDecided: detail !== undefined || named.some(id => !id.startsWith('account:')) };
+}
+
+const nameRecipients = (labels: readonly string[]) => ({ summaryLabel: resolveRecipientNamesLabel(labels), summaryNames: joinRecipientNames(labels) });
 
 /** Who a post asks when nobody is named: the Discussion's default, unless this draft asks nobody. */
 export type DiscussionAnswerChoice = Readonly<{
@@ -111,11 +122,11 @@ export function useDiscussionRecipientSelection(input: Readonly<{
         const pending = (state: 'loading' | 'unavailable') => ({ checkedIds: [], summaryLabel: t('session.participants.to'),
             summaryDetail: state === 'loading' ? t('common.loading') : t('session.collaboration.discussion.controls.answererUnknown') });
         const ordinary = (() => {
-            if (reply) return { checkedIds: [discussionRecipientKey(reply)], summaryLabel: resolveRecipientNamesLabel([input.label(reply)]) };
+            if (reply) return { checkedIds: [discussionRecipientKey(reply)], ...nameRecipients([input.label(reply)]) };
             if (replyingTo && !input.roster) return pending(input.rosterFailed ? 'unavailable' : 'loading');
             if (replyingTo !== undefined) return { ...nobody, summaryDetail: undefined };
             if (askNobody) return nobody;
-            if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), summaryLabel: resolveRecipientNamesLabel(saved.map(input.label)) };
+            if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), ...nameRecipients(saved.map(input.label)) };
             if (choice?.unresolved) return pending(choice.unresolved);
             if (inherited && inheritedId) return { checkedIds: [inheritedId],
                 summaryDetail: t('session.collaboration.discussion.controls.asks', { name: input.label(inherited) }) };
@@ -140,7 +151,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                 }
                 if (named.size === 0) return base;
                 if (reply && !named.has(discussionRecipientKey(reply))) named.set(discussionRecipientKey(reply), input.label(reply));
-                return { ...model, toggle: toggleSaved, checkedIds: [...named.keys()], summaryLabel: resolveRecipientNamesLabel([...named.values()]) };
+                return { ...model, toggle: toggleSaved, checkedIds: [...named.keys()], ...nameRecipients([...named.values()]) };
             },
             // An unavailable roster is not evidence that participants were removed.
             removedRecipients: input.roster ? selection.removedRecipients : [],
