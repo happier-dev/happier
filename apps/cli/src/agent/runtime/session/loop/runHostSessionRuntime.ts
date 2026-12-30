@@ -4227,7 +4227,7 @@ async function runHostedSessionRuntime(
         agentTargetKey, modelId,
       };
     },
-    readModelSelectionIntent: ({ authoredOnly } = {}) => {
+    readModelSelectionIntent: ({ authoredOnly }: Readonly<{ authoredOnly?: boolean }> = {}) => {
       const metadata = heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot();
       const typedIntent = readSessionModelSelectionV2FromMetadata(metadata);
       if (typedIntent) return typedIntent;
