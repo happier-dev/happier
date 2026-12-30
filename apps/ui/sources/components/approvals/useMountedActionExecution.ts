@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -26,6 +28,15 @@ type MountedOperation = UiActionOperation & Readonly<{ retainInvocation?: true; 
     onApprovalPending?: () => void }>;
 
 type MountedAccountLifetime = ServerAccountScopeLifetime & Pick<ServerCredentialAccountScopeBinding, 'onInvocationRetire'>;
+
+export type SelectedTaskReturn = Readonly<{
+    taskId: string;
+    ownerAccountId: string;
+    expectedVersion: number;
+    returnVersion: number;
+}>;
+
+export type SelectedTaskReturnAcceptance = Readonly<{ item: SelectedTaskReturn; result: ActionExecuteResult }>;
 
 function createMountedLifetime(targetKey: string, admittedLifetime: MountedAccountLifetime | null | undefined) {
     let active = true;
@@ -264,6 +275,31 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
     const executeCaptured = React.useCallback((capturedBinding: MountedAccountLifetime, actionId: ActionId,
         input: unknown, operation?: MountedOperation, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> =>
         executeBound(capturedBinding, keepResult, actionId, input, operation, callerContext), [executeBound]);
+    /** Dispatch a confirmed selection in one captured Home. A retry supplies only the failed editions. */
+    const acceptSelectedTaskReturns = React.useCallback(async (
+        capturedBinding: MountedAccountLifetime, selection: readonly SelectedTaskReturn[],
+    ): Promise<readonly SelectedTaskReturnAcceptance[]> => {
+        const items = selection.map(({ taskId, ownerAccountId, expectedVersion, returnVersion }) =>
+            ({ taskId, ownerAccountId, expectedVersion, returnVersion }));
+        if (items.length === 0) return [];
+        const scope = { ...capturedBinding.scope };
+        const { createTaskAcceptanceSelectionV1 } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+        const readTaskAcceptanceBasis = createTaskAcceptanceSelectionV1(scope, items);
+        const results: SelectedTaskReturnAcceptance[] = [];
+        // Personal Tasks can share an index row. Finish each ordinary write before starting the next.
+        for (const item of items) {
+            const { returnVersion, ...task } = item;
+            const actionRequestId = randomUUID();
+            const result = await executeCaptured(capturedBinding, INTERNAL_TASK_TRANSITION_ACTION_ID_V1, {
+                ...task, claim: { kind: 'accept', returnVersion },
+            }, { confirmed: true, actionRequestId, executorOptions: { readTaskAcceptanceBasis } })
+                .catch((error: unknown): ActionExecuteResult => ({
+                    ok: false, requestId: actionRequestId, ...normalizeActionExecutorThrownError(error, INTERNAL_TASK_TRANSITION_ACTION_ID_V1),
+                }));
+            results.push({ item, result });
+        }
+        return results;
+    }, [executeCaptured]);
     const execute = React.useCallback(async (actionId: ActionId, input: unknown, operation?: MountedOperation): Promise<ActionExecuteResult> => {
         if (!binding || !scope || !isCurrent()) return retired(operation?.actionRequestId);
         return executeCaptured(binding, actionId, input, operation);
@@ -285,5 +321,5 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         requireActionSuccess(result);
         return result.result;
     }, [execute]);
-    return { execute, executeForCaller, executeCaptured, executeValue, executeForPresentation, ready: isCurrent(), isCurrent, cancel, getSignal, approval, binding: credentialBinding, resolution };
+    return { execute, executeForCaller, executeCaptured, acceptSelectedTaskReturns, executeValue, executeForPresentation, ready: isCurrent(), isCurrent, cancel, getSignal, approval, binding: credentialBinding, resolution };
 }

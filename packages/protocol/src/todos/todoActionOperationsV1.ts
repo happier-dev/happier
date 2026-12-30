@@ -9,10 +9,10 @@ import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTas
   InternalTaskReadActionInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
   InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
   type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
-import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1 } from './taskResourceClientV1.js';
+import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import { internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
-import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
+import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from './taskResourceV1.js';
 import { readTodoParentVisibilityV1, readTodoReadinessGraphV1, type TaskGraphRow, type TaskGraphInventory } from './todoReadinessGraphV1.js';
 import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './todoRemovalV1.js';
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
@@ -223,11 +223,34 @@ function taskBlockers(blockers: TodoItemV1['blockedBy'] | null, ownerAccountId: 
     return blockerOwner === ownerAccountId ? ref.entryId : { ...ref, ...internalTaskLocalRefV1(ref.entryId, blockerOwner) };
   }) ?? blockers;
 }
+/** Shares the authorized opening across a person’s selected Task transitions on one Home. */
+export function createTaskAcceptanceSelectionV1(scope: InternalTaskScope, selection: readonly TaskResourceAddressV1[]) {
+  const addresses = new Map<string, TaskResourceAddressV1>();
+  for (const { ownerAccountId, taskId } of selection) {
+    const address = TaskResourceAddressV1Schema.safeParse({ ownerAccountId, taskId });
+    if (address.success) addresses.set(buildTaskAddressKeyV1(address.data), address.data);
+  }
+  let opened: Promise<ReadonlyMap<string, OpenedTaskResourceV1>> | undefined;
+  return async (currentScope: InternalTaskScope, client: TaskResourceClientV1, address: TaskResourceAddressV1) => {
+    const key = buildTaskAddressKeyV1(address);
+    if (scope.serverId !== currentScope.serverId || scope.accountId !== currentScope.accountId || !addresses.has(key)) {
+      return client.read(address);
+    }
+    opened ??= client.list({ selection: { kind: 'ids', tasks: [...addresses.values()] } })
+      .then(({ tasks }) => new Map(tasks.map(task => [buildTaskAddressKeyV1(task.resource), task])))
+      // The Home refuses a whole selection for one unreadable Task. That Task must not decide for the others.
+      .catch(() => new Map<string, OpenedTaskResourceV1>());
+    // The exact read gives a Task the shared read left out its ordinary typed result.
+    return (await opened).get(key) ?? client.read(address);
+  };
+}
+
 type InternalTaskActionArgs = Readonly<{
   actionId: InternalTaskActionId; input: unknown; scope: InternalTaskScope; port: AccountJsonKvCollectionPort;
   requireCurrent: () => void; createId: () => string; resources?: TaskResourceClientOptionsV1;
   claimant?: TodoClaimAttemptBindingV1; linkedEvidence?: TodoLinkedEvidenceReaderV1;
   acceptanceAuthor?: TodoAcceptanceActorV1;
+  readAcceptanceBasis?: ReturnType<typeof createTaskAcceptanceSelectionV1>;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
   shares?: ItemSharesV1;
 }>;
@@ -746,7 +769,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) },
             ...(preview === undefined ? {} : { preview }) };
         }
-        const current = await resources.read(address);
+        const readAcceptanceBasis = transition?.claim?.kind === 'accept' ? args.readAcceptanceBasis : undefined;
+        const current = await (readAcceptanceBasis
+          ? readAcceptanceBasis(args.scope, resources, address)
+          : resources.read(address));
+        if (readAcceptanceBasis) args.requireCurrent();
         const previous = replayFromResource(current);
         if (previous) return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(previous),
           ...claimOwnership(previous.todo) };

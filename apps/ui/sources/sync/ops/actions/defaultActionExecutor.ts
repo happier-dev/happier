@@ -628,6 +628,7 @@ import { sync } from '@/sync/sync';
 import { executeListReorderAction } from './listReorderAction';
 import { executeTodoSessionLinkAction } from './todoSessionLinkAction';
 import { executeInternalTaskHostAction } from './internalTaskAction';
+import type { createTaskAcceptanceSelectionV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
 import { createUiPersonalSavedSecretActionExecute } from '@/sync/ops/settings/personalSavedSecretActionHost';
 import { createSessionOrganizationResourceAction, isSessionOrganizationResourceAction } from '@/sync/ops/sessionOrganization/sessionOrganizationAction';
@@ -971,6 +972,8 @@ function deferActionPort<T>(create: () => T): () => T {
 
   function buildDefaultActionExecutor(opts?: Readonly<{
   admittedVoiceBinding?: VoiceActionExecutorBinding;
+  /** One local Task acceptance press; never Action input or approval data. */
+  readTaskAcceptanceBasis?: ReturnType<typeof createTaskAcceptanceSelectionV1>;
   /** The mounted Session's exact Team model projection, retained on this device. */
   readSelectedTeamModelOptions?: (
     sessionId: string,
@@ -4201,7 +4204,9 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     listReorder: executeListReorderAction,
     todoSessionLink: executeTodoSessionLinkAction,
-    internalTaskAction: args => executeInternalTaskHostAction(args, accountContext),
+    internalTaskAction: args => executeInternalTaskHostAction({
+      ...args, readAcceptanceBasis: opts?.readTaskAcceptanceBasis,
+    }, accountContext),
     sessionTerminalAction: invokeSessionTerminalAction,
     actionOperationAction: async ({ actionId, input, context, signal }) => {
       try {

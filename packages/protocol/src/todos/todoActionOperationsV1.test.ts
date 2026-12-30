@@ -6,7 +6,7 @@ import type { ActionExecutorContext } from '../actions/executor/types.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { createDeploymentReceiptHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
-import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
+import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { createTodoBlockerStateReaderV1, createTodoItemV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
@@ -15,6 +15,47 @@ import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js'
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it('accepts the other selected returns when the Home refuses the shared read for one unreadable Task', async () => {
+    const attempt = { sessionId: 'worker', runId: 'run' };
+    const returned = (taskId: string, access: 'edit' | 'view') => ({ ownerAccountId: 'colleague', taskId, access, version: 1,
+      encryptionMode: 'plain', encryptedDataKey: null, content: { t: 'plain', v: { ...createTodoItemV1({ id: taskId, title: 'Returned' }, 1),
+        state: 'ready_for_review', settledClaim: { attempt, expectedVersion: 0 } } } });
+    const rows = new Map([['readable', returned('readable', 'edit')], ['view-only', returned('view-only', 'view')]]);
+    const { port } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'reviewer' };
+    const items = [{ ownerAccountId: 'reviewer', taskId: 'unreadable' }, { ownerAccountId: 'colleague', taskId: 'view-only' },
+      { ownerAccountId: 'colleague', taskId: 'hidden' }, { ownerAccountId: 'colleague', taskId: 'readable' }];
+    const readAcceptanceBasis = createTaskAcceptanceSelectionV1(scope, items);
+    let selectedReads = 0;
+    const accept = (item: typeof items[number]) => executeInternalTaskAction({
+      actionId: 'tasks.internal.transition', input: { ...item, expectedVersion: 1, claim: { kind: 'accept', returnVersion: 1 } },
+      scope, port, requireCurrent() {}, createId: () => 'unused', readAcceptanceBasis,
+      resources: { accountId: scope.accountId, requireCurrent() {},
+        crypto: { randomBytes: length => new Uint8Array(length), open: async () => null, seal: async () => '',
+          openKey: async () => null, openAccount: async () => ({ value: null }), sealAccount: async () => '' },
+        // The Home answers a whole selection with this error when one owned Task can't be read.
+        request: async ({ method, path, body }) => {
+          if (path.startsWith('/v1/tasks?selection=')) { selectedReads++; return { status: 409, body: { error: 'task_content_unavailable' } }; }
+          const taskId = path.split('/').at(-1)!;
+          if (taskId === 'unreadable') return { status: 409, body: { error: 'task_content_unavailable' } };
+          const row = rows.get(taskId);
+          if (!row || (method === 'PUT' && row.access === 'view')) return { status: 404, body: { error: 'task_not_found' } };
+          if (method === 'PUT') return { status: 200, body: { ...row, version: 2, content: TaskResourceMutateRequestV1Schema.parse(body).content } };
+          return { status: 200, body: row };
+        } },
+    });
+    const results = [];
+    for (const item of items) results.push(await accept(item));
+    expect(results).toMatchObject([
+      { status: 'refused', reason: 'task_content_unavailable' },
+      { status: 'refused', reason: 'task_not_found' },
+      { status: 'refused', reason: 'task_not_found' },
+      { status: 'applied', todo: { id: 'readable', state: 'completed', returnAcceptances: [
+        { returnVersion: 1, acceptedBy: { kind: 'person', accountId: 'reviewer' } }] } },
+    ]);
+    expect(selectedReads).toBe(1);
+  });
+
   it('moves a saved plan root from its retained origin, and only one caller wins the same Task revision', async () => {
     const { adopt, port, rows } = planGraphFixture();
     const saved = await adopt({ tasks: [{ id: 'implement', title: 'Implement' }, { id: 'verify', title: 'Verify' }] });
