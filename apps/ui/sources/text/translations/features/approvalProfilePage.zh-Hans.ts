@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "配置决定使用它的会话可以做什么。",
     offDescription: "只有此处列出的操作可以运行，其他全部关闭。",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "添加操作之前，“{name}”与你的账户设置一致。",
     defaultTitle: "其他操作的默认值",
     defaultOff: "关闭（仅我添加的）",
-    defaultOffDescription: "未列出的全部关闭，包括以后新增的操作。",
+    defaultOffDescription: fillCount('zh-Hans', { other: "未列出的（{count} 个）全部关闭，包括以后新增的操作。" }),
     defaultInherit: "继承我的账户设置",
     defaultInheritDescription: "未列出的按你的账户设置处理。",
     remove: "从此配置中移除",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "此配置已在别处更改",
     conflictBody: "你的更改无法覆盖它。请取消更改以查看当前配置，然后重新修改。",
     widenTitle: "允许更多？",
+    widenTitleCount: fillCount('zh-Hans', { other: "再允许 {count} 个操作？" }),
+    widenConnectionsNamed: "使用此配置的连接：{names}。你的账户设置和每个密钥自身的限制仍然适用。",
     widenBody: "{names}：在使用“{profile}”的任何地方都能做更多，即使你的账户设置会先询问。",
     widenNamesMore: "{names} 以及另外 {count} 个",
     widenDefault: "未列出的操作将遵循你的账户设置，而不是关闭。",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "复制自",
     affects: "受影响的连接：{count}",
     stopsEmbeds: "由 {names} 创建的嵌入密钥在保存后会失效（{count}）。之后请在“嵌入”中创建新的。连接本身会保留。",
+    stopsEmbedsTitle: fillCount('zh-Hans', { other: "保存后，由 {names} 创建的 {count} 个嵌入密钥会失效。" }),
+    stopsEmbedsAfter: "之后请在“嵌入”中创建新的。",
+    staysConnected: fillCount('zh-Hans', { other: "{names} 会保持连接。" }),
     stopsEmbedsUnknown: "无法读取你的连接。由使用此配置的连接创建的嵌入密钥在保存后会失效；之后请在“嵌入”中创建新的。",
     widenConnections: "对于连接，你的账户设置和每个密钥自身的限制仍然适用。",
     saveAsTitle: "保存为配置",

@@ -1,4 +1,5 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "Usato da",
     usedByDescription: "Quando cambi le sue regole, Happier aggiorna ciascuno. Delle tue sessioni compaiono solo quelle caricate su questo dispositivo.",
@@ -25,10 +26,14 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     updatingConnections: "Aggiornamento delle connessioni che usano questo profilo",
     allUpdated: "Salvato. Connessioni aggiornate: {count}",
     usedByNone: "Nessun token API, assistente o sessione caricata su questo dispositivo usa questo profilo.",
-    nothing: "Non può eseguire nulla",
+    nothing: "Niente",
+    doesNothing: "Non fa nulla",
     sharedProfileTitle: "Questo profilo è stato condiviso per la modifica",
     sharedProfileBody: "Non possono eseguire nulla finché non scegli un profilo per loro: {names}.",
-    sessions: "Sessioni: {count}",
+    sessions: fillCount('it', { one: "{count} sessione", other: "{count} sessioni" }),
+    connections: fillCount('it', { one: "{count} connessione", other: "{count} connessioni" }),
+    usedByFact: "Usato da {users}",
+    yours: "Tuo",
     failure: {
         offline: "Questo dispositivo non raggiunge il tuo Home al momento.",
         profileChanged: "Nel frattempo il profilo è stato salvato di nuovo. Riprova per usare l’ultima versione.",

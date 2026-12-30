@@ -1,4 +1,5 @@
 import { createApiTokenRecordTranslations } from '../apiTokenRecordTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenRecord = createApiTokenRecordTranslations({
     access: "存取權",
     connected: "連線於 {date}",
@@ -9,6 +10,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "設定檔：{name}",
     openProfile: "開啟設定檔",
     canAnswer: "可以回應權限要求",
+    readOnlyCanAnswer: "核准請求仍可能讓工作階段執行動作。",
     everywhere: "所有工作階段和機器",
     requests: "權限要求",
     youAnswer: "由你回應",
@@ -23,6 +25,9 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     lastsUntil: "有效期至",
     lastsUntilDetail: "之後應用程式會再次請你核准。",
     expires: "到期",
+    expired: "已到期",
+    expiresAfter: fillCount('zh-Hant', { other: "建立後 {count} 天。" }),
+    createdBy: "建立者",
     never: "永不",
     app: "應用程式",
     appDetail: "名稱由應用程式提供。Happier 不作驗證。",

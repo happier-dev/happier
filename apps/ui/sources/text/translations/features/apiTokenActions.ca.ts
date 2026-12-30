@@ -1,4 +1,5 @@
 import { createApiTokenActionsTranslations } from '../apiTokenActionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenActions = createApiTokenActionsTranslations({
     custom: "Selecció pròpia",
     customDescription: "Tria accions només per a {name}. Després les pots desar com a perfil.",
@@ -6,6 +7,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     chooseActions: "Tria accions",
     allDescription: "Tot el que permet la configuració del teu compte, dins de les sessions, màquines i models que triïs.",
     sharedDescription: "És d’una altra persona, així que no es pot fer servir aquí. Fes-ne una còpia teva.",
+    sharedBy: "Compartit per {name} · ho pot canviar",
     makeCopy: "Fes una còpia de {name}",
     profilesUnread: "No s’han pogut llegir els teus perfils. Encara pots fer servir les opcions de dalt.",
     profilesNote: "Els perfils són a Configuració → Accions. Un canvi arriba a totes les claus i connexions que el fan servir.",
@@ -28,4 +30,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     automationsTitle: "Quins Workflows pot executar {name}?",
     websitesTitle: "Quins llocs web el poden fer servir?",
     scriptsOnly: "Només scripts i servidors",
+    profileActions: fillCount('ca', { one: "{count} acció", other: "{count} accions" }),
+    profileChanged: fillCount('ca', { one: "La configuració del teu compte, amb {count} acció canviada", other: "La configuració del teu compte, amb {count} accions canviades" }),
+    profileUsedBy: fillCount('ca', { one: "El fa servir {names}", other: "El fan servir {names}" }),
 });

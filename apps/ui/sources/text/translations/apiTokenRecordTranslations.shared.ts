@@ -1,4 +1,4 @@
-import { fillTranslation } from './fillTranslation';
+import { fillTranslation, type CountedTranslation } from './fillTranslation';
 
 /** One API token's or assistant connection's record page (lab mcp-connect-1212 r4 `m-*`). */
 export type ApiTokenRecordCopy = Readonly<{
@@ -12,6 +12,8 @@ export type ApiTokenRecordCopy = Readonly<{
     profileNamed: string;
     openProfile: string;
     canAnswer: string;
+    /** After what a read-only key can do, once it may answer permission requests. */
+    readOnlyCanAnswer: string;
     everywhere: string;
     requests: string;
     youAnswer: string;
@@ -26,6 +28,10 @@ export type ApiTokenRecordCopy = Readonly<{
     lastsUntil: string;
     lastsUntilDetail: string;
     expires: string;
+    expired: string;
+    /** How long the key was made to last, in days. */
+    expiresAfter: CountedTranslation;
+    createdBy: string;
     never: string;
     app: string;
     appDetail: string;

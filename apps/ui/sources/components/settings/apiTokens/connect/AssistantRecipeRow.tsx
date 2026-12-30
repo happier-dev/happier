@@ -67,6 +67,8 @@ export const AssistantRecipeRow = React.memo(function AssistantRecipeRow(props: 
     address: string | null;
     /** This assistant calls from outside and the address can't be reached from there. */
     outOfReach: boolean;
+    /** The address could not be read, so no assistant can be connected until a retry reads it. */
+    unavailable?: boolean;
     showDivider?: boolean;
     onCreateToken: () => void;
 }>) {
@@ -76,13 +78,14 @@ export const AssistantRecipeRow = React.memo(function AssistantRecipeRow(props: 
     return (
         <ExpandableItem
             testID={`${testID}.row`}
-            expanded={expanded}
+            expanded={expanded && !props.unavailable}
             onExpandedChange={setExpanded}
             showDivider={props.showDivider}
             header={({ headerProps }) => (
                 <Item
                     {...headerProps}
                     testID={testID}
+                    disabled={props.unavailable}
                     icon={<AssistantMark id={recipe.id} />}
                     title={recipe.name ?? t('connectAssistant.otherName')}
                     subtitle={props.outOfReach ? t('connectAssistant.reach.needsPublic') : recipeSummary(recipe)}
@@ -90,7 +93,7 @@ export const AssistantRecipeRow = React.memo(function AssistantRecipeRow(props: 
                 />
             )}
         >
-            {expanded ? <AssistantRecipeSteps {...props} testID={testID} /> : null}
+            {expanded && !props.unavailable ? <AssistantRecipeSteps {...props} testID={testID} /> : null}
         </ExpandableItem>
     );
 });

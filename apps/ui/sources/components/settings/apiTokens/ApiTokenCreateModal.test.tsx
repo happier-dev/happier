@@ -73,10 +73,6 @@ installSettingsViewCommonModuleMocks({
     text: async () => createTextModuleMock({
         translate: (key) => {
             if (key === 'settingsApiTokens.reveal.accessibilityAnnouncement') return ACCESSIBILITY_ANNOUNCEMENT;
-            if (key === 'settingsApiTokens.create.actionSettingsPrefix') {
-                return 'This token can perform any operation enabled for External API & SDK in your';
-            }
-            if (key === 'settingsApiTokens.create.actionSettingsLink') return 'Action settings.';
             return key;
         },
     }),

@@ -88,6 +88,7 @@ import {
     type ApiTokenGrantModelAgent,
     useApiTokenSessionFacts,
 } from './useApiTokenGrantCatalogs';
+import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '../apiTokenSettingsPresentation';
 
 /**
@@ -129,6 +130,7 @@ export type ApiTokenGrantEditorProps = Readonly<{
     expiresAt: string | null;
     /** On an encrypted Account a limited token opens only its own Sessions, whatever its reach says. */
     opensOnlyOwnSessions?: boolean;
+    tokens?: readonly ApiTokenSettingsToken[];
     testID?: string;
 }>;
 
@@ -226,7 +228,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
                     <View style={styles.pickerHead}>
                         <SelectionListBackChip label={t('settingsApiTokens.grant.back')} onPress={close} testID={`${testID}-back`} />
                     </View>
-                    <ApiTokenGrantPickerBody picker={picker} name={apiTokenGrantName(props.label)} onPickerChange={onPickerChange} value={props.value} onChange={onChange} disabled={props.disabled} />
+                    <ApiTokenGrantPickerBody picker={picker} name={apiTokenGrantName(props.label)} onPickerChange={onPickerChange} value={props.value} onChange={onChange} disabled={props.disabled} tokens={props.tokens} offersAllActions />
                 </View>
             )}
         </StepTransitionFrame>
@@ -258,10 +260,14 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
     profiles?: ApiTokenGrantProfileSource;
     /** How this credential calls: whose Account answer a row is compared with. */
     audience?: ApiTokenGrantAudience;
+    /** Lists every Action as a choice of its own, for a container without a Full access choice. */
+    offersAllActions?: boolean;
+    /** The Account's keys, so a saved profile can say which of them use it. */
+    tokens?: readonly ApiTokenSettingsToken[];
 }>) {
     const { disabled, onChange, picker, value } = props;
     if (picker === 'actions') {
-        return <ApiTokenGrantActionsChooser value={value} name={props.name} onChange={onChange} disabled={disabled} profiles={props.profiles}
+        return <ApiTokenGrantActionsChooser value={value} name={props.name} onChange={onChange} disabled={disabled} profiles={props.profiles} tokens={props.tokens} offersAll={props.offersAllActions}
             onOpenList={() => props.onPickerChange('actionList')} />;
     }
     if (picker === 'actionList') return <ApiTokenGrantActionsPicker value={value} onChange={onChange} disabled={disabled} audience={props.audience ?? resolveApiTokenGrantAudience(value)}

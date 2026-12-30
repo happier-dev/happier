@@ -1,4 +1,5 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "Używane przez",
     usedByDescription: "Gdy zmienisz jego reguły, Happier zaktualizuje każde połączenie. Z twoich sesji widać tu tylko te wczytane na tym urządzeniu.",
@@ -25,10 +26,14 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     updatingConnections: "Aktualizowanie połączeń, które używają tego profilu",
     allUpdated: "Zapisano. Zaktualizowane połączenia: {count}",
     usedByNone: "Żaden token API, asystent ani sesja wczytana na tym urządzeniu nie używa tego profilu.",
-    nothing: "Nie może niczego uruchomić",
+    nothing: "Nic",
+    doesNothing: "Nic nie robi",
     sharedProfileTitle: "Ten profil udostępniono do edycji",
     sharedProfileBody: "Te połączenia niczego nie uruchomią, dopóki nie wybierzesz profilu dla każdego z nich: {names}.",
-    sessions: "Sesje: {count}",
+    sessions: fillCount('pl', { one: "{count} sesja", few: "{count} sesje", many: "{count} sesji", other: "{count} sesje" }),
+    connections: fillCount('pl', { one: "{count} połączenie", few: "{count} połączenia", many: "{count} połączeń", other: "{count} połączenia" }),
+    usedByFact: "W użyciu: {users}",
+    yours: "Twój",
     failure: {
         offline: "To urządzenie nie może teraz połączyć się z twoim Home.",
         profileChanged: "W międzyczasie profil zapisano ponownie. Spróbuj ponownie, aby użyć najnowszej wersji.",

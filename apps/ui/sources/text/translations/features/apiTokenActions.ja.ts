@@ -1,4 +1,5 @@
 import { createApiTokenActionsTranslations } from '../apiTokenActionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenActions = createApiTokenActionsTranslations({
     custom: "カスタム選択",
     customDescription: "{name} だけのアクションを選びます。あとでプロファイルとして保存できます。",
@@ -6,6 +7,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     chooseActions: "アクションを選ぶ",
     allDescription: "選んだセッション、マシン、モデルの範囲で、アカウント設定が許可するすべて。",
     sharedDescription: "他の人が所有しているため、ここでは使えません。自分用のコピーを作ってください。",
+    sharedBy: "{name}さんが共有 · {name}さんは変更できます",
     makeCopy: "{name} のコピーを作成",
     profilesUnread: "プロファイルを読み取れませんでした。上の選択肢は引き続き使えます。",
     profilesNote: "プロファイルは「設定」→「アクション」にあります。変更は、それを使うすべてのキーと接続に反映されます。",
@@ -28,4 +30,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     automationsTitle: "{name} が実行できる Workflow は？",
     websitesTitle: "どのウェブサイトが使えますか？",
     scriptsOnly: "スクリプトとサーバーのみ",
+    profileActions: fillCount('ja', { other: "{count} 件のアクション" }),
+    profileChanged: fillCount('ja', { other: "アカウント設定から {count} 件のアクションを変更" }),
+    profileUsedBy: fillCount('ja', { other: "{names} が使用中" }),
 });

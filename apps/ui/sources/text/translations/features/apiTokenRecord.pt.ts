@@ -1,4 +1,5 @@
 import { createApiTokenRecordTranslations } from '../apiTokenRecordTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenRecord = createApiTokenRecordTranslations({
     access: "Acesso",
     connected: "Conectado em {date}",
@@ -9,6 +10,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "Perfil: {name}",
     openProfile: "Abrir perfil",
     canAnswer: "pode responder a pedidos de permissão",
+    readOnlyCanAnswer: "Aprovar um pedido ainda pode permitir que uma sessão aja.",
     everywhere: "Todas as sessões e máquinas",
     requests: "Pedidos de permissão",
     youAnswer: "Você responde",
@@ -23,6 +25,9 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     lastsUntil: "Válida até",
     lastsUntilDetail: "Depois o aplicativo pede a sua aprovação de novo.",
     expires: "Expira",
+    expired: "Expirou",
+    expiresAfter: fillCount('pt', { one: "{count} dia após a criação.", other: "{count} dias após a criação." }),
+    createdBy: "Criado por",
     never: "Nunca",
     app: "Aplicativo",
     appDetail: "Nome informado pelo aplicativo. O Happier não o verifica.",

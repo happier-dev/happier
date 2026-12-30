@@ -30,6 +30,8 @@ export const HAPPIER_CHOICE_ROW_METRICS = Object.freeze({
   paddingHorizontalPx: HAPPIER_SPACE_STEPS.s14,
   /** Between the radio mark, the text column and the trailing fact. */
   columnGapPx: HAPPIER_SPACE_STEPS.s12,
+  /** The least a row's text keeps beside its own `action`; below it the action stands under the text. */
+  actionTextMinWidthPx: 240,
   /** Between the leading mark, the title and its tag on the title line. */
   titleGapPx: HAPPIER_SPACE_STEPS.s8,
   /** From the title line to the description. */
@@ -83,6 +85,11 @@ export type HappierRadioChoiceOption<T extends string = string> = Readonly<{
   trailingTone?: 'warning' | 'quiet';
   /** Rows only: the trailing fact's quiet unit ("/mo"), the price-line style. */
   trailingUnit?: string;
+  /**
+   * `presentation="rows"` only: one small control of the row's own (a profile that can't be chosen offers "Make a copy"),
+   * beside the option and never part of its radio. It stands at the row's end, or under the text where the row is narrow.
+   */
+  action?: ReactNode;
 }>;
 
 export type HappierRadioChoiceListProps<T extends string> = Readonly<{
@@ -313,6 +320,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
         const testID = option.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:${option.id}` : undefined);
         // A hairline between rows, gone on either side of the chosen row: its fill is the edge there.
         const ruled = index > 0 && !selected && index - 1 !== chosenIndex;
+        const acts = !open && !detailOnly && option.action !== undefined && option.action !== null;
         const hint = [option.description, option.tag, option.trailingTone === 'quiet' ? option.trailing : undefined].filter((part): part is string => part !== undefined && part.length > 0).join(', ');
         return (
           <View
@@ -321,6 +329,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
             style={detailOnly ? null : open ? [choiceRowStyles.openRow, selected ? { backgroundColor: chosenFill } : null] : [
               index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ruled ? palette.listRowRule ?? palette.rowDivider : 'transparent' } : null,
               selected ? { backgroundColor: chosenFill } : null,
+              acts ? choiceRowStyles.actionRow : null,
             ]}
           >
             {detailOnly ? null : <HappierPressable
@@ -341,6 +350,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                 choiceRowStyles.option,
                 singleLine ? choiceRowStyles.singleLine : null,
                 open ? choiceRowStyles.openOption : null,
+                acts ? choiceRowStyles.optionBesideAction : null,
                 open && hovered && !selected && !disabled ? { backgroundColor: palette.navigationHover } : null,
                 disabled ? { opacity: CHOICE_ROW_DISABLED_OPACITY } : null,
                 happierFocusRingStyle({ visible: focused, color: props.theme.colors.focus, placement: 'inset' }),
@@ -348,6 +358,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
             >
               <ChoiceRowFace option={option} selected={selected} theme={props.theme} open={open} {...(described ? { descriptionId } : {})} />
             </HappierPressable>}
+            {acts ? <View style={choiceRowStyles.action}>{option.action}</View> : null}
             {selected && option.detail !== undefined && option.detail !== null ? (
               <View style={detailOnly ? null : open ? choiceRowStyles.openDetail : choiceRowStyles.detail}>{option.detail}</View>
             ) : null}
@@ -483,6 +494,14 @@ const choiceRowStyles = StyleSheet.create({
     paddingRight: HAPPIER_OPEN_CHOICE_ROW_METRICS.bleedPx,
     paddingBottom: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
     gap: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
+  },
+  // The action wraps under the text column when the row can't hold both; the row keeps its lower inset either way.
+  actionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', paddingBottom: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx },
+  optionBesideAction: { flexGrow: 1, flexShrink: 1, flexBasis: HAPPIER_CHOICE_ROW_METRICS.actionTextMinWidthPx, paddingBottom: 0 },
+  action: {
+    marginTop: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
+    marginLeft: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx + HAPPIER_RADIO_MARK_METRICS.size + HAPPIER_CHOICE_ROW_METRICS.columnGapPx,
+    marginRight: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
   },
   windowed: { borderRadius: 0, borderTopWidth: StyleSheet.hairlineWidth },
   singleLine: { paddingVertical: HAPPIER_CHOICE_ROW_METRICS.singleLinePaddingVerticalPx },

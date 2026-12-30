@@ -240,6 +240,7 @@ describe('a profile’s page', () => {
         await screen.pressByTestIdAsync(`${row('session.stop')}:mode:allowed`);
         await screen.pressByTestIdAsync(`${DRAFT}:save`);
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[0]).toContain('approvalProfilePage.widenTitleCount');
         expect(storedVersion()).toBe(before);
         expect(screen.findByTestId(DRAFT)).not.toBeNull();
         await screen.pressByTestIdAsync(`${DRAFT}:save`);

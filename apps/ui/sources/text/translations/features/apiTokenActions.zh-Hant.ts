@@ -1,4 +1,5 @@
 import { createApiTokenActionsTranslations } from '../apiTokenActionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenActions = createApiTokenActionsTranslations({
     custom: "自訂選擇",
     customDescription: "只為 {name} 選擇動作。之後可以把它們儲存為設定檔。",
@@ -6,6 +7,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     chooseActions: "選擇動作",
     allDescription: "在你選擇的工作階段、機器和模型範圍內，帳戶設定允許的所有動作。",
     sharedDescription: "它屬於其他人，因此不能在此使用。請製作你自己的副本。",
+    sharedBy: "由 {name} 分享 · 對方可以變更",
     makeCopy: "建立「{name}」的副本",
     profilesUnread: "無法讀取你的設定檔。你仍可使用上面的選項。",
     profilesNote: "設定檔位於「設定」→「動作」。變更會套用到使用它的每個金鑰和連線。",
@@ -28,4 +30,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     automationsTitle: "{name} 可以執行哪些 Workflow？",
     websitesTitle: "哪些網站可以使用它？",
     scriptsOnly: "僅指令碼和伺服器",
+    profileActions: fillCount('zh-Hant', { other: "{count} 個動作" }),
+    profileChanged: fillCount('zh-Hant', { other: "你的帳戶設定，變更了 {count} 個動作" }),
+    profileUsedBy: fillCount('zh-Hant', { other: "{names} 正在使用" }),
 });

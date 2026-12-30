@@ -16,6 +16,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { RecordFacts } from '@/components/ui/lists/RecordFacts';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { ApiTokenProfileNotice } from './profile/ApiTokenProfileNotice';
+import { useApiTokenProfileState } from './profile/approvalProfileConnectionPresentation';
 import { ApiTokenListRetry } from './ApiTokenListRetry';
 import { ApiTokenAccessSection } from './record/ApiTokenAccessSection';
 import { t } from '@/text';
@@ -39,6 +40,8 @@ import { formatRelativeTime, readRelativeTimeShortRefreshAtMs } from '@/utils/ti
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
+
+const DAY_MS = 86_400_000;
 
 type RouteParam = string | string[] | undefined;
 
@@ -126,6 +129,9 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
 
     const connection = grant.oauth ?? null;
     const expired = presentation.status === 'expired';
+    // The notice above Access then holds the one step that helps: a new approval, or another profile.
+    const { state: profileState } = useApiTokenProfileState(token);
+    const editable = !expired && profileState.status !== 'unavailable';
     const expiry = token.expiresAt === null ? null : formatInstant(token.expiresAt);
     const serverId = useActiveServerAccountScope()?.serverId ?? '';
     const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);
@@ -154,7 +160,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                 alwaysShowTitle
                 leading={<Icon name={connection ? 'browsers' : 'key'} size={24} color={theme.colors.text.secondary} />}
                 meta={meta}
-                actions={(
+                actions={editable ? (
                     <RoundButton
                         testID="settings-api-token-edit-access"
                         display="secondary"
@@ -162,7 +168,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                         disabled={busy}
                         onPress={() => operations.editAccess(token)}
                     />
-                )}
+                ) : undefined}
             />
 
             {expired ? (
@@ -183,7 +189,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
             <ItemGroup surface="none" title={t(connection ? 'apiTokenRecord.connection' : 'apiTokenRecord.token')}>
                 <RecordFacts testID="settings-api-token-detail-identity" facts={connection ? [
                     { key: 'account', label: t('apiTokenRecord.signedInAs'), value: account.name, detail: account.hint },
-                    { key: 'until', label: t('apiTokenRecord.lastsUntil'), value: expiry ?? t('apiTokenRecord.never'),
+                    { key: 'until', label: t(expired ? 'apiTokenRecord.expired' : 'apiTokenRecord.lastsUntil'), value: expiry ?? t('apiTokenRecord.never'),
                         ...(expiry && !expired ? { detail: t('apiTokenRecord.lastsUntilDetail') } : {}) },
                     { key: 'app', label: t('apiTokenRecord.app'), value: token.label,
                         // Who the name comes from is the Home's record; a key from before it was kept says neither.
@@ -192,7 +198,10 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                     { key: 'how', label: t('apiTokenRecord.how'), value: t('apiTokenRecord.howValue'), detail: t('apiTokenRecord.howDetail') },
                     { key: 'address', label: t('apiTokenRecord.address'), value: connection.resource.replace(/^https:\/\//, ''), code: true },
                 ] : [
-                    { key: 'expires', label: t('apiTokenRecord.expires'), value: expiry ?? t('apiTokenRecord.never') },
+                    { key: 'account', label: t('apiTokenRecord.createdBy'), value: account.name, detail: account.hint },
+                    { key: 'expires', label: t(expired ? 'apiTokenRecord.expired' : 'apiTokenRecord.expires'), value: expiry ?? t('apiTokenRecord.never'),
+                        ...(token.expiresAt ? { detail: t('apiTokenRecord.expiresAfter', {
+                            count: Math.max(1, Math.round((Date.parse(token.expiresAt) - Date.parse(token.createdAt)) / DAY_MS)) }) } : {}) },
                     { key: 'prefix', label: t('apiTokenRecord.token'), value: presentation.displayPrefix, code: true, detail: t('apiTokenRecord.tokenDetail') },
                     { key: 'websites', label: t('settingsApiTokens.grant.websites.title'),
                         value: grant.origins.length === 0 ? t('settingsApiTokens.detail.noWebsites') : t('settingsApiTokens.summary.websites', { count: grant.origins.length }),

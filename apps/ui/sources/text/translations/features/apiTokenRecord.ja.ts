@@ -1,4 +1,5 @@
 import { createApiTokenRecordTranslations } from '../apiTokenRecordTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenRecord = createApiTokenRecordTranslations({
     access: "アクセス",
     connected: "{date} に接続",
@@ -9,6 +10,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "プロファイル: {name}",
     openProfile: "プロファイルを開く",
     canAnswer: "許可リクエストに回答できます",
+    readOnlyCanAnswer: "リクエストを承認すると、セッションが操作を行えることがあります。",
     everywhere: "すべてのセッションとマシン",
     requests: "許可リクエスト",
     youAnswer: "あなたが回答します",
@@ -23,6 +25,9 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     lastsUntil: "有効期限",
     lastsUntilDetail: "その後、アプリが再度承認を求めます。",
     expires: "期限",
+    expired: "期限切れ",
+    expiresAfter: fillCount('ja', { other: "作成から {count} 日後。" }),
+    createdBy: "作成者",
     never: "なし",
     app: "アプリ",
     appDetail: "アプリが伝えた名前です。Happier は確認していません。",

@@ -53,7 +53,7 @@ export const ApiTokenRow = React.memo(function ApiTokenRow(props: Readonly<{
     );
     // A key the Home refuses says so first: its usual access line would read as if it worked.
     const summary = profileLabel !== null
-        ? [profileState.status === 'unavailable' ? t('approvalProfileConnections.nothing')
+        ? [profileState.status === 'unavailable' ? t('approvalProfileConnections.doesNothing')
             : formatApiTokenApprovalProfile(props.token.grant, savedProfileName), profileLabel].filter(Boolean).join(' · ')
         : formatApiTokenRowSummary({
             token: props.token,

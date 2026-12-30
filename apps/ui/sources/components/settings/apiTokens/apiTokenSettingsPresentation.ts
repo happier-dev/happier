@@ -292,11 +292,14 @@ export function formatApiTokenRowSummary(params: Parameters<typeof buildApiToken
     usedNowMs: number;
 }>): string {
     const { token, nowMs } = params;
+    const used = token.lastUsedAt ? t('apiTokenRecord.used', { when: formatRelativeTimeShort(Date.parse(token.lastUsedAt), params.usedNowMs) }) : '';
+    // An expired key reaches nothing, so its row says that instead of an access it no longer has.
+    if (token.expiresAt && Date.parse(token.expiresAt) <= nowMs) return [t('settingsApiTokens.status.expired'), used].filter(Boolean).join(' · ');
     const parts = buildApiTokenAccessSummaryParts(params);
     if (token.expiresAt && Date.parse(token.expiresAt) - nowMs <= API_TOKEN_EXPIRING_WINDOW_MS) return formatApiTokenAccessSummary(parts);
     return [
         formatApiTokenAccessSummary(parts.filter((part) => part.kind !== 'expiry')),
-        token.lastUsedAt ? t('apiTokenRecord.used', { when: formatRelativeTimeShort(Date.parse(token.lastUsedAt), params.usedNowMs) }) : '',
+        used,
     ].filter(Boolean).join(' · ');
 }
 

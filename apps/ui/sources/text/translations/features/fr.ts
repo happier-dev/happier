@@ -4412,12 +4412,9 @@ const apiTokenSettingsTranslations = { fr: translated({
                 access: 'Accès',
                 accessFull: 'Accès complet',
                 accessLimited: 'Limité',
-                accessLimitedDescription: 'Choisis ensuite les actions, sessions, modèles et sites web.',
                 accessTitle: 'Choisir l’accès',
                 continue: 'Continuer',
                 back: 'Retour',
-                actionSettingsPrefix: 'Ce jeton peut effectuer toute opération activée pour l’API externe et le SDK dans tes',
-                actionSettingsLink: 'Réglages d’actions.',
             },
             reveal: {
                 title: 'Enregistre ton jeton API',
@@ -4559,7 +4556,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             detail: {
                 readOnlyActions: 'Actions en lecture seule',
                 where: 'Où',
-                computerCovers: 'Toutes les sessions de cette machine',
+                computerCovers: ({ count }: { count: number }) => count === 1 ? 'Toutes ses sessions, présentes et à venir.' : 'Toutes leurs sessions, présentes et à venir.',
                 unknownComputer: 'Une machine qui n’est plus répertoriée',
                 unknownSession: 'Une session qui n’est plus répertoriée',
                 noWebsites: 'Scripts et serveurs uniquement',

@@ -19,7 +19,8 @@ import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFram
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
-import { describeApprovalProfile } from '@/components/settings/actions/profile/describeApprovalProfile';
+import { describeApprovalProfileChoice } from '@/components/settings/actions/profile/describeApprovalProfile';
+import { ApiTokenSettingsScope } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
 import { EncryptedContentRow } from '@/components/settings/apiTokens/encryptedContent/EncryptedContentRow';
 import {
     ApiTokenGrantLimitedRows,
@@ -223,8 +224,11 @@ function McpOAuthConsentReview(props: Readonly<{
             requestId: result.requestId, failureCause: result.failureCause,
         });
     }, [accountScope, executeForPresentation]);
-    return <McpOAuthConsentReviewSheet state={props.state} context={context} draft={draft} onDraft={editDraft}
-        onNotYou={ready ? notYou : undefined} />;
+    // A saved profile names the keys that use it, so their list is read with the profiles.
+    return <ApiTokenSettingsScope readOnMount={limited}>
+        <McpOAuthConsentReviewSheet state={props.state} context={context} draft={draft} onDraft={editDraft}
+            onNotYou={ready ? notYou : undefined} />
+    </ApiTokenSettingsScope>;
 }
 
 function McpOAuthConsentProblem(props: Readonly<{ cause: McpOAuthConsentProblem; retry: () => void }>) {
@@ -263,7 +267,7 @@ function describeLimited(limited: ApiTokenGrantV1, profile: ReadableApprovalProf
         names: { familyName: NO_NAME, actionName: NO_NAME, modelName: NO_NAME, automationName: NO_NAME },
     }).filter((part) => part.kind !== 'actions' && part.kind !== 'savedProfile' && part.kind !== 'expiry');
     return [
-        ...(profile ? [profile.profile.name, describeApprovalProfile(profile.profile)] : [t('mcpOAuthConsent.limited.title')]),
+        ...(profile ? [profile.profile.name, describeApprovalProfileChoice(profile.profile)] : [t('mcpOAuthConsent.limited.title')]),
         ...(!profile && limited.actions ? [t('apiTokenActions.customCount', { count: limited.actions.families.length + limited.actions.ids.length })] : []),
         ...(limits.length > 0 ? [formatApiTokenAccessSummary(limits)] : []),
     ];

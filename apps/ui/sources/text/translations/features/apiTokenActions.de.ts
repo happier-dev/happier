@@ -1,4 +1,5 @@
 import { createApiTokenActionsTranslations } from '../apiTokenActionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenActions = createApiTokenActionsTranslations({
     custom: "Eigene Auswahl",
     customDescription: "Wähle Aktionen nur für {name}. Du kannst sie später als Profil speichern.",
@@ -6,6 +7,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     chooseActions: "Aktionen wählen",
     allDescription: "Alles, was deine Konto-Einstellungen erlauben, innerhalb der gewählten Sessions, Rechner und Modelle.",
     sharedDescription: "Es gehört jemand anderem und kann hier nicht verwendet werden. Mach dir eine eigene Kopie.",
+    sharedBy: "Geteilt von {name} · kann es ändern",
     makeCopy: "Kopie von {name} erstellen",
     profilesUnread: "Deine Profile konnten nicht gelesen werden. Die Auswahl oben funktioniert trotzdem.",
     profilesNote: "Profile findest du unter Einstellungen → Aktionen. Eine Änderung gilt für jeden Schlüssel und jede Verbindung mit diesem Profil.",
@@ -28,4 +30,7 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     automationsTitle: "Welche Workflows darf {name} ausführen?",
     websitesTitle: "Welche Websites dürfen ihn nutzen?",
     scriptsOnly: "Nur Skripte und Server",
+    profileActions: fillCount('de', { one: "{count} Aktion", other: "{count} Aktionen" }),
+    profileChanged: fillCount('de', { one: "Deine Konto-Einstellungen, {count} Aktion geändert", other: "Deine Konto-Einstellungen, {count} Aktionen geändert" }),
+    profileUsedBy: fillCount('de', { one: "{names} verwendet es", other: "{names} verwenden es" }),
 });

@@ -1,4 +1,5 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "Где используется",
     usedByDescription: "Когда вы меняете его правила, Happier обновляет каждое подключение. Из ваших сессий показаны только загруженные на этом устройстве.",
@@ -25,10 +26,14 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     updatingConnections: "Обновляются подключения с этим профилем",
     allUpdated: "Сохранено. Обновлено подключений: {count}",
     usedByNone: "Ни один токен API, ассистент или загруженная на этом устройстве сессия не использует этот профиль.",
-    nothing: "Ничего не может выполнить",
+    nothing: "Ничего",
+    doesNothing: "Ничего не делает",
     sharedProfileTitle: "Этим профилем поделились для редактирования",
     sharedProfileBody: "Эти подключения ничего не могут выполнить, пока вы не выберете профиль для каждого из них: {names}.",
-    sessions: "Сессии: {count}",
+    sessions: fillCount('ru', { one: "{count} сессия", few: "{count} сессии", many: "{count} сессий", other: "{count} сессии" }),
+    connections: fillCount('ru', { one: "{count} подключение", few: "{count} подключения", many: "{count} подключений", other: "{count} подключения" }),
+    usedByFact: "Используется: {users}",
+    yours: "Ваш",
     failure: {
         offline: "Сейчас это устройство не может связаться с вашим Home.",
         profileChanged: "Тем временем профиль сохранили снова. Повторите, чтобы использовать последнюю версию.",

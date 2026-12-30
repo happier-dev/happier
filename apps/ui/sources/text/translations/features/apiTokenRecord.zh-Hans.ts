@@ -1,4 +1,5 @@
 import { createApiTokenRecordTranslations } from '../apiTokenRecordTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const apiTokenRecord = createApiTokenRecordTranslations({
     access: "访问权限",
     connected: "连接于 {date}",
@@ -9,6 +10,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "配置：{name}",
     openProfile: "打开配置",
     canAnswer: "可以回应权限请求",
+    readOnlyCanAnswer: "批准请求仍可能让会话执行操作。",
     everywhere: "所有会话和机器",
     requests: "权限请求",
     youAnswer: "由你回应",
@@ -23,6 +25,9 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     lastsUntil: "有效期至",
     lastsUntilDetail: "之后应用会再次请你批准。",
     expires: "到期",
+    expired: "已到期",
+    expiresAfter: fillCount('zh-Hans', { other: "创建后 {count} 天。" }),
+    createdBy: "创建者",
     never: "永不",
     app: "应用",
     appDetail: "名称由应用提供。Happier 不作验证。",

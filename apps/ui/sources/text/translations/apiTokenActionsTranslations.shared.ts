@@ -1,4 +1,4 @@
-import { fillTranslation } from './fillTranslation';
+import { fillTranslation, type CountedTranslation } from './fillTranslation';
 
 /** Creating an API token (lab mcp-connect-1212 r4 `t-limited`) and where a key's Actions come from (`t-chooser`). */
 export type ApiTokenActionsCopy = Readonly<{
@@ -8,6 +8,7 @@ export type ApiTokenActionsCopy = Readonly<{
     chooseActions: string;
     allDescription: string;
     sharedDescription: string;
+    sharedBy: string;
     makeCopy: string;
     profilesUnread: string;
     profilesNote: string;
@@ -30,6 +31,10 @@ export type ApiTokenActionsCopy = Readonly<{
     automationsTitle: string;
     websitesTitle: string;
     scriptsOnly: string;
+    /** What a saved profile holds, and which connections use it (`t-chooser`). */
+    profileActions: CountedTranslation;
+    profileChanged: CountedTranslation;
+    profileUsedBy: CountedTranslation<{ names: string }>;
 }>;
 
 export function createApiTokenActionsTranslations(copy: ApiTokenActionsCopy) {
@@ -41,6 +46,7 @@ export function createApiTokenActionsTranslations(copy: ApiTokenActionsCopy) {
             modelsTitle: fillTranslation<{ name: string }>(copy.modelsTitle),
             automationsTitle: fillTranslation<{ name: string }>(copy.automationsTitle),
             customCount: fillTranslation<{ count: number }>(copy.customCount),
+            sharedBy: fillTranslation<{ name: string }>(copy.sharedBy),
             makeCopy: fillTranslation<{ name: string }>(copy.makeCopy),
         },
     } as const;

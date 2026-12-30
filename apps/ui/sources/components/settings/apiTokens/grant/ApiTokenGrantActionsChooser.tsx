@@ -7,21 +7,26 @@ import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/ap
 import { applyApiTokenApprovalProfileUpdateV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { describeApprovalProfile } from '@/components/settings/actions/profile/describeApprovalProfile';
+import { describeApprovalProfileChoice } from '@/components/settings/actions/profile/describeApprovalProfile';
 import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
 import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { listApprovalProfileConnections } from '@/sync/engine/settings/approvalProfileConnections';
 import { t } from '@/text';
 
+import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
+import { useOptionalApiTokenSettingsState } from '../collection/ApiTokenSettingsScope';
 import { setApiTokenGrantAllActions, setApiTokenGrantProfile } from './apiTokenGrantDraft';
 
 const TEST_ID = 'api-token-grant-actions-choice';
 const PROFILE_PREFIX = 'profile:';
+const NO_TOKENS: readonly ApiTokenSettingsToken[] = [];
 
 /** The saved profiles a container offers, and why one can't decide here (`undefined` when it can). */
 export type ApiTokenGrantProfileSource = Readonly<{
@@ -33,12 +38,12 @@ export type ApiTokenGrantProfileSource = Readonly<{
 
 /** Outside a container that asked the Home, only the person's own profiles can decide; the Home checks again on save. */
 const refuseShared = (row: ReadableApprovalProfileV1) => row.access === 'owner' ? undefined
-    : row.ownerDisplayName ? t('workflows.triggers.guided.profile.sharedBy', { name: row.ownerDisplayName }) : t('apiTokenActions.sharedDescription');
+    : row.ownerDisplayName ? t('apiTokenActions.sharedBy', { name: row.ownerDisplayName }) : t('apiTokenActions.sharedDescription');
 
 /**
  * Where a key's Actions come from (lab mcp-connect-1212 r4 `t-chooser`): Actions picked for this key, the built-in Read
- * only, one of the person's own profiles, or every Action within the key's other limits. A profile someone else owns
- * can't decide what a key does, so it stands apart with a copy to make. The Home has the last word on a profile other
+ * only, or one of the person's own profiles, each with the keys that use it. Every Action within the key's other limits
+ * is a choice only where a key's access is edited, which has no Full access beside it. A profile someone else owns can't decide what a key does, so its row offers a copy to make. The Home has the last word on a profile other
  * people can edit, and says so when the key is saved.
  */
 export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActionsChooser(props: Readonly<{
@@ -50,6 +55,9 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
     /** Opens the Action picker for a selection of this key's own. */
     onOpenList: () => void;
     profiles?: ApiTokenGrantProfileSource;
+    offersAll?: boolean;
+    /** The Account's keys, for who uses a profile; those of the enclosing key collection otherwise. */
+    tokens?: readonly ApiTokenSettingsToken[];
 }>) {
     const { disabled, onChange, value } = props;
     const { theme } = useUnistyles();
@@ -59,6 +67,9 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
     const { rows: profileRows, ready, unavailable, refusalOf } = props.profiles
         ?? { rows: catalog.profileRows, ready: catalog.ready, unavailable: catalog.unavailable, refusalOf: refuseShared };
     const write = useActionPolicyWriter();
+    const collection = useOptionalApiTokenSettingsState();
+    const tokens = props.tokens ?? collection?.tokens ?? NO_TOKENS;
+    const usersOf = (id: string) => listApprovalProfileConnections(tokens, id).flatMap((token) => token.label || []);
     const own = profileRows.filter((row) => refusalOf(row) === undefined);
     const refused = profileRows.filter((row) => refusalOf(row) !== undefined);
     const profileId = value.approvalProfile?.profileId ?? null;
@@ -94,11 +105,14 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
             ) : undefined,
         },
         { id: 'readOnly', title: t('settingsApiTokens.detail.readOnlyActions'), description: t('approvalProfilePage.readOnlyDescription'), leading: glyph('eye') },
-        { id: 'all', title: t('settingsApiTokens.grant.actions.all'), description: t('apiTokenActions.allDescription'), leading: glyph('lightning') },
-        ...own.map((row) => ({ id: `${PROFILE_PREFIX}${row.id}`, title: row.profile.name, description: describeApprovalProfile(row.profile), leading: glyph('list-checks') })),
+        ...(props.offersAll || chosen === 'all' ? [{ id: 'all', title: t('settingsApiTokens.grant.actions.all'), description: t('apiTokenActions.allDescription'), leading: glyph('lightning') }] : []),
+        ...own.map((row) => ({ id: `${PROFILE_PREFIX}${row.id}`, title: row.profile.name, description: describeApprovalProfileChoice(row.profile, usersOf(row.id)), leading: glyph('list-checks') })),
         ...refused.map((row) => ({
             id: `${PROFILE_PREFIX}${row.id}`, title: row.profile.name, disabled: true, leading: glyph('users'),
             description: refusalOf(row),
+            action: <RoundButton testID={`${TEST_ID}:copy:${row.id}`} size="small" display="secondary"
+                leading={<Icon name="copy" size={14} color={theme.colors.text.secondary} />} title={t('approvalProfilePage.startCopy')} disabled={disabled}
+                accessibilityLabel={t('apiTokenActions.makeCopy', { name: row.profile.name })} onPress={() => copy(row)} />,
         })),
         // A bound profile this device can't list (still reading, or gone) keeps its place, so the choice never looks empty.
         ...(chosen.startsWith(PROFILE_PREFIX) && !profileRows.some((row) => row.id === profileId)
@@ -118,10 +132,6 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
             />
             {custom ? <Text style={styles.note}>{t('settingsApiTokens.grant.pickedRunWithoutAsking')}</Text> : null}
             {!ready ? <Text style={styles.note} testID={`${TEST_ID}:profiles`}>{t(unavailable ? 'apiTokenActions.profilesUnread' : 'common.loading')}</Text> : null}
-            {refused.map((row) => (
-                <TextLinkButton key={row.id} testID={`${TEST_ID}:copy:${row.id}`} size="meta" disabled={disabled}
-                    label={t('apiTokenActions.makeCopy', { name: row.profile.name })} onPress={() => copy(row)} />
-            ))}
             <Text style={styles.note}>{t('apiTokenActions.profilesNote')}</Text>
         </View>
     );

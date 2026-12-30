@@ -110,7 +110,8 @@ function ProfileCanDoFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
         onPress: () => router.push(buildApprovalProfileSettingsRoute(profileId)) };
     const builtInTitle = builtInApprovalProfileTitle(profileId);
     if (builtInTitle) {
-        return <RecordFactColumn fact={{ ...base, value: also(builtInTitle), detail: t('approvalProfilePage.readOnlyDescription'), link }} />;
+        return <RecordFactColumn fact={{ ...base, value: also(builtInTitle), link,
+            detail: [t('approvalProfilePage.readOnlyDescription'), token.grant.approve ? t('apiTokenRecord.readOnlyCanAnswer') : null].filter(Boolean).join(' ') }} />;
     }
     return <RecordFactColumn fact={{ ...base, value: also(name ? t('apiTokenRecord.profileNamed', { name }) : t('settingsApiTokens.create.accessLimited')), link }} />;
 }
@@ -196,7 +197,7 @@ function WhereFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
             ...sessionIds.map((id) => ({ key: `session:${id}`, label: !visibleSessionIds.has(id) ? t('settings.session')
                 : named.get(id) ?? t('settingsApiTokens.detail.unknownSession') })),
         ]),
-        ...(machineIds.length > 0 ? { detail: t('settingsApiTokens.detail.computerCovers') } : {}),
+        ...(machineIds.length > 0 ? { detail: t('settingsApiTokens.detail.computerCovers', { count: machineIds.length }) } : {}),
     }} />;
 }
 

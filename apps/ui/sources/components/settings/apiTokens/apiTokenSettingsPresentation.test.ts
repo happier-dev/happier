@@ -190,6 +190,8 @@ describe('API-token Settings presentation', () => {
         expect(row(null, null)).toBe(access);
         expect(row('2026-09-21T12:00:00.000Z', '2026-08-22T11:56:00.000Z')).toBe(`${access} · Used 4m ago`);
         expect(row('2026-08-24T12:00:00.000Z', '2026-08-22T11:56:00.000Z')).toBe(`${access} · ${expiry('2026-08-24T12:00:00.000Z')}`);
+        // Expired, it reaches nothing: the row no longer says what it could do.
+        expect(row('2026-08-22T11:58:00.000Z', '2026-08-22T11:56:00.000Z')).toBe('Expired · Used 4m ago');
     });
 
     it('maps typed auth and transport failures to designed states', () => {

@@ -373,7 +373,7 @@ function getActionSettingsEntryStatusText(
         scmRemoteConfirmPolicy,
     });
     return (
-        listActionSettingsEntryStatusParts(statusSummary)
+        listActionSettingsEntryStatusParts(statusSummary, profilePreview ? 'callers' : 'departures')
             .map((part) => part.labelKey === 'settingsActions.status.allOff'
                 || part.labelKey === 'settingsActions.status.destructive'
                 || part.labelKey === 'settingsActions.status.external'
@@ -418,6 +418,10 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
         : allEntries.filter((entry) => savedProfile ? approvalProfileSetsAction(profile, entry.actionId)
             || approvalProfileSetsAction(savedProfile, entry.actionId) : entry.enabled),
     [allEntries, profile, savedProfile, target.kind]);
+
+    const unlistedCount = React.useMemo(() => target.kind === 'account' || !profile ? 0
+        : [...listCurrentActionSettingsIds(contributedActions)].filter((id) => !approvalProfileSetsAction(profile, id)).length,
+    [contributedActions, profile, target.kind]);
 
     // Group actions into runtime FAMILY sections (FINALIZATION-PLAN §3.3) so the user can scan and
     // configure each family (browser, simulator, plugins, local services, …) together. The per-row
@@ -528,6 +532,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                                 profileRow={targetSettings.profileRow}
                                 builtIn={targetSettings.profileRow ? null : profile}
                                 edited={profile}
+                                machineApprovalProfiles={targetSettings.machineApprovalProfiles}
                                 load={targetSettings.profileStatus}
                                 onRetry={targetSettings.retryProfile}
                                 write={writePolicy}
@@ -577,7 +582,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
             )}
             ListFooterComponent={profile && targetSettings.profileRow ? (
                 <>
-                    <ApprovalProfileDefaultRow profile={profile} disabled={!canEdit}
+                    <ApprovalProfileDefaultRow profile={profile} unlistedCount={unlistedCount} disabled={!canEdit}
                         onChange={(next) => {
                             void writePolicy({ edit: ({ unlistedDefault: _previous, ...current }) => next === 'off'
                                 ? { ...current, unlistedDefault: 'off' } : current });

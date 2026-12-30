@@ -32,6 +32,7 @@ import { ApiTokenGrantApproveRow, ApiTokenGrantDeployApprovalRow, ApiTokenGrantL
     apiTokenGrantName, describeApiTokenGrantStep, doesApiTokenGrantPickerFill, type ApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
 import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, apiTokenGrantOffersDeployChoice, apiTokenGrantSendsMessages, areApiTokenGrantsEqual,
     isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
+import { useApiTokenGrantProfileLabel } from './grant/useApiTokenGrantCatalogs';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 
 type AccessChoice = 'readOnly' | 'full' | 'limited';
@@ -119,12 +120,17 @@ export function ApiTokenCreateFlow(props: Readonly<{
         if (reveal) announceAccessibilityMessage(t('settingsApiTokens.reveal.accessibilityAnnouncement'));
     }, [reveal?.token]);
 
+    // The choice so far, beside Done (lab r4 `t-chooser`): the profile, or how many Actions this key names itself.
+    const profileName = useApiTokenGrantProfileLabel(grant);
+    const named = grant.actions ? grant.actions.families.length + grant.actions.ids.length : 0;
+    const actionsNote = [profileName, named > 0 ? t(profileName ? 'apiTokenActions.profileActions' : 'apiTokenActions.customCount', { count: named }) : null].filter(Boolean).join(' · ') || null;
+
     const footer = React.useMemo(() => reveal ? (
         <View style={styles.revealFooter}>
             <ApiTokenRevealDone revealKey={reveal.token} reducedMotion={reducedMotion} onClose={onClose} />
         </View>
     ) : picker !== null ? (
-        <ModalCardFooterActions><ApiTokenGrantPickerDone onPress={finishSteps} /></ModalCardFooterActions>
+        <ModalCardFooterActions note={picker === 'actions' ? actionsNote : null}><ApiTokenGrantPickerDone onPress={finishSteps} /></ModalCardFooterActions>
     ) : (
         <ModalCardFooterActions
             cancel={{ onPress: onClose }}
@@ -143,7 +149,7 @@ export function ApiTokenCreateFlow(props: Readonly<{
                 action={() => controller.createToken()}
             />
         </ModalCardFooterActions>
-    ), [canSubmit, controller, finishSteps, onClose, pending, picker, reducedMotion, reveal, styles, theme]);
+    ), [actionsNote, canSubmit, controller, finishSteps, onClose, pending, picker, reducedMotion, reveal, styles, theme]);
 
     const step = picker === null ? null : describeApiTokenGrantStep(picker, name);
     const backRef = React.useRef(backStep);
@@ -210,7 +216,7 @@ export function ApiTokenCreateFlow(props: Readonly<{
                 ) : picker !== null ? (
                     <ListPresentationProvider value="page" pageInsets="contained">
                         <View style={fills ? styles.filled : null}>
-                            <ApiTokenGrantPickerBody picker={picker} name={name} value={grant} onChange={setGrant} disabled={pending} onPickerChange={openStep}
+                            <ApiTokenGrantPickerBody picker={picker} name={name} value={grant} onChange={setGrant} disabled={pending} onPickerChange={openStep} tokens={state.tokens}
                                 onActionDetailsOpen={onActionDetailsOpen} onReturnToChoice={() => setSteps(steps.slice(0, -1))} />
                             {picker === 'actions' && apiTokenGrantSendsMessages(grant)
                                 ? <Text style={styles.stepNote}>{t('settingsApiTokens.grant.messagesUseYourAccess')}</Text> : null}

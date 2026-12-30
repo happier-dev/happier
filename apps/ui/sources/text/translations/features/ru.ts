@@ -4389,12 +4389,9 @@ const apiTokenSettingsTranslations = { ru: translated({
                 access: 'Доступ',
                 accessFull: 'Полный доступ',
                 accessLimited: 'Ограниченный',
-                accessLimitedDescription: 'Далее выберите действия, сессии, модели и сайты.',
                 accessTitle: 'Выберите доступ',
                 continue: 'Продолжить',
                 back: 'Назад',
-                actionSettingsPrefix: 'Этот токен может выполнять любые операции, включённые для External API & SDK в ваших',
-                actionSettingsLink: 'настройках действий.',
             },
             reveal: {
                 title: 'Сохраните токен API',
@@ -4536,7 +4533,7 @@ const apiTokenSettingsTranslations = { ru: translated({
             detail: {
                 readOnlyActions: 'Действия только для чтения',
                 where: 'Где',
-                computerCovers: 'Все сессии на этой машине',
+                computerCovers: ({ count }: { count: number }) => count === 1 ? 'Все сессии на ней, сейчас и позже.' : 'Все сессии на них, сейчас и позже.',
                 unknownComputer: 'Машина, которой больше нет в списке',
                 unknownSession: 'Сессия, которой больше нет в списке',
                 noWebsites: 'Только скрипты и серверы',

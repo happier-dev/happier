@@ -4390,12 +4390,9 @@ const apiTokenSettingsTranslations = { pl: translated({
                 access: 'Dostęp',
                 accessFull: 'Pełny dostęp',
                 accessLimited: 'Ograniczony',
-                accessLimitedDescription: 'Następnie wybierz działania, sesje, modele i witryny.',
                 accessTitle: 'Wybierz dostęp',
                 continue: 'Dalej',
                 back: 'Wstecz',
-                actionSettingsPrefix: 'Ten token może wykonywać wszystkie działania włączone dla External API & SDK w Twoich',
-                actionSettingsLink: 'Ustawieniach akcji.',
             },
             reveal: {
                 title: 'Zapisz token API',
@@ -4537,7 +4534,7 @@ const apiTokenSettingsTranslations = { pl: translated({
             detail: {
                 readOnlyActions: 'Działania tylko do odczytu',
                 where: 'Gdzie',
-                computerCovers: 'Każda sesja na tej maszynie',
+                computerCovers: ({ count }: { count: number }) => count === 1 ? 'Każda sesja na niej, teraz i później.' : 'Każda sesja na nich, teraz i później.',
                 unknownComputer: 'Maszyna, której nie ma już na liście',
                 unknownSession: 'Sesja, której nie ma już na liście',
                 noWebsites: 'Tylko skrypty i serwery',

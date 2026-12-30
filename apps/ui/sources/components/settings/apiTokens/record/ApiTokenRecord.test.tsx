@@ -263,6 +263,7 @@ describe('a key’s record', () => {
         expect(text).toContain('settingsApiTokens.detail.readOnlyActions');
         // Both powers in one line: reading alone would understate a connection that can let a Session act.
         expect(text).toContain('apiTokenRecord.canAnswer');
+        expect(text).toContain('apiTokenRecord.readOnlyCanAnswer');
         expect(text).toContain('home.example.test/mcp');
         // The name is the app's own claim, and the page says so.
         expect(text).toContain('apiTokenRecord.appDetail');
@@ -295,6 +296,7 @@ describe('a key’s record', () => {
         const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
         expect(screen.getTextContent()).toContain('actionPresentation.titles.session_list');
         expect(screen.getTextContent()).toContain('apiTokenRecord.tokenDetail');
+        expect(screen.getTextContent()).toContain('apiTokenRecord.createdBy');
         expect(screen.getTextContent()).not.toContain('apiTokenRecord.howValue');
         expect(screen.getTextContent()).not.toContain('apiTokenRecord.signedInAs');
     });
@@ -373,6 +375,8 @@ describe('a key’s record', () => {
         expect(connection.findHostByTestId(`settings-api-tokens-status:${tokenId}`)?.props.accessibilityLabel)
             .toBe('settingsApiTokens.status.expired');
         expect(home.requests.filter(request => request.path === '/v1/auth/api-tokens/list')).toHaveLength(1);
+        // The notice holds the one step that helps; changing an expired key's access would not.
+        expect(connection.findByTestId('settings-api-token-edit-access')).toBeNull();
         await connection.pressByTestIdAsync('settings-api-token-detail-reconnect');
         expect(router.push).toHaveBeenCalledWith('/settings/account/api-tokens/connect');
         await connection.unmount();
@@ -418,6 +422,7 @@ describe('a key’s record', () => {
             }, null, { mode: 'e2ee' });
             await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-profile.edit-access')).not.toBeNull());
             expect(screen.findByTestId('settings-api-token-profile.choose')).toBeNull();
+            expect(screen.findByTestId('settings-api-token-edit-access')).toBeNull();
 
             await screen.pressByTestIdAsync('settings-api-token-profile.edit-access');
             const { Modal } = await import('@/modal');

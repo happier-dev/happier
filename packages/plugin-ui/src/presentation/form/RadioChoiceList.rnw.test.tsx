@@ -166,7 +166,7 @@ describe('radio choice list', () => {
     const CHOSEN_FILL = 'rgba(1, 2, 3, 0.02)';
     const TARGETS = [
       { id: 'vercel', title: 'Vercel', description: 'fathom · Hobby plan', trailing: '$0' },
-      { id: 'pages', title: 'Cloudflare Pages', description: 'Static sites only', disabled: true },
+      { id: 'pages', title: 'Cloudflare Pages', description: 'Static sites only', disabled: true, action: <button type="button" data-testid="pages-copy">Make a copy</button> },
       {
         id: 'machine', title: 'A machine', description: 'One of your own servers', tag: 'Last used',
         trailing: '$5', trailingUnit: '/mo', leading: <span data-testid="machine-mark" />,
@@ -228,6 +228,14 @@ describe('radio choice list', () => {
       expect(row.querySelector('[data-testid="machine-field"]')).not.toBeNull();
       // The follow-up is not part of the choice: pressing a field never re-chooses the row.
       expect(view.container.querySelector('[data-testid="target:machine"] [data-testid="machine-field"]')).toBeNull();
+    });
+
+    it('keeps a row\'s own action beside its radio, so it works on a choice that is not available', () => {
+      const view = mount('vercel');
+      onTestFinished(() => view.unmount());
+      const action = view.container.querySelector<HTMLElement>('[data-testid="pages-copy"]')!;
+      expect(action.closest('[data-testid="target:pages:row"]')).not.toBeNull();
+      expect(action.closest('[role="radio"]')).toBeNull();
     });
 
     it('draws a row\'s mark, its tag after the title and its price at the end, the title staying its name', () => {

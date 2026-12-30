@@ -384,6 +384,7 @@ function ApiTokenEditAccessContent(props: Readonly<{ controller: ApiTokenSetting
                 label={token.label}
                 expiresAt={token.expiresAt}
                 opensOnlyOwnSessions={opensOnlyOwnSessions(token)}
+                tokens={state.tokens}
             />
             {edit.error ? (
                 <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-edit-error">
