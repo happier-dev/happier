@@ -123,7 +123,9 @@ Use `session.manager.set` for attach/detach/reparent, including
 Agents normally list their own led subtree. `session.message.send` sends
 explicit input; `session.update.post` persists an update from the current session,
 even when it has no manager. It returns the original publication reference once
-stored; follower policy determines when receivers hear about it. Workflow-step
+stored; follower policy determines when receivers hear about it. Files the update
+lists as `deliverables` are kept as Artifacts, so they
+[open after the worker has ended](/organize/artifacts#results-agents-give-back). Workflow-step
 sessions retain their workflow publication and review path.
 `session.notes.set` updates orchestration notes. `settings.get` and
 `settings.set` reach declared delegation preferences by `anchor`, under their

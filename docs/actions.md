@@ -6962,6 +6962,56 @@ without another read or a server plaintext index. Stored raw metadata is kept
 separate from the UI's normalized display projection; display defaults are
 never repersisted into strict kind headers.
 
+#### Returned results and snapshots (development)
+
+`header.returned` says that an entry came back from an agent, or is a snapshot a
+person posted. [`artifactReturnedV1.ts`](../packages/protocol/src/artifacts/artifactReturnedV1.ts)
+owns the record, `{ v, at, by, forSessionId?, bodyVersion?, source? }`. It lies in the
+private header, so it is sealed with the entry and Home can't filter by it. Three
+facts have one reader each:
+
+- **What it is:** `readArtifactReturnedV1(header)`. `by.kind` is `session`,
+  `execution_run` or `workflow_run` for returned work and `account` for a snapshot.
+- **Which version came back:** `readReturnedBodyVersionV1(returned)`. Without
+  `bodyVersion` it is 1, because a returned file creates its own entry. Lists open
+  this version and name the newest one beside it. They never fall back to the newest.
+- **Which Project:** `header.projectKey`, the key of the returning Session.
+
+`session.update.post` returns results before it commits the report.
+`keepReportFiles` in the CLI handles each deliverable:
+
+- A `workspace_file` goes through `artifact.publish_from_file` with the return
+  record as host-only context, never as Action input. The entry id comes from the
+  returning subject, the report's event id and the path, so a replay finds the same
+  entry even when the file has changed or is gone. The report then carries an
+  `artifact` reference with its `bodyVersion`. A file that couldn't be kept stays a
+  `workspace_file` with `notKept.code`, and the report still arrives.
+- An `artifact` with a `bodyVersion` names an entry that exists. `recordReturn` in the
+  Account Artifact store writes the record with that version. It writes only to an entry
+  the Account itself owns, for a version that exists, and only when the entry has no
+  record or an older version. Kinds that only their own Actions may write, and
+  kinds the library doesn't list, stay untouched. A missing `projectKey` is filled
+  from the Session in the same write; an existing one is never replaced, and an
+  Agent can't name one. A concurrent save gets one reread. Failure leaves the
+  report as it is and logs the code.
+
+Both use the admitted caller of `artifact.publish_from_file`. Work another person
+asked for is refused with `permission_denied` unless that person's signed execution
+authorization is present; then the entry belongs to them. Cancelling the
+caller ends the whole return. An `artifact` reference costs one read and at most one
+ordinary update. For an HTML bundle that update also reads and checks the stored file.
+
+A snapshot is created by `artifact.create` with `visualSnapshot`. The App's
+Action owner admits only a person, for the Session the request comes from, and writes
+`by: { kind: 'account', id, sessionId }` and `source: { itemId, revision }` itself.
+A caller that supplies an account record in the header is refused.
+
+`useReturnedResults` in the App is the one selection over the listed inventory, by
+Project or by Session. It leaves snapshots out unless asked. **All results** asks;
+**Came back** doesn't, because nobody gave a snapshot back. The record doesn't
+protect a version from history retention: a version that is no longer kept shows
+as unavailable, with the newest one offered.
+
 ### Session terminals (development)
 
 The session terminal Action family delegates membership and docking to the mounted

@@ -125,6 +125,35 @@ when someone starts it.
 Use [Share access](/organize/artifacts#share-access) when someone needs to work on the
 same item.
 
+## Results agents give back
+
+In 0.3 development, a session can report with `session.update.post` and list the
+files it made. Happier keeps each listed file or web page from its working folder
+as an Artifact in your Account before the report arrives. It opens later even when
+the agent has ended, its folder is gone or its computer is off. The original file
+isn't changed. Only you can open the kept copy until you share it.
+
+Results appear in two places:
+
+- **Came back** in the [session's Overview](/sessions/session-board#overview)
+  shows the latest results of that session and of agents that report to it.
+- **All results**, beside that heading, lists every one with its version, where
+  it came from and when it last changed. Search looks at the names. Snapshots you
+  posted from that session are listed here too, marked **Snapshot**.
+
+A result opens in the version the agent gave back, also after somebody has saved
+a newer one. All results then says **Latest:** with the newest version number, and
+the open result offers **Compare with latest** and **View latest**. When an agent
+reports the same document again and names a newer version, that version becomes
+the one that opens. The Home's history limit applies to results as well: if the
+version is no longer kept, Happier says so and offers **View latest**.
+
+A file that couldn't be kept stays in the report with the reason, such as a file
+outside the agent's folder or one that wasn't there. Ask the agent to send it
+again. A file from work somebody else asked for doesn't go into your Account.
+All results shows the Home you are using; for a session on another Home, switch
+to that Home first.
+
 ## Passage comments and proposed edits in development
 
 The unreleased 0.3 Actions can discuss prose Docs through a
@@ -171,6 +200,11 @@ content. **Restore version** saves that content as a new version; it does not
 overwrite the current version in place. The history sheet shows the Home's
 retention limit. History keeps the newest versions and spaces out older saves.
 Pinned Design versions can stay beyond the limit.
+
+In 0.3 development, **Open this version** in the history opens a document's or
+file's earlier version on a page of its own, marked **An earlier version**. You can
+download or share exactly that version there, choose **Compare with latest**, or
+return with **View latest**.
 
 A Home's operator can set the limit with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`.
 A failed history read offers **Retry**.
