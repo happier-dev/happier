@@ -43,6 +43,8 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ActionOperationSnapshotV1Schema,
+  projectActionOperationSnapshotForV1Reader, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -113,6 +115,8 @@ const { captureLazyActionAccountContext } =
 const { DeploymentDatabasePage } = await import('./DeploymentDatabasePage');
 const { actionOperationStore } =
   await import('@/sync/domains/actionOperations/actionOperationStore');
+const { consumeActionOperationSnapshotPush } =
+  await import('@/sync/domains/actionOperations/consumeActionOperationSnapshotPush');
 const { ModalProvider } = await import('@/modal');
 const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
 const { resetSavedSecretCatalogEngineForTests } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
@@ -132,6 +136,16 @@ const shown = { mounted: true, visible: true, focused: true };
 const noReview = { pendingId: null, request: () => {}, open: () => {} };
 const page = 'project-deployments.database';
 const previousBackupCompletedAt = Date.parse('2026-11-06T09:30:00Z');
+
+function receiveBackupActivity(serverId: string, snapshot: ActionOperationSnapshotV1) {
+  return consumeActionOperationSnapshotPush({
+    update: { type: ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, machineId: snapshot.scope.machineId,
+      content: { t: 'encrypted', c: 'fixture-ciphertext' } },
+    accountEncryptionMode: 'e2ee', accountId: snapshot.scope.accountId, sourceServerId: serverId,
+    openSnapshot: () => projectActionOperationSnapshotForV1Reader(snapshot),
+    readSnapshot: async () => ({ kind: 'found', operation: snapshot }),
+  });
+}
 let homeCount = 0;
 const snapshotId = 'c'.repeat(64);
 
@@ -166,6 +180,7 @@ type Answers = Readonly<{
   backupConfigRevision?: () => number;
   backupRunBusy?: boolean;
   backupRunFailure?: 'backup_source_not_running' | 'approval_canceled';
+  holdBackupReply?: () => Promise<void>;
   /** The computer's running backup, held open; it answers whether its own Stop ended it. */
   backupRunning?: (requestId: string) => Promise<'cancelled' | null>;
   restoreSafetyCopy?: () => boolean;
@@ -706,6 +721,7 @@ async function renderDatabase(
     configRevision: 1, snapshotIds: ['e'.repeat(64)] };
   const failedRunHistory = { kind: 'history', environmentId, configRevision: 1, lastSuccessfulBackup: previousBackup,
     history: { entries: [{ ...previousBackup, action: 'backup', state: 'succeeded', startedAt: previousBackupCompletedAt - 60_000 }] } };
+  let recordedBackupRun = false;
   for (const actionId of [
     'deployments.backups.history',
     'deployments.backups.run',
@@ -729,10 +745,24 @@ async function renderDatabase(
         effects.push({ actionId, input: parsedOperand });
         if (actionId === 'deployments.backups.history' && input.answers?.backupHistoryUnavailable) return 'repository_password_incorrect';
         if (actionId === 'deployments.backups.run') {
-          if (input.answers?.backupRunFailure) return input.answers.backupRunFailure;
+          const failure = input.answers?.backupRunFailure;
+          if (failure === 'approval_canceled') return failure;
           if (input.answers?.backupRunBusy) return 'effect_in_progress';
           if (await input.answers?.backupRunning?.(context.requestId!)) return 'cancelled';
           if (input.answers?.backupConfigRevision && parsedOperand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
+          recordedBackupRun = true;
+          if (input.answers?.holdBackupReply) {
+            const settlement = ActionOperationSnapshotV1Schema.parse({ version: 1,
+              operationId: failure ? 'failed-backup' : 'manual-backup', revision: 3, requestId: context.requestId,
+              actionId, state: failure ? 'failed' : 'succeeded', scope: { accountId: account.accountId, machineId },
+              title: 'Back up', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+              domainRef: { kind: 'deploymentEnvironment', serverId: serverIdentityId, environmentId },
+              ...(failure ? { error: { errorCode: failure, error: failure } } : {}),
+            });
+            await receiveBackupActivity(serverIdentityId, settlement);
+            await input.answers.holdBackupReply();
+          }
+          if (failure) return failure;
         }
         if (actionId === 'deployments.backups.inventory') {
           const refusal = await input.answers?.inventoryBeforeRead?.(context.signal);
@@ -767,14 +797,14 @@ async function renderDatabase(
                 ],
               }
             : input.answers?.backupRunFailure
-            ? effects.some((effect) => effect.actionId === 'deployments.backups.run') && input.answers.backupRunFailure !== 'approval_canceled'
+            ? recordedBackupRun
               ? { ...failedRunHistory, history: { entries: [
                 { operationId: 'failed-backup', action: 'backup', state: 'failed',
                   startedAt: Date.parse('2026-11-07T10:00:00Z'), completedAt: Date.parse('2026-11-07T10:01:00Z'),
                   configRevision: 1, snapshotIds: [], code: input.answers.backupRunFailure, step: 'dump' },
                 ...failedRunHistory.history.entries,
               ] } } : failedRunHistory
-            : (effects.some((effect) => effect.actionId === 'deployments.backups.run') ? {
+            : (recordedBackupRun ? {
                 kind: 'history', environmentId, configRevision: 1,
                 lastSuccessfulBackup: { operationId: 'manual-backup', completedAt: Date.parse('2026-11-07T10:01:00Z'),
                   configRevision: 1, snapshotIds: ['e'.repeat(64)] },
@@ -1121,13 +1151,13 @@ async function renderDatabase(
   }
   const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
   const routeStart = routerMock.spies.push.mock.calls.length;
-  const screen = await renderScreen(
+  const renderView = (settingsOpen = true) => (
     <ModalProvider><AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, pluginBrowserProjection: null,
       phase: 'current', interactionEnabled: true, machineId, serverId, platform: 'web', accountLifetime: account.accountLifetime,
       reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} }}>
       {ProjectDeploymentsView ? <ProjectDeploymentsView controller={controller} sourceId={detail.environment.projectSourceId}
         demand={shown} lifetime={account.accountLifetime} serverId={serverId} accountId={account.accountId} />
-        : Settings ? <ListPresentationProvider value="page">
+        : Settings ? settingsOpen && <ListPresentationProvider value="page">
           <Settings controller={controller} detail={settingsDetail} demand={shown} lifetime={account.accountLifetime}
             review={noReview} definitionDocument={{ document: '', changed: false, change() {} }}
             machineName={id => id} environmentTitle={() => null} />
@@ -1146,8 +1176,9 @@ async function renderDatabase(
         onNavigate={navigate}
         {...(input.onOpenReceipt ? { onOpenReceipt: input.onOpenReceipt } : {})}
       />}
-    </AppShellPluginUiProjectionValueProvider></ModalProvider>,
+    </AppShellPluginUiProjectionValueProvider></ModalProvider>
   );
+  const screen = await renderScreen(renderView());
   const settle = async (testID: string) => {
     await act(async () => {
       await Promise.race([
@@ -1163,6 +1194,7 @@ async function renderDatabase(
   };
   return {
     screen,
+    showSettings: (open: boolean) => screen.update(renderView(open)),
     settle,
     effects,
     get opened() {
@@ -2816,6 +2848,65 @@ describe('Environment → Data → Database page (P9)', () => {
         ['size', t('projects.deployments.services.sizeCellUnavailable'), null]]);
       expect(view.screen.findAllByProps({ testID: `${page}.connection.availability` })).toHaveLength(0);
     } finally { await view.dispose(); }
+  });
+
+  it('updates open Settings once when another device’s backup completes in Activity', async () => {
+    const prefix = 'project-deployments.environment.settings.backups';
+    const previous = { operationId: 'previous-backup', action: 'backup', state: 'succeeded',
+      startedAt: previousBackupCompletedAt - 60_000, completedAt: previousBackupCompletedAt,
+      configRevision: 1, snapshotIds: ['e'.repeat(64)] };
+    const history = { kind: 'history', environmentId: createDeploymentEnvironmentDetailV1().environment.id,
+      configRevision: 1, lastSuccessfulBackup: previous, history: { entries: [previous] } };
+    const view = await renderDatabase({ backupSurface: 'settings', answers: { history } });
+    const running = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'other-device-backup', revision: 1,
+      requestId: 'other-device-request', actionId: 'deployments.backups.run', state: 'running',
+      scope: { accountId: view.accountId, machineId: view.machineId }, title: 'Back up', createdAt: 1, startedAt: 2,
+      cancellation: 'supported', domainRef: { kind: 'deploymentEnvironment', serverId: view.serverIdentityId, environmentId: view.environmentId } });
+    const completed = ActionOperationSnapshotV1Schema.parse({ ...running, state: 'succeeded', revision: 2, settledAt: 3 });
+    const deliver = (snapshot: ActionOperationSnapshotV1) => act(async () => receiveBackupActivity(view.serverIdentityId, snapshot));
+    const historyReads = () => view.effects.filter(effect => effect.actionId === 'deployments.backups.history');
+    try {
+      expect(await view.settle(`${prefix}.history.previous-backup`)).not.toBeNull();
+      await deliver(running);
+      expect(historyReads()).toHaveLength(1);
+      const newBackup = { ...previous, operationId: completed.operationId,
+        completedAt: previousBackupCompletedAt + 60_000, snapshotIds: ['f'.repeat(64)] };
+      history.lastSuccessfulBackup = newBackup;
+      history.history.entries.unshift(newBackup);
+      await deliver(ActionOperationSnapshotV1Schema.parse({ ...completed, operationId: 'unrelated-backup',
+        domainRef: { ...running.domainRef, environmentId: 'another-environment' } }));
+      expect(historyReads()).toHaveLength(1);
+      await deliver(completed);
+      expect(await view.settle(`${prefix}.history.${completed.operationId}`)).not.toBeNull();
+      await deliver(completed);
+      expect(historyReads()).toHaveLength(2);
+    } finally { await view.dispose(); }
+  });
+
+  it('updates Settings after leaving and returning while its backup is running', async () => {
+    const prefix = 'project-deployments.environment.settings.backups';
+    const started = createDeferred<void>();
+    const finish = createDeferred<null>();
+    const reply = createDeferred<void>();
+    const view = await renderDatabase({ backupSurface: 'settings', answers: { backupRunning: () => {
+      started.resolve();
+      return finish.promise;
+    }, holdBackupReply: () => reply.promise } });
+    const historyReads = () => view.effects.filter(effect => effect.actionId === 'deployments.backups.history');
+    try {
+      expect(await view.settle(`${prefix}.operations.run`)).not.toBeNull();
+      await waitForHomeGovernance(() => expect(historyReads()).toHaveLength(1));
+      act(() => view.screen.pressByTestId(`${prefix}.operations.run`));
+      await started.promise;
+      await view.showSettings(false);
+      expect(view.screen.findByTestId(`${prefix}.operations.run`)).toBeNull();
+      await view.showSettings(true);
+      await waitForHomeGovernance(() => expect(historyReads()).toHaveLength(2));
+      expect(view.screen.findByTestId(`${prefix}.history.manual-backup`)).toBeNull();
+      await act(async () => finish.resolve(null));
+      expect(await view.settle(`${prefix}.history.manual-backup`)).not.toBeNull();
+      expect(historyReads()).toHaveLength(3);
+    } finally { finish.resolve(null); reply.resolve(); await view.dispose(); }
   });
 
   it('resolves each retained database by its service after a second database was added', async () => {

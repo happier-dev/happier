@@ -1,6 +1,7 @@
 import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentServiceCopiesInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readEnvironmentScheduleAuthoring, selectEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -151,6 +152,7 @@ export interface DeploymentActions {
     backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>;
     instantiateTemplate(input: Omit<DeploymentTemplateInstantiateInputV1, 'serverId'>, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTemplateInstantiateResultV1Schema>>;
     backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.history'>>;
+    subscribeBackupRunSettlements(target: Readonly<{ machineId: string; environmentId: string }>, listener: () => void): () => void;
     missedBackupSchedules(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<NonNullable<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets'][number]['missedSchedules']>[number][]>;
     verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.verify'>>;
     testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.test'>>;
@@ -442,6 +444,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 'deployments.backups.history', buildDeploymentBackupActionInputV1('deployments.backups.history', {
                     ...input, serverId: lifetime.scope.serverId,
                 }), operation));
+        },
+        subscribeBackupRunSettlements({ machineId, environmentId }, listener) {
+            if (!lifetime.isCurrent()) return () => {};
+            const unsubscribe = actionOperationStore.subscribeDeploymentBackupRunSettlements(lifetime.scope, machineId, environmentId, listener);
+            const retirement = lifetime.onRetire(unsubscribe);
+            return () => {
+                retirement.dispose();
+                unsubscribe();
+            };
         },
         /**
          * Scheduled backups of this Environment that were due and didn't start. The trigger owner derives

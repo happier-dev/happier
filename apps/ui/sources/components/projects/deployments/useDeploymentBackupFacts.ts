@@ -58,7 +58,7 @@ function readVerifiedBackupOperations(entries: readonly BackupHistoryEntry[]): R
   return verified;
 }
 
-/** Read the existing Action owners on presentation and explicit reload, without timers or polling.
+/** Read the existing Action owners on presentation, backup settlement in Activity, or an explicit reload.
  * Pass source IDs only where a kept restore-point count is presented; Settings needs receipts alone. */
 export function useDeploymentBackupFacts(
   actions: ReturnType<typeof createDeploymentActions> | null,
@@ -82,6 +82,13 @@ export function useDeploymentBackupFacts(
   });
   const [inventoryRead, setInventoryRead] = React.useState<InventoryRead | null>(null);
   const [generation, setGeneration] = React.useState(0);
+  const reload = React.useCallback(() => setGeneration(value => value + 1), []);
+  const machineId = input?.machineId;
+  const environmentId = input?.environmentId;
+  React.useEffect(() => {
+    if (!presented || !actions || !machineId || !environmentId) return;
+    return actions.subscribeBackupRunSettlements({ machineId, environmentId }, reload);
+  }, [actions, environmentId, machineId, presented, reload]);
   const publishInventory = useEventCallback((read: InventoryRead, signal: AbortSignal) => {
     if (!signal.aborted && presented && read.key === key && read.actions === actions && read.generation === generation) {
       setInventoryRead(read);
@@ -129,7 +136,6 @@ export function useDeploymentBackupFacts(
     // Parsed operands and source IDs may be rebuilt by callers; their serialized values own this read's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actions, key, presented, generation]);
-  const reload = React.useCallback(() => setGeneration(value => value + 1), []);
   const currentHistory = historyRead?.key === key && historyRead.actions === actions ? historyRead.facts : LOADING_FACTS;
   const currentInventory = inventoryRead?.key === key && inventoryRead.actions === actions ? inventoryRead : null;
   const configRevision = input?.configRevision;

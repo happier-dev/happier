@@ -1,8 +1,10 @@
 import { canAdvanceActionOperationSnapshotV1, projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createActionOperationAcknowledgementPersistence } from './actionOperationAcknowledgements';
 import { createWorkerStatusChanges } from './workerStatusChanges';
 import { EMPTY_MANAGED_RECEIPT_INDEX, reconcileManagedMachineReceipts } from './managedMachineReceipts';
-import { type ServerAccountScope } from '../scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScope } from '../scope/serverAccountScope';
+import { resolveServerProfileScopeIdForIdentifier } from '../server/serverProfiles';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1, ActionOperationStateV1, MachineServiceRowV1 } from '@happier-dev/protocol';
 
@@ -78,6 +80,7 @@ export type ActionOperationStore = Readonly<{
     takeNewSessionContinuation(address: ActionOperationAddress): QualifiedActionOperation['resumeNewSession'] | null;
     subscribe(listener: () => void): () => void;
     subscribeRequest(address: ActionOperationRequestAddress, listener: () => void): () => void;
+    subscribeDeploymentBackupRunSettlements(scope: ServerAccountScope, machineId: string, environmentId: string, listener: () => void): () => void;
     subscribeManagedMachineReceipts(keys: readonly string[], listener: ManagedReceiptListener): () => void;
     readWorkerStatusRevision(scope: ServerAccountScope, machineId: string): number;
     subscribeWorkerStatus(scope: ServerAccountScope, machineIds: readonly string[], listener: () => void): () => void;
@@ -139,6 +142,22 @@ const EMPTY_STATE: ActionOperationStoreSnapshot = Object.freeze({
 });
 
 const TERMINAL_STATES: ReadonlySet<ActionOperationStateV1> = new Set(['succeeded', 'failed', 'cancelled']);
+
+function deploymentBackupRunSubject(scope: ServerAccountScope, machineId: string, environmentId: string): string {
+    const serverId = resolveServerProfileScopeIdForIdentifier(scope.serverId);
+    return serverAccountScopedResourceKey({ ...scope, serverId }, machineId, environmentId);
+}
+
+function deploymentBackupRunSettlementKey(operation: QualifiedActionOperation | undefined): string | null {
+    if (!operation) return null;
+    const { snapshot } = operation;
+    if (snapshot.actionId !== DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 || !TERMINAL_STATES.has(snapshot.state)) return null;
+    const domain = snapshot.domainRef;
+    if (domain?.kind !== 'deploymentEnvironment' && domain?.kind !== 'deployment') return null;
+    const serverId = resolveServerProfileScopeIdForIdentifier(operation.serverId);
+    if (serverId !== resolveServerProfileScopeIdForIdentifier(domain.serverId)) return null;
+    return serverAccountScopedResourceKey({ serverId, accountId: snapshot.scope.accountId }, snapshot.scope.machineId, domain.environmentId);
+}
 
 function canMergeSnapshot(current: ActionOperationSnapshotV1 | undefined, incoming: ActionOperationSnapshotV1): boolean {
     if (!current) return true;
@@ -207,6 +226,7 @@ export function createActionOperationStore(): ActionOperationStore {
     };
     const listeners = new Set<() => void>();
     const requestListeners = new Map<string, Set<() => void>>();
+    const deploymentBackupRunListeners = new Map<string, Set<() => void>>();
     const collectRequestListeners = (operation: QualifiedActionOperation | undefined, deliveries: Set<() => void>) => {
         if (!operation?.snapshot.requestId) return;
         const key = actionOperationRequestAddressKey({
@@ -252,6 +272,15 @@ export function createActionOperationStore(): ActionOperationStore {
         state = next.managedMachineReceiptIndex === index ? next : Object.freeze({ ...next, managedMachineReceiptIndex: index });
         if (previous.operationsByKey !== next.operationsByKey) workerStatusChanges.publish(previous.operationsByKey, next.operationsByKey, changedOperationKeys);
         publishReceiptChanges(changed);
+        if (deploymentBackupRunListeners.size > 0 && previous.operationsByKey !== next.operationsByKey) {
+            const deliveries = new Set<() => void>();
+            for (const key of changedOperationKeys) {
+                const subject = deploymentBackupRunSettlementKey(next.operationsByKey.get(key));
+                if (!subject || deploymentBackupRunSettlementKey(previous.operationsByKey.get(key)) === subject) continue;
+                for (const listener of deploymentBackupRunListeners.get(subject) ?? []) deliveries.add(listener);
+            }
+            for (const listener of deliveries) listener();
+        }
         if (requestListeners.size > 0 && (previous.operationsByKey !== next.operationsByKey
             || previous.unavailableOperationKeys !== next.unavailableOperationKeys)) {
             const deliveries = new Set<() => void>();
@@ -348,6 +377,16 @@ export function createActionOperationStore(): ActionOperationStore {
             return () => {
                 listeners.delete(listener);
                 if (listeners.size === 0 && requestListeners.get(key) === listeners) requestListeners.delete(key);
+            };
+        },
+        subscribeDeploymentBackupRunSettlements(scope, machineId, environmentId, listener) {
+            const subject = deploymentBackupRunSubject(scope, machineId, environmentId);
+            const listeners = deploymentBackupRunListeners.get(subject) ?? new Set();
+            listeners.add(listener);
+            deploymentBackupRunListeners.set(subject, listeners);
+            return () => {
+                listeners.delete(listener);
+                if (listeners.size === 0 && deploymentBackupRunListeners.get(subject) === listeners) deploymentBackupRunListeners.delete(subject);
             };
         },
         mergeSnapshots(input) {
