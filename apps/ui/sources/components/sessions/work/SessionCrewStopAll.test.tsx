@@ -14,6 +14,7 @@ import { projectSessionCrewTree } from './projectSessionCrewTree';
 import { SessionCrewTree } from './SessionCrewTree';
 import type { WorkItem } from './workProjection';
 import { WorkStandstillNote } from './WorkStandstillNote';
+import { SaveWorkAsTasksContext } from './WorkRowEnd';
 import { WorkStopsProvider } from './workStops';
 
 const boundary = vi.hoisted(() => ({ stop: vi.fn(), goOn: vi.fn(), confirm: vi.fn() }));
@@ -50,7 +51,7 @@ afterEach(() => { storage.setState(initial, true); standardCleanup(); });
 const STOPPED: WorkItem['status'] = { state: 'stopped', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Stopped' };
 const WORKING: WorkItem['status'] = { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' };
 
-async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {}, branchRowId?: string) {
+async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {}, branchRowId?: string, saveAsTasks: (() => void) | null = null) {
     const sessions = [{ id: 'lead', session: lead }, ...agents.filter(agent => !agent.run)];
     storage.setState({ sessions: Object.fromEntries(sessions.map(({ id, session }) =>
         [id, createSessionFixture({ id, serverId: 'home', active: true, ...session })])) });
@@ -64,9 +65,11 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
         const tree = projectSessionCrewTree({ rows, groups, rowIdByItemKey: new Map(rows.map(row => [row.rowId.slice(4), row.rowId])) });
         const leadStatus = ended.includes('lead') ? STOPPED : WORKING;
         return <WorkStopsProvider sessionId="lead" binding={binding} rows={new Map(items.map(row => [row.key, row]))} leadStatus={leadStatus}>
+            <SaveWorkAsTasksContext.Provider value={saveAsTasks}>
             <SessionCrewTree inner={tree.roots} groups={groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead leadStatus={leadStatus}
                 roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows, ...(branchRowId ? { branchRowId } : {}) } })}
                 onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />
+            </SaveWorkAsTasksContext.Provider>
             <WorkStandstillNote />
         </WorkStopsProvider>;
     };
@@ -235,6 +238,16 @@ it('leaves a lead that was stopped alone to its own chat', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'recent' }], heldBy());
     await crew.end(['lead']);
     expect(crew.screen.findHostByTestId('session-work-standstill')).toBeNull();
+});
+
+it('saves the work as Tasks from the helper that has none to hold', async () => {
+    const save = vi.fn();
+    const { screen } = await renderCrew([{ id: 'builder', bucket: 'working' }], {}, undefined, save);
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((entry: { testID?: string }) => entry.testID === 'session-work-pause:builder'))!;
+    await act(async () => menu.props.onSelect('pause-new'));
+    await screen.pressByTestIdAsync('session-work-pause-save:builder');
+    expect(save).toHaveBeenCalledOnce();
+    expect(screen.findHostByTestId('session-work-cannot-pause:builder')).toBeNull();
 });
 
 it('says that a helper without saved Tasks cannot be held, and stops only that one from there', async () => {

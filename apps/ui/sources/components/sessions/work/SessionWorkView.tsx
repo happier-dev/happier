@@ -100,7 +100,7 @@ import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
 import { useSessionWorkUsedAction } from '@/components/sessions/stayInCharge/SessionWorkUsed';
-import { WriteToLeadContext } from './WorkRowEnd';
+import { SaveWorkAsTasksContext, WriteToLeadContext } from './WorkRowEnd';
 import { WorkGoOnLine } from './WorkGoOnLine';
 import { WorkSelectionBar } from './WorkSelectionBar';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -845,6 +845,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 />
             ) : null}
             <WriteToLeadContext.Provider value={onRevealComposer ?? null}>
+            <SaveWorkAsTasksContext.Provider value={saveWorkAction?.onPress ?? null}>
             {/* The views stand on their own line above the work, and stay there while it scrolls: beside the title there is
                 no room for four of them and what is going on. */}
             {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter && !showsFlow ? <View style={styles.showFilter}>{showFilter}</View> : null}</View>}
@@ -1033,6 +1034,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 </ScrollView>
             </WorkViewportContext.Provider>
             </PluginUiScrollActivityProvider>
+            </SaveWorkAsTasksContext.Provider>
             </WriteToLeadContext.Provider>
             {savedWorkLine}
             {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} /> : null}

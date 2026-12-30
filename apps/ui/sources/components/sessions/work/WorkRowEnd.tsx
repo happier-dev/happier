@@ -23,6 +23,9 @@ import { readWorkSessionActionTarget, useWorkStops } from './workStops';
 /** Leads to the lead's own message field; absent where the row stands away from one. */
 export const WriteToLeadContext = React.createContext<(() => void) | null>(null);
 
+/** Saves what the helpers here are doing as Tasks; absent where that cannot be offered. */
+export const SaveWorkAsTasksContext = React.createContext<(() => void) | null>(null);
+
 export type WorkRowAction = DropdownMenuItem & Readonly<{ onSelect: () => void }>;
 
 type QuietReminderChoice = Readonly<Pick<ReturnType<typeof useLaterMenu>, 'item' | 'select'>>;

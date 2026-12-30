@@ -17,7 +17,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionWorkSources } from './sessionWorkSources';
 import type { WorkPiece } from './workPieces';
 import type { WorkItem } from './workProjection';
-import type { WorkRowAction } from './WorkRowEnd';
+import { SaveWorkAsTasksContext, type WorkRowAction } from './WorkRowEnd';
 import { readSelectedWorkStopTarget } from './selectedWorkStop';
 import { useWorkStops } from './workStops';
 
@@ -51,6 +51,7 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
     const [error, setError] = React.useState<string | null>(null);
     const [asked, setAsked] = React.useState(false);
     const { lead, stop } = useWorkStops();
+    const saveAsTasks = React.useContext(SaveWorkAsTasksContext);
     const stopTarget = lead && readSelectedWorkStopTarget(item, lead);
     const write = async (pieces: readonly WorkPiece[], hold: Readonly<{ reason?: string }> | null): Promise<boolean> => {
         if (!lifetime?.isCurrent()) return false;
@@ -90,6 +91,7 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
                 <Text variant="meta" style={styles.lead}>{t('stepIn.pause.cannot')}</Text>
                 <Text variant="meta" style={styles.text}>{t('stepIn.pause.byItself', { name: props.name })}</Text>
                 <View style={[styles.row, styles.ways]}>
+                    {saveAsTasks ? <RoundButton testID={`session-work-pause-save:${item.key}`} size="small" display="secondary" title={t('session.planOutput.saveWorkAsTasks')} onPress={answer(saveAsTasks)} /> : null}
                     {item.changeAddress ? <RoundButton testID={`session-work-pause-write:${item.key}`} size="small" display="secondary" title={t('stepIn.pause.write')} onPress={answer(props.onOpen)} /> : null}
                     <RoundButton testID={`session-work-pause-stop:${item.key}`} size="small" display="secondary" title={t('stepIn.pause.stop')} onPress={answer(() => stop([stopTarget]))} />
                     <RoundButton testID={`session-work-pause-cancel:${item.key}`} size="small" display="inverted" title={t('common.cancel')} onPress={() => setAsked(false)} />
