@@ -45,12 +45,27 @@ export type TranscriptPassageSelection = AskSelection & Readonly<{
 }>;
 
 const CODE_BLOCK = '[data-happier-code-block="true"]';
-const CODE_BODY = `${CODE_BLOCK} [data-surface="code-block"][data-part="body"]`;
+const CODE_BODY = `${CODE_BLOCK} > [data-surface="code-block"][data-part="body"]`;
+const CODE_HEADER = ':scope > [data-surface="code-block"][data-part="header"]';
+
+// Retain browser layout breaks inside the DOM prose prefix, before any block chrome.
+function readProsePrefix(browserText: string, domText: string): string {
+    const expected = domText.replace(/\s/gu, '');
+    if (!expected) return '';
+    let matched = 0;
+    for (const match of browserText.matchAll(/\S/g)) {
+        if (match[0] !== expected[matched]) break;
+        matched += 1;
+        if (matched === expected.length) return browserText.slice(0, match.index + 1);
+    }
+    return domText;
+}
 
 /** DOM ranges retain code whitespace while the browser selection supplies prose and its layout breaks. */
 function formatMixedDiscussionSelection(range: Range, body: HTMLElement, text: string): string | undefined {
     const parts: string[] = [];
     let cursor = 0;
+    const proseRange = range.cloneRange();
     for (const code of body.querySelectorAll(CODE_BODY)) {
         if (!range.intersectsNode(code)) continue;
         const selected = range.cloneRange();
@@ -75,10 +90,18 @@ function formatMixedDiscussionSelection(range: Range, body: HTMLElement, text: s
             }
             if (at === -1 || text.slice(0, at).replace(/\s/gu, '').length !== expected) continue;
         }
-        const prose = text.slice(cursor, at).trim();
-        if (prose) parts.push(prose);
-        parts.push(buildAskSelectionQuote({ text: snippet }));
+        const block = code.parentElement!;
+        const header = block.querySelector(CODE_HEADER);
+        let prose = text.slice(cursor, at);
+        if (header && range.intersectsNode(header)) {
+            const prefix = proseRange.cloneRange();
+            prefix.setEndBefore(block);
+            prose = readProsePrefix(prose, prefix.toString());
+        }
+        if (prose.trim()) parts.push(prose.trim());
+        parts.push(buildAskSelectionQuote({ text: snippet, language: block.getAttribute('data-happier-code-language') }));
         cursor = at + snippet.length;
+        proseRange.setStart(selected.endContainer, selected.endOffset);
     }
     if (!parts.length) return undefined;
     const tail = text.slice(cursor).trim();

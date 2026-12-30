@@ -107,11 +107,17 @@ describe('committed transcript passage selection', () => {
         }
     });
 
-    it('fences the selected code lines while leaving surrounding prose and raw Copy text intact', () => {
+    it('fences only selected code and preserves prose and raw Copy text across a code block header', () => {
         const source = resolveCommittedMessageRef({ message, sessionId: 'session-1', serverId: 'home-1' })!;
         const list = document.createElement('div');
         list.id = 'chat:session-1:list';
-        list.innerHTML = '<div><p>Before</p><div data-happier-code-block="true"><div data-surface="code-block" data-part="body"><pre>  alder\n    birch</pre></div></div><p>After</p></div>';
+        list.innerHTML = [
+            '<div><p>Keep this json</p><div data-happier-code-block="true" data-happier-code-language="json" data-surface="code-block" data-part="root">',
+            '<div data-surface="code-block" data-part="header"><div><span>json</span></div>',
+            '<div><button aria-label="Copy">⧉</button></div></div>',
+            '<div data-surface="code-block" data-part="body"><div style="white-space: pre">',
+            '<span>{</span>\n  <span>alder</span>\n    <span>birch</span></div></div></div><p>After</p></div>',
+        ].join('');
         const body = list.firstElementChild as HTMLElement;
         body.dataset.happierTranscriptPassage = JSON.stringify(source);
         body.dataset.happierTranscriptDiscuss = 'true';
@@ -119,21 +125,30 @@ describe('committed transcript passage selection', () => {
         const selection = document.getSelection()!;
         try {
             const before = body.firstElementChild!.firstChild!;
-            const code = body.querySelector('pre')!.firstChild!;
+            const code = body.querySelectorAll('[data-part="body"] span');
             const after = body.lastElementChild!.firstChild!;
-            selection.setBaseAndExtent(before, 2, code, 16);
+            selection.setBaseAndExtent(before, 0, code[2]!.firstChild!, 4);
             const quote = readTranscriptPassageSelection(selection, 'chat:session-1:');
-            expect(quote).toMatchObject({
-                text: selection.toString(),
-                discussionText: 'fore\n\n```\n  alder\n    birc\n```',
-            });
+            expect(quote?.text).toBe('Keep this jsonjson⧉{\n  alder\n    birc');
+            expect(quote?.discussionText).toBe('Keep this json\n\n```json\n{\n  alder\n    birc\n```');
             expect(parseMarkdownBlock(quote!.discussionText!)).toMatchObject([
-                { type: 'text' }, { type: 'code-block', content: '  alder\n    birc' },
+                { type: 'text', content: [{ text: 'Keep this json' }] },
+                { type: 'code-block', language: 'json', content: '{\n  alder\n    birc' },
             ]);
-            selection.setBaseAndExtent(after, 3, code, 4);
+            // A browser can add layout breaks around the header and omit the icon from the selection text.
+            const browserText = 'Keep this json\n\njson\n\n{\n  alder\n    birc';
+            const browserQuote = readTranscriptPassageSelection({
+                isCollapsed: selection.isCollapsed,
+                rangeCount: selection.rangeCount,
+                getRangeAt: (index) => selection.getRangeAt(index),
+                toString: () => browserText,
+            }, 'chat:session-1:');
+            expect(browserQuote).toMatchObject({ text: browserText, discussionText: quote?.discussionText });
+
+            selection.setBaseAndExtent(after, 3, code[1]!.firstChild!, 2);
             expect(readTranscriptPassageSelection(selection, 'chat:session-1:')).toMatchObject({
                 text: selection.toString(),
-                discussionText: '```\nder\n    birch\n```\n\nAft',
+                discussionText: '```json\nder\n    birch\n```\n\nAft',
             });
         } finally {
             selection.removeAllRanges();

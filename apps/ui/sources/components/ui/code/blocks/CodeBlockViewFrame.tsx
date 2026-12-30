@@ -185,7 +185,13 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
             ref={blockRef}
             {...((rest?.last || holdsFocus) && Platform.OS === 'web' ? { tabIndex: -1 as const } : {})}
             // Selection sources (Ask about a transcript code block) find the block they sit in.
-            {...{ dataSet: { ...themeSurfaceDataSet('code-block', 'root', 'default'), ...(Platform.OS === 'web' ? { happierCodeBlock: 'true' } : {}) } }}
+            {...{ dataSet: {
+                ...themeSurfaceDataSet('code-block', 'root', 'default'),
+                ...(Platform.OS === 'web' ? {
+                    happierCodeBlock: 'true',
+                    happierCodeLanguage: behavior.language ?? undefined,
+                } : {}),
+            } }}
             style={[
                 styles.container,
                 showCopyButton && shouldOverlayCopyButton ? styles.containerWithOverlaidCopy : null,
