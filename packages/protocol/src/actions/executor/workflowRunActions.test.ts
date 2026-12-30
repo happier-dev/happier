@@ -346,7 +346,13 @@ it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf t
     callerPermissionMode: 'default', serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
   } })).resolves.toMatchObject({ admission: 'created' });
 });
-it.each(['failed', 'running'] as const)('starts a full replay on the newly acquired computer only after the source Run ends (%s)', async (state) => {
+it.each([
+  { state: 'failed' },
+  { state: 'running' },
+  { state: 'failed', intent: 'another_round' },
+] as const)('starts a full replay on the newly acquired computer only after the source Run ends (%j)', async (scenario) => {
+  const { state } = scenario;
+  const intent = 'intent' in scenario ? scenario.intent : undefined;
   const newRunId = '22222222-2222-4222-8222-222222222222';
   const stored = new Map<string, ReturnType<typeof runSnapshot>>();
   const owner = createWorkflowAccountRunActionOwner({
@@ -388,6 +394,7 @@ it.each(['failed', 'running'] as const)('starts a full replay on the newly acqui
   });
   const first = bindManagedRunStartV1({ ownComputer: true, directory: '/old/workspace',
     workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1,
+      inputs: [{ name: 'previousRoundContext', valueType: 'json', required: false }],
       blocks: [{ kind: 'code', id: 'script', input: [], code: 'throw new Error("SCRIPT-FAIL");' }],
     } } }),
   }, { homeId: 'home', managedId: 'deleted-computer', machineId: 'old-guest' });
@@ -400,7 +407,7 @@ it.each(['failed', 'running'] as const)('starts a full replay on the newly acqui
     actionId: 'workflow.run.get', input: { runId }, context: { surface: 'ui' },
   }));
   const again = prepareWorkflowRunStartV1({
-    definition: opened.definition, acceptedContext: opened.acceptedContext, replay: { runId: opened.run.id },
+    definition: opened.definition, acceptedContext: opened.acceptedContext, replay: { runId: opened.run.id, ...(intent === undefined ? {} : { intent }) },
   });
   const second = bindManagedRunStartV1({ ownComputer: true,
     workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId: newRunId, source: again.source, inputs: again.inputs }),

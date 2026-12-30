@@ -58,6 +58,9 @@ export const WorkflowWorkspaceSelectionSchema = lazyZodSchema(() => z.discrimina
 export type WorkflowWorkspaceSelection = z.infer<typeof WorkflowWorkspaceSelectionSchema>;
 
 const WorkflowWorkspacePathSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+/** A terminal Workflow result may publish the committed revision for a replay on another computer. */
+export const WORKFLOW_CONTINUATION_REVISION_RESULT_V1 = 'continuationRevision';
+
 export const WorkflowCommittedRevisionV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{40,64}$/)));
 
 /**

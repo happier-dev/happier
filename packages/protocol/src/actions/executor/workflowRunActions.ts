@@ -84,7 +84,7 @@ import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.j
 import { ReviewStartInputSchema, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
 import type { ReviewDocumentEditionRequestV1 } from '../../reviews/reviewKindsV1.js';
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
-import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
+import { workflowReadsPreviousRoundField } from './workflowRoundContext.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
@@ -100,7 +100,8 @@ import { isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildHttpP
 import { projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
 import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgressV1, WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_CONTINUATION_REVISION_RESULT_V1,
+  WorkflowCommittedRevisionV1Schema, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, projectWorkflowListedRepositorySourceV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -1820,9 +1821,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
       if (replaySource.accepted.executionSeed.kind === 'test_step') throw workflowError('invalid_input');
     }
-    // Ordinary Run again can name a different managed birth after the prior Run ends.
+    // A full replay can name a different managed birth after the prior Run ends.
     // The usual Home admission still proves the new birth belongs to the requester and computer.
-    const replacementTarget = replaySource && fullReplay?.intent === undefined && !combined
+    const replacementTarget = replaySource && (fullReplay?.intent === undefined || fullReplay.intent === 'another_round') && !combined
       && args.context.approvedActionReplay?.repositoryWorkflowReview === undefined
       && isTerminalAutomationRunStateV3(replaySource.snapshot.run.state)
       && replaySource.snapshot.managedCreationId && input.managedCreation
@@ -1915,8 +1916,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       // Existing authorized invocation readers own paging, encryption and exact attempts.
       // Only committed results are included; private held drafts and execution credentials never become context.
-      const graph = !document && workflowReadsPreviousRoundOutcomes([replaySource.accepted.definition,
-        ...Object.values(replaySource.accepted.frozenChildren)])
+      const graph = !document && workflowReadsPreviousRoundField([replaySource.accepted.definition,
+        ...Object.values(replaySource.accepted.frozenChildren)], 'outcomes')
         ? await readInvocationGraph(replayRequest.runId, replaySource, args.context.signal) : undefined;
       const outcomes = graph ? [...graph.values()]
         .filter(row => !isStructuralRecoveryFrame(row.progress.blockKind) && isCurrentInvocation(graph, row))
@@ -1957,6 +1958,28 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(accepted.source.kind === 'inline' && accepted.source.sourceSavedBy === null ? { sourceSavedBy: null } : {}) };
         return await (approvalOnly ? prepareStart(start, ingressContext, combined, true, approvalPresentationDeps!, round)
           : prepareStart(start, ingressContext, combined, false, undefined, round));
+      }
+    }
+    if (replaySource && startInputs && workflowReadsPreviousRoundField([replaySource.accepted.definition,
+      ...Object.values(replaySource.accepted.frozenChildren)], 'replacement')) {
+      const field = WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1;
+      const context = startInputs[field];
+      if (replacementTarget) {
+        const { run } = replaySource.snapshot;
+        const envelope = replaySource.snapshot.resultEnvelope;
+        const result = envelope ? readStoredFinalResult(run.id, replaySource.accountId, replaySource.enc, envelope).result : undefined;
+        // A replay can expose resolved child inputs during approval. Carry only the committed revision.
+        const publishedRevision = result?.kind === 'json' ? WorkflowCommittedRevisionV1Schema.safeParse(
+          readRecord(result.value)[WORKFLOW_CONTINUATION_REVISION_RESULT_V1]).data : undefined;
+        const revision = publishedRevision ?? replaySource.accepted.workspaceTarget.originalCommittedRevision;
+        startInputs = { ...startInputs, [field]: StrictJsonValueSchema.parse({
+          ...(startsAnotherRound && isJsonObject(context) ? context : { runId: run.id, state: run.state, outcomes: [] }),
+          replacement: revision === undefined ? {} : { revision },
+        }) };
+      } else if (isJsonObject(context) && Object.hasOwn(context, 'replacement')) {
+        // Run again copies inputs, but a prior placement change belongs only to that admission.
+        const { replacement: _priorPlacement, ...rest } = context;
+        startInputs = { ...startInputs, [field]: rest };
       }
     }
     const testStepSource = testStep ? seededSource?.accepted : undefined;

@@ -1,4 +1,4 @@
-import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
 import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -132,7 +132,7 @@ import {
   writeSessionGoalCheckAnswersV1, type SessionGoalCheckBatchV1,
 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
-import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, verifyWorkflowWorkspaceCurrentness } from './resolveWorkflowWorkspace';
+import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, verifyWorkflowWorkspaceCurrentness, type WorkflowWorkspaceDescriptor } from './resolveWorkflowWorkspace';
 import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
 import { ExecutionRunResultContractV1Schema } from '@happier-dev/protocol/execution/runs/resultContractV1';
 import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
@@ -142,7 +142,7 @@ import { SessionGoalGetResponseV1Schema, SessionGoalSetRequestV1Schema, type Ses
 import {
   readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1,
 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { workflowExperimentCheckBlocks } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -157,6 +157,9 @@ import { createCommittedContributedActionSchemaReader, projectDaemonContributedA
 import { readWorkflowTriggerActorConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
+import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
@@ -386,18 +389,21 @@ function harness(fixtures: Fixtures = {}) {
   const keyCensus = (runId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: accountId, visibleTeamId: null,
     encryptionMode: 'plain', access: 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
+  const managedCreations = new Map<string, string>();
   const terminalWorkflows = new Map<string, Awaited<ReturnType<ReturnType<typeof createWorkflowCoordinator>['run']>>>();
   const activeRuns = new Map<string, ActiveAutomationRun>();
   const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
     attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
     origin: { kind: 'direct' }, state: store.list().some(row => row.runId === runId && row.lifecycle === 'waiting_for_approval')
-      ? 'paused' : terminalWorkflows.get(runId)?.state ?? 'running', revision: 1, machineId: workspace.machineId,
+      ? 'paused' : terminalWorkflows.get(runId)?.state ?? 'running', revision: 1, machineId: managedCreations.has(runId) ? openRetainedSnapshot(runId).machineId : workspace.machineId,
     workflowCustodyState: 'pending', originDeliveryAckRevision: null,
     availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
   const runStorage: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['storage'] = { execute: async operation => {
       if (operation.operation === 'admit') {
         snapshots.set(String(operation.runId), String(operation.acceptedEnvelope));
+        const managed = WorkflowRunStartRequestV1Schema.shape.managedCreation.parse(operation.managedCreation);
+        if (managed) managedCreations.set(String(operation.runId), managed.managedId);
         return { kind: 'created', run: runSummary(String(operation.runId)) };
       }
       if (operation.operation === 'cancel') {
@@ -455,6 +461,7 @@ function harness(fixtures: Fixtures = {}) {
       const finalResult = terminalWorkflows.get(runId)?.finalResult;
       return { run: runSummary(runId),
         acceptedEnvelope: retained,
+        managedCreationId: managedCreations.get(runId) ?? null,
         checkpointEnvelope: null,
         resultEnvelope: finalResult ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
           mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId, runId }, finalResult,
@@ -851,7 +858,8 @@ function harness(fixtures: Fixtures = {}) {
       callerPermissionCeiling: params.authorization.admittedPermissionCeiling,
       roles: { ...params.inputRoles, ...(role.success ? { [role.data.roleId]: role.data } : {}) }, workDepthLimit: fixtures.workDepthLimit ?? 4 },
     executionRunTargetMachineId: workspace.machineId,
-    externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory } },
+    externalActionTarget: { kind: 'machine', machineId: params.workspace?.machineId ?? workspace.machineId,
+      project: { machineId: params.workspace?.machineId ?? workspace.machineId, directory: workspace.directory } },
   }; };
   const freshConversations = createProductionWorkflowConversationOwner({ machineId: workspace.machineId,
     createFreshConversation: async ({ selection, launch }) => {
@@ -887,7 +895,7 @@ function harness(fixtures: Fixtures = {}) {
           : conversation?.kind === 'fresh' && fixtures.workSessionId ? fixtures.workSessionId : 'origin';
       sessionTargets.push(sessionId);
       sessionSteps.set(sessionId, params);
-      return { kind: 'workflow_session_conversation', existing: { sessionId, ...workspace },
+      return { kind: 'workflow_session_conversation', existing: { sessionId, ...(managedCreations.has(params.runId) ? params.workspace : workspace) },
         ...(params.execution.conversation?.kind === 'origin_session' ? { inputPath: 'origin_session' as const } : {}) };
     },
 
@@ -930,7 +938,7 @@ function harness(fixtures: Fixtures = {}) {
     return usage.read();
   };
   const { readRunControl } = fixtures;
-  const coordinator = () => createWorkflowCoordinator({
+  const coordinator = (projectWorkspace: WorkflowWorkspaceDescriptor = workspace) => createWorkflowCoordinator({
     serverId: fixtures.serverId ?? 'home',
     ...(fixtures.createReviewPermissionRequestStore ? { createReviewPermissionRequestStore: fixtures.createReviewPermissionRequestStore } : {}),
     store: fixtures.beforeInvocationCommit || fixtures.onInvocationCommitted ? {
@@ -966,7 +974,7 @@ function harness(fixtures: Fixtures = {}) {
       if (!saved.current) return 'changed';
       return readSessionWorkStatePrimaryGoalV1(saved.workState)?.status === 'complete' ? 'reached' : 'current';
     }, { readCurrent: params => store.readCurrent(params) }),
-    resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace,
+    resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace,
       originalCommittedRevision: fixtures.originalCommittedRevision, scm: {
       inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
       verifyRecordedWorkspace: async (descriptor, creationIntent) => verifyWorkflowWorkspaceCurrentness(descriptor, {
@@ -1025,7 +1033,7 @@ function harness(fixtures: Fixtures = {}) {
     const controller = new AbortController();
     activeRuns.set(runId, { runId, attempt: 1, controller });
     try {
-      const run = await coordinator().run({ ...snapshot, runId,
+      const run = await coordinator(managedCreations.has(runId) ? snapshot.workspaceTarget.project : workspace).run({ ...snapshot, runId,
         signal: controller.signal,
         ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
           ? { originSessionId: snapshot.origin.originSessionId } : {}) });
@@ -1932,6 +1940,170 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(rows.get(firing.automationId)?.triggers.map(trigger => trigger.revision))
       .toEqual(edit === 'neither' ? [] : [edit === 'trigger' ? 1 : 0]);
   });
+  it.each([
+    { target: 'replacement', intent: 'another_round' },
+    { target: 'replacement', intent: undefined },
+    { target: 'same', intent: 'another_round' },
+    { target: 'missing commit', intent: 'another_round' },
+    { target: 'nothing kept', intent: 'another_round' },
+  ] as const)('reopens an experiment on $target with intent $intent', async ({ target, intent }) => {
+    const today = 'a'.repeat(40);
+    const kept = 'b'.repeat(40);
+    const next = 'c'.repeat(40);
+    const priorId = '00000000-0000-4000-8000-000000000ec0';
+    const newId = '00000000-0000-4000-8000-000000000ec1';
+    const moved = target !== 'same';
+    const nothingKept = target === 'nothing kept';
+    const cannotMeasureRetained = target === 'missing commit';
+    const retainedRevision = nothingKept ? today : kept;
+    const newMachine = moved ? 'other-machine' : workspace.machineId;
+    const observed: Array<{ machineId: string; revision: string; value: number }> = [];
+    const priorSamples = [{ revision: today, value: 9 }, { revision: kept, value: 3 },
+      { revision: kept, value: nothingKept ? 18 : 3 }];
+    const sampleQueue = [...priorSamples];
+    const realized: string[] = [];
+    const accountId = 'experiment-starter';
+    const h = harness({
+      accountId, noDefaultAgent: true, originalCommittedRevision: today, bypassCommandApprovals: true,
+      session: () => ({ idea: 'Candidate', change: 'Changed the page', lesson: 'Measure it' }),
+      prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+        pathIsDirectory: async () => true,
+        inspectLocation: async () => ({ inspection: { rootPath: workspace.directory, committedRevision: today } }),
+      }),
+      workspaceScm: {
+        verifyRecordedWorkspace: async () => 'available',
+        realizeWorktree: async ({ baseRef, displayName }) => {
+          realized.push(baseRef);
+          if ((cannotMeasureRetained || nothingKept) && observed.some(row => row.machineId === newMachine) && baseRef === kept) {
+            throw Object.assign(new Error('missing fixture commit'), { code: 'ref_unavailable' });
+          }
+          return { directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName };
+        },
+      },
+      machineCommandRun: async (_command, context) => {
+        const sample = sampleQueue.shift();
+        const machine = context.externalActionTarget;
+        if (!sample || machine?.kind !== 'machine') throw new Error('Unexpected measurement');
+        observed.push({ machineId: machine.machineId, ...sample });
+        return { exitCode: 0, stdout: '', stderr: '', report: { revision: sample.revision, environment: 'browser', runner: machine.machineId,
+          reading: { kind: 'value', measure: 'p95', subject: 'price', unit: 's', period: { from: 0, to: 1 },
+            value: sample.value, coverage: 'complete' } } };
+      },
+    });
+    const birth = (machineId: string, managedId: string) => ({ homeId: 'home', machineId, managedId });
+    const firstBirth = birth(workspace.machineId, 'initial-computer');
+    const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default' } as const;
+    const projectAccountRowCipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+      randomBytes: () => { throw new Error('Plain Account needs no keys'); } });
+    const start = async (input: unknown, computer: ReturnType<typeof birth>) => {
+      const bound = bindManagedRunStartV1({ ownComputer: true, directory: '/repo',
+        workflowRun: WorkflowRunStartRequestV1Schema.parse(input),
+      }, computer);
+      const target = { kind: 'machine', machineId: bound.project.machineId, project: bound.project } as const;
+      const requestId = bound.input.runId;
+      if (!requestId) throw new Error('Missing fixture Run ID');
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+        binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+          authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installation',
+          requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+          target, admittedMachineRole: 'manage', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } });
+      const response = await h.executeAction(WORKFLOW_RUN_START_ACTION_ID_V1, bound.input, {
+        ...ui, actionCaller: { kind: 'host' }, runtimeAccountId: accountId, serverIdentityId: 'home',
+        actionRequestId: requestId, externalActionTarget: target, externalActionContinuation: true,
+        externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+          accountId, serverId: 'home', accountEncryptionMode: 'plain', projectAccountRowCipher,
+          isCurrent: async () => true, readArtifact: async () => null,
+        } },
+      });
+      expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    };
+    const open = async (runId: string) => {
+      const response = await h.executeAction(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, ui);
+      if (!response.ok) throw new Error(JSON.stringify(response));
+      return WorkflowRunGetResultV1Schema.parse(response.result);
+    };
+    const project = async (run: ReturnType<typeof WorkflowRunGetResultV1Schema.parse>['run']) => {
+      const current = await Promise.all(h.store.list().filter(row => row.runId === run.id)
+        .map(row => h.store.readInvocationBindingRow(row.recordId)));
+      return projectExperimentRun(run, current.flatMap(row => row ? [row] : []));
+    };
+    await start({ runId: priorId, source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
+      inputs: { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
+        measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '12', precision: 2,
+        mustStay: false, proof: 'self' }], measurement: './latency-suite',
+      mode: 'try_one_change', maxTries: 1, maxElapsedMs: 60_000 },
+      roleOverrides: [
+        { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
+        { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
+      ],
+    }, firstBirth);
+    const first = await h.runRetained(priorId);
+    expect(first, JSON.stringify(h.store.list().filter(row => row.lifecycle !== 'completed')
+      .map(row => ({ blockId: row.blockId, reason: row.reason, issues: row.validationIssues }))))
+      .toMatchObject({ state: 'succeeded' });
+    const opened = await open(priorId);
+    expect(opened.run.machineId).toBe(workspace.machineId);
+    expect(opened.result).toMatchObject({ keptVersion: nothingKept ? { status: 'none' } : { status: 'kept', revision: kept } });
+    if (nothingKept) expect(opened.result).not.toHaveProperty('continuationRevision');
+    const oldView = await project(opened.run);
+    expect(oldView).toMatchObject({
+      baselineReadings: [{ reading: { value: 9 }, source: { invocation: { runId: priorId } } }],
+    });
+    const snapshot = h.openRetainedSnapshot(priorId);
+    const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
+      replay: { runId: priorId, ...(intent === undefined ? {} : { intent }) } });
+    await start({ runId: newId, source: replay.source, inputs: replay.inputs },
+      moved ? birth(newMachine, 'replacement-computer') : firstBirth);
+    const admitted = h.openRetainedSnapshot(newId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1];
+    expect((admitted as { replacement?: unknown } | undefined)?.replacement)
+      .toEqual(moved ? { revision: retainedRevision } : undefined);
+
+    const todayOnTarget = { revision: today, value: 14 };
+    const retainedOnTarget = { revision: retainedRevision, value: 8 };
+    const nextOnTarget = { revision: next, value: 5 };
+    const expected = cannotMeasureRetained ? [todayOnTarget]
+      : moved ? [todayOnTarget, retainedOnTarget, nextOnTarget, nextOnTarget] : [todayOnTarget, nextOnTarget, nextOnTarget];
+    sampleQueue.push(...expected);
+    realized.length = 0;
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await h.runRetained(newId);
+    expect(observed).toEqual([
+      ...priorSamples.map(row => ({ machineId: workspace.machineId, ...row })),
+      ...expected.map(row => ({ machineId: newMachine, ...row })),
+    ]);
+    expect(await open(priorId)).toEqual(opened);
+    const reopened = await open(newId);
+    expect(await project(opened.run)).toEqual(oldView);
+    const newView = await project(reopened.run);
+    expect(newView).toMatchObject({ machineId: newMachine,
+      baselineReadings: [{ reading: { value: 14 }, source: { invocation: { runId: newId } } }] });
+    if (moved && !cannotMeasureRetained) {
+      expect(newView.retainedBaseline?.readings).toMatchObject([
+        { reading: { value: 8 }, source: { revision: retainedRevision, invocation: { runId: newId } } },
+      ]);
+    }
+    if (!moved) expect(newView.retainedBaseline).toBeUndefined();
+    if (cannotMeasureRetained) {
+      expect(realized).toEqual([today, kept]);
+      expect(newView.attempts).toEqual([]);
+      expect(newView.retainedBaseline?.step.reason).toMatchObject({ code: 'committed_revision_unavailable' });
+      expect(h.sessionInputs.filter(row => row.stepId === 'build')).toHaveLength(1);
+    } else {
+      expect(realized.slice(0, moved ? 3 : 2)).toEqual(moved ? [today, retainedRevision, retainedRevision] : [today, today]);
+      expect(reopened).toMatchObject({ run: { machineId: newMachine },
+        result: { keptVersion: { status: 'kept', revision: next } } });
+    }
+
+    if (target === 'replacement' && intent === 'another_round') {
+      const replacementRun = h.openRetainedSnapshot(newId);
+      const again = prepareWorkflowRunStartV1({ definition: replacementRun.authoredDefinition, acceptedContext: replacementRun,
+        replay: { runId: newId } });
+      const againId = '00000000-0000-4000-8000-000000000ec2';
+      await start({ runId: againId, source: again.source, inputs: again.inputs }, birth(newMachine, 'replacement-computer'));
+      expect(h.openRetainedSnapshot(againId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]).not.toHaveProperty('replacement');
+    }
+  });
+
   it.each([true, false])('starts a catalog experiment without a Session only with its role agents (selected: %s)', async (selected) => {
     const accountId = 'experiment-starter';
     const h = harness({ accountId, noDefaultAgent: true });

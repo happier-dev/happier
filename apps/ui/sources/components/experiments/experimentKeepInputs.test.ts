@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
-import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 
 import type { ExperimentAttempt, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 
@@ -10,13 +10,13 @@ import type { ExperimentTry, ExperimentView } from './experimentView';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 
 const speed = { kind: 'measure', id: 'speed', name: 'Product page', measure: 'p95', subject: 'product page', unit: 's', comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self' } as const;
-const held = new Map<string, WorkflowRevisionAddressedReadingV1>();
+const held = new Map<string, WorkflowAddressedReadingV1>();
 
 const openHeld = (async (address: Readonly<{ invocationRecordId: string }>) => ({ row: { progress: { reading: held.get(address.invocationRecordId) } } })) as unknown as Parameters<typeof executeWorkflowExperimentV1>[1];
 
-function readings(id: string, revision: string, ...values: readonly number[]): readonly WorkflowRevisionAddressedReadingV1[] {
+function readings(id: string, revision: string, ...values: readonly number[]): readonly WorkflowAddressedReadingV1[] {
     return values.map((value, index) => {
-        const reading: WorkflowRevisionAddressedReadingV1 = {
+        const reading: WorkflowAddressedReadingV1 = {
             source: { invocation: { runId: 'first-run', invocationRecordId: `${id}-${index}`, invocationAttempt: '0' }, revision: revision.repeat(40), environment: 'bench', runner: 'runner' },
             reading: { kind: 'value', measure: speed.measure, subject: speed.subject, unit: speed.unit, period: { from: 100, to: 200 }, value, coverage: 'complete' },
         };
@@ -25,13 +25,13 @@ function readings(id: string, revision: string, ...values: readonly number[]): r
     });
 }
 
-const attempt = (index: number, own: readonly WorkflowRevisionAddressedReadingV1[]): ExperimentAttempt =>
+const attempt = (index: number, own: readonly WorkflowAddressedReadingV1[]): ExperimentAttempt =>
     ({ scope: { blockId: 'trials', index }, state: 'completed', readings: own, conditions: [], usageCoverage: 'complete' });
 const tried = (index: number, name: string, baseId: string | null): ExperimentTry =>
     ({ id: `trials:${index}`, order: index + 1, name, baseId, value: 1, outcome: 'kept', improved: true, readings: [] });
 
 const first: ExperimentRun = {
-    mode: 'improve', runId: 'first-run', state: 'succeeded', keptVersion: { status: 'none' }, baselineReadings: readings('today', 'a', 3.4, 3.4),
+    mode: 'improve', runId: 'first-run', machineId: 'first-machine', state: 'succeeded', keptVersion: { status: 'none' }, baselineReadings: readings('today', 'a', 3.4, 3.4),
     attempts: [attempt(0, readings('pictures', 'b', 2.8, 2.8)), attempt(1, readings('cache', 'c', 1.8, 1.8))],
 };
 const view = { tries: [tried(0, 'Smaller pictures', null), tried(1, 'Pages made in advance', 'trials:0')] } as unknown as ExperimentView;

@@ -85,10 +85,12 @@ export type ExperimentRun = Readonly<{
     mode: 'improve' | 'compare';
     runId: string;
     state: WorkflowRunSummaryV1['state'];
+    machineId: WorkflowRunSummaryV1['machineId'];
     /** The step that admitted what counts, before anything was measured. */
     rule?: ExperimentStep;
     baseline?: ExperimentStep;
     baselineReadings: readonly ExperimentReading[];
+    retainedBaseline?: Readonly<{ step: ExperimentStep; readings: readonly ExperimentReading[] }>;
     attempts: readonly ExperimentAttempt[];
     keptVersion: { status: 'pending' } | { status: 'kept'; revision: string } | { status: 'none' };
     best?: ExperimentBest;
@@ -292,6 +294,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
     let compareEvaluation: CurrentInvocation | undefined;
     let mode: ExperimentRun['mode'] = 'improve';
     const baselineRows: CurrentInvocation[] = [];
+    const retainedRows: CurrentInvocation[] = [];
     const confirmationRows: CurrentInvocation[] = [];
     const byScope = new Map<string, AttemptRows>();
 
@@ -320,6 +323,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         const coordinate = scope[0];
         if (coordinate?.kind !== 'iteration') continue;
         if (coordinate.blockId === 'baseline-repeats' && blockId === 'baseline') baselineRows.push(row);
+        if (coordinate.blockId === 'retained-repeats' && blockId === 'retained') retainedRows.push(row);
         if (coordinate.blockId === 'confirmation-repeats') confirmationRows.push(row);
         if (!isLoop(coordinate.blockId)) continue;
         if (coordinate.blockId === 'compare-trials') mode = 'compare';
@@ -387,13 +391,16 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
     const baselineReadings = baselineRows.length > 0 ? orderedReports(baselineRows)
         : comparedVersions.get(0)?.readings ?? [];
     const decision = WorkflowExperimentKeepDecisionV1Schema.safeParse(settledResult(finalResult)?.keptVersion).data;
+    const retained = readStep(retainedRows.find(row => row.index.lifecycle === 'failed') ?? retainedRows[0]);
     return {
         mode,
         runId: run.id,
+        machineId: run.machineId,
         state: run.state,
         rule: readStep(rule),
         baseline: readStep(baseline ?? baselineRows[0]),
         baselineReadings,
+        ...(retained ? { retainedBaseline: { step: retained, readings: orderedReports(retainedRows) } } : {}),
         attempts,
         keptVersion: decision?.status === 'kept'
             ? { status: 'kept', revision: decision.revision }
