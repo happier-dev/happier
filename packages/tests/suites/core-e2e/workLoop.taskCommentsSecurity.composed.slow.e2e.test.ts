@@ -264,7 +264,7 @@ it('keeps a Discussion-addressed Agent turn from invoking a public provider comm
   const action = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate };
   const actionId = formatQualifiedPluginActionId(action);
   const discovered = await fixture.executeSessionMcpAction(owner, agent, 'action.spec.get', { id: actionId });
-  expect(discovered).toMatchObject({ ok: true, result: { actionSpec: { id: actionId, executionPlacement: 'machine' } } });
+  expect(discovered).toMatchObject({ ok: true, result: { actionSpec: { id: actionId, executionPlacement: 'account' } } });
 
   const source = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
   const localRef = { kindId: 'issue', collisionScope: 'github:8815', entryId: '7' };
