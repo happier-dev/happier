@@ -101,8 +101,9 @@ const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAP
 const echoesAndDrivesSessionMcp = scenario === 'echo-user-text-with-session-mcp';
 const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp;
 const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;
+const usesPrivateMcpConfig = drivesSessionMcp || Boolean(hostedAskTool) || scenario === 'organise-offer';
 const recordsMcpServerNames = process.env.HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES === '1';
-const mcpConfigs = parseMcpConfigs(argv, drivesSessionMcp || Boolean(hostedAskTool) || recordsMcpServerNames);
+const mcpConfigs = parseMcpConfigs(argv, usesPrivateMcpConfig || recordsMcpServerNames);
 const mergedMcpServers = mergeMcpServers(mcpConfigs);
 
 const outputFormat = findArgValue(argv, '--output-format');
@@ -132,7 +133,7 @@ const runtimeContinuityReleaseFile =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE || '';
 
 async function waitForRuntimeContinuityReleaseFile(releaseFile = runtimeContinuityReleaseFile) {
-  if (!runtimeContinuityReleaseFile) {
+  if (!releaseFile) {
     throw new Error('HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE is required');
   }
   while (!fs.existsSync(releaseFile)) {
@@ -223,11 +224,11 @@ safeAppendJsonl(logPath, {
   cwd: process.cwd(),
   // The MCP driver reads its Session transport in the vendor process. Keep
   // launch arguments and any advertised relay configuration out of its log.
-  argv: drivesSessionMcp || hostedAskTool ? [] : argv,
+  argv: usesPrivateMcpConfig ? [] : argv,
   claudeConfigDir: resolveClaudeConfigDir(),
   // A file-backed configuration can contain credentials. The invocation observer only needs its server names.
   ...(recordsMcpServerNames ? { mcpServerNames: Object.keys(mergedMcpServers) }
-    : drivesSessionMcp || hostedAskTool ? {} : { mcpConfigs, mergedMcpServers }),
+    : usesPrivateMcpConfig ? {} : { mcpConfigs, mergedMcpServers }),
   // The fake vendor uses the Session-issued MCP transport, never a synthetic admission.
   sessionMcpContextFile: process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE,
   environmentAttestation: captureEnvironmentAttestation(),
@@ -278,7 +279,7 @@ async function callApprovedManagedTool(wireName, input) {
 }
 
 /** Calls Happier's own tools, or those of another tool server the Session was started with. */
-async function callSessionMcpTool({ id: commandId, server = 'happier', name, arguments: args }) {
+async function callSessionMcpTool({ id: commandId, server = 'happier', name, arguments: args, metadata }) {
   const observation = { type: 'session_mcp_tool_outcome', invocationId, commandId, ts: Date.now() };
   let phase = 'relay_config';
   let client;
@@ -294,7 +295,7 @@ async function callSessionMcpTool({ id: commandId, server = 'happier', name, arg
     await client.connect(new StdioClientTransport({ command: relay.command, args: relay.args ?? [],
       env: relay.env ?? {}, stderr: 'ignore' }));
     phase = 'tool_call';
-    const result = await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: args, ...(metadata ? { _meta: metadata } : {}) });
     safeAppendJsonl(logPath, { ...observation, result });
     return result;
   } catch (error) {
@@ -569,6 +570,79 @@ async function runSdkStreamUntilEof() {
       session_id: sessionId,
       message: { role: 'user', content },
     };
+  }
+
+  async function executeRecordedSessionAction(request, { native = false } = {}) {
+    const toolUseId = randomUUID();
+    const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
+      name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
+    proposal.message.stop_reason = 'tool_use';
+    emitSdk(proposal);
+    let result;
+    if (native) {
+      const { SESSION_MCP_ACTION_REQUEST_ID_META_KEY } = await importSessionMcpSource('mcp/runtime/sessionMcpLocalContext.ts');
+      const outcome = await callSessionMcpTool({ id: request.requestId, name: 'action_execute',
+        arguments: { actionId: request.actionId, input: request.input },
+        metadata: request.actionRequestId ? { [SESSION_MCP_ACTION_REQUEST_ID_META_KEY]: request.actionRequestId } : undefined,
+      });
+      if (!outcome) throw new Error(`The advertised Happier relay did not answer ${request.requestId}`);
+      const { tsImport } = require('tsx/esm/api');
+      const { parseMcpActionExecuteResult } = await tsImport(path.join(__dirname, '../testkit/externalMcp.ts'), {
+        parentURL: pathToFileURL(__filename).href,
+      });
+      result = parseMcpActionExecuteResult(outcome);
+    } else {
+      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
+      result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
+    }
+    safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
+      requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
+    emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+      content: JSON.stringify(result), is_error: !result.ok }]));
+    return result;
+  }
+
+  const offerReports = new Set();
+  async function answerOfferPrompt(prompt) {
+    const request = /Prepare the (spring|autumn) offer\./u.exec(prompt);
+    const retry = prompt.includes('Retry only the autumn pictures.');
+    const reports = [...prompt.matchAll(/(SPRING|AUTUMN)_(SALE_PAGE|PICTURES)_REPORT/gu)];
+    let reply;
+    if (reports.length) {
+      for (const [report] of reports) offerReports.add(report);
+      const season = reports[0][1].toLowerCase();
+      const key = season.toUpperCase();
+      reply = offerReports.has(`${key}_SALE_PAGE_REPORT`) && offerReports.has(`${key}_PICTURES_REPORT`)
+        ? `Combined ${season} answer: sale page verified; pictures ready for existing customers.`
+        : `The ${season} sale page report is in. The pictures are still in progress.`;
+    } else if (request || retry) {
+      const season = retry ? 'autumn' : request[1];
+      if (!retry) {
+        await executeRecordedSessionAction({
+          requestId: `${season}-sale-page`, actionId: 'subagents.delegate.start',
+          input: { backendTargetKeys: ['agent:claude'], instructions: `Check the ${season} offer sale page.`,
+            permissionMode: 'default', retentionPolicy: 'resumable', notifyParentOnCompletion: true },
+        }, { native: true });
+      }
+      const target = season === 'autumn' && !retry
+        ? { kind: 'agent', identity: { pluginId: 'local.offer-illustrator', localId: 'illustrator' } }
+        : { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+      const pictures = await executeRecordedSessionAction({
+        requestId: retry ? 'autumn-pictures-retry' : `${season}-pictures`, actionId: 'execution.run.start',
+        input: { backendTarget: target, intent: 'delegate', instructions: `Recommend the ${season} offer pictures.`,
+          permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          notifyParentOnCompletion: true },
+      }, { native: true });
+      reply = pictures.ok ? 'The helpers are working.'
+        : `The ${season} pictures could not start (${pictures.errorCode}). The sale page check continued.`;
+    } else if (prompt.includes('What is two plus two?')) {
+      reply = 'Four.';
+    } else {
+      return false;
+    }
+    emitSdk(createAssistantMessage([{ type: 'text', text: reply }]));
+    emitSdk(createResultSuccess());
+    return true;
   }
 
   function createResultSuccess() {
@@ -1088,6 +1162,10 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    const offerPage = scenario === 'organise-offer' && /Check the (spring|autumn) offer sale page\./u.exec(submittedPrompt);
+    const offerPictures = scenario === 'organise-offer' && /Recommend the (spring|autumn) offer pictures\./u.exec(submittedPrompt);
+    if (scenario === 'organise-offer' && !offerPage && !offerPictures && await answerOfferPrompt(submittedPrompt)) continue;
+    if (offerPictures) await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${offerPictures[1]}`);
     const reportDelegateEvidence = scenario === 'delegate-evidence-json'
       && sessionActionIndex < 0 && submittedPrompt.includes('Work Loop delegate:');
     const reviewQuestion = scenario === 'review-json' && submittedPrompt.includes('Review fixture question:');
@@ -1566,31 +1644,19 @@ async function runSdkStreamUntilEof() {
     if (sessionActionIndex >= 0) {
       // The fixture command is one JSON line. Native dispatch can append live-work context.
       const commandLine = promptText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
-      const request = JSON.parse(commandLine);
-      const toolUseId = randomUUID();
-      const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
-        name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
-      proposal.message.stop_reason = 'tool_use';
-      // Native model readback comes from the causing assistant packet. A tool
-      // cannot precede that packet, as it did in this fixture's first MCP turn.
-      emitSdk(proposal);
-      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
-      const result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
-      safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
-        requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
-      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
-        content: JSON.stringify(result), is_error: !result.ok }]));
+      await executeRecordedSessionAction(JSON.parse(commandLine));
       emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
       emitSdk(createResultSuccess());
       continue;
     }
 
-    if (scenario === 'delegate-json' || reportDelegateEvidence) {
+    if (scenario === 'delegate-json' || reportDelegateEvidence || offerPage || offerPictures) {
+      const offer = offerPage || offerPictures;
       const assistant = createAssistantMessage([
         {
           type: 'text',
           text: JSON.stringify({
-            summary: `FAKE_DELEGATE_SUMMARY_${turn}`,
+            summary: offer ? `${offer[1].toUpperCase()}_${offerPage ? 'SALE_PAGE' : 'PICTURES'}_REPORT` : `FAKE_DELEGATE_SUMMARY_${turn}`,
             deliverables: [{ id: `d_${turn}_1`, title: 'Fake deliverable', details: 'Fake details' }],
             ...(reportDelegateEvidence ? {
               evidence: [{ kind: 'check_outcome', name: 'worker verification', outcome: 'passed' }],

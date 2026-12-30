@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFailed } from 'vitest';
 
@@ -6,7 +7,10 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExecutionRunGetResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { SessionFollowActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -24,6 +28,135 @@ import { waitFor } from '../../src/testkit/timing';
 const run = createRunDirs({ runLabel: 'core' });
 const nativeTurnWaitMs = 60_000;
 const journeyTimeoutMs = 480_000;
+
+it('organises two helpers from ordinary Send and reopens their combined answer', { timeout: journeyTimeoutMs }, async () => {
+  let checkpoint = 'start the disposable SQLite Home';
+  onTestFailed(() => { console.info(`Ordinary Send checkpoint: ${checkpoint}`); });
+  const testDir = run.testDir('work-loop-ordinary-send');
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+  });
+  try {
+    const account = await home.createAccount('ordinary-send-lead');
+    const releaseQuestions = join(testDir, 'release-offer-workers');
+    const native = await createIsolatedFakeClaudeControlShim({
+      testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'organise-offer',
+      runtimeContinuityReleaseFile: releaseQuestions,
+    });
+    const machine = await home.enrollDaemon(account, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const { sessionId, metadata } = await home.assertKnownGoodSessionControl(account, machine, {
+      surface: 'person', permissionMode: 'default',
+    });
+    expect(readSessionRoleIdV1(metadata)).toBeNull();
+    const context = { defaultSessionId: sessionId };
+    const readLog = () => readFakeClaudeLogEvents(native.logPath);
+    const transcript = (execute: Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0]) =>
+      async () => {
+        const response = await execute('session.transcript.get', { sessionId, scope: 'main' }, context);
+        if (!response.ok) throw new Error(`Reopening the conversation failed: ${response.errorCode}`);
+        return SessionTranscriptGetSemanticSuccessSchema.parse(response.result).items;
+      };
+    for (const season of ['spring', 'autumn']) {
+      const answer = await account.withPersonActionClient(async (execute, compose) => {
+        const messages = transcript(execute);
+        const act = async (id: ActionId, input: unknown) => {
+          const response = await execute(id, input, context);
+          if (!response.ok) throw new Error(`${id} failed: ${response.errorCode}`);
+          return response.result;
+        };
+        const listRuns = async () => ExecutionRunListResponseSchema.parse(await act('execution.run.list', { sessionId })).runs;
+        const send = async (message: string) => {
+          expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
+        };
+        const waitForAnswer = async (text: string) => {
+          await waitFor(async () => (await messages()).some(item => item.role === 'assistant' && item.text === text),
+            { context: text, timeoutMs: nativeTurnWaitMs });
+        };
+
+        if (season === 'spring') {
+          checkpoint = 'send a short request and verify it starts no work';
+          const control = 'What is two plus two?';
+          await send(control);
+          await waitForAnswer('Four.');
+          expect(await listRuns()).toEqual([]);
+          const controlTurn = (await readLog()).find(event =>
+            event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(control));
+          expect(controlTurn?.invocationId).toEqual(expect.any(String));
+          expect((await readLog()).filter(event =>
+            event.invocationId === controlTurn?.invocationId && event.type === 'session_mcp_action_result')).toEqual([]);
+        }
+
+        checkpoint = `send the ${season} offer request`;
+        const previousRunIds = new Set((await listRuns()).map(run => run.runId));
+        const currentRuns = async () => (await listRuns()).filter(run => !previousRunIds.has(run.runId));
+        const request = `Prepare the ${season} offer. Check the sale page and recommend pictures for the campaign.`;
+        await send(request);
+        const progress = `The ${season} sale page report is in. The pictures are still in progress.`;
+        const combined = `Combined ${season} answer: sale page verified; pictures ready for existing customers.`;
+        await waitForAnswer(progress);
+        expect((await messages()).filter(item => item.role === 'assistant' && item.text === combined)).toEqual([]);
+        const leadTurn = (await readLog()).find(event =>
+          event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(request));
+        expect(leadTurn?.invocationId).toEqual(expect.any(String));
+        const leadEvents = async () => (await readLog()).filter(event => event.invocationId === leadTurn?.invocationId);
+        const startResult = async (label: string) => {
+          const action = async () => (await leadEvents()).find(event =>
+            event.type === 'session_mcp_action_result' && event.requestId === label);
+          await waitFor(async () => Boolean(await action()), { context: `${label} Action result`, timeoutMs: nativeTurnWaitMs });
+          return ActionExecuteResultSchema.parse((await action())?.result);
+        };
+
+        if (season === 'autumn') {
+          checkpoint = 'observe the refused start and retry only the pictures';
+          await waitForAnswer('The autumn pictures could not start (target_unavailable). The sale page check continued.');
+          expect(await currentRuns()).toMatchObject([{ status: 'succeeded' }]);
+          expect(await startResult('autumn-pictures')).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+          await send('Retry only the autumn pictures.');
+        }
+
+        checkpoint = `verify both ${season} helpers were admitted to the Session`;
+        const pictures = await startResult(season === 'autumn' ? 'autumn-pictures-retry' : 'spring-pictures');
+        if (!pictures.ok) throw new Error(`The ${season} pictures helper was refused: ${JSON.stringify(pictures)}`);
+        const { runId } = ExecutionRunStartResponseSchema.parse(pictures.result);
+        const attached = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId }));
+        expect(attached.run.status).toBe('running');
+        expect(await currentRuns()).toHaveLength(2);
+        await writeFile(`${releaseQuestions}.${season}`, '');
+
+        checkpoint = `observe both ${season} reports and the combined answer`;
+        await waitForAnswer(combined);
+        expect(await currentRuns()).toMatchObject([{ status: 'succeeded' }, { status: 'succeeded' }]);
+        const incoming = (await leadEvents()).filter(event => event.type === 'sdk_stdin');
+        for (const report of [`${season.toUpperCase()}_SALE_PAGE_REPORT`, `${season.toUpperCase()}_PICTURES_REPORT`]) {
+          expect(incoming.filter(event => typeof event.userText === 'string' && event.userText.includes(report))).toHaveLength(1);
+        }
+        const finalMessages = (await messages()).filter(item => item.role === 'assistant' && item.text === combined);
+        const [answer] = finalMessages;
+        if (!answer || finalMessages.length !== 1) throw new Error(`Expected one combined ${season} answer`);
+        expect((await leadEvents()).filter(event => event.type === 'session_mcp_action_result'
+          && typeof event.requestId === 'string' && event.requestId.startsWith(`${season}-`))
+          .map(event => event.requestId)).toEqual([
+          `${season}-sale-page`, `${season}-pictures`, ...(season === 'autumn' ? ['autumn-pictures-retry'] : []),
+        ]);
+        return answer;
+      });
+      const assertReopened = async () => account.withPersonActionClient(async execute => {
+        const items = await transcript(execute)();
+        expect(items.filter(item => item.role === 'assistant' && item.text === answer.text)).toEqual([answer]);
+      });
+      checkpoint = `reopen the ${season} answer from a fresh signed-in client`;
+      await assertReopened();
+      if (season === 'spring') {
+        checkpoint = 'restart the daemon and reopen the first answer before testing refusal';
+        await machine.restart();
+        await assertReopened();
+      }
+    }
+
+  } finally {
+    await home.stop();
+  }
+});
 
 async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
   let checkpoint = 'start the disposable Postgres Home';
