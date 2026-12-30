@@ -2026,6 +2026,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     signal?: AbortSignal;
     reportStale?: ReportApprovalOriginStale;
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
+    onVerifiedPreparedBrowserReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedPreparedBrowserReplay'];
     onVerifiedWorkflowDeploymentOwners?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwners'];
     onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   }>): Promise<boolean> {
@@ -2054,6 +2055,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(args.signal ? { signal: args.signal } : {}),
         reportStale,
         onVerifiedDaemonReplayHome: args.onVerifiedDaemonReplayHome,
+        onVerifiedPreparedBrowserReplay: args.onVerifiedPreparedBrowserReplay,
         onVerifiedWorkflowDeploymentOwners: args.onVerifiedWorkflowDeploymentOwners,
         onVerifiedCanvasDiscussionReplay: args.onVerifiedCanvasDiscussionReplay,
       }),
@@ -2541,6 +2543,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && !args.ctx.externalActionExecutionAuthorization && !args.ctx.externalActionCredential
       ? { context: args.ctx, lifetime } : null;
     let replayHome: string | undefined;
+    let preparedBrowserRules: ActionExecutorContext['preparedBrowserRules'];
     let verifiedWorkflowDeploymentOwners: Pick<ActionExecutorContext, 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'> | undefined;
     let bindCanvasDiscussionReplay: (<T extends ActionExecutorContext>(context: T) => T) | undefined;
     const isOriginCurrent = async (request: ApprovalRequest, reportStale: ReportApprovalOriginStale) => {
@@ -2558,6 +2561,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         replayArtifactId: args.artifactId,
         expectedOriginServerId: args.expectedOriginServerId ?? args.artifactServerId,
         onVerifiedDaemonReplayHome: homeId => { replayHome = homeId; },
+        ...(!args.continuesLiveWorkflow ? { onVerifiedPreparedBrowserReplay: rules => { preparedBrowserRules = rules; } } : {}),
         onVerifiedWorkflowDeploymentOwners: owners => { verifiedWorkflowDeploymentOwners = owners; },
         onVerifiedCanvasDiscussionReplay: bind => { bindCanvasDiscussionReplay = bind; },
         ...(args.expectedServerIdentityId !== undefined ? { expectedServerIdentityId: args.expectedServerIdentityId } : {}),
@@ -3403,6 +3407,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           error, 'action.secret_fill.delivery');
       }
     };
+    if (originIsCurrent && preparedBrowserRules) executionContext = { ...executionContext, preparedBrowserRules };
     if (originIsCurrent && bindCanvasDiscussionReplay) executionContext = bindCanvasDiscussionReplay(executionContext);
     if (originIsCurrent && verifiedWorkflowDeploymentOwners) {
       executionContext = { ...executionContext, ...verifiedWorkflowDeploymentOwners };

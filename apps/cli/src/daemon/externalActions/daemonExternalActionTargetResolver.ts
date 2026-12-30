@@ -54,6 +54,7 @@ import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWork
 import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { hasBrowserPreparation, readBrowserPreparationTarget, readExecutedBrowserPreparation } from '../workflows/workflowBrowserPreparation';
 import { readWorkflowStepSecretsFact } from '../workflows/workflowStepSecrets';
 import { readAutomaticDeploymentOwnersForWorkflowAction } from '../workflows/workflowAutomaticDeploymentOwner';
 import { readWorkflowActionInvocationEffect } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
@@ -87,6 +88,7 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   onWorkflowStepSecrets?: (fact: ReturnType<typeof readWorkflowStepSecretsFact>) => void;
   onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   onVerifiedDaemonReplayHome?: (homeId: string) => void;
+  onVerifiedPreparedBrowserReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedPreparedBrowserReplay'];
   onVerifiedWorkflowDeploymentOwners?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwners'];
 }>) => Promise<boolean>;
 
@@ -181,7 +183,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
   const now = input.now ?? Date.now;
-  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onWorkflowStepSecrets, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay, onVerifiedWorkflowDeploymentOwners }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
+  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onWorkflowStepSecrets, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay, onVerifiedWorkflowDeploymentOwners, onVerifiedPreparedBrowserReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
@@ -201,6 +203,10 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       || origin.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && stepRecordId !== undefined && origin.caller.kind === 'workflowRun'
         && origin.requestId === deriveWorkflowSessionInputAskRequestIdV1({ purpose: 'invocation', runId: origin.caller.runId, invocationRecordId: stepRecordId })
       ? stepRecordId : undefined;
+    const workflowOrigin = origin.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+    const browserSessionId = onVerifiedPreparedBrowserReplay && (origin.caller.kind === 'workflowRun'
+      || (workflowOrigin && !workflowOrigin.sessionLeaf && !workflowOrigin.sessionAuthority))
+      ? readBrowserPreparationTarget(origin.actionId, request?.v === 2 ? request.actionArgs : actionInput) : undefined;
     const readApprovedWorkflowInvocation = async (runId: string, context: ActionExecutorContext, actionId: string) => {
       const invocationRecordId = retainedInvocationRecordId;
       if (invocationRecordId && !replayArtifactId) return null;
@@ -247,8 +253,13 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     const admitApprovedWorkflow = async (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>,
       runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>): Promise<boolean> => {
       if (approved.recordsAnotherAsk || !bindCanvasDiscussionReplay(approved)) return false;
-      if (!approved.matchesApprovedEffect) return !reopensRoleReferences;
-      const { accepted } = approved.admission;
+      if (!approved.matchesApprovedEffect) return !reopensRoleReferences && !browserSessionId;
+      const { accepted, browserPreparationRows } = approved.admission;
+      if (browserSessionId && hasBrowserPreparation(accepted)) {
+        if (!browserPreparationRows) return false;
+        const preparation = await readExecutedBrowserPreparation(browserPreparationRows, accepted, approved.path, browserSessionId);
+        if (preparation?.rules) onVerifiedPreparedBrowserReplay?.(preparation.rules);
+      }
       let workflowRoleReferences: ActionExecutorContext['workflowRoleReferences'];
       const needsDeploymentOwners = onVerifiedWorkflowDeploymentOwners && accepted.materializedLeaves.some(leaf =>
         (leaf.automaticDeploymentOwner || leaf.automaticDeploymentSourceOwner) && leaf.actionId === origin.actionId);
@@ -421,7 +432,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         // naturally ending the old turn is not itself a revocation.
         // The signed caller freezes the accepted leaf permission. Home just
         // verified that the original Run is still live on its admitted Account.
-        if (switchedForeignWorkflow && !reopensRoleReferences) return current();
+        if (switchedForeignWorkflow && !reopensRoleReferences && !browserSessionId) return current();
         if (!acceptedSession) {
           const workflow = binding.workflowActionOrigin;
           const retainedCaller = retainedWorkflow && origin.caller.kind === 'workflowRun' ? origin.caller : undefined;
@@ -551,12 +562,12 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       }
       if (origin.caller.kind === 'workflowRun' && !externalAuthorization && origin.accountId && origin.machineId
         && origin.serverIdentityId && request?.v === 2
-        && (onWorkflowRequesterAdmitted || onWorkflowStepAdmission || onVerifiedWorkflowDeploymentOwners
+        && (browserSessionId || onWorkflowRequesterAdmitted || onWorkflowStepAdmission || onVerifiedWorkflowDeploymentOwners
           || onVerifiedCanvasDiscussionReplay && request.actionId === DISCUSSION_CREATE_ACTION_ID_V1)) {
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           serverIdentityId: origin.serverIdentityId, actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved ? !await admitApprovedWorkflow(approved, origin.caller) : retainedInvocationRecordId !== undefined) {
+        if (approved ? !await admitApprovedWorkflow(approved, origin.caller) : browserSessionId !== undefined || retainedInvocationRecordId !== undefined) {
           return stale('workflow_authorization_changed');
         }
       }

@@ -1,6 +1,7 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/actions/specs/browser';
 import { bindBrowserSurfaceSessionIdToAccountV1, readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
+import { hasBrowserPreparation, readBrowserPreparationTarget, readExecutedBrowserPreparation } from './workflowBrowserPreparation';
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
 import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
 import { addAbortListener } from 'node:events';
@@ -1798,10 +1799,6 @@ export async function* currentWorkflowRows(
   }
 }
 
-function hasBrowserPreparation(context: ExecutionContext) {
-  return context.materializedLeaves.some(candidate => candidate.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set);
-}
-
 async function readRecordedBrowserMiss(context: ExecutionContext, frame: Frame, message?: string) {
   const invocationId = context.browserRun.invocationId;
   const owner = invocationId === context.runId ? undefined : await context.deps.store.readByLogicalInvocation(invocationId);
@@ -1815,7 +1812,7 @@ async function readRecordedBrowserMiss(context: ExecutionContext, frame: Frame, 
   return undefined;
 }
 
-async function hasReleasedBrowserPreparation(context: ExecutionContext, frame: Frame, browserSessionId: string): Promise<boolean> {
+async function hasReleasedBrowserPreparation(context: ExecutionContext, frame: Frame, stepPath: WorkflowInvocationPath, browserSessionId: string): Promise<boolean> {
   if (context.turnObservation.fromStart && !context.seed) return false;
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(frame.resultContext.definition, context.frozenChildren);
   async function belongsToSettledTest(occurrence: WorkflowCoordinatorInvocation) {
@@ -1831,17 +1828,15 @@ async function hasReleasedBrowserPreparation(context: ExecutionContext, frame: F
     }
     return false;
   }
-  let latest: { occurrence: WorkflowCoordinatorInvocation; clear: boolean } | undefined;
-  for await (const { occurrence } of currentWorkflowRows(context, 'completed')) {
-    if (occurrence.execution?.kind !== 'action' || occurrence.execution.actionId !== BROWSER_REQUEST_RULES_ACTION_IDS_V1.set
-      || projectExternalActionBrowserSessionIdV1(occurrence.execution.actionId, occurrence.execution.input) !== browserSessionId
-      || await belongsToSettledTest(occurrence)) continue;
-    const newer = !latest || (occurrence.sequence !== undefined && latest.occurrence.sequence !== undefined
-      ? BigInt(occurrence.sequence) > BigInt(latest.occurrence.sequence)
-      : occurrence.acceptedAtMs >= latest.occurrence.acceptedAtMs);
-    if (newer) latest = { occurrence, clear: occurrence.execution.input.rules === null };
-  }
-  if (latest) return !latest.clear && !context.dispatchedBrowserSets.has(latest.occurrence.recordId);
+  const { store } = context.deps;
+  const { runId } = context;
+  const latest = await readExecutedBrowserPreparation({
+    completed: () => store.listByLifecycle({ runId, lifecycles: ['completed'] }),
+    parent: key => store.read(key),
+    isCurrent: async row => row.memberOrdinal !== undefined && (await store.readCurrent({ runId, blockId: row.path.blockId,
+      scope: row.path.scope, memberOrdinal: row.memberOrdinal, parentKey: row.parentKey }))?.recordId === row.recordId,
+  }, { definition: frame.resultContext.definition, frozenChildren: context.frozenChildren }, stepPath, browserSessionId);
+  if (latest) return latest.rules !== null && !context.dispatchedBrowserSets.has(latest.recordId);
   // The replay prefix never dispatches its Browser effects.
   for (const occurrence of context.seed?.seededInvocations() ?? []) {
     if (occurrence.lifecycle !== 'completed' || occurrence.blockKind !== 'action' || context.seed?.isMock(occurrence.recordId)) continue;
@@ -4439,11 +4434,9 @@ async function executeActionBlock(
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);
     assertWorkflowAbortSignal(context);
-    const browserSessionId = actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set
-      || actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.read
-      ? undefined : projectExternalActionBrowserSessionIdV1(actionId, input);
+    const browserSessionId = readBrowserPreparationTarget(actionId, input);
     if (browserSessionId && hasBrowserPreparation(context)) {
-      const released = await hasReleasedBrowserPreparation(context, frame, browserSessionId);
+      const released = await hasReleasedBrowserPreparation(context, frame, row.path, browserSessionId);
       assertWorkflowAbortSignal(context);
       if (released) return await fail(BROWSER_REQUEST_RULES_UNSUPPORTED, 'failed', true);
     }
@@ -5046,7 +5039,7 @@ async function executeStepBlock(
     && !heldBeforeOriginInput;
   const existingSessionId = conversationBinding.kind === 'existing_session' ? conversationBinding.sessionId
     : conversationBinding.kind === 'origin_session' ? context.originSessionId : undefined;
-  if (!rejoining && existingSessionId && hasBrowserPreparation(context) && await hasReleasedBrowserPreparation(context, frame, existingSessionId)) {
+  if (!rejoining && existingSessionId && hasBrowserPreparation(context) && await hasReleasedBrowserPreparation(context, frame, { blockId: step.id, scope }, existingSessionId)) {
     assertWorkflowAbortSignal(context);
     throw await recordFailedLeaf(step, scope, context, parentKey, memberOrdinal, { reason: BROWSER_REQUEST_RULES_UNSUPPORTED });
   }

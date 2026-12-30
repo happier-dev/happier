@@ -1,6 +1,7 @@
 import {
     BrowserPreparedAnswerV1Schema,
     compileBrowserRequestOriginDecisionV1,
+    hasSealedBrowserRequestOriginsV1,
     type BrowserPreparedAnswerV1,
     type BrowserRequestRulesV1,
     type BrowserUnansweredRequestV1,
@@ -108,7 +109,7 @@ export function createPreparedBrowserRequests(rules: MaterializedRules) {
     };
     return {
         read,
-        hasSealedOrigins: rules.services.some(service => service.mode !== 'passThrough'),
+        hasSealedOrigins: hasSealedBrowserRequestOriginsV1(rules),
         /** Guard the network even when no CDP target received the request. */
         stopAtNetworkBoundary(request: Request): boolean {
             const service = originDecision(request.address);

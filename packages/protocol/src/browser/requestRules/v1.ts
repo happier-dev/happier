@@ -74,6 +74,10 @@ export const BrowserRequestRulesV1Schema = lazyZodSchema(() => z.strictObject({
 })));
 export type BrowserRequestRulesV1 = z.infer<typeof BrowserRequestRulesV1Schema>;
 
+export function hasSealedBrowserRequestOriginsV1(rules: BrowserRequestRulesV1): boolean {
+    return rules.services.some(service => service.mode !== 'passThrough');
+}
+
 /** Both Chromium's network boundary and paused requests consume this origin decision. */
 export function compileBrowserRequestOriginDecisionV1(rules: BrowserRequestRulesV1): (url: string) => BrowserRequestServiceV1 | undefined {
     const origins = rules.services.flatMap(service => service.origins.flatMap(raw => {

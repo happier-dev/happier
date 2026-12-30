@@ -9,6 +9,7 @@ import type { SessionSpaceMembershipSetInputV1 } from '../sessionSpaceMembership
 import type { SessionAgentReadinessActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '../../sessions/control/sessionRunnerRestartV2.js';
 import type { QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import type { BrowserRequestRulesV1, BrowserUnansweredRequestV1 } from '../../browser/requestRules/v1.js';
 import type { BrowserProfileLoginsImportV1, BrowserProfileLoginsImportResultV1 } from '../../browser/profile/loginsV1.js';
 import type { MediaAnnotationActionRequestV1 } from '../mediaAnnotationAction.js';
 import type { AgentStartContextRefusalV1 } from './actionStartDiagnostics.js';
@@ -710,9 +711,11 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
   authority: ActionRequiredAuthority;
 }>;
 
-type WorkflowPreparedBrowserMiss = import('../../browser/requestRules/v1.js').BrowserUnansweredRequestV1 & { serviceName: string };
+type WorkflowPreparedBrowserMiss = BrowserUnansweredRequestV1 & { serviceName: string };
 
 export type ActionExecutorContext = Readonly<{
+  /** The executed preparation an approved Browser effect must still find alive. */
+  preparedBrowserRules?: BrowserRequestRulesV1;
   /** Host-local Browser ownership ends at the owning Workflow invocation settlement boundary. */
   browserRequestRulesRun?: Readonly<{
     automaticBrowser?: {
@@ -3758,6 +3761,7 @@ export type ActionExecutorDeps = Readonly<{
     reportStale?: ReportApprovalOriginStale;
     /** The daemon reports this only when a portable Home passed its own currentness check. */
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
+    onVerifiedPreparedBrowserReplay?: (rules: BrowserRequestRulesV1) => void;
     onVerifiedWorkflowDeploymentOwners?: (owners: Pick<ActionExecutorContext, 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'>) => void;
     /** Verified native Discussion replay retains the same admitted result in host-private context. */
     onVerifiedCanvasDiscussionReplay?: (bind: <T extends ActionExecutorContext>(context: T) => T) => void;

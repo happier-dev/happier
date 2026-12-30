@@ -17,7 +17,18 @@ import { readWorkflowTestOutcomeV1 } from '@happier-dev/protocol/workflows/workf
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
-import { createWorkflowCoordinator, workflowInvocationKey } from '../../workflows/coordinator';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
+import { WorkflowCheckpointEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
+  sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createWorkflowActionAdmissionReader } from '../../workflows/workflowActionAdmission';
+import { DurableWorkflowCoordinatorStore } from '../../workflows/production';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { createDaemonApprovalExecutionOriginCurrentness } from '../../externalActions/daemonExternalActionTargetResolver';
+import { createWorkflowRunStorageTestkit } from '../../workflows/workflowRunStorage.testkit';
+import { createWorkflowCoordinator, workflowInvocationKey, type WorkflowCoordinatorStore } from '../../workflows/coordinator';
 import { buildWorkflowActionContext } from '../../workflows/workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore } from '../../workflows/workflowCoordinator.testkit';
 
@@ -35,7 +46,7 @@ function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: Runtim
 }
 
 describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browser actions across Workflow dispatches', () => {
-  async function setup() {
+  async function setup(approvalDeps?: Partial<ActionExecutorDeps>) {
     const root = await mkdtemp(join(tmpdir(), 'happier-probe-'));
     vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME);
     const leaked: string[] = [];
@@ -85,7 +96,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
       );
     }
     const missesOnList: string[] = [];
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute: async (args: RuntimeActionExecuteArgs) => {
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...approvalDeps, runtimeActionExecute: async (args: RuntimeActionExecuteArgs) => {
       if (missesOnList.length && args.actionId === 'browser.view.list') {
         const { browserSessionId } = args.input as { browserSessionId: string };
         const [view] = runtime.adapter.listViews?.(browserSessionId) ?? [];
@@ -99,7 +110,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
         return { status: 'accepted', localId: 'm' }; } } as any);
     let verifyMiss = false;
     const agentInputs: string[] = [];
-    const coordinator = (s = store) => createWorkflowCoordinator({ store: s, browserAccountId: 'workflow-requester',
+    const coordinator = (s: WorkflowCoordinatorStore = store, rootInvocationRecordId?: string, observeApproval?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeApproval']) => createWorkflowCoordinator({ store: s, rootInvocationRecordId, browserAccountId: approvalDeps ? 'account' : 'workflow-requester',
       onInvocationSettled: async ({ invocation }) => {
         if (verifyMiss && invocation.blockId === 'firstOpen') {
           expect(invocation.lifecycle).toBe('completed');
@@ -118,8 +129,10 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
         await vi.waitFor(() => expect(leaked).toContain('/page'), { timeout: 8000 });
         return { kind: 'completed', result: 'opened' };
       },
-      action: { executor, buildContext: async params => ({ ...buildWorkflowActionContext(params),
-        actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: false }) }),
+      action: { executor, observeApproval, buildContext: async params => ({ ...buildWorkflowActionContext(params),
+        ...(approvalDeps ? { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+          expectedAccountId: 'account', defaultSessionMachineId: 'machine' } : {}),
+        actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }) }),
         observeRun: async () => { throw new Error('none'); } } });
     const childRef = randomUUID();
     const accept = async (definition: any, child?: any, sibling?: { id: string; definition: any }) => {
@@ -152,13 +165,192 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
       process.kill(chromium.pid, 'SIGKILL');
       await exited;
     };
-    return { agentInputs, crashChromium, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
+    return { executor, agentInputs, crashChromium, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
       restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
       close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
   }
 
   const act = (t: Awaited<ReturnType<typeof setup>>, actionId: string, input: unknown) =>
     t.execute({ actionId: ActionIdSchema.parse(actionId), context: actionContext('cli'), input } as Parameters<typeof t.execute>[0]);
+
+  it.each([
+    ['decide', 'prepared'], ['replay', 'prepared'], ['replay', 'default id'], ['replay', 'sibling'],
+    ['replay', 'different id'], ['replay', 'pass through'], ['replay', 'cleared'],
+    ['replay', 'replacement policy'], ['replay', 'no Set and rows unavailable'],
+    ['replay', 'live answers'], ['replay', 'ended'], ['replay', 'rows unavailable'], ['decide', 'ordinary Session'],
+  ] as const)('settles an approved Browser Open through %s (%s)', async (entrance, mode) => {
+    const runId = randomUUID();
+    const rootId = randomUUID();
+    const artifactId = 'approve-open';
+    const accountId = 'account';
+    const encryption = { witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
+      runCrypto: { mode: 'plain' as const } };
+    let request: ReturnType<typeof ApprovalRequestV2Schema.parse> | undefined;
+    let storage: ReturnType<typeof createWorkflowRunStorageTestkit>;
+    let rowsUnavailable = false;
+    let completedHistoryReads = 0;
+    const readAdmission = createWorkflowActionAdmissionReader({ nativeAccountId: accountId,
+      storage: { execute: (operation, options) => {
+        if (rowsUnavailable && operation.operation === 'invocations.list' && operation.lifecycles?.includes('completed')) {
+          completedHistoryReads++;
+          throw new Error('Home unavailable');
+        }
+        return storage.execute(operation, options);
+      } },
+      resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }) });
+    const currentness = createDaemonApprovalExecutionOriginCurrentness({
+      accountId, machineId: 'machine', serverId: 'home',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'home' }),
+      resolveTarget: async ({ target }) => target ?? null,
+      isAccountCurrent: async () => true,
+      isSessionCallerCurrent: async ({ caller }) => caller.sessionId === 'b',
+      listAccountApiTokens: async () => ({ tokens: [] }),
+      readWorkflowActionAdmission: readAdmission,
+    });
+    const t = await setup({
+      isApprovalExecutionOriginCurrent: currentness,
+      approvalsCreate: async ({ request: next }) => {
+        expect(request).toBeUndefined();
+        request = ApprovalRequestV2Schema.parse(next);
+        return { artifactId };
+      },
+      approvalsGet: async () => request ?? null,
+      approvalsUpdate: async ({ request: next }) => {
+        if (!request) throw new Error('Expected the open Ask');
+        const transition = decideApprovalRequestTransition(request, next);
+        if (!transition.ok) return transition;
+        request = ApprovalRequestV2Schema.parse(next);
+        return { ok: true };
+      },
+    });
+    const currentAccount = { accountId, serverId: 'home', serverIdentityId: 'home' };
+    const approve = async () => {
+      if (entrance === 'decide') {
+        return t.executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+          { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            ...currentAccount, runtimeAccountId: accountId });
+      }
+      if (!request || request.v !== 2) throw new Error('Expected the durable approval');
+      const now = Date.now();
+      const approved = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', updatedAtMs: now,
+        decision: { kind: 'approve', decidedAtMs: now, authority: 'present_user' } });
+      expect(decideApprovalRequestTransition(request, approved)).toMatchObject({ ok: true });
+      request = approved;
+      return t.executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user', currentAccount });
+    };
+    try {
+      if (mode === 'ordinary Session') {
+        const asked = await t.executor.execute('browser.view.open', t.open(), {
+          surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'b', starterDepth: 0, turnDepth: 0 },
+          defaultSessionId: 'b', defaultSessionMachineId: 'machine', ...currentAccount, runtimeAccountId: accountId,
+          actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open',
+            surface: 'agent', approvalRequired: true }),
+        });
+        expect(asked).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+        expect(await approve()).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(t.leaked).toContain('/page'), { timeout: 8000 });
+        expect(t.leaked).toContain('/page');
+        return;
+      }
+      const automatic = automaticBrowserActions(t);
+      const open = mode === 'default id' ? automatic.open : t.leaf('open', 'browser.view.open',
+        { ...t.open(), ...(mode === 'different id' ? { browserSessionId: 'another' } : {}) });
+      const passThrough = { ...t.rules, services: [{ id: 'outside', name: 'Payments', mode: 'passThrough', origins: [t.address] }] };
+      const blocks = mode === 'default id' ? [automatic.set, open]
+        : mode === 'pass through' ? [t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules: passThrough }), open]
+          : mode === 'cleared' ? [t.set, t.leaf('clear', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules: null }), open]
+            : mode === 'no Set and rows unavailable' ? [t.msg('before'), open] : [t.set, open];
+      const siblingId = randomUUID();
+      const accepted = mode === 'sibling' ? await t.accept(t.def([
+        { kind: 'workflow', id: 'preparedTest', workflowRef: t.childRef, input: {} },
+        { kind: 'workflow', id: 'ordinaryTest', workflowRef: siblingId, input: {} },
+      ], { purpose: 'suite', alwaysAtEnd: [t.msg('end')] }), t.def([t.set], { purpose: 'test' }),
+      { id: siblingId, definition: t.def([open], { purpose: 'test' }) })
+        : await t.accept(t.def(blocks, { purpose: 'test', alwaysAtEnd: [t.msg('end')] }));
+      storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId: 'machine', origin: { kind: 'direct' }, state: 'claimed',
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted })) });
+      const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({ kind: 'happier.workflow-checkpoint.v1',
+        rootRecordId: rootId, nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } });
+      await storage.execute({ operation: 'initialize', runId, parentAttempt: 0, expectedRevision: 0,
+        checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint })),
+        rootInvocation: { id: rootId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootId, sequence: '0',
+            parentRecordId: null, memberOrdinal: '0', attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
+            invocationPath: { blockId: '$root', scope: [] }, blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId } })) } });
+      const store = await DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0, storage,
+        encryption, rootRecordId: rootId, checkpoint, revision: storage.run().revision });
+      const run = { ...accepted, runId, observesRunFromStart: true, hasApprovedOperation: false,
+        origin: { kind: 'direct' as const, authenticatedStarterV1: {
+          requestRef: 'start', requester: { serverId: 'home', accountId },
+        } } };
+      if (mode === 'live answers') {
+        const waiting = Promise.withResolvers<void>();
+        const approvalSettled = Promise.withResolvers<void>();
+        const running = t.coordinator(store, rootId, async () => {
+          waiting.resolve();
+          await approvalSettled.promise;
+          const result = request && buildActionExecuteResultFromRecordedApprovalExecution(request);
+          if (!result) throw new Error('Expected the real approval receipt');
+          return result;
+        }).run(run);
+        try {
+          expect(await Promise.race([running, waiting.promise])).toBeUndefined();
+          expect(await approve()).toMatchObject({ ok: true });
+          await t.readBody('b', 'v', 'prepared');
+          expect(t.leaked).toEqual([]);
+        } finally {
+          approvalSettled.resolve();
+          expect(await running).toMatchObject({ state: 'succeeded' });
+        }
+        return;
+      }
+      expect(await t.coordinator(store, rootId).run(run)).toMatchObject({ state: 'paused', reason: 'approval_required' });
+      await t.restart();
+      if (mode === 'ended') {
+        await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision, state: 'cancelled',
+          checkpointEnvelope: storage.checkpointEnvelope(), custodyState: 'settled' });
+      }
+      if (mode === 'replacement policy') {
+        const otherOrigin = new URL(t.address);
+        otherOrigin.hostname = '127.0.0.1';
+        const rules = { ...t.rules, services: t.rules.services.map(service => ({ ...service, origins: [otherOrigin.origin] })) };
+        expect(await act(t, BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules })).toMatchObject({ ok: true });
+        expect(t.runtime.requestRules.sealed('b')).toBeDefined();
+      }
+      rowsUnavailable = mode === 'rows unavailable' || mode === 'no Set and rows unavailable';
+      const decided = await approve();
+      if (mode === 'no Set and rows unavailable') {
+        expect({ decided, completedHistoryReads }).toMatchObject({ decided: { ok: true }, completedHistoryReads: 0 });
+      }
+      rowsUnavailable = false;
+      const recorded = request && buildActionExecuteResultFromRecordedApprovalExecution(request);
+      if (mode === 'ended' || mode === 'rows unavailable') {
+        expect(decided).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+        expect(recorded).toBeNull();
+        expect(t.leaked).toEqual([]);
+        return;
+      }
+      const refused = mode === 'prepared' || mode === 'default id' || mode === 'replacement policy';
+      if (recorded?.ok) await vi.waitFor(() => expect(t.leaked).toContain('/page'), { timeout: 8000 });
+      const result = await t.coordinator(store, rootId).run({ ...run, observesRunFromStart: false });
+      expect(t.sent).toContain('end');
+      if (refused) {
+        expect(t.leaked).toEqual([]);
+        const failed = await store.listByLifecycle({ runId, lifecycles: ['failed'] });
+        const open = failed.find(row => row.blockId === 'open');
+        expect(open).toMatchObject({ reason: 'browser_request_rules_unsupported', reasonMessage: 'The test setup failed.' });
+        expect(readWorkflowTestOutcomeV1([{ index: { lifecycle: open!.lifecycle },
+          progress: { reason: { code: open!.reason! } } }])).toBe('not_set_up');
+        expect(result).toMatchObject({ state: 'failed' });
+      } else {
+        expect(t.leaked).toContain('/page');
+        expect(result).toMatchObject({ state: 'succeeded' });
+      }
+    } finally { await t.close(); }
+  });
+
 
   it.each(['last-page close', 'Chromium exit'])('keeps prepared answers over %s and retires them at Run finish', async exit => {
     const t = await setup();

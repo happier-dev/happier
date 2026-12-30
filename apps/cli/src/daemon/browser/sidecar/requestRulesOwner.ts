@@ -2,6 +2,7 @@ import { logger } from '@/ui/logger';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { parseActionExecuteFailure, projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteFailure, ActionExecutorContext, BrowserRequestRulesV1 } from '@happier-dev/protocol';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPreparedBrowserRequests, materializeBrowserRequestRules, type PreparedBrowserRequests } from './preparedRequests';
 
 export type BrowserRequestRulesOwner = ReturnType<typeof createBrowserRequestRulesOwner>;
@@ -10,8 +11,9 @@ export function createBrowserRequestRulesOwner(input: {
     isOpen: (browserSessionId: string) => boolean;
     stop: (browserSessionId: string) => Promise<void>;
 }) {
-    const policies = new Map<string, PreparedBrowserRequests | ReturnType<PreparedBrowserRequests['read']>>();
-    function active(browserSessionId: string): PreparedBrowserRequests | undefined {
+    type ActivePolicy = PreparedBrowserRequests & { matchesRules(expected: BrowserRequestRulesV1): boolean };
+    const policies = new Map<string, ActivePolicy | ReturnType<PreparedBrowserRequests['read']>>();
+    function active(browserSessionId: string): ActivePolicy | undefined {
         const entry = policies.get(browserSessionId);
         return entry && 'read' in entry ? entry : undefined;
     }
@@ -39,7 +41,11 @@ export function createBrowserRequestRulesOwner(input: {
             }
             options.signal?.throwIfAborted();
             if (input.isOpen(browserSessionId)) return fail('browser_request_rules_browser_open');
-            const policy = createPreparedBrowserRequests(materialized);
+            const policy = {
+                ...createPreparedBrowserRequests(materialized),
+                // Compare the Set's input before expanding recording files.
+                matchesRules: (expected: BrowserRequestRulesV1) => sameStrictJsonValue(rules, expected),
+            };
             policies.set(browserSessionId, policy);
             const readMiss = () => {
                 const missed = policy.read().unanswered[0];
@@ -62,9 +68,9 @@ export function createBrowserRequestRulesOwner(input: {
             const entry = policies.get(browserSessionId);
             return entry && 'read' in entry ? entry.read() : entry ?? { services: [], unanswered: [] };
         },
-        sealed(browserSessionId: string) {
+        sealed(browserSessionId: string, expectedRules?: BrowserRequestRulesV1) {
             const policy = active(browserSessionId);
-            return policy?.hasSealedOrigins ? policy : undefined;
+            return policy?.hasSealedOrigins && (!expectedRules || policy.matchesRules(expectedRules)) ? policy : undefined;
         },
         remove(browserSessionId: string) {
             policies.delete(browserSessionId);

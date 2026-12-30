@@ -1,5 +1,6 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
@@ -449,6 +450,12 @@ export function createBrowserDaemonRuntimeActionExecutor(
         const failure = control?.getCommandAccessFailure?.({ commandId: args.actionId, ...target }, args.context);
         if (failure) return { ok: false, errorCode: failure.error.code, error: failure.error.message };
       }
+    }
+
+    const preparedRules = args.context.preparedBrowserRules;
+    if (preparedRules && (typeof browserSessionId !== 'string' || !control?.requestRules?.sealed(browserSessionId, preparedRules))) {
+      const errorCode = 'browser_request_rules_unsupported';
+      return { ok: false, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text, effectAttempted: false };
     }
 
     if (BROWSER_AUTOMATION_ACTION_IDS.has(args.actionId)) {
