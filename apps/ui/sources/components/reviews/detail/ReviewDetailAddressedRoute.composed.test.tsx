@@ -33,6 +33,7 @@ import {
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { normalizePlainArtifactRow } from '@/sync/domains/artifacts/normalizePlainArtifactRow';
+import { readReviewRunComments } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -706,6 +707,63 @@ it.each([
                 expect(refusal?.props.reason).not.toContain(stillOpen.finding?.title);
             });
             expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        await connection.dispose();
+    }
+});
+
+it('keeps a walk in its selected round when the Home publishes a newer-round finding', async () => {
+    const id = 'walk-round-arrival';
+    const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve(), undefined, undefined,
+        undefined, false, { roundCount: 2 });
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const scope = { serverId: home.serverId, accountId: home.accountId };
+    const finding = (name: string, roundOrdinal: number, fingerprint: string) => buildReviewCommentFixture({
+        id: name, reviewId: id, accountId: home.accountId, roundOrdinal, findingIdentity: fingerprint.repeat(64),
+        finding: { id: name, title: `${name} finding`, summary: `Review ${name}`, severity: 'high', category: 'correctness' },
+    });
+    const beta = finding('Beta', 1, 'b');
+    const theta = finding('Theta', 2, 'c');
+    const sameRound = finding('Gamma', 1, 'd');
+    const stored = [storePlainReviewCommentFixture(beta)];
+    homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: () => ({ body: { items: stored, cursor: null } }) });
+    const publish = async (comment: typeof beta) => {
+        stored.push(storePlainReviewCommentFixture(comment));
+        homes.answer(home.serverId, `GET /v1/reviews/comments/${comment.id}`, { body: { comment: stored.at(-1) } });
+        await act(async () => publishHomeAccountChange(home.serverId, [id], { changeKinds: ['artifact'], artifactKinds: ['review.v1'],
+            feedPageConsumed: true, reviewCommentChanges: [{ reviewId: id, commentId: comment.id,
+                serverRevision: comment.serverRevision, state: comment.state }] }));
+    };
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        navigator.params = { id, serverId: home.serverId, roundOrdinal: '1', oneByOne: '1' };
+        let screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(`review-one:card:${beta.id}`)).not.toBeNull());
+            await publish(theta);
+            // Wait for the real comment store to publish Theta before checking its absence from this round's walk.
+            await waitForHomeGovernance(() => expect(readReviewRunComments({ scope, reviewId: id }).comments
+                .some(comment => comment.id === theta.id && comment.roundOrdinal === 2)).toBe(true));
+            expect(screen.findHostByTestId('one-by-one.add-arrived')).toBeNull();
+            expect(screen.findHostByTestId(`review-one:card:${beta.id}`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.round', { round: 1 }));
+
+            await publish(sameRound);
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('one-by-one.add-arrived')).not.toBeNull());
+            expect(screen.findHostByTestId(`review-one:card:${beta.id}`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('reviewOneByOne.arrived', { count: 1 }));
+
+            await screen.unmount();
+            navigator.params = { id, serverId: home.serverId };
+            screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(theta.finding?.title));
         } finally {
             await screen.unmount();
         }
