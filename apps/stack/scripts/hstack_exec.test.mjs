@@ -1327,6 +1327,26 @@ test('a run that brings a generated file along does not take it from those that 
   assert.equal(read(), 'installed\n');
 });
 
+test('a place keeps what the installation made until a run changes it or another installation makes it differently', { skip }, t => {
+  const { base, run, write } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }] }));
+  write('.gitignore', 'node_modules\nmade/\n');
+  write('probe.test.mjs', `import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+    console.log(JSON.stringify(readdirSync('made').map(name => [name, readFileSync('made/' + name, 'utf8'), statSync('made/' + name).ino])));
+    if (process.argv[2]) writeFileSync('made/client.js', process.argv[2]);`);
+  const installs = (text, file) => write('package.json', JSON.stringify({ name: 'root', private: true, scripts: { postinstall: `mkdir -p made; printf ${text} >made/${file}` } }));
+  const probe = (...more) => { const result = run('--target=w', '--', 'node', 'probe.test.mjs', ...more); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  installs('one', 'client.js');
+  const first = probe();
+  assert.deepEqual(first.map(([name, text]) => [name, text]), [['client.js', 'one']]);
+  assert.deepEqual(probe('two'), first, 'the same file is still there');
+  assert.equal(probe()[0][1], 'one', 'a write reaches no later run');
+  installs('six', 'client.js');
+  assert.equal(probe()[0][1], 'six');
+  installs('six', 'other.js');
+  assert.deepEqual(probe().map(([name, text]) => [name, text]), [['other.js', 'six']]);
+});
+
 test('an installation that fails or is broken off leaves no folder on the worker', { skip }, t => {
   const { run, write, base, worker } = checkout(t);
   const show = () => run('--target=w', '--', 'cat', 'gone.txt');
@@ -1538,9 +1558,9 @@ test('runs that come together to a worker without the files receive each content
 test('runs do not wait while another one copies all its files', { skip, timeout: 90_000 }, async t => {
   const { base, repo, run, start } = checkout(t);
   assert.equal(run('--target=w', '--', 'echo', 'installed').stdout, 'installed\n');
-  const tar = execFileSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(base, 'worker-bin/tar'),
-    `#!/bin/sh\ncase "$*" in *runs/large-1*) touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done ;; esac\nexec ${tar} "$@"\n`, { mode: 0o755 });
+  const cp = execFileSync('sh', ['-c', 'command -v cp'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/cp'),
+    `#!/bin/sh\ncase "$*" in *runs/large-1*) touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done ;; esac\nexec ${cp} "$@"\n`, { mode: 0o755 });
   writeFileSync(join(base, 'hold'), '');
   const waiting = () => readdirSync(join(repo, '.git/direct-tests/answers-13/turn.large.-')).length;
   const copying = start('--worker', '--', 'sh', '-c', 'echo copied');

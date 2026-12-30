@@ -138,12 +138,14 @@ discard() { find "$1" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null; rm 
 # Leaves of a run's folder only what is, for the given list, the very file kept under its content's name and nobody wrote into:
 # that has the time of kept files. The rest goes, also what the run made. The list then lies in the folder for its end.
 # On 29 December 2026 looking at 82,000 files took about a second, and linking all of them anew 3 to 15.
+# What the installation made stays too while nobody wrote into it.
 tidy() { # folder list
   node -e '
     const fs = require("fs"), [run, list] = process.argv.slice(1), text = fs.readFileSync(list, "utf8");
     const kept = process.env.HOME + "/.happier-stack/run/files/", folders = new Set();
     const now = new Map(text.split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line)).map(([, mode, id, name]) => [name, [mode === "100755", id]]));
-    for (const name of now.keys()) {
+    const marks = run + "/.git/made", made = new Set(fs.existsSync(marks) ? fs.readFileSync(marks, "utf8").split("\n") : []), stay = [];
+    for (const name of [...now.keys(), ...[...made].map(line => line.replace(/^\d+ \d+ /, "")).filter(Boolean)]) {
       for (let at = name.lastIndexOf("/"); at > 0 && !folders.has(name.slice(0, at)); at = name.lastIndexOf("/", at - 1)) folders.add(name.slice(0, at));
     }
     const look = folder => {
@@ -156,11 +158,41 @@ tidy() { # folder list
           const [runs, id] = is, at = fs.lstatSync(path);
           const same = fs.lstatSync(kept + id.slice(0, 2) + "/" + id + (runs ? ".run" : ""), { throwIfNoEntry: false });
           if (same?.ino === at.ino && at.mtimeMs === 1e12 && (at.mode & 0o777) === (runs ? 0o755 : 0o644)) continue;
+        } else if (one.isFile()) {
+          const at = fs.lstatSync(path), line = at.size + " " + Math.floor(at.mtimeMs / 1000) + " " + name;
+          if (made.has(line)) { stay.push(line); continue; }
         }
         fs.rmSync(path, { recursive: true, force: true });
       }
     };
-    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text);' "$@" 2>/dev/null
+    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text); fs.writeFileSync(marks, stay.join("\n"));' "$@" 2>/dev/null
+}
+
+# Puts what the installation made beside the sources: as copies, because what is not a package may be written again. A place
+# keeps those that the next installation has with the same size and time. On 30 December 2026 each run wrote 190 MB here.
+made_files() { # installed-files run names
+  node -e '
+    const fs = require("fs"), { dirname } = require("path"), [from, run, names] = process.argv.slice(1), list = run + "/.git/made";
+    const sent = new Set(fs.readFileSync(names, "utf8").split("\n")), now = new Map();
+    const look = folder => {
+      for (const one of fs.readdirSync(from + "/" + folder, { withFileTypes: true })) {
+        const name = folder + one.name;
+        if (one.isDirectory()) { if (one.name !== "node_modules" && name !== "apps/cli/tools") look(name + "/"); }
+        else if (one.isFile() && !sent.has(name)) now.set(name, fs.statSync(from + "/" + name));
+      }
+    };
+    look("");
+    const line = name => now.has(name) && now.get(name).size + " " + Math.floor(now.get(name).mtimeMs / 1000) + " " + name, here = new Set();
+    for (const old of fs.existsSync(list) ? fs.readFileSync(list, "utf8").split("\n").filter(Boolean) : []) {
+      const name = old.replace(/^\d+ \d+ /, "");
+      if (line(name) === old) here.add(name); else fs.rmSync(run + "/" + name, { force: true });
+    }
+    for (const [name, { atime, mtime }] of now) {
+      if (here.has(name)) continue;
+      const to = run + "/" + name;
+      fs.mkdirSync(dirname(to), { recursive: true }); fs.copyFileSync(from + "/" + name, to, fs.constants.COPYFILE_FICLONE); fs.utimesSync(to, atime, mtime);
+    }
+    fs.mkdirSync(dirname(list), { recursive: true }); fs.writeFileSync(list, [...now.keys()].map(line).join("\n"));' "$@"
 }
 
 # Ends the programs of this user that work in a folder. A test can start one in a systemd scope of its own, which
@@ -617,7 +649,9 @@ serve() { # checkout-id folder wait size places needs command...
     fi
     if [ ! -f "$installed.ok" ]; then
       say 'installing dependencies on the worker'
-      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"; rm -rf "$installed/files/.git"
+      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"
+      # Not what an earlier installation made, which the place still has.
+      (cd "$installed/files" && sed 's/^[0-9]* [0-9]* //' .git/made 2>/dev/null | tr '\n' '\0' | xargs -0 rm -f --; rm -rf .git)
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
       earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1)
@@ -640,24 +674,30 @@ serve() { # checkout-id folder wait size places needs command...
       # A generated file stays also when this run brought it along: without it, the others that share this installation fail.
       (cd "$installed/files" && git init -q && git check-ignore --no-index --stdin <"$list/names" | LC_ALL=C comm -23 "$list/names" - \
         | tr '\n' '\0' | xargs -0 rm -f --; rm -rf .git; find . -type d -empty -delete)
+      # Installations mostly make the same files. A time from the content, newer than that of the sources, says so.
+      (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print) | node -e '
+        const fs = require("fs");
+        for (const name of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
+          const file = process.argv[1] + "/" + name, sum = require("crypto").createHash("sha1").update(fs.readFileSync(file)).digest();
+          fs.utimesSync(file, 11e8 + sum.readUInt32BE() % 5e8, 11e8 + sum.readUInt32BE() % 5e8);
+        }' "$installed/files"
       touch "$installed.ok"
     fi
   fi
   touch -c "$installed.ok"
   lock -s 7
-  # What the installation made comes to the sources, as links; what is not a package may be written again, so it is copied.
-  (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | sed 's,^\./,,' \
-    | LC_ALL=C sort | LC_ALL=C comm -23 - "$list/names" | tar -cf - -T -) | tar -C "$run" -xf -
+  made_files "$installed/files" "$run" "$list/names" || exit 1
+  # The rest of it comes as links.
   if cp --version >/dev/null 2>&1; then link='cp -al --update=none'; else link='cp -Rpcn'; fi
   # The one of macOS also ends with 1, without a word, when a file is already there.
   words=$($link "$installed/files/." "$run/" 2>&1) || [ -z "$words" ] || { printf '%s\n' "$words" >&2; exit 1; }
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
   ln -s "$installed" "$run/node_modules/.installed"
-  # Generating the database clients writes into this one.
+  # The database clients are looked for beside this one, so it needs a folder here. Nobody writes into its files.
   if [ -d "$installed/node_modules/@prisma/client" ]; then
     rm "$run/node_modules/@prisma"; mkdir "$run/node_modules/@prisma"
     ln -s "$installed/node_modules/@prisma/"* "$run/node_modules/@prisma/"
-    rm "$run/node_modules/@prisma/client"; cp -Rp "$installed/node_modules/@prisma/client" "$run/node_modules/@prisma/"
+    rm "$run/node_modules/@prisma/client"; $link "$installed/node_modules/@prisma/client" "$run/node_modules/@prisma/"
   fi
   # For commands that ask Git for the list of files.
   (cd "$run" && git init -q && sed $'s/ /\t/2' "$list/files" | git update-index --index-info) >/dev/null 2>&1
@@ -731,7 +771,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
