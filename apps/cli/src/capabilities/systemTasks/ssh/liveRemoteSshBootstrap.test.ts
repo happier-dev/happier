@@ -1005,6 +1005,51 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     expect(String(lastOpenSshParams.current?.remoteCommand)).not.toContain('--copy-link');
   });
 
+  it('preserves the typed failures from remote app sign-in over stdin', async () => {
+    const gatewayUrl = 'https://gateway.example.test';
+    const descriptor = {
+      v: 1 as const, homeServerIdentityId: 'srv_remote_home', canonicalServerUrl: 'http://127.0.0.1:43123', revision: 1,
+      endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+    };
+    const link = 'happier:///pair?v=2&payload=fixture';
+    const defaultSpawn = spawnSync.getMockImplementation();
+    const run = async (error: { code: string; gatewayUrl?: string }) => {
+      spawnSync.mockImplementation((command: string, args: readonly string[] = [], options?: unknown) => {
+        const remoteCommand = String(args.at(-1) ?? '');
+        if (command === 'ssh' && remoteCommand.includes('home') && remoteCommand.includes('create')) {
+          return jsonResult({
+            v: 1, ok: true, kind: 'personal_home_create',
+            data: {
+              status: 'complete', profileId: 'remote-home', channel: 'preview', mode: 'system', accountCreated: false,
+              homeServerIdentityId: descriptor.homeServerIdentityId, canonicalServerUrl: descriptor.canonicalServerUrl, descriptor,
+              accountServiceLink: { kind: 'not_requested' },
+            },
+          });
+        }
+        if (command === 'ssh' && remoteCommand.includes('auth') && remoteCommand.includes('approve')) {
+          return { ...jsonResult({ success: false, error: { ...error, message: link } }), status: 1 };
+        }
+        return defaultSpawn?.(command, args, options) as ReturnType<typeof spawnSync>;
+      });
+      const result = await createLiveRemoteSshManageHostTaskKind().run({
+        params: {
+          action: 'personalHome.create', channel: 'preview', relayRuntime: { channel: 'preview', mode: 'system' },
+          signInInvokingApp: true, ssh: { target: 'example.test', auth: 'agent', trustedHostKey: TRUSTED_HOST_KEY },
+        },
+        emit: () => undefined,
+        prompt: async () => ({ link }),
+      });
+      expect(String(lastOpenSshParams.current?.remoteCommand)).toContain('--request-json-stdin');
+      expect(lastOpenSshParams.current?.input).toBe(link);
+      expect(JSON.stringify(result)).not.toContain(link);
+      return result;
+    };
+
+    for (const error of [{ code: 'present_user_required' }, { code: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', gatewayUrl }]) {
+      await expect(run(error)).resolves.toMatchObject({ personalHome: { appSignIn: { kind: 'failed', ...error } } });
+    }
+  });
+
   it('enrolls the invoking CLI through bounded v3 stdin without putting pairing material in SSH argv or task JSON', async () => {
     const descriptor = {
       v: 1 as const,

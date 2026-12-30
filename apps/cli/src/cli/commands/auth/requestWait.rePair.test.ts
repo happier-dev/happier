@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyInstance } from 'fastify';
 import {
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -40,6 +40,9 @@ type StoredMachine = Record<string, unknown> & { id: string; accountId: string; 
  */
 function createPairingHome(app: FastifyInstance) {
   const state = {
+    homeServerIdentityId: HOME_ID,
+    statusReads: 0,
+    claimRequests: 0,
     approval: null as null | { token: string; response: string },
     mode: 'plain' as 'plain' | 'e2ee',
     machines: new Map<string, StoredMachine>(),
@@ -54,8 +57,14 @@ function createPairingHome(app: FastifyInstance) {
     return { accountId: payload.sub, signInId: payload.sid };
   };
   app.post('/v1/auth/request', async () => ({ state: 'requested' }));
-  app.get('/v1/auth/request/status', async () => ({ status: state.approval ? 'authorized' : 'pending', supportsV2: true }));
-  app.post('/v1/auth/request/claim', async () => ({ state: 'authorized', ...state.approval!, serverIdentityId: HOME_ID }));
+  app.get('/v1/auth/request/status', async () => {
+    state.statusReads += 1;
+    return { status: state.approval ? 'authorized' : 'pending', supportsV2: true };
+  });
+  app.post('/v1/auth/request/claim', async () => {
+    state.claimRequests += 1;
+    return { state: 'authorized', ...state.approval!, serverIdentityId: state.homeServerIdentityId };
+  });
   app.get('/v1/account/encryption', async () => ({ mode: state.mode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: state.mode }));
   const publicRow = ({ accountId: _account, signInId: _signIn, revoked: _revoked, ...row }: StoredMachine) => row;
@@ -95,13 +104,6 @@ function createPairingHome(app: FastifyInstance) {
 describe('pairing a computer that is already paired', () => {
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL',
     'HAPPIER_AUTH_POLL_INTERVAL_MS', 'HAPPIER_LOG_LEVEL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_NO_BROWSER_OPEN']);
-  beforeEach(() => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: {
-      serverIdentity: { serverIdentityId: HOME_ID },
-      accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2,
-        currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
-    } }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
-  });
   afterEach(() => { env.restore(); reloadConfiguration(); resetServerFeaturesClientForTests(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   type PairingHome = ReturnType<typeof createPairingHome>;
@@ -113,6 +115,11 @@ describe('pairing a computer that is already paired', () => {
       reloadConfiguration();
       const app = fastify({ logger: false });
       const home = createPairingHome(app);
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: {
+        serverIdentity: { serverIdentityId: home.homeServerIdentityId },
+        accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2,
+          currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
+      } }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
       await app.ready();
       const restoreAxios = installAxiosFastifyAdapter({ app, origin: HOME });
       try { await run(home); }
@@ -173,6 +180,18 @@ describe('pairing a computer that is already paired', () => {
   // Only the Home's bearer check is a boundary here: the registration facts come from what this computer stored.
   const readiness = () => resolveActiveServerAuthReadiness({
     validateTokenFn: async () => ({ state: 'valid', httpStatus: 200, accountId: 'account-a' }),
+  });
+
+  it('refuses a retained URL-only request before status or claim when another Home answers', async () => {
+    await onComputer(async home => {
+      const publicKey = await approvePairing(home, bearer('account-a', 'sign-in-1'));
+      home.homeServerIdentityId = 'srv_other_home';
+
+      await expect(runWaitCommand(publicKey)).resolves.toMatchObject({
+        ok: false, error: { code: 'AUTH_RESPONSE_HOME_MISMATCH' },
+      });
+      expect({ status: home.statusReads, claim: home.claimRequests }).toEqual({ status: 0, claim: 0 });
+    });
   });
 
   it.each([

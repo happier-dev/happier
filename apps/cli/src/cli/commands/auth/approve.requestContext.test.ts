@@ -260,9 +260,10 @@ describe('auth approve request pairing context', () => {
         v: 1 as const, homeServerIdentityId: 'srv_fixture_home', canonicalServerUrl: origin,
         revision: 1, endpoints: [{ kind: 'https' as const, url: origin }],
       };
+      const answeredHome = scenario === 'wrong Home' ? { ...home, homeServerIdentityId: 'srv_other_home' } : home;
       const reverse = await createHomeQrReverseInviteV2({
         recipientProfile: 'xwing-other',
-        home: scenario === 'wrong Home' ? { ...home, homeServerIdentityId: 'srv_other_home' } : home,
+        home,
         nowMs: Date.now(),
         ...(scenario === 'fallback label' ? {} : { requestedDeviceLabel: 'Fixture Browser' }),
       });
@@ -284,6 +285,7 @@ describe('auth approve request pairing context', () => {
       let started = false;
       let openedContent: unknown;
       const posts: string[] = [];
+      const requests: string[] = [];
       terminal.answer = scenario === 'decline' ? 'n' : 'yes';
       terminal.question = '';
       const interactive = ['interactive approval', 'fallback label', 'decline'].includes(scenario);
@@ -305,12 +307,21 @@ describe('auth approve request pairing context', () => {
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
         const target = new URL(String(url));
         expect(target.origin).toBe(origin);
-        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+        requests.push(target.pathname);
+        const authorization = new Headers(init?.headers).get('Authorization');
+        if (target.pathname === '/v1/features') {
+          expect(authorization).toBeNull();
+          return Response.json({
+            features: {},
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: answeredHome.homeServerIdentityId } },
+          });
+        }
+        expect(authorization).toBe(`Bearer ${token}`);
         if (target.pathname === '/v1/features/authenticated') {
           return Response.json({
             features: { auth: { pairing: { boundQrV2: { enabled: true } } } },
-            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
-            homeConnectionDescriptor: home,
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: answeredHome.homeServerIdentityId } },
+            homeConnectionDescriptor: answeredHome,
           });
         }
         if (target.pathname === '/v1/account/profile') return Response.json({ id: 'fixture-account', username: 'fixture-user' });
@@ -417,6 +428,7 @@ describe('auth approve request pairing context', () => {
         expect(stdout.json()).toEqual({ success: true });
         expect(openedContent).toEqual(linkOnStdin ? { type: 'tokenOnly' } : payload);
       }
+      if (scenario === 'wrong Home') expect(requests).toEqual(['/v1/features']);
       if (interactive) {
         expect(terminal.question).toContain(scenario === 'fallback label' ? 'Unknown device' : 'Fixture Browser');
         expect(terminal.question).toContain(origin);

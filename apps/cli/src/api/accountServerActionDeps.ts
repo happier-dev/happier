@@ -2156,7 +2156,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         const certificateTarget = await resolveCliHomeCertificateTarget({
           serverId,
           serverIdentityId: observedIdentity,
-          verifiedEndpointUrl: serverIdentityId ? serverHttpBaseUrl : authenticatedSnapshot?.observedServerUrl,
+          verifiedEndpointUrl: authenticatedSnapshot?.observedServerUrl,
           ...(signal ? { signal } : {}),
         });
         if (certificateTarget.status !== 'ready') {

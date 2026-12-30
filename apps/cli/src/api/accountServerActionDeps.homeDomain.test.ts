@@ -212,14 +212,16 @@ describe('Home family CLI adapter', () => {
   });
 
   it.each([
-    { connection: 'verified HTTPS', carrier: 'https://gateway.home.test', identity: 'srv_certificate_home',
-      expected: ['POST https://gateway.home.test/v1/home/mtls/test'] },
+    { connection: 'HTTPS with a saved identity', carrier: 'https://gateway.home.test', identity: 'srv_certificate_home',
+      expected: ['GET https://gateway.home.test/v1/features', 'POST https://gateway.home.test/v1/home/mtls/test'] },
+    { connection: 'HTTPS now answering as a different Home', carrier: 'https://gateway.home.test', identity: 'srv_certificate_home',
+      changedHome: true, expected: ['GET https://gateway.home.test/v1/features'] },
     { connection: 'unverified HTTPS', carrier: 'https://gateway.home.test', identity: undefined,
       expected: ['GET https://gateway.home.test/v1/features/authenticated', 'POST https://gateway.home.test/v1/home/mtls/test'] },
     { connection: 'loopback Iroh', carrier: 'http://127.0.0.1:30872', identity: undefined,
       expected: ['GET http://127.0.0.1:30872/v1/features/authenticated', 'GET https://gateway.home.test/v1/features',
         'POST https://gateway.home.test/v1/home/mtls/test'] },
-  ])('counts certificate Test network waves over $connection', async ({ carrier, identity, expected }) => {
+  ])('counts certificate Test network waves over $connection', async ({ carrier, identity, expected, changedHome }) => {
     await withTempDir('happier-certificate-test-dispatch-', async homeDir => {
       const gateway = 'https://gateway.home.test';
       const identityId = 'srv_certificate_home';
@@ -230,7 +232,7 @@ describe('Home family CLI adapter', () => {
         const url = new URL(request instanceof Request ? request.url : String(request));
         paths.push(`${init?.method ?? 'GET'} ${url.href}`);
         if (!url.pathname.startsWith('/v1/features')) throw new Error(`Unexpected feature request: ${url.href}`);
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: identityId } } });
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: changedHome ? 'srv_replacement_home' : identityId } } });
       });
       const restoreGateway = installAxiosFastifyAdapter({ app, origin: gateway });
       app.post('/v1/home/mtls/test', async request => {
@@ -248,10 +250,12 @@ describe('Home family CLI adapter', () => {
           token: 'bound', serverId: 'certificate-home', serverHttpBaseUrl: carrier, serverIdentityId: identity,
           resolveServerFeaturesSnapshot: () => observeServerFeaturesSnapshot({ serverUrl: carrier, token: 'bound' }),
         });
-        await expect(deps.homeDomainAction!({
+        const result = await deps.homeDomainAction!({
           actionId: 'home.mtls.test', input: {}, context: { surface: 'cli', authority: 'present_user', serverId: 'certificate-home' },
-        })).resolves.toEqual({ status: 'recognized', identity: { displayName: 'Machine certificate' }, eligibility: 'existing' });
-        expect(paths).toEqual(expected);
+        });
+        expect.soft(paths).toEqual(expected);
+        expect(result).toEqual(changedHome ? { status: 'unavailable', reason: 'connection_required' }
+          : { status: 'recognized', identity: { displayName: 'Machine certificate' }, eligibility: 'existing' });
       } finally {
         restoreGateway();
         transport.mockRestore();

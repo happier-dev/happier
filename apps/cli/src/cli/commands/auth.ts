@@ -125,7 +125,9 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
     const exitCode = phase === 'wait' && diagnostic.code === 'AUTH_WAIT_INVALID_ARGUMENT' ? 2 : 1;
     if (phase === 'approve' && wantsJson(context.args)
       && (await import('./auth/approve')).usesCliHomeQrApprovalInput(context.args.slice(2))) {
-      await writeJsonStdout({ success: false, error: diagnostic });
+      const { KeptHomeEnrollmentDestinationError } = await import('@/auth/terminalAuthEnrollmentClient');
+      const gatewayUrl = error instanceof KeptHomeEnrollmentDestinationError ? error.gatewayUrl : undefined;
+      await writeJsonStdout({ success: false, error: { ...diagnostic, ...(gatewayUrl ? { gatewayUrl } : {}) } });
       process.exit(exitCode);
     }
     if (phase === 'enroll-remote' && context.args.includes('--json-lines')) {
@@ -153,7 +155,9 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       && wantsJson(context.args)) {
       // Auth errors may carry HTTP bodies and pairing secrets. Finite remote
       // enrollment consumes only this credential-free diagnostic projection.
-      const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
+      const [{ classifyServerEndpointError }, { KeptHomeEnrollmentDestinationError }] = await Promise.all([
+        import('@/api/client/classifyServerEndpointError'), import('@/auth/terminalAuthEnrollmentClient'),
+      ]);
       const availability = classifyServerEndpointError(error);
       const registrationRefusal = (await import('@/api/machine/machineRegistrationErrors')).readMachineRegistrationRefusal(error);
       const homeUnavailable = phase === 'wait' && ['network', 'timeout', 'server_error', 'dependency_unavailable', 'rate_limited'].includes(availability.kind);
@@ -163,7 +167,8 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
         category,
         // These texts are the CLI's own next step, never Home or credential data.
         ...(registrationRefusal ? { message: registrationRefusal.message }
-          : diagnostic.code === 'HOME_TOO_OLD' || (phase === 'wait' && diagnostic.code === 'AUTH_REQUEST_DECLINED')
+          : error instanceof KeptHomeEnrollmentDestinationError || diagnostic.code === 'HOME_TOO_OLD'
+            || (phase === 'wait' && diagnostic.code === 'AUTH_REQUEST_DECLINED')
             ? { message: diagnostic.message } : {}),
         ...(carrierFailure ? { carrierFailure } : {}),
         ...(diagnostic.status !== undefined ? { status: diagnostic.status } : {}),

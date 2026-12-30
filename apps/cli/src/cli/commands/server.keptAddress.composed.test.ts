@@ -2,14 +2,18 @@ import { X509Certificate } from 'node:crypto';
 import dns from 'node:dns';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
 import { describe, expect, it, vi } from 'vitest';
+import { createHomeQrReverseInviteV2, encodeHomeQrInviteV2Payload } from '@happier-dev/protocol';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
+import { describeCliHomeQrAcquisitionFailure, parseCliDirectHomeQrTaskStreamEvent, runCliDirectHomeQr } from '@/auth/directHomeQr/runCliDirectHomeQr';
 import { signInWithCliHomeCertificate } from '@/auth/cliHomeCertificateSignIn';
 import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -26,7 +30,10 @@ import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { resolveTerminalAuthHomeTarget } from '@/ui/authHomeTarget';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
-import { handleAuthCommand } from './auth';
+import { handleAuthCliCommand, handleAuthCommand } from './auth';
+import { handleAuthRequest } from './auth/request';
+import { handleAuthWait } from './auth/wait';
+import { handleHomeCommand } from './home';
 import { handleServerCommand } from './server';
 import { handleSetupCommand } from './setup';
 
@@ -63,7 +70,7 @@ const acceptedCertificateToken = `e30.${Buffer.from(JSON.stringify({
 
 const certificateHomeIdentity = 'srv_certificate_home';
 
-type DiscoveryPath = '/v1/features' | '/v1/features/authenticated' | '/v1/auth/entry';
+type RedirectedPath = '/v1/features' | '/v1/features/authenticated' | '/v1/auth/entry' | '/v1/auth/request/status';
 type KeptAddressOrder = 'add then observe' | 'observe then set';
 type RecordedRequest = Readonly<{
   route: 'saved' | 'announced';
@@ -83,7 +90,7 @@ async function withCertificateHome(run: (home: Readonly<{
   countGatewayConnections(): number;
   answerAnnouncedAs(identity: string): void;
   answerSavedAs(identity: string): void;
-  redirectSavedRead(path: DiscoveryPath, sameOrigin?: boolean): void;
+  redirectSavedRead(path: RedirectedPath, sameOrigin?: boolean): void;
 }>) => Promise<void>, options: Readonly<{
   keptAddressOrder: KeptAddressOrder;
   acceptAnnouncedCertificate?: boolean;
@@ -121,7 +128,7 @@ async function withCertificateHome(run: (home: Readonly<{
     let savedAddress: string;
     let announcedIdentity = certificateHomeIdentity;
     let savedIdentity = certificateHomeIdentity;
-    let savedRedirect: { path: DiscoveryPath; location: string } | undefined;
+    let savedRedirect: { path: RedirectedPath; sameOrigin: boolean } | undefined;
     const acceptsCertificate = (route: RecordedRequest['route']) => route === 'announced'
       ? options.acceptAnnouncedCertificate : options.acceptSavedCertificate;
     let pairingStatusReads = 0;
@@ -133,8 +140,8 @@ async function withCertificateHome(run: (home: Readonly<{
       const presentedClientCertificate = socket.authorized && socket.getPeerCertificate().fingerprint256 === clientFingerprint;
       requests.push({ route, path: request.url, presentedClientCertificate, authenticated: Boolean(request.headers.authorization) });
       response.setHeader('content-type', 'application/json');
-      if (route === 'saved' && savedRedirect && request.url === savedRedirect.path) {
-        response.writeHead(302, { location: savedRedirect.location }).end();
+      if (route === 'saved' && savedRedirect && request.url?.split('?')[0] === savedRedirect.path) {
+        response.writeHead(302, { location: savedRedirect.sameOrigin ? '/v1/features-alias' : `${announced}${request.url}` }).end();
         return;
       }
       if (options.publicSplitGateway && route === 'saved' && request.url === '/v1/auth/request') {
@@ -172,9 +179,17 @@ async function withCertificateHome(run: (home: Readonly<{
         for await (const chunk of request) body.push(Buffer.from(chunk));
         const machine = JSON.parse(Buffer.concat(body).toString('utf8'));
         response.end(JSON.stringify({ machine: { ...machine, daemonState: machine.daemonState ?? null, metadataVersion: 1, daemonStateVersion: 0 } }));
+      } else if (request.url === '/v1/auth/request' && request.method === 'POST') {
+        request.resume();
+        response.end(JSON.stringify({ state: 'requested', expiresAt: Date.now() + 240_000 }));
+      } else if (request.url?.startsWith('/v1/auth/request/status?')) {
+        response.end(JSON.stringify({ status: 'not_found', declined: true }));
+      } else if (request.url === '/v1/auth/pairing/start' && request.method === 'POST') {
+        request.resume();
+        response.writeHead(409).end();
       } else if (request.url?.startsWith('/v1/features')) {
         response.end(JSON.stringify({
-          features: {},
+          features: { auth: { pairing: { boundQrV2: { enabled: true } } } },
           capabilities: {
             ...CURRENT_HOME_CAPABILITIES,
             ...(options.recommendSelfSignInService ? { accountDirectory: {
@@ -262,8 +277,8 @@ async function withCertificateHome(run: (home: Readonly<{
       await run({ saved, announced, profileId, caCertificatePath: server.caCertificatePath, homeDir, output, requests, countGatewayConnections: () => gatewayConnections,
         answerAnnouncedAs(identity) { announcedIdentity = identity; },
         answerSavedAs(identity) { savedIdentity = identity; },
-        redirectSavedRead(path, sameOrigin) {
-          savedRedirect = { path, location: sameOrigin ? '/v1/features-alias' : `${announced}${path}` };
+        redirectSavedRead(path, sameOrigin = false) {
+          savedRedirect = { path, sameOrigin };
         },
       });
     } finally {
@@ -882,6 +897,179 @@ describe('certificate Home saved at a second HTTPS address', () => {
       answerSavedAs(certificateHomeIdentity);
       await verifyKeptHome();
     }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true });
+  });
+
+  it('refuses a scripted request whose kept address is outside the enrollment destinations', async () => {
+    await withCertificateHome(async ({ saved, announced, profileId, requests, countGatewayConnections }) => {
+      await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: 'fixture-kept-home' });
+      reloadConfiguration();
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+
+      await expect.soft(handleAuthRequest(['--json'])).rejects.toMatchObject({
+        code: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', message: expect.stringContaining(announced),
+      });
+      expect.soft(requests.slice(before).filter(request => request.path === '/v1/auth/request')).toEqual([]);
+      expect(countGatewayConnections()).toBe(connectionsBefore);
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true });
+  });
+
+  it('refuses retained wait at an unadmitted kept address after the person changes the saved route', async () => {
+    await withCertificateHome(async ({ saved, announced, profileId, output, requests, countGatewayConnections }) => {
+      await observeServerProfileHomeConnection({ profileId, serverUrl: announced, token: 'fixture-kept-home' });
+      reloadConfiguration();
+      output.logs.length = 0;
+      await handleAuthRequest(['--json']);
+      const { publicKey } = JSON.parse(output.logs.join('\n'));
+      expect(typeof publicKey).toBe('string');
+      expect(requests.some(request => request.route === 'announced' && request.path === '/v1/auth/request')).toBe(true);
+      await writeCredentialsTokenOnlyForServerId(profileId, { token: 'fixture-kept-home' });
+      output.logs.length = 0;
+      await handleServerCommand(['set', '--server-id', profileId, '--server-url', saved, '--json']);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_set' });
+      reloadConfiguration();
+      await expect(resolveCurrentCliHomeTargetWithProfile()).resolves.toMatchObject({
+        keptEnrollment: { kind: 'public_only', applicationUrl: saved, gatewayUrl: announced },
+      });
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+
+      await expect.soft(handleAuthWait(['--json', '--public-key', publicKey])).rejects.toMatchObject({
+        code: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', message: expect.stringContaining(announced),
+      });
+      expect.soft(requests.slice(before).filter(request => request.path?.startsWith('/v1/auth/request/status'))).toEqual([]);
+      expect(countGatewayConnections()).toBe(connectionsBefore);
+    }, { keptAddressOrder: 'observe then set' });
+  });
+
+  it.each(['admitted', 'unlisted', 'redirected', 'different Home'] as const)(
+    'acquires direct QR at the kept address only when admitted and verified (%s)', async route => {
+      await withCertificateHome(async ({ saved, announced, profileId, requests, countGatewayConnections, answerSavedAs, redirectSavedRead }) => {
+        const token = 'fixture-kept-home';
+        await writeCredentialsTokenOnlyForServerId(profileId, { token });
+        await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token });
+        reloadConfiguration();
+        if (route === 'redirected') redirectSavedRead('/v1/features/authenticated');
+        if (route === 'different Home') answerSavedAs('srv_different_home');
+        const before = requests.length;
+        const connectionsBefore = countGatewayConnections();
+
+        const pairing = runCliDirectHomeQr({ profileRef: profileId, copyLink: true });
+        const result = route === 'redirected'
+          ? await pairing.catch((error: unknown) => error)
+          : await pairing;
+        const reads = requests.slice(before);
+        expect.soft(countGatewayConnections()).toBe(connectionsBefore);
+        expect.soft(reads.every(request => request.route === 'saved')).toBe(true);
+        if (route === 'admitted') {
+          expect(result).toEqual({ kind: 'failed', status: 409 });
+          expect(reads.some(request => request.path === '/v1/auth/pairing/start' && request.authenticated)).toBe(true);
+        } else {
+          if (route === 'redirected') expect.soft(result).toMatchObject({ code: 'credential_request_redirect_refused' });
+          if (route === 'unlisted') expect.soft(result).toMatchObject({
+            kind: 'carrier_failed', reason: 'fail_closed', gatewayUrl: announced,
+          });
+          expect(reads.some(request => request.path === '/v1/auth/pairing/start')).toBe(false);
+          if (route !== 'redirected') expect(reads.some(request => request.authenticated)).toBe(false);
+        }
+      }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true, admitSavedAddress: route !== 'unlisted' });
+    },
+  );
+
+  it('refuses stdin approval at a public-only kept address and names its gateway', async () => {
+    await withCertificateHome(async ({ saved, announced, profileId, output, requests, countGatewayConnections }) => {
+      const token = 'fixture-kept-home';
+      await writeCredentialsTokenOnlyForServerId(profileId, { token });
+      const { profile } = await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token });
+      reloadConfiguration();
+      const home = profile.homeConnectionDescriptor;
+      if (!home) throw new Error('Missing fixture Home descriptor');
+      const { invite } = await createHomeQrReverseInviteV2({ home, recipientProfile: 'xwing-other', nowMs: Date.now() });
+      const payload = encodeHomeQrInviteV2Payload(invite);
+      const stdin = new PassThrough();
+      const input = vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as unknown as typeof process.stdin);
+      const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('CLI exited'), { code }); });
+      stdin.end(`happier:///pair?v=2&payload=${encodeURIComponent(payload)}\n`);
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+      output.logs.length = 0;
+      try {
+        const args = ['auth', 'approve', '--request-json-stdin', '--confirm', '--json'];
+        await expect(handleAuthCliCommand({ args, rawArgv: args, terminalRuntime: null }))
+          .rejects.toMatchObject({ code: 1 });
+        expect(requests.slice(before).some(request => request.authenticated)).toBe(false);
+        expect(countGatewayConnections()).toBe(connectionsBefore);
+        expect(JSON.parse(output.logs.join('\n'))).toMatchObject({
+          success: false,
+          error: {
+            code: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED',
+            gatewayUrl: announced,
+            message: expect.stringContaining(announced),
+          },
+        });
+      } finally {
+        input.mockRestore();
+        exit.mockRestore();
+      }
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true });
+  });
+
+  it.each(['public-only', 'admitted'] as const)('reports the %s kept address outcome through the SSH pairing task stream', async route => {
+    await withCertificateHome(async ({ saved, announced, profileId, output, requests, countGatewayConnections }) => {
+      const token = 'fixture-kept-home';
+      await writeCredentialsTokenOnlyForServerId(profileId, { token });
+      await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token });
+      reloadConfiguration();
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+      output.logs.length = 0;
+
+      await handleHomeCommand(['pair-device', '--system-task-stream']);
+      expect(output.logs).toHaveLength(1);
+      const event = parseCliDirectHomeQrTaskStreamEvent(output.logs[0]!, Date.now(), certificateHomeIdentity);
+      expect(event?.kind).toBe('home_pair_device.result');
+      if (event?.kind !== 'home_pair_device.result') throw new Error('Missing pairing task result');
+      const reads = requests.slice(before);
+      expect(countGatewayConnections()).toBe(connectionsBefore);
+      if (route === 'admitted') {
+        expect(event.result).toEqual({ kind: 'failed', status: 409 });
+        expect(reads).toContainEqual({
+          route: 'saved', path: '/v1/auth/pairing/start', presentedClientCertificate: false, authenticated: true,
+        });
+      } else {
+        expect(reads.some(request => request.authenticated)).toBe(false);
+        expect(event.result).toEqual({
+          kind: 'carrier_failed', reason: 'fail_closed', carrierFailure: { attemptedCarrier: 'none', reason: 'unknown' },
+          gatewayUrl: announced,
+        });
+        if (event.result.kind !== 'carrier_failed') throw new Error('Missing carrier refusal');
+        expect(describeCliHomeQrAcquisitionFailure(event.result)).toContain(announced);
+      }
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true, admitSavedAddress: route === 'admitted' });
+  });
+
+  it.each([false, true])('creates and resumes at an admitted kept address (status redirect: %s)', async redirect => {
+    await withCertificateHome(async ({ saved, profileId, output, requests, countGatewayConnections, redirectSavedRead }) => {
+      await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: 'fixture-kept-home' });
+      reloadConfiguration();
+      output.logs.length = 0;
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+      await handleAuthRequest(['--json']);
+      const { publicKey } = JSON.parse(output.logs.join('\n'));
+      expect(typeof publicKey).toBe('string');
+      reloadConfiguration();
+      if (redirect) redirectSavedRead('/v1/auth/request/status');
+      const wait = handleAuthWait(['--json', '--public-key', publicKey]);
+      if (redirect) await expect.soft(wait).rejects.toMatchObject({ code: 'credential_request_redirect_refused', status: 302 });
+      else await expect(wait).rejects.toMatchObject({ code: 'AUTH_REQUEST_DECLINED' });
+
+      const enrollmentRequests = requests.slice(before).filter(request => request.path?.startsWith('/v1/auth/request'));
+      expect(enrollmentRequests.map(({ route, path }) => [route, path?.split('?')[0]])).toEqual([
+        ['saved', '/v1/auth/request'], ['saved', '/v1/auth/request/status'],
+      ]);
+      expect(countGatewayConnections()).toBe(connectionsBefore);
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true, admitSavedAddress: true });
   });
 });
 

@@ -23,8 +23,10 @@ import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTrans
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { certificateGatewayNeeded } from '@/auth/resolveCliHomeCertificateTarget';
 import {
   CLI_HOME_UNREACHABLE_MESSAGE,
+  KeptHomeEnrollmentDestinationError,
   createTerminalAuthHomeFeaturesError,
   resolveAuthenticatedExactHomeConnectionDescriptorObservation,
   verifyTerminalAuthEnrollmentRuntime,
@@ -43,15 +45,16 @@ import {
 } from '@/server/serverProfiles';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
 import { configuration } from '@/configuration';
-import { readSavedCliHomeProfile, resolveCurrentCliHomeTarget, resolveSavedCliHomeEnrollmentTarget } from '@/server/homeTarget';
+import { readSavedCliHomeProfile, resolveCurrentCliHomeTargetWithProfile, resolveSavedCliHomeEnrollmentSelection } from '@/server/homeTarget';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { printTerminalQRCode, renderTerminalQRCode } from '@/ui/qrcode';
 
 export type CliDirectHomeQrResult = DirectHomeQrResult;
 
-type CliHomeQrAcquisitionFailure = Extract<DirectHomeQrResult, { kind: 'carrier_failed' | 'features_failed' }>;
+type CliHomeQrAcquisitionFailure = Extract<CliDirectHomeQrResult, { kind: 'carrier_failed' | 'features_failed' }>;
 
 export function describeCliHomeQrAcquisitionFailure(failure: CliHomeQrAcquisitionFailure): string {
+  if (failure.kind === 'carrier_failed' && failure.gatewayUrl) return certificateGatewayNeeded(failure.gatewayUrl);
   const cause = failure.cause;
   if (cause) {
     return cause.reason === 'network' && !cause.transportCategory
@@ -166,28 +169,43 @@ async function acquireCliHomeQrTarget(
   const credentials = await readStoredCredentialsForServerId(profile?.id ?? configuration.activeServerId);
   if (!credentials?.token) return { kind: 'failed' as const, status: 401 };
 
-  let target: Awaited<ReturnType<typeof resolveCurrentCliHomeTarget>>;
+  let selection: Awaited<ReturnType<typeof resolveSavedCliHomeEnrollmentSelection>>;
   try {
-    target = profile
-      ? await resolveSavedCliHomeEnrollmentTarget(profile)
-      : await resolveCurrentCliHomeTarget();
+    selection = profile
+      ? await resolveSavedCliHomeEnrollmentSelection(profile)
+      : await resolveCurrentCliHomeTargetWithProfile();
   } catch {
     return { kind: 'failed' as const, status: 412 };
   }
-  const acquired = await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
+  const { target, keptEnrollment } = selection;
+  const acquired = await acquireTerminalAuthEnrollmentRuntime(
+    { target, keptEnrollment }, target.preferredTransport, signal,
+  );
   if (!acquired.ok) return signal?.aborted
     ? { kind: 'cancelled' as const }
     : {
         kind: 'carrier_failed' as const,
         reason: acquired.reason,
         carrierFailure: acquired.carrierFailure,
+        ...(acquired.error instanceof KeptHomeEnrollmentDestinationError && acquired.error.gatewayUrl
+          ? { gatewayUrl: acquired.error.gatewayUrl } : {}),
         ...(acquired.publicFeaturesFailure ? { cause: projectFeaturesFailure(acquired.publicFeaturesFailure) } : {}),
       };
   const origin = normalizeOrigin(acquired.runtime.runtimeOrigin);
   let observed: Awaited<ReturnType<typeof observeServerFeaturesSnapshot>>;
   try {
+    if (approval) {
+      const homeServerIdentityId = storedDescriptor?.homeServerIdentityId ?? verifyTerminalAuthEnrollmentRuntime({
+        target, runtime: acquired.runtime, snapshot: acquired.publicFeaturesSnapshot ?? await observeServerFeaturesSnapshot({
+          serverUrl: origin, signal, redirect: acquired.runtime.featuresRedirect, timeoutMs: approval.expiresAtMs - Date.now(),
+        }),
+      }).homeServerIdentityId;
+      if (homeServerIdentityId !== approval.home.homeServerIdentityId) {
+        throw new CliHomeQrApprovalError('HOME_AUTHORITY_MISMATCH', 'The device code belongs to a different Home.');
+      }
+    }
     observed = await observeServerFeaturesSnapshot({
-      serverUrl: origin, token: credentials.token, signal,
+      serverUrl: origin, token: credentials.token, signal, redirect: acquired.runtime.featuresRedirect,
       ...(approval ? { readPresentUserApprovalRefusal: true as const, timeoutMs: approval.expiresAtMs - Date.now() } : {}),
     });
   } catch (error) {
@@ -200,24 +218,10 @@ async function acquireCliHomeQrTarget(
     return { kind: 'update_required' as const };
   }
   if (observed.status === 'error') {
-    try {
-      if (!observed.presentUserApprovalRequired || !approval) {
-        return { kind: 'features_failed' as const, cause: projectFeaturesFailure(observed) };
-      }
-      // The acquired carrier already verified an exact saved descriptor. A
-      // URL-only profile can verify Home identity for the phone handoff only.
-      const homeServerIdentityId = storedDescriptor?.homeServerIdentityId ?? verifyTerminalAuthEnrollmentRuntime({
-        target, runtime: acquired.runtime, snapshot: await observeServerFeaturesSnapshot({
-          serverUrl: origin, signal, timeoutMs: approval.expiresAtMs - Date.now(),
-        }),
-      }).homeServerIdentityId;
-      if (homeServerIdentityId !== approval.home.homeServerIdentityId) {
-        throw new CliHomeQrApprovalError('HOME_AUTHORITY_MISMATCH', 'The device code belongs to a different Home.');
-      }
-      return { kind: 'approval_refused' as const };
-    } finally {
-      await acquired.close().catch(() => undefined);
-    }
+    await acquired.close().catch(() => undefined);
+    return observed.presentUserApprovalRequired && approval
+      ? { kind: 'approval_refused' as const }
+      : { kind: 'features_failed' as const, cause: projectFeaturesFailure(observed) };
   }
   let exactObservation;
   try {
@@ -252,14 +256,16 @@ type CliHomeQrTarget = Extract<Awaited<ReturnType<typeof acquireCliHomeQrTarget>
 type CliHomeQrStartInput = Parameters<DirectHomeQrLifecycleAdapters['start']>[0]
   | Readonly<{ direction: 'requester_displays'; secretHash: string; pairId: string; expiresAtMs: number; signal: AbortSignal }>;
 
-function cliHomeQrRequest({ credentials, origin }: CliHomeQrTarget) {
+function cliHomeQrRequest({ credentials, origin, acquired }: CliHomeQrTarget) {
   return (path: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
     for (const [key, value] of Object.entries(buildCurrentAccountStoredContentCompatibilityHttpHeaders())) {
       headers.set(key, value);
     }
     headers.set('Authorization', `Bearer ${credentials.token}`);
-    return fetchWithCredentialRedirectRefusal(`${origin}${path}`, { ...init, headers }, fetchWithConfiguredHomeTransport);
+    return fetchWithCredentialRedirectRefusal(`${origin}${path}`, {
+      ...init, headers, redirect: acquired.runtime.featuresRedirect,
+    }, fetchWithConfiguredHomeTransport);
   };
 }
 
@@ -412,6 +418,9 @@ export async function approveCliDirectHomeQr(input: Readonly<{
   if (runtime.kind === 'approval_refused') return handOffToPhone();
   if (runtime.kind !== 'ready') {
     signal?.throwIfAborted();
+    if (runtime.kind === 'carrier_failed' && runtime.gatewayUrl) {
+      throw new KeptHomeEnrollmentDestinationError(runtime.gatewayUrl);
+    }
     switch (runtime.kind) {
       case 'update_required': throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_UPDATE_REQUIRED', 'Update the selected Home and CLI to use device-code pairing.');
       case 'cancelled': throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_CANCELLED', 'Device-code approval was cancelled.');

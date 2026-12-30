@@ -50,17 +50,17 @@ export type CliKeptHomeEnrollment = Readonly<{
   | Readonly<{ kind: 'public_only'; gatewayUrl?: string }>
 );
 
-type CliHomeTargetWithProfile = Readonly<{
+export type CliHomeEnrollmentSelection = Readonly<{
   target: ResolvedHomeTarget;
-  profile: ServerProfile | null;
-  applicationUrl: string;
   keptEnrollment: CliKeptHomeEnrollment | null;
 }>;
 
-export async function resolveCliHomeEnrollmentSelection(input: HomeTargetInput): Promise<Readonly<{
-  target: ResolvedHomeTarget;
-  keptEnrollment: CliKeptHomeEnrollment | null;
-}>> {
+type CliHomeTargetWithProfile = CliHomeEnrollmentSelection & Readonly<{
+  profile: ServerProfile | null;
+  applicationUrl: string;
+}>;
+
+export async function resolveCliHomeEnrollmentSelection(input: HomeTargetInput): Promise<CliHomeEnrollmentSelection> {
   if (input.kind === 'saved_profile') {
     const profile = await readSavedCliHomeProfile(input.profileRef);
     if (profile) return await resolveCliHomeTargetWithProfile(profile, null);
@@ -108,12 +108,12 @@ export async function resolveCurrentCliHomeTargetWithProfile(): Promise<CliHomeT
   return await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), null);
 }
 
-export async function resolveSavedCliHomeEnrollmentTarget(profile: ServerProfile): Promise<ResolvedHomeTarget> {
-  return (await resolveCliHomeTargetWithProfile(profile, null)).target;
+export async function resolveSavedCliHomeEnrollmentSelection(profile: ServerProfile): Promise<CliHomeEnrollmentSelection> {
+  return await resolveCliHomeTargetWithProfile(profile, null);
 }
 
-export async function resolveRetainedCliHomeEnrollmentTarget(descriptor: HomeConnectionDescriptorV1): Promise<ResolvedHomeTarget> {
-  return (await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), descriptor)).target;
+export async function resolveRetainedCliHomeEnrollmentSelection(descriptor: HomeConnectionDescriptorV1): Promise<CliHomeEnrollmentSelection> {
+  return await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), descriptor);
 }
 
 /** The carrier policy chooses between this target's declared HTTPS address and Iroh. */

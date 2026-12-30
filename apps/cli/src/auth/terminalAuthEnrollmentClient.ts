@@ -11,6 +11,7 @@ import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
+import { certificateGatewayNeeded } from './resolveCliHomeCertificateTarget';
 
 export type TerminalAuthEnrollmentRuntime = Readonly<{
   /** Explicit acquired runtime origin. A daemon-global publication is never consulted. */
@@ -58,6 +59,12 @@ export class TerminalAuthEnrollmentVerificationError extends Error {
     this.carrierFailure = options?.carrierFailure;
     if (code === 'HOME_AUTHORITY_MISMATCH' && options?.authorityFailure) Object.assign(this, options.authorityFailure);
     this.name = 'TerminalAuthEnrollmentVerificationError';
+  }
+}
+
+export class KeptHomeEnrollmentDestinationError extends TerminalAuthEnrollmentVerificationError {
+  constructor(readonly gatewayUrl?: string) {
+    super('HOME_CREDENTIAL_DESTINATION_UNVERIFIED', certificateGatewayNeeded(gatewayUrl));
   }
 }
 
@@ -307,6 +314,7 @@ export async function createTerminalAuthRequest(params: Readonly<{
     claimSecretHash: params.claimSecretHash,
     ...(params.installationBindingCandidate ? { installationBindingCandidate: params.installationBindingCandidate } : {}),
   }, {
+    ...(params.runtime.featuresRedirect === 'error' ? { maxRedirects: 0 } : {}),
     ...(params.headers ? { headers: params.headers } : {}),
     ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
@@ -345,6 +353,7 @@ export async function readTerminalAuthRequestStatus(params: Readonly<{
     await axios.get(url, config));
   const response = await get(runtimeUrl(params.runtime, '/v1/auth/request/status'), {
     params: { publicKey: params.publicKey },
+    ...(params.runtime.featuresRedirect === 'error' ? { maxRedirects: 0 } : {}),
     ...(params.headers ? { headers: params.headers } : {}),
     ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
@@ -372,6 +381,7 @@ export async function claimTerminalAuthRequest(params: Readonly<{
     publicKey: params.publicKey,
     claimSecret: params.claimSecret,
   }, {
+    ...(params.runtime.featuresRedirect === 'error' ? { maxRedirects: 0 } : {}),
     ...(params.headers ? { headers: params.headers } : {}),
     ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
     ...(params.signal ? { signal: params.signal } : {}),

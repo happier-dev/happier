@@ -27,14 +27,15 @@ import {
   readProtectedLocalStateFile,
   removeProtectedLocalStateFile,
 } from '@/utils/fs/protectedLocalState';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveRetainedCliHomeEnrollmentTarget } from '@/server/homeTarget';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, resolveRetainedCliHomeEnrollmentSelection } from '@/server/homeTarget';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
+  KeptHomeEnrollmentDestinationError,
   claimTerminalAuthRequest,
   readTerminalAuthRequestStatus,
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { useServerProfile } from '@/server/serverProfiles';
 import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
 import { readMachineRegistrationRefusal } from '@/api/machine/machineRegistrationErrors';
@@ -67,6 +68,16 @@ class AuthWaitError extends Error {
     | 'AUTH_REQUEST_EXPIRED' | 'AUTH_RESPONSE_HOME_MISMATCH' | 'AUTH_RESPONSE_INVALID' | 'AUTH_PAIRING_V3_REQUIRED', message: string) {
     super(message);
     this.name = 'AuthWaitError';
+  }
+}
+
+function assertPendingAuthHomeIdentity(expected: string, observed: string | null | undefined): asserts observed is string {
+  if (observed !== expected) {
+    throw new AuthWaitError('AUTH_RESPONSE_HOME_MISMATCH',
+      `The authentication response came from a different Home identity `
+      + `(expected ${expected}, received ${observed ?? 'missing'}). `
+      + 'Credentials were not changed; create a new request for the intended Home.',
+    );
   }
 }
 
@@ -285,26 +296,32 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
     createdAtMs: state.pairingCreatedAtMs,
     expiresAtMs: state.pairingExpiresAtMs,
   };
-  const selectedTarget = state.homeConnectionDescriptor
-    ? await resolveRetainedCliHomeEnrollmentTarget(state.homeConnectionDescriptor)
-    : await resolveCurrentCliHomeTarget();
-  const target = selectedTarget.descriptor
-    ? selectedTarget
+  const selection = state.homeConnectionDescriptor
+    ? await resolveRetainedCliHomeEnrollmentSelection(state.homeConnectionDescriptor)
+    : await resolveCurrentCliHomeTargetWithProfile();
+  const target = selection.target.descriptor
+    ? selection.target
     : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl });
   const acquired = await acquireTerminalAuthEnrollmentRuntime(
-    target, target.preferredTransport, signal,
+    { target, keptEnrollment: state.remoteProfileId ? null : selection.keptEnrollment }, target.preferredTransport, signal,
   );
-  if (!acquired.ok) throw Object.assign(new AuthWaitError('AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'Unable to acquire the selected Home enrollment carrier'),
-    { cause: acquired.error, carrierFailure: acquired.carrierFailure });
+  if (!acquired.ok) {
+    if (acquired.error instanceof KeptHomeEnrollmentDestinationError) throw acquired.error;
+    throw Object.assign(new AuthWaitError('AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'Unable to acquire the selected Home enrollment carrier'),
+      { cause: acquired.error, carrierFailure: acquired.carrierFailure });
+  }
   const pollIntervalMsRaw = Number(process.env.HAPPIER_AUTH_POLL_INTERVAL_MS ?? '');
   const pollIntervalMs = Number.isFinite(pollIntervalMsRaw) && pollIntervalMsRaw > 0 ? pollIntervalMsRaw : TERMINAL_AUTH_POLL_INTERVAL_MS;
   const homeRetry = { deadlineMs: state.pairingExpiresAtMs, pollIntervalMs, signal };
 
   try {
-    if (target.descriptor) {
-      const initialSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
-      verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: initialSnapshot, phase: 'first_contact' });
-    }
+    const initialSnapshot = acquired.publicFeaturesSnapshot ?? await observeServerFeaturesSnapshot({
+      serverUrl: acquired.runtime.runtimeOrigin, redirect: acquired.runtime.featuresRedirect, ...(signal ? { signal } : {}),
+    });
+    const firstContact = verifyTerminalAuthEnrollmentRuntime({
+      target, runtime: acquired.runtime, snapshot: initialSnapshot, phase: 'first_contact',
+    });
+    assertPendingAuthHomeIdentity(state.serverIdentityId, firstContact.homeServerIdentityId);
     while (true) {
     signal?.throwIfAborted();
     if (Date.now() >= state.pairingExpiresAtMs) {
@@ -334,13 +351,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         continue;
       }
       const claimedServerIdentityId = normalizeServerIdentityIdCapability(claimData.serverIdentityId);
-      if (claimedServerIdentityId !== state.serverIdentityId) {
-        throw new AuthWaitError('AUTH_RESPONSE_HOME_MISMATCH',
-          `The authentication response came from a different Home identity `
-          + `(expected ${state.serverIdentityId}, received ${claimedServerIdentityId ?? 'missing'}). `
-          + 'Credentials were not changed; create a new request for the intended Home.',
-        );
-      }
+      assertPendingAuthHomeIdentity(state.serverIdentityId, claimedServerIdentityId);
       const httpHomeIdentityId = target.descriptor ? undefined : claimedServerIdentityId;
       // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
       if (httpHomeIdentityId) acceptSignInHome(acquired.runtime.runtimeOrigin);
@@ -367,6 +378,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
           const authenticatedSnapshot = await fetchServerFeaturesSnapshot({
             serverUrl: acquired.runtime.runtimeOrigin,
             token,
+            redirect: acquired.runtime.featuresRedirect,
             timeoutMs: Math.max(1, homeRetry.deadlineMs - Date.now()),
             ...(signal ? { signal } : {}),
           });

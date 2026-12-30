@@ -8,7 +8,7 @@ import { featuresRoutes } from '../../../server/sources/app/api/routes/features/
 import { createLightSqliteHarness } from '../../../server/sources/testkit/lightSqliteHarness';
 import { reloadConfiguration } from '@/configuration';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { resolveSavedCliHomeEnrollmentTarget } from '@/server/homeTarget';
+import { resolveSavedCliHomeEnrollmentSelection } from '@/server/homeTarget';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
@@ -42,7 +42,7 @@ async function withSavedHome(input: Readonly<{
   canonicalUrl: string;
   localUrl?: string;
   endpoints?: HomeConnectionDescriptorV1['endpoints'];
-}>, run: (target: Awaited<ReturnType<typeof resolveSavedCliHomeEnrollmentTarget>>) => Promise<void>) {
+}>, run: (target: Awaited<ReturnType<typeof resolveSavedCliHomeEnrollmentSelection>>['target']) => Promise<void>) {
   await withTempDir('happier-terminal-local-profile-', async (homeDir) => {
     vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
     vi.stubEnv('HAPPIER_SERVER_URL', undefined);
@@ -64,7 +64,7 @@ async function withSavedHome(input: Readonly<{
       })).profile.id : id;
       const profile = await getServerProfile(savedId);
       if (!profile) throw new Error('Expected a saved Home');
-      await run(await resolveSavedCliHomeEnrollmentTarget(profile));
+      await run((await resolveSavedCliHomeEnrollmentSelection(profile)).target);
     } finally {
       vi.unstubAllEnvs();
       reloadConfiguration();

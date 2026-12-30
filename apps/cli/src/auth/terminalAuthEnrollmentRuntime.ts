@@ -25,7 +25,8 @@ import { borrowServerHttpRuntimeHomeTunnel } from '@/api/client/serverHttpBaseUr
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { logger } from '@/ui/logger';
 import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
-import { readTerminalAuthHomeIdentity, type TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
+import type { CliHomeEnrollmentSelection } from '@/server/homeTarget';
+import { KeptHomeEnrollmentDestinationError, readTerminalAuthHomeIdentity, type TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
 
 type HomeFeaturesFailure = Extract<CliServerFeaturesSnapshot, { status: 'error' }>;
 type HomeApplicationObservationFailure = Readonly<{ error: unknown; featuresFailure?: HomeFeaturesFailure }>;
@@ -119,12 +120,26 @@ async function observeHttpsHome(
 }
 
 export async function acquireTerminalAuthEnrollmentRuntime(
-  descriptorOrTarget: HomeConnectionDescriptorV1 | ResolvedHomeTarget,
+  selection: HomeConnectionDescriptorV1 | ResolvedHomeTarget | CliHomeEnrollmentSelection,
   preferredTransportOrDeps: HomeCarrierPreferredTransport | TerminalAuthEnrollmentRuntimeDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility,
   redirect?: 'error',
 ): Promise<AcquiredTerminalAuthEnrollmentRuntime> {
+  const { target: descriptorOrTarget, keptEnrollment } = 'keptEnrollment' in selection
+    ? selection : { target: selection, keptEnrollment: null };
+  if (keptEnrollment?.kind === 'public_only') {
+    return {
+      ok: false,
+      reason: 'fail_closed',
+      error: new KeptHomeEnrollmentDestinationError(keptEnrollment.gatewayUrl),
+      carrierFailure: { attemptedCarrier: 'none', reason: 'unknown' },
+    };
+  }
+  if (keptEnrollment) {
+    applicationCarrierEligibility = 'standard_only';
+    redirect = keptEnrollment.redirect;
+  }
   if ('descriptor' in descriptorOrTarget && !descriptorOrTarget.descriptor) {
     // Released URL-only profiles retain their explicitly selected HTTPS or
     // loopback destination. They gain no descriptor authority from this carrier.
@@ -151,7 +166,8 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   let attemptedCarrier: HomeEnrollmentCarrierFailure['attemptedCarrier'] = 'none';
   let irohFailureReason: HomeEnrollmentCarrierFailure['reason'] | undefined;
   let observedHome: HomeApplicationObservation | undefined;
-  const selectApplicationOrigin = (declared: string) => 'descriptor' in descriptorOrTarget ? descriptorOrTarget.applicationUrl : declared;
+  const selectApplicationOrigin = (declared: string) => keptEnrollment?.applicationUrl
+    ?? ('descriptor' in descriptorOrTarget ? descriptorOrTarget.applicationUrl : declared);
   const declaredOrigin = resolveDescriptorApplicationOrigin(descriptor);
   // A loopback address names whatever listens on this computer, and the identity it would answer with is public.
   const probesDeclaredOrigin = declaredOrigin !== null

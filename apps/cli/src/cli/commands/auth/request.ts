@@ -18,10 +18,11 @@ import {
   ensureProtectedLocalStateDirectory,
   writeProtectedLocalStateFileAtomic,
 } from '@/utils/fs/protectedLocalState';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { describeThisComputer } from '@/auth/describeThisComputer';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
+  KeptHomeEnrollmentDestinationError,
   createTerminalAuthRequest,
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
@@ -78,17 +79,22 @@ export async function handleAuthRequest(
   }
   signal?.throwIfAborted();
   const prepared = homeInput ? await prepareRemoteEnrollmentHomeTarget(homeInput) : undefined;
-  const selectedTarget = prepared?.target ?? await resolveCurrentCliHomeTarget();
-  const target = selectedTarget.descriptor
-    ? selectedTarget
+  const selection = prepared ? { target: prepared.target, keptEnrollment: null } : await resolveCurrentCliHomeTargetWithProfile();
+  const target = selection.target.descriptor
+    ? selection.target
     : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl });
   const acquired = await acquireTerminalAuthEnrollmentRuntime(
-    target, target.preferredTransport, signal,
+    { target, keptEnrollment: selection.keptEnrollment }, target.preferredTransport, signal,
   );
-  if (!acquired.ok) throw Object.assign(new Error('Unable to acquire the selected Home enrollment carrier', { cause: acquired.error }),
-    { code: 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', carrierFailure: acquired.carrierFailure });
+  if (!acquired.ok) {
+    if (acquired.error instanceof KeptHomeEnrollmentDestinationError) throw acquired.error;
+    throw Object.assign(new Error('Unable to acquire the selected Home enrollment carrier', { cause: acquired.error }),
+      { code: 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', carrierFailure: acquired.carrierFailure });
+  }
   try {
-    const featuresSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
+    const featuresSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+      serverUrl: acquired.runtime.runtimeOrigin, redirect: acquired.runtime.featuresRedirect, ...(signal ? { signal } : {}),
+    });
     const verified = verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: featuresSnapshot, phase: 'first_contact' });
     const serverIdentityId = verified.homeServerIdentityId;
 

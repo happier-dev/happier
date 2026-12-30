@@ -1,4 +1,4 @@
-import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
@@ -684,7 +684,7 @@ export function createRemoteSshManageHostTaskKind(
               }
             }
           }
-          let appSignIn: Readonly<{ kind: 'approved' } | { kind: 'failed'; code: string }> | undefined;
+          let appSignIn: Readonly<{ kind: 'approved' } | { kind: 'failed'; code: string; gatewayUrl?: string }> | undefined;
           if (parsed.signInInvokingApp) {
             appSignIn = { kind: 'failed', code: 'app_pairing_unavailable' };
             try {
@@ -704,9 +704,15 @@ export function createRemoteSshManageHostTaskKind(
                 if (approval.success === true) {
                   appSignIn = { kind: 'approved' };
                 } else {
-                  const code = isJsonObject(approval.error) ? approval.error.code : null;
-                  appSignIn = { kind: 'failed', code: typeof code === 'string' && /^[a-z][a-z0-9_]*$/iu.test(code)
-                    ? code : 'invalid_cli_response' };
+                  const error = isJsonObject(approval.error) ? approval.error : null;
+                  const code = error?.code;
+                  const gateway = code === 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED'
+                    ? HomeApplicationOriginV1Schema.safeParse(error?.gatewayUrl) : null;
+                  appSignIn = {
+                    kind: 'failed',
+                    code: typeof code === 'string' && /^[a-z][a-z0-9_]*$/iu.test(code) ? code : 'invalid_cli_response',
+                    ...(gateway?.success ? { gatewayUrl: gateway.data } : {}),
+                  };
                 }
               }
             } catch (error) {
