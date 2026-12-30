@@ -4530,8 +4530,8 @@ const apiTokenSettingsTranslations = { fr: translated({
                 },
                 approve: {
                     title: 'Approuver les demandes d’autorisation',
-                    on: 'Il peut approuver l’utilisation d’outils et les demandes dans les sessions ci-dessus, y compris celles qu’il a lui-même lancées. Il ne peut jamais modifier les jetons, la sécurité ou les plugins.',
-                    onWithBackgroundRuns: 'Il peut approuver l’utilisation d’outils et les demandes dans les sessions ci-dessus et dans tes exécutions en arrière-plan, y compris celles qu’il a lui-même lancées. Il ne peut jamais modifier les jetons, la sécurité ou les plugins.',
+                    on: 'Il peut approuver l’utilisation d’outils et les demandes dans les sessions ci-dessus, mais pas celles qu’il a lui-même envoyées. Il ne peut jamais modifier les jetons, la sécurité ou les plugins.',
+                    onWithBackgroundRuns: 'Il peut approuver l’utilisation d’outils et les demandes dans les sessions ci-dessus et dans tes exécutions en arrière-plan, mais pas celles qu’il a lui-même envoyées. Il ne peut jamais modifier les jetons, la sécurité ou les plugins.',
                     off: 'Les demandes t’attendent dans Happier.',
                 },
                 deployApproval: {

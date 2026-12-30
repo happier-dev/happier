@@ -200,8 +200,8 @@ export const english = {
             },
             approve: {
                 title: 'Approve permission requests',
-                on: 'It can approve tool use and requests in the sessions above — including requests it started itself. It can never change tokens, security or plugins.',
-                onWithBackgroundRuns: 'It can approve tool use and requests in the sessions above and in your background runs — including requests it started itself. It can never change tokens, security or plugins.',
+                on: 'It can approve tool use and requests in the sessions above, but not requests it made itself. It can never change tokens, security or plugins.',
+                onWithBackgroundRuns: 'It can approve tool use and requests in the sessions above and in your background runs, but not requests it made itself. It can never change tokens, security or plugins.',
                 off: 'Requests wait for you in Happier.',
             },
             deployApproval: {
