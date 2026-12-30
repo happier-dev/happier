@@ -37,6 +37,7 @@ import {
   resolveRuntimeAuthRecoveryResultDisposition,
 } from './resolveRuntimeAuthRecoveryResultDisposition';
 import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS, resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
+import type { ConnectedServiceSessionAuthSwitchCore } from './connectedServiceSessionAuthSwitchCore';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -1151,6 +1152,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   constructor(deps: Readonly<{
     nowMs: () => number;
+    switchCore?: ConnectedServiceSessionAuthSwitchCore;
     baseBackoffMs?: number;
     maxBackoffMs?: number;
     jitterMs?: () => number;
@@ -1276,29 +1278,38 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           const continuingAfterReset = Boolean(continueAfterReset);
           const alreadyAwaitingContinuationProof = continuingAfterReset
             && intent.lastError === 'usage_limit_continuation_awaiting_provider_outcome';
-          const result = continueAfterReset
-            ? alreadyAwaitingContinuationProof
-              ? { status: 'continuation_enqueued' }
-              : await continueAfterReset(intent, { probeRequired, requestedResumePromptMode, signal: context.signal })
-            : await deps.recover({
-                sessionId: intent.sessionId,
-                classification: {
-                  ...intent.classification,
-                  replayedFailureObservedAtMs: timing.classificationObservedAtMs,
-                  ...(intent.classification.kind === 'usage_limit' && intent.groupId !== null ? {
-                    usageLimitRecoveryStartedAtMs: intent.armedAtMs,
-                    ...(context.reason === 'resume_pool' ? { allowUnprovenUsageLimitRetry: true } : {}),
-                  } : {}),
-                },
-                resumePromptMode: intent.resumePromptMode === 'off' || intent.resumePromptMode === 'custom'
-                  ? intent.resumePromptMode
-                  : 'standard',
-                ...(requestedResumePromptMode !== undefined ? { explicitResumePromptMode: requestedResumePromptMode } : {}),
-                recoveryInvocationSource: 'scheduler_retry',
-                ...(context.reason === 'quota_observed' ? { quotaObserved: true } : {}),
-                signal: context.signal,
-                interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
-              });
+          const execute = async () => {
+            // A switch or Stop can retire the exact attempt while it is queued.
+            context.signal.throwIfAborted();
+            return continueAfterReset
+              ? alreadyAwaitingContinuationProof
+                ? { status: 'continuation_enqueued' }
+                : await continueAfterReset(intent, { probeRequired, requestedResumePromptMode, signal: context.signal })
+              : await deps.recover({
+                  sessionId: intent.sessionId,
+                  classification: {
+                    ...intent.classification,
+                    replayedFailureObservedAtMs: timing.classificationObservedAtMs,
+                    ...(intent.classification.kind === 'usage_limit' && intent.groupId !== null ? {
+                      usageLimitRecoveryStartedAtMs: intent.armedAtMs,
+                      ...(context.reason === 'resume_pool' ? { allowUnprovenUsageLimitRetry: true } : {}),
+                    } : {}),
+                  },
+                  resumePromptMode: intent.resumePromptMode === 'off' || intent.resumePromptMode === 'custom'
+                    ? intent.resumePromptMode
+                    : 'standard',
+                  ...(requestedResumePromptMode !== undefined ? { explicitResumePromptMode: requestedResumePromptMode } : {}),
+                  recoveryInvocationSource: 'scheduler_retry',
+                  ...(context.reason === 'quota_observed' ? { quotaObserved: true } : {}),
+                  signal: context.signal,
+                  interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
+                });
+          };
+          // Read the binding inside the same transition as a manual switch. The
+          // staged account would otherwise retire the wait before its turn is admitted.
+          const result = deps.switchCore && intent.classification.kind === 'usage_limit'
+            ? await deps.switchCore.run({ sessionId: intent.sessionId, reason: 'automatic_runtime_failure', execute })
+            : await execute();
           intent = context.currentIntent();
           if (probeRequired && asRecord(result)?.status === 'not_ready') {
             return keepAccountWait();

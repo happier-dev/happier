@@ -10440,6 +10440,7 @@ export async function startDaemonSessionControlRuntime(
   const runtimeAuthRecoveryScheduler: RuntimeAuthRecoveryScheduler =
     createRuntimeAuthRecoverySchedulerForDaemon({
       activeServerDir: configuration.activeServerDir,
+      switchCore: connectedServiceSessionAuthSwitchCore,
       onUsageLimitResumeAdmitted: connectedServiceTurnDeferralQueue.clearForegroundStop,
       nowMs: () => Date.now(),
       baseBackoffMs: resolvePositiveIntEnv(

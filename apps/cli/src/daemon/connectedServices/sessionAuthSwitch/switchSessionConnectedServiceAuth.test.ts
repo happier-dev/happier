@@ -71,9 +71,21 @@ import { projectConnectedServiceRuntimeAuthRecoveryReport } from '../runtimeAuth
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { RuntimeAuthRecoveryScheduler, type RuntimeAuthRecoveryIntent } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../runtimeAuth/temporaryThrottleRetryScheduler';
+import { connectedServiceRecoveryScopeKey } from '../runtimeRegistry/target';
 import { createConnectedServiceContinuationHandler } from '../continuation/switchRecovery';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { continueSingleAccountUsageLimitReset } from '../continuation/continueSessionAfterUsageLimitReset';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
+import { cancelStoredSessionUsageLimitWait } from '../usageLimitRecovery/explicitStop';
+import { settleLostRuntimeAuthUsageLimitWait } from '../usageLimitRecovery/settleLostRuntimeAuthUsageLimitWait';
+import { persistSessionConnectedServiceBindings, releaseReplacedSessionUsageLimitWait } from './bindingPersistence';
+import { buildUsageLimitIssueFingerprint, readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
+import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { tryReadSessionMetadataRecord } from './persistedState';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveSharedStateRequiredSwitchContinuity } from './sharedStateContinuity';
 import { commitConnectedServiceAccountSwitchSessionEvent } from '../runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import type { DaemonSessionMutationCustody } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -1470,6 +1482,262 @@ describe('switchSessionConnectedServiceAuth', () => {
         ok: true, action: 'restart_requested',
         continuationV1: mode === 'new continuation' ? { status: 'admitted', localId: offeredLocalId } : { status: 'not_admitted' },
       });
+    },
+  );
+
+  it.each(['restart', 'rollback', 'stop', 'hot apply', 'reset first'] as const)(
+    'orders a due account reset with the manual switch during %s', async mode => {
+      const sessionId = 'c123456789012345678901234';
+      const agentId = mode === 'hot apply' ? 'codex' : 'claude';
+      const select = mode === 'hot apply' ? codexBindings : bindings;
+      const serviceId = mode === 'hot apply' ? 'happier.agent.codex/openai-codex' : 'happier.agent.claude/anthropic';
+      const originalProfile = 'old-profile';
+      const providerAccountId = 'original-quota-subject';
+      const nextProfile = 'new-profile';
+      const turnId = 'interrupted-turn';
+      const machineId = 'fixture-machine';
+      const accountId = 'fixture-owner';
+      const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`, encryption: null };
+      const issue = {
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+        agentId, agentTurnId: turnId, occurredAt: 100,
+        usageLimit: { v: 1, resetAtMs: 200, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait',
+          connectedService: { serviceId, profileId: originalProfile, groupId: null } },
+      } as const;
+      const tracked = trackedSession({ happySessionId: sessionId, activeTurnId: turnId,
+        spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
+          connectedServices: select(originalProfile) } });
+      const core = createCore();
+      const sessionPath = `/v2/sessions/${sessionId}`;
+      const rawSession = createSessionRecordFixture({ ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
+        latestTurnId: turnId, latestTurnStatus: 'failed', lastRuntimeIssue: issue });
+      const writeMetadata = (metadata: Record<string, unknown>) => {
+        const fields = buildSessionMetadataEnvelopeFields({
+          credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+          writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+          metadata, agentState: null,
+        });
+        rawSession.metadata = fields.sharedMetadata.ciphertext;
+        rawSession.ownerMetadata = fields.ownerMetadata;
+      };
+      const readMetadata = () => {
+        const metadata = tryReadSessionMetadataRecord({ rawSession, credentials, accountEncryptionMode: 'plain' });
+        if (!metadata) throw new Error('Expected the Home Session metadata');
+        return metadata;
+      };
+      const interruptedInputLocalId = 'interrupted-input';
+      const turnInput = createTurnInputFixture({ localId: interruptedInputLocalId, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+        actorAccountId: accountId, sessionRelationship: 'owner' } });
+      const pending = ['waiting-first', 'waiting-second'].map((localId, index) => ({
+        localId, status: 'queued', createdAt: 101 + index, requestedAction: { v: 1, kind: 'enqueue' },
+      }));
+      const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = String(url);
+        const turnRead = answerLatestTurnInputsRead(path, sessionId, turnId, [turnInput]);
+        if (turnRead) return turnRead;
+        if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+        } };
+        if (path.endsWith(`${sessionPath}/pending`)) return { status: 200, data: { pending } };
+        if (path.includes('/messages/by-local-id/')) throw Object.assign(new Error('Message not found'), {
+          isAxiosError: true, response: { status: 404 },
+        });
+        if (path.endsWith(sessionPath)) return { status: 200, data: { session: { ...rawSession } } };
+        throw new Error(`Unexpected Home read: ${path}`);
+      });
+      const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+        expect(new URL(String(url)).pathname).toBe(sessionPath);
+        const tuple = SessionMetadataTuplePatchV1Schema.parse(body);
+        if (tuple.mode !== 'owner') throw new Error('Expected a Session owner metadata patch');
+        expect(tuple.sharedMetadata.expectedVersion).toBe(rawSession.metadataVersion);
+        rawSession.metadata = tuple.sharedMetadata.ciphertext;
+        rawSession.ownerMetadata = tuple.ownerMetadata;
+        rawSession.agentState = tuple.agentState.ciphertext;
+        rawSession.metadataVersion++;
+        expect(tuple.agentState.expectedVersion).toBe(rawSession.agentStateVersion);
+        rawSession.agentStateVersion = tuple.agentState.expectedVersion + 1;
+        return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+          sharedMetadata: { version: rawSession.metadataVersion }, agentState: { version: rawSession.agentStateVersion } } };
+      });
+      let appliedProfile = originalProfile;
+      const admitted = new Map<string, string>();
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        expect(new URL(String(url)).pathname).toBe(`${sessionPath}/pending`);
+        expect(body).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' } });
+        expect(body).not.toHaveProperty('deliveryMode');
+        if (typeof body !== 'object' || body === null || !('localId' in body) || typeof body.localId !== 'string') {
+          throw new Error('Expected the Home Pending input local id');
+        }
+        const didWrite = !admitted.has(body.localId);
+        if (didWrite) admitted.set(body.localId, appliedProfile);
+        return { status: 200, data: { didWrite, terminal: false } };
+      });
+
+      const mutationCustody: Pick<DaemonSessionMutationCustody, 'stage'> = {
+        stage: async ({ mutation }) => {
+          if (mutation.op.kind !== 'set') throw new Error('Expected the Home wait cancellation');
+          writeMetadata({ ...readMetadata(), sessionUsageLimitRecoveryV1: mutation.op.value });
+          rawSession.metadataVersion++;
+        },
+      };
+      // The store boundary completes in the same event-loop turn, so the due
+      // callback can run to its next real wait while provider application is held.
+      type StoredRecovery = { intent: RuntimeAuthRecoveryIntent | null; effectClaimToken: string | null };
+      const stored = new Map<string, StoredRecovery>();
+      const resetQueued = Promise.withResolvers<void>();
+      let lostWait: Promise<void> | undefined;
+      let nowMs = 110;
+      const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+        switchCore: {
+          run: input => {
+            resetQueued.resolve();
+            return core.run(input);
+          },
+        },
+        nowMs: () => nowMs,
+        durableStore: {
+          read: key => stored.get(key)?.intent,
+          write: (key, intent) => { stored.set(key, { intent, effectClaimToken: null }); },
+          transact: async (key, transaction) => {
+            const updated = transaction(stored.get(key) ?? { intent: null, effectClaimToken: null });
+            stored.set(key, { intent: updated.intent, effectClaimToken: updated.effectClaimToken });
+            return updated.result;
+          },
+        },
+        recover: async () => ({ status: 'not_group_selection' }),
+        continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+          intent, ...context, credentials, machineId, scheduler, nowMs: () => nowMs,
+          readAccount: async () => ({ providerAccountId, credentialRevision: null }),
+          readActiveBinding: () => undefined,
+        }),
+        recordDiagnostic: diagnostic => {
+          if (diagnostic.event === 'runtime_auth_recovery_superseded') {
+            lostWait = settleLostRuntimeAuthUsageLimitWait({ sessionId, recordedRecoveries: scheduler, credentials,
+              machine: { id: machineId, host: null, homeDir: null }, mutationCustody });
+          }
+        },
+      });
+      const applying = Promise.withResolvers<void>();
+      const finishApplication = Promise.withResolvers<void>();
+      onTestFinished(() => { scheduler.dispose(); get.mockRestore(); patch.mockRestore(); post.mockRestore(); });
+      await scheduler.beginClassifiedFailure({ sessionId, reportId: 'limit-report', inputLocalId: interruptedInputLocalId,
+        usageLimitContinuation: true, classification: {
+          kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', source: 'structured_provider_error',
+          serviceId, profileId: originalProfile, groupId: null, resetsAtMs: 200, planType: null, rateLimits: null,
+          sourceProviderAccountId: providerAccountId, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue),
+        } });
+      const armed = scheduler.readForSession(sessionId)[0]!;
+      await scheduler.settleResultByKey({ sessionId, serviceId, profileId: originalProfile, groupId: null,
+        expectedAttemptId: armed.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: 200,
+        result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } } });
+      const wait = scheduler.readForSession(sessionId)[0]!;
+      expect(wait).toMatchObject({ status: 'waiting', nextRetryAtMs: expect.any(Number) });
+      writeMetadata({ machineId, connectedServices: select(originalProfile),
+        sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(wait) });
+
+      const runScope = { kind: 'run', runId: 'background-run' } as const;
+      const runKey = connectedServiceRecoveryScopeKey(runScope);
+      const runRecovery = mode === 'restart' ? await (async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'switch-run-recovery-'));
+        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+          nowMs: () => nowMs,
+          store: createRecoveryIntentFileStore(join(directory, 'recovery.json')),
+          resume: async () => ({ status: 'continued' }),
+        });
+        const controller = new AbortController();
+        onTestFinished(async () => {
+          scheduler.dispose();
+          controller.abort();
+          await rm(directory, { recursive: true, force: true });
+        });
+        const armed = Promise.withResolvers<void>();
+        const completion = scheduler.waitForRecovery({
+          scope: runScope, serviceId, profileId: originalProfile, groupId: null,
+          issueFingerprint: 'run-usage-limit', resetAtMs: 200,
+          continuation: { interruptedOriginId: 'run-turn', recoveryKind: 'usage_limit',
+            resumePromptMode: 'standard', customResumePrompt: null },
+        }, controller.signal, () => armed.resolve());
+        expect(await Promise.race([armed.promise.then(() => 'waiting'), completion])).toBe('waiting');
+        return { scheduler, completion };
+      })() : undefined;
+
+      if (mode === 'reset first') {
+        nowMs = wait.nextRetryAtMs!;
+        await scheduler.wake({ sessionId, reason: 'timer' });
+        expect([...admitted.values()]).toEqual([originalProfile]);
+      }
+
+      const switching = switchSessionConnectedServiceAuth({
+        core, postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(), getChildren: () => [tracked],
+        api: { listConnectedServiceProfiles: async () => ({ serviceId,
+          profiles: [originalProfile, nextProfile].map(profileId => ({ profileId, status: 'connected' as const })) }) },
+        resolveContinuity: async () => ({ mode: mode === 'hot apply' ? 'hot_apply' : 'restart_rematerialize' }),
+        restartSession: async () => {
+          applying.resolve();
+          await finishApplication.promise;
+          if (mode === 'rollback') return { signaled: false };
+          appliedProfile = nextProfile;
+          return { signaled: true, completion: { ok: true } };
+        },
+        hotApply: async () => {
+          applying.resolve();
+          await finishApplication.promise;
+          appliedProfile = nextProfile;
+          return { ok: true };
+        },
+        persistSessionBindings: ({ normalizedBindings, restoredUsageLimitWait }) => persistSessionConnectedServiceBindings({
+          token: credentials.token, credentials, sessionId, normalizedBindings, restoredUsageLimitWait, retainReplacedUsageLimitWait: true,
+        }),
+        releaseReplacedUsageLimitWait: async ({ wait }) => {
+          if (await releaseReplacedSessionUsageLimitWait({ credentials, sessionId, wait }) && wait.runtimeAuthRecoveryAttemptId) {
+            await scheduler.cancelExact({ sessionId, attemptId: wait.runtimeAuthRecoveryAttemptId });
+          }
+        },
+        continueAfterRuntimeAuthSwitch: createConnectedServiceContinuationHandler({
+          credentials, resumePromptMode: 'standard', resolveInterruption: () => 'provider_failed_turn',
+        }),
+        registerHotApplyTargets: () => {},
+        emitSessionEvent: () => {},
+        request: { sessionId, agentId, bindings: select(nextProfile) },
+      });
+
+      let wake: Promise<unknown> | undefined;
+      try {
+        await Promise.race([applying.promise, switching.then(result => {
+          throw new Error(`Switch settled before applying the account: ${JSON.stringify(result)}`);
+        })]);
+        expect(readMetadata().connectedServices).toEqual(select(nextProfile));
+        if (mode !== 'reset first') {
+          nowMs = wait.nextRetryAtMs!;
+          wake = scheduler.wake({ sessionId, reason: 'timer' });
+          await Promise.race([resetQueued.promise, wake]);
+          await lostWait;
+          expect(readSessionUsageLimitRecoveryFromMetadata(readMetadata())).toMatchObject({ status: 'waiting' });
+          expect(admitted.size).toBe(0);
+          if (runRecovery) {
+            await runRecovery.scheduler.wake({ sessionId: runKey, reason: 'timer' });
+            await expect(runRecovery.completion).resolves.toEqual({ status: 'resumed' });
+            expect(appliedProfile).toBe(originalProfile);
+          }
+        }
+        if (mode === 'stop') {
+          await scheduler.cancel({ sessionId, reason: 'session_stopped' });
+          await cancelStoredSessionUsageLimitWait({ sessionId, credentials, mutationCustody });
+        }
+      } finally {
+        finishApplication.resolve();
+        await Promise.all([switching, wake]);
+      }
+      expect(await switching).toMatchObject(mode === 'rollback' ? { ok: false, errorCode: 'restart_failed' }
+        : { ok: true, action: mode === 'hot apply' ? 'hot_applied' : 'restart_requested' });
+      expect(readMetadata().connectedServices).toEqual(select(mode === 'rollback' ? originalProfile : nextProfile));
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect([...admitted.values()]).toEqual(mode === 'stop' ? [] :
+        [mode === 'rollback' || mode === 'reset first' ? originalProfile : nextProfile]);
+      if (mode !== 'rollback') {
+        expect(readSessionUsageLimitRecoveryFromMetadata(readMetadata())).toMatchObject({ status: 'cancelled' });
+      }
     },
   );
 
