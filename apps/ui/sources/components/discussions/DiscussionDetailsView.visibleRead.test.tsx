@@ -283,7 +283,7 @@ describe('DiscussionDetailsView visible read', () => {
         expect.soft(post).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync(`session-discussion-delivery-retry-${pending.id}`);
         expect(post).toHaveBeenCalledWith(expect.objectContaining({ discussionId: pending.discussionId,
-            localId: pending.localId, content: pending.content }), undefined);
+            localId: pending.localId, content: pending.content }), undefined, undefined, [participantSessionId]);
         expect(screen.findHostByTestId(`session-discussion-participant-pending-${pending.id}-${participantSessionId}`)).not.toBeNull();
         expect(screen.findByTestId(`session-discussion-delivery-retry-${pending.id}`)).not.toBeNull();
         post.mockResolvedValueOnce({ kind: 'succeeded', value: { v: 1, serverId: address.serverId,

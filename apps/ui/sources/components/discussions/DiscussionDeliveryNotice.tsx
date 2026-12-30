@@ -7,6 +7,7 @@ import { formatApprovalDecisionFailureLabel } from '@/components/approvals/appro
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import { discussionFailureLabel } from './discussionFailureLabel';
 
@@ -21,6 +22,8 @@ function participantFailureLabel(participant: string, code: string): string {
 export function DiscussionDeliveryNotice(props: Readonly<{
     message: DiscussionOpenedMessageV1;
     resolveSessionLabel: (sessionId: string) => string | null;
+    /** By Session: why a Crew member asked here doesn't answer, and who can start it. */
+    stoppedMembers: ReadonlyMap<string, string>;
     onRetry?: () => Promise<DiscussionPostOutcome>;
     textStyle: StyleProp<TextStyle>;
     errorStyle: StyleProp<TextStyle>;
@@ -29,7 +32,6 @@ export function DiscussionDeliveryNotice(props: Readonly<{
 }>) {
     const [sending, setSending] = React.useState(false);
     const [error, setError] = React.useState<string | undefined>();
-    const pending = props.message.participantDeliveryV1?.some(delivery => delivery.disposition === 'pending');
     return <>
         {props.message.participantDeliveryV1?.map(delivery => delivery.disposition === 'failed'
             && isActionApprovalDeclinedErrorCode(delivery.failure.code)
@@ -43,10 +45,11 @@ export function DiscussionDeliveryNotice(props: Readonly<{
         >{delivery.disposition === 'failed'
             ? participantFailureLabel(props.resolveSessionLabel(delivery.participantSessionId)
                 ?? t('session.collaboration.discussion.heldParticipant'), delivery.failure.code)
-            : t(delivery.disposition === 'held' ? 'session.collaboration.discussion.participantHeld' : 'session.collaboration.discussion.participantPending', {
+            : (delivery.disposition === 'held' && props.stoppedMembers.get(delivery.participantSessionId))
+            || t(delivery.disposition === 'held' ? 'session.collaboration.discussion.participantHeld' : 'session.collaboration.discussion.participantPending', {
                 participant: props.resolveSessionLabel(delivery.participantSessionId) ?? t('session.collaboration.discussion.heldParticipant'),
             })}</Text>)}
-        {pending && props.onRetry ? <HappierPressable testID={`session-discussion-delivery-retry-${props.message.id}`}
+        {props.onRetry ? <HappierPressable testID={`session-discussion-delivery-retry-${props.message.id}`}
             style={props.retryStyle} accessibilityRole="button" disabled={sending} busy={sending}
             accessibilityLabel={t('session.collaboration.discussion.retry')} onPress={async () => {
                 if (sending) return;
@@ -54,9 +57,11 @@ export function DiscussionDeliveryNotice(props: Readonly<{
                 setError(undefined);
                 try {
                     const outcome = await props.onRetry!();
-                    if (outcome.kind === 'failed') setError(outcome.errorCode);
+                    if (outcome.kind === 'failed') {
+                        setError(resolveActionExecutionErrorMessage(outcome, discussionFailureLabel(outcome.errorCode), { safeToRetry: true }));
+                    }
                 } finally { setSending(false); }
             }}><Text style={props.retryTextStyle}>{t(sending ? 'session.collaboration.discussion.checking' : 'session.collaboration.discussion.retry')}</Text></HappierPressable> : null}
-        {pending && error ? <Text accessibilityLiveRegion="polite" style={props.errorStyle}>{discussionFailureLabel(error)}</Text> : null}
+        {props.onRetry && error ? <Text accessibilityLiveRegion="polite" style={props.errorStyle}>{error}</Text> : null}
     </>;
 }

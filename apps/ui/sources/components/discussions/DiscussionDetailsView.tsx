@@ -95,7 +95,7 @@ import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layou
 import { useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { useDiscussionSettings } from './useDiscussionSettings';
 import { buildDiscussionCheckInMenuAction } from './discussionCheckInMenu';
-import { describeWaitingDefault, discussionDefaultResponderChoices, discussionRecipientKey, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
+import { describeStoppedMember, describeWaitingDefault, discussionDefaultResponderChoices, discussionRecipientKey, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
 import { DiscussionPatternCapturePanel, type DiscussionPatternCaptureMessage } from './DiscussionPatternCapturePanel';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
@@ -309,6 +309,8 @@ function isSameDocPassage(left: DocPassageRefV1, right: DocPassageRefV1): boolea
         && left.revision.bodyVersion === right.revision.bodyVersion
         && left.range.start === right.range.start && left.range.end === right.range.end;
 }
+
+const NO_STOPPED_MEMBERS: ReadonlyMap<string, string> = new Map();
 
 function isCommittedDisplayMessage(message: DiscussionDisplayMessage): message is DiscussionOpenedMessageV1 {
     return message.messageRef !== undefined;
@@ -1828,8 +1830,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // must deliver real access/approval/label changes even when history is unchanged.
     // Rows still receive narrow props, so waking a cell need not rerender its Markdown.
     const plainItemReply = isPlainItemDiscussion(discussion);
+    const stoppedMembers = React.useMemo(() => {
+        const held = new Set(messages.flatMap(message => message.participantDeliveryV1?.flatMap(delivery =>
+            delivery.disposition === 'held' ? [delivery.participantSessionId] : []) ?? []));
+        const rows = held.size === 0 ? [] : roster?.participants.flatMap(row => 'sessionId' in row && row.crewInvitation && row.sessionId && held.has(row.sessionId)
+            ? [[row.sessionId, describeStoppedMember(labelDiscussionModelParticipant(row),
+                row.invitedByAccountId === props.scope.accountId ? 'viewer'
+                    : row.invitedByAccountId ? recipientLabel({ kind: 'account', accountId: row.invitedByAccountId }) : null)] as const] : []) ?? [];
+        return rows.length ? new Map(rows) : NO_STOPPED_MEMBERS;
+    }, [messages, props.scope.accountId, recipientLabel, roster]);
     const rowContext = React.useMemo(() => ({
-        plainItemReply, linkedMessageId: messageId, phoneThread,
+        plainItemReply, linkedMessageId: messageId, phoneThread, stoppedMembers,
         requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         workflowMetadata: managedRuns.metadataByRunId,
         workflowAccess: managedRuns.callerAccessByRunId,
@@ -1841,7 +1852,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         viewer, mutation, source: props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, clockEnabled: threadViewed && !accessRevoked,
         openQuotedMessage, replyToMessage, dismissRefusal, resolveTaskSource: taskSources.resolve, newestSendableAnswerId,
         refusedAudience: refusedPostLocalId === null ? null : reviewedAudience,
-    }), [requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
+    }), [stoppedMembers, requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
         discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, plainItemReply, props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, threadViewed, accessRevoked,
         openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId, refusedPostLocalId, reviewedAudience, phoneThread]);
@@ -2064,6 +2075,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             selectable={isCommittedDisplayMessage(item.message) && isSelectableDiscussionMessage(item.message) && item.message.id !== mutation?.localId}
             resolveAccountLabel={labels.account}
             resolveSessionLabel={labels.session}
+            stoppedMembers={stoppedMembers}
             serverId={props.scope.serverId}
             accountLifetime={props.accountLifetime}
             proposalClient={proposalClient}
@@ -2081,7 +2093,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             pendingMutation={pendingMutation}
             pendingMutationLabel={pendingMutationLabel}
             onRetryMutation={repository.retry}
-            onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
+            onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message, roster)
                 ? repository.retryDelivery : undefined}
             onDismissMutation={pendingMutation ? dismissRefusal : undefined}
             audienceReview={pendingMutation && pendingMutation.localId === refusedPostLocalId ? <DiscussionAudienceReview
@@ -2375,7 +2387,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',
             disabled: composerDisabled, isSending,
             isSendDisabled: sendDisabled || replyDestinationUnavailable || reviewedAudience.status === 'loading' || reviewedAudience.status === 'unavailable',
-            onSend: (content, attachments) => void send(content, attachments, { askNobody, reviewedAudience: reviewedAudience.status === 'ready' ? reviewedAudience.receipt : undefined }),
+            onSend: (content, attachments) => { setLifecycleFailure(null); void send(content, attachments, { askNobody, reviewedAudience: reviewedAudience.status === 'ready' ? reviewedAudience.receipt : undefined }); },
             onCarriesMaterialChange: setDraftCarriesMaterial, onChange: draft.setComposer, draftAddress,
             prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientSelection, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;
@@ -2501,6 +2513,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     pendingMutationLabel: string | null;
     onRetryMutation: (localId: string) => void;
     onRetryDelivery?: DiscussionRepository['retryDelivery'];
+    /** By Session: why a Crew member asked here doesn't answer, and who can start it. */
+    stoppedMembers: ReadonlyMap<string, string>;
     onDismissMutation?: () => void;
     /** Takes the recovery's place for a post more people could read than its writer had seen. */
     audienceReview?: React.ReactNode;
@@ -2748,7 +2762,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 {stopped ? <Text testID={`session-discussion-message-stopped-${message.id}`}>{t('session.collaboration.discussion.reply.stopped')}</Text> : null}
             </Text> : null}
             {props.renderReplySend ? props.renderReplySend(message, { shown: props.replySendShown, returned: props.replyReturned, sendRequested }) : null}
-            {isCommittedDisplayMessage(message) ? <DiscussionDeliveryNotice message={message} resolveSessionLabel={props.resolveSessionLabel}
+            {isCommittedDisplayMessage(message) ? <DiscussionDeliveryNotice message={message} resolveSessionLabel={props.resolveSessionLabel} stoppedMembers={props.stoppedMembers}
                 onRetry={props.onRetryDelivery ? () => props.onRetryDelivery!(message.discussionId, message.id) : undefined}
                 textStyle={styles.meta} errorStyle={styles.error} retryStyle={styles.retry} retryTextStyle={styles.retryText} /> : null}
             </>}

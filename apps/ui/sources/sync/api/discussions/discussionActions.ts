@@ -37,6 +37,7 @@ import { buildDiscussionMessageReactionsPathV1, DiscussionMessageReactionMutatio
     type MessageReactionChangeV1, type OpenedDiscussionMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, type DiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
+import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { DiscussionMessageV1, DiscussionPublicReviewLinkV1, DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -45,7 +46,8 @@ import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev
 import { resolveSessionCollaborationAvailability, type SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
-import { storage } from '@/sync/domains/state/storage';
+import { getStorage, storage } from '@/sync/domains/state/storage';
+import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionPostResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSIONS_CACHE_NAMESPACE } from '@/sync/domains/discussions/discussionChangeWatch';
@@ -63,7 +65,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { prepareDiscussionExecutableParticipantInvitation, type DiscussionExecutableParticipantInviteInput } from './executableParticipantInvitation';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
@@ -100,7 +102,6 @@ import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvaila
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { projectNewParticipantPlace, resolveNewParticipantLaunchMachines, resolveNewParticipantPlace } from '@/sync/domains/discussions/resolveNewParticipantPlace';
-import { getStorage } from '@/sync/domains/state/storage';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
@@ -1027,7 +1028,7 @@ export type DiscussionExecutableParticipantInviteOutcome = DiscussionClientOutco
     | Readonly<{ kind: 'checking'; value?: DiscussionActionResult<'discussion.invite'> }>;
 
 export type DiscussionPostOutcome = Exclude<DiscussionClientOutcome<DiscussionPostResultV1>, Readonly<{ kind: 'failed' }>>
-    | (DiscussionClientFailure & Readonly<{ stage?: 'participant_invitation' }>);
+    | (DiscussionClientFailure & Readonly<{ stage?: 'participant_invitation' | 'participant_restart' }>);
 
 async function mutateDiscussionMessageReaction(
     options: AdapterOptions,
@@ -1248,6 +1249,11 @@ function discussionClientFailure(
         ...(refusal?.failureCause === undefined ? {} : { failureCause: refusal.failureCause }) };
 }
 
+/** The Home only projects the launch configuration to this slot's inviter. */
+export function readInviterCrewSessionId(row: DiscussionParticipantsListResponseV1['participants'][number]): string | null {
+    return 'launch' in row && isDiscussionCrewParticipantLaunch(row.launch) ? row.sessionId : null;
+}
+
 export function createDiscussionClient(options: Readonly<{ scope: ServerAccountScope; availability: SessionCollaborationAvailability }>) {
     const run = async <T extends keyof ClientActionInputs>(actionId: T, input: ClientActionInputs[T], signal?: AbortSignal,
         onSessionTargetsResolved?: ActionExecutorContext['onSessionTargetsResolved'], attachmentSources?: readonly PreparedAttachmentSource[],
@@ -1324,7 +1330,8 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; attachmentSources?: readonly PreparedAttachmentSource[];
         /** The live public link whose guests read this Discussion's comments; null once they no longer can. */
         publicReviewLink?: DiscussionPublicReviewLinkV1 | null;
-    }, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome> => {
+    }, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext,
+    recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome> => {
         if ('anchorTask' in input) {
             const { attachmentSources, mentionedAccountIds, mentionedSessionIds, ...args } = input;
             return run(input.replyTarget ? 'discussion.reply' : 'discussion.post', {
@@ -1338,17 +1345,36 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                 replyTarget: input.replyTarget, publicReviewLink: input.publicReviewLink }, signal);
         }
         const addressed = readDiscussionMentionedParticipantIdsV1(input.content).mentionedSessionIds;
-        if (input.reviewedAudience === undefined && addressed.length > 0) {
+        const recoveryCandidates = recoverCrew === 'addressed' ? addressed : recoverCrew ?? [];
+        const activeScope = recoveryCandidates.length > 0
+            ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), options.scope.serverId) : null;
+        const sessions = activeScope?.accountId === options.scope.accountId ? getStorage().getState().sessions : null;
+        const recoverSessionIds = new Set(recoveryCandidates.filter(sessionId => !sessions?.[sessionId]?.active));
+        const inviteSessionIds = input.reviewedAudience === undefined ? addressed : [];
+        if (inviteSessionIds.length > 0 || recoverSessionIds.size > 0) {
             const roster = await run('discussion.participants.list', { discussionId: input.discussionId }, signal);
             if (roster.kind !== 'succeeded') return roster;
             const admitted = new Set(roster.value.participants.flatMap(row => row.participant.kind === 'session'
                 ? [row.participant.sessionId] : 'sessionId' in row && row.sessionId ? [row.sessionId] : []));
-            for (const sessionId of addressed) {
+            for (const sessionId of inviteSessionIds) {
                 if (admitted.has(sessionId)) continue;
                 const invitation = await run('discussion.invite', { discussionId: input.discussionId,
                     participant: { kind: 'session', sessionId } }, signal);
                 if (invitation.kind !== 'succeeded') return invitation.kind === 'failed'
                     ? { ...invitation, stage: 'participant_invitation' } : invitation;
+            }
+            for (const row of roster.value.participants) {
+                const sessionId = readInviterCrewSessionId(row);
+                if (!sessionId || !recoverSessionIds.delete(sessionId)) continue;
+                const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+                const result = await createDefaultActionExecutor({ recoverFailedSessionStart: true }).execute(
+                    SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, {
+                        surface: 'ui', serverId: options.scope.serverId, expectedAccountId: options.scope.accountId,
+                        ...(signal ? { signal } : {}),
+                    });
+                if (!result.ok) return { ...discussionClientFailure(result.errorCode, result), stage: 'participant_restart' };
+                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+                if (approval.success) return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
             }
         }
         if ('kind' in input.content && input.content.kind === 'doc_passage_comment') {

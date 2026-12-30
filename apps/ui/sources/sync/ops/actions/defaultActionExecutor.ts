@@ -237,7 +237,7 @@ import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions
 import { readReviewedWorkflowFilesV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { openWorkflowFileConsent } from '@/sync/api/projects/projectRequestDevice';
 import { resolveActionBackendTargetSelection } from '@happier-dev/protocol/actions/resolveActionBackendTargetSelection';
-import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL, hasFailedSessionStartupV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
@@ -1092,6 +1092,8 @@ function deferActionPort<T>(create: () => T): () => T {
   sessionSendMessage?: (args: Parameters<SessionMessageDelivery>[0], delivery?: SessionMessageDelivery) => ReturnType<SessionMessageDelivery>;
   /** Session authoring borrows the Account settings already captured for Action admission. */
   sessionMessageAuthoringInput?: (settings?: ActionAdmissionSettings['settings']) => unknown;
+  /** When an inviter asks an already bound Crew member, only resume a failed startup. */
+  recoverFailedSessionStart?: true;
   /** Captured host constraint on the resolved recipient, evaluated once before delivery. */
   admitSessionMessageTarget?: (target: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
     'sessionId' | 'serverId'>) => ActionExecuteFailure | null;
@@ -4363,7 +4365,11 @@ function deferActionPort<T>(create: () => T): () => T {
       if (intent === 'resume' || approvedNewDirectoryCreation === true) {
         if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'Exact Account scope is unavailable.' };
         accountContext.assertCurrent();
-        const { session, target: machineTarget } = await readAccountSessionControlTarget(accountContext, sessionId, signal);
+        const opened = await readAccountSessionControlTarget(accountContext, sessionId, signal);
+        if (opts?.recoverFailedSessionStart && !hasFailedSessionStartupV1(opened.session)) {
+          return { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } };
+        }
+        const { session, target: machineTarget } = opened;
         const admittedTarget = context?.admittedMachineTarget;
         if (admittedTarget && (machineTarget?.machineId !== admittedTarget.machineId
           || admittedTarget.serverId && !areServerProfileIdentifiersEquivalent(admittedTarget.serverId, accountContext.serverId))) {

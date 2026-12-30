@@ -19,13 +19,13 @@ import {
     clearObservedDiscussionDraft, flushSessionDraft, getSessionDraftSnapshot, saveSessionDraftsForSend,
     releaseDiscussionDraftSubmission, setDiscussionDraftReconnect, type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import type { createDiscussionClient, DiscussionClientFailure, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
+import { readInviterCrewSessionId, type createDiscussionClient, type DiscussionClientFailure, type DiscussionClientOutcome, type DiscussionMutationKeyContext, type DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import { DISCUSSION_HOME_REQUEST_INTERRUPTED } from '@/sync/api/discussions/discussionHttp';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionCreateInputV1 } from '@happier-dev/protocol/discussions/actions';
-import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
 import { DISCUSSION_NOT_TRACKED_CODE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -49,7 +49,7 @@ export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createD
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
     create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; expectedItemEncryptionMode?: DiscussionCreateInputV1['expectedItemEncryptionMode']; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
-    post(input: Readonly<{ discussionId: string; localId: string; reviewedAudience?: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome>;
+    post(input: Readonly<{ discussionId: string; localId: string; reviewedAudience?: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext, recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome>;
     rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
@@ -496,7 +496,7 @@ export function createDiscussionRepository(options: Readonly<{
 }>) {
     const findOwnMessage = (messages: readonly DiscussionOpenedMessageV1[], localId: string) => messages.find(row =>
         row.localId === localId && row.authorAccountId === options.scope.accountId);
-    const canRetryDelivery = (message: DiscussionOpenedMessageV1 | undefined): message is DiscussionOpenedMessageV1
+    const canReplayDelivery = (message: DiscussionOpenedMessageV1 | undefined): message is DiscussionOpenedMessageV1
         & Readonly<{ localId: string; content: DiscussionMessageContentV1 }> => Boolean(message?.localId && message.content
             && message.producerV1 === null && message.authorAccountId === options.scope.accountId);
     const listeners = new Set<() => void>();
@@ -1625,7 +1625,7 @@ export function createDiscussionRepository(options: Readonly<{
         const retained = snapshot.mutations[localId];
         if (retained !== previous || observation === 'observed') return;
         if (reconnected && !signal?.aborted && observation === 'unsettled' && waitsForDiscussionReconnect(retained)) {
-            await retry(localId, signal);
+            await retry(localId, signal, { reconnected: true });
         } else if (retained?.status === 'checking') {
             recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause: retained.failureCause });
         }
@@ -1717,7 +1717,7 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
     const executePost = async (intent: PostIntent, signal?: AbortSignal,
-        waitForObservation = false): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
+        waitForObservation = false, recoverCrew = true): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
         if (intent.reviewedAudience === null) return { kind: 'failed', errorCode: 'discussion_audience_changed' };
         const operationEpoch = captureOperation(intent.discussionId);
         recordMutation(intent, 'sending');
@@ -1742,7 +1742,8 @@ export function createDiscussionRepository(options: Readonly<{
         const context = readMutationKeyContext(intent.discussionId);
         // The link is read when sending, so a retry follows what the link allows now.
         const { settleAttachments: _settleAttachments, reviewedAudience, onDefaultResponderUnavailable, ...input } = intent;
-        const pending = client.post({ ...input, ...(reviewedAudience === undefined ? {} : { reviewedAudience }), publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 }, signal, context);
+        const pending = client.post({ ...input, ...(reviewedAudience === undefined ? {} : { reviewedAudience }), publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 },
+            signal, context, recoverCrew ? 'addressed' : undefined);
         const posts = pendingPosts.get(intent.discussionId) ?? new Set();
         posts.add(pending);
         pendingPosts.set(intent.discussionId, posts);
@@ -1765,7 +1766,8 @@ export function createDiscussionRepository(options: Readonly<{
             recordMutation(intent, 'approval_pending', { artifactId: outcome.artifactId });
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
-        if (outcome.errorCode === 'outcome_unknown' || (outcome.stage !== 'participant_invitation' && isDiscussionHomeOffline(outcome.errorCode))) {
+        if (outcome.stage !== 'participant_restart' && (outcome.errorCode === 'outcome_unknown'
+            || (outcome.stage !== 'participant_invitation' && isDiscussionHomeOffline(outcome.errorCode)))) {
             const observation = recordUnknownOutcome(intent, outcome.errorCode,
                 outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal, !waitForObservation);
             if (waitForObservation) await observation;
@@ -1774,7 +1776,7 @@ export function createDiscussionRepository(options: Readonly<{
         if (outcome.errorCode === 'discussion_audience_changed') intent = { ...intent, reviewedAudience: null };
         retainReconnectAttempt(intent, false);
         // A refused participant or a recoverable audience mismatch leaves the loaded thread readable.
-        const refusedDestination = outcome.stage === 'participant_invitation'
+        const refusedDestination = outcome.stage !== undefined
             || (outcome.errorCode === 'discussion_access_forbidden' && outcome.missingAccountIds !== undefined);
         if (!refusedDestination && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
         else {
@@ -1789,7 +1791,7 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const retry = async (localId: string, signal?: AbortSignal,
-        options?: Readonly<{ waitForObservation?: boolean; reviewedAudience?: string }>):
+        options?: Readonly<{ waitForObservation?: boolean; reviewedAudience?: string; reconnected?: true }>):
         Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1 | DiscussionPostResultV1>> => {
         const intent = intents.get(localId);
         if (!intent) return { kind: 'failed', errorCode: 'discussion_retry_not_found' };
@@ -1804,7 +1806,7 @@ export function createDiscussionRepository(options: Readonly<{
             if (intents.get(localId) !== intent || snapshot.mutations[localId]?.status !== 'failed') return { kind: 'checking' };
             return executePost({ ...intent, reviewedAudience: options.reviewedAudience }, signal, options.waitForObservation);
         }
-        return executePost(intent, signal, options?.waitForObservation);
+        return executePost(intent, signal, options?.waitForObservation, !options?.reconnected);
     };
 
     const grantMissingDiscussionReaders = async (discussionId: string, missing: readonly string[], accessLevel: 'view' | 'edit',
@@ -2493,14 +2495,20 @@ export function createDiscussionRepository(options: Readonly<{
             updateMutation(localId, null);
             intents.delete(localId);
         },
-        canRetryDelivery,
+        canRetryDelivery(message: DiscussionOpenedMessageV1, roster?: DiscussionParticipantsListResponseV1 | null): boolean {
+            return canReplayDelivery(message) && (message.participantDeliveryV1?.some(delivery => delivery.disposition === 'pending'
+                || (delivery.disposition === 'held' && roster?.participants.some(row =>
+                    readInviterCrewSessionId(row) === delivery.participantSessionId))) ?? false);
+        },
         /** Replay the author's committed Post Action; never allocate a second ask or disturb the draft. */
         async retryDelivery(discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionPostOutcome> {
             const message = snapshot.threads[discussionId]?.messages.find(message => message.id === messageId);
-            if (!canRetryDelivery(message)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            if (!canReplayDelivery(message)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             const operation = captureOperation(discussionId);
+            const unsettledSessionIds = message.participantDeliveryV1?.flatMap(delivery =>
+                delivery.disposition === 'failed' ? [] : [delivery.participantSessionId]);
             const outcome = await client.post({ discussionId, localId: message.localId, content: message.content,
-                mentionedAccountIds: message.mentionedAccountIds, replyTarget: message.replyTarget }, signal);
+                mentionedAccountIds: message.mentionedAccountIds, replyTarget: message.replyTarget }, signal, undefined, unsettledSessionIds);
             if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             if (outcome.kind === 'succeeded') {
                 const retained = snapshot.threads[discussionId] ?? emptyThread();

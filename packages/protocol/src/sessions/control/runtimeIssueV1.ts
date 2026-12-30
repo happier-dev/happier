@@ -1,3 +1,4 @@
+import { SPAWN_SESSION_ERROR_CODES } from '../creation/spawnSessionErrorCode.js';
 import { classifyProviderOutputFailure } from '../../providers/outputFailure.js';
 export { classifyProviderOutputFailure, type ProviderOutputFailureClassification } from '../../providers/outputFailure.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
@@ -590,6 +591,24 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
   });
 });
 export type SessionRuntimeIssueV1 = z.infer<typeof SessionRuntimeIssueV1Schema>;
+
+const SESSION_STARTUP_PHASES: ReadonlySet<string> = new Set(['authentication', 'client_start', 'thread_open']);
+
+/** Lifecycle evidence that startup ended before the Session began processing input. */
+export function hasFailedSessionStartupV1(session: Readonly<{
+  active: boolean;
+  latestTurnStatus?: string | null;
+  latestReadyEventSeq?: number | null;
+  pendingCount?: number | null;
+  latestTurnAuthorityInput?: unknown;
+  lastRuntimeIssue?: SessionRuntimeIssueV1 | null;
+}>): boolean {
+  const issue = session.lastRuntimeIssue;
+  return !session.active && session.latestTurnStatus === 'failed' && session.latestReadyEventSeq == null
+    && (session.pendingCount ?? 0) === 0 && session.latestTurnAuthorityInput == null
+    && issue?.scope === 'primary_session' && issue.status === 'failed'
+    && ((issue.failureCause !== undefined && SESSION_STARTUP_PHASES.has(issue.failureCause.phase)) || issue.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK);
+}
 
 /** A shared Session has readers beyond the recipient admitted by the credential owner. */
 export function projectTeamCredentialRuntimeIssueForSharedSessionV1(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {

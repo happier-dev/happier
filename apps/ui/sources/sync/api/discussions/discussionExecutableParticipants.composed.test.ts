@@ -31,6 +31,8 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
@@ -59,6 +61,7 @@ let boundModelSessionId: string | null = null;
 const spawnParseIssues: unknown[] = [];
 let stopAnswer: ((request: SocketRpcRequestPayload) => unknown) | null = null;
 const stopRequests: SocketRpcRequestPayload[] = [];
+let resumeAnswer: (() => unknown) | null = null;
 // Directory preflight and ordinary Stop use native RPC.
 installDisconnectedServerSocketBoundary(socket => {
     vi.mocked(socket.connect).mockImplementation(() => {
@@ -72,6 +75,10 @@ installDisconnectedServerSocketBoundary(socket => {
         if (request.method === `machine-a:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
             return { ok: true, result: createExistingSessionDirectoryPreflightResult(request.params) };
         }
+        if (resumeAnswer && (request.method === `machine-a:${RPC_METHODS.SPAWN_HAPPY_SESSION}`
+            || request.method === `machine-a:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`)) {
+            return { ok: true, result: resumeAnswer() };
+        }
         if (stopAnswer && (request.method === `machine-a:${RPC_METHODS.STOP_SESSION}` || request.method.endsWith(':killSession'))) {
             stopRequests.push(request);
             return { ok: true, result: await stopAnswer(request) };
@@ -80,8 +87,22 @@ installDisconnectedServerSocketBoundary(socket => {
     });
 });
 
+/** A start with a Role reads the person's own saved changes to it; Alice has none. */
+function answerOwnRoleChanges(serverId: string) {
+    const catalog = createPromptLibraryCatalogBoundary();
+    for (const [method, path] of [['GET', PROMPT_LIBRARY_ROWS_ROUTE_V1],
+        ['GET', `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`], ['POST', `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`]] as const) {
+        homes.answer(serverId, `${method} ${path}`, { select: async (_body, request) => {
+            const response = await catalog.handle(path, request.init);
+            if (!response) throw new Error('Expected the Prompt Library request');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+}
+
 /** Alice's own Machine at her Home, which signs each start and hands it to that Machine. */
 async function installOwnMachine(serverId: string) {
+    answerOwnRoleChanges(serverId);
     const { machine: row, machineProjection } = await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'machine-a', installationId: 'installation-a', actionId: 'session.spawn_new', tokenEpoch: 0,
         // A start on Alice's own Machine carries her invocation only when it has something to say there.
@@ -127,7 +148,7 @@ const initial = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 beforeEach(async () => { await homes.reset(); spawnRequests.length = 0; spawnParseIssues.length = 0; spawnResultOverride = null; boundModelSessionId = null;
     spawnResponseGate = null; onSpawnRequest = null;
-    stopAnswer = null; stopRequests.length = 0;
+    stopAnswer = null; stopRequests.length = 0; resumeAnswer = null;
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     await prepareSessionDraftPersistenceStorage(); });
 afterEach(async () => {
@@ -536,7 +557,18 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
         request: createSessionReadBatchFetchBoundary(homes.request) });
     spawnServerId = serverId;
     const isCrew = scenario === 'crew' || scenario === 'crew-no-machine';
-    if (scenario !== 'crew-no-machine') await installOwnMachine(serverId);
+    if (scenario === 'crew-no-machine') answerOwnRoleChanges(serverId);
+    else await installOwnMachine(serverId);
+    if (scenario === 'crew') {
+        const sessionId = 'owned-model-session';
+        const sessionPath = `/v2/sessions/${sessionId}`;
+        const sessionAnswer = { select: () => boundModelSessionId === sessionId
+            ? { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, serverId, active: true,
+                metadata: { path: '/workspace', host: 'model-machine', machineId: 'machine-a', flavor: 'codex' } })) }
+            : { status: 404, body: { error: 'Session not found' } } };
+        homes.answer(serverId, sessionPath, sessionAnswer);
+        homes.answer(serverId, `${sessionPath}?accessProjectionVersion=1`, sessionAnswer);
+    }
     if (isCrew) {
         // The Role names no Agent, so the start reads the Account's catalog for its default one.
         homes.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: AcpCatalogRowReadResponseV1Schema.parse({
@@ -826,6 +858,105 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
         expect(thread.messages).toHaveLength(2);
     } finally { release.resolve(); if (!unmounted) await screen.unmount(); }
 });
+
+it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague waiting', 'refusal', 'waiting refusal'] as const)(
+    'handles a bound crew Session through the ordinary restart path (%s)', async scenario => {
+        await loadSyncSingletonForTests();
+        const accountId = scenario.startsWith('colleague') ? 'bob' : 'alice';
+        const serverUrl = 'https://crew-restart.test';
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Crew restart', serverUrl,
+            serverIdentityId: 'srv_crew_restart', accountId, currentAccount: true });
+        const token = homes.findByServerUrl(serverUrl)?.token;
+        if (!token) throw new Error('Missing fixture Account token');
+        connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_crew_restart', accountId,
+            credentials: { token }, request: createSessionReadBatchFetchBoundary(homes.request) });
+        spawnServerId = serverId;
+        if (accountId === 'alice') await installOwnMachine(serverId);
+
+        const scope = { serverId, accountId };
+        const thread = answerDiscussionThreadForTests(homes, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+        const client = createDiscussionClient({ scope, availability: 'available' });
+        const repository = createDiscussionRepository({ scope, address: { serverId }, client });
+        const created = await client.create({ creationLocalId: 'crew-thread', messageLocalId: 'crew-root',
+            title: 'Review', content: { v: 1, parts: [{ t: 'text', text: 'Review' }] } });
+        if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
+        const discussionId = created.value.discussion.id;
+        const path = `/v1/discussions/${discussionId}`;
+        const sessionId = 'owned-model-session';
+        // The Home has committed and bound the Session. Only a terminal launch
+        // settles the failed turn, which is absent while the original runner starts.
+        const firstStartFailed = scenario !== 'starting' && scenario !== 'running';
+        const launch = DiscussionReservedParticipantLaunchV1Schema.parse({
+            kind: 'crew_member', crewId: 'review-crew', crewRowId: 'reviewer', display: { name: 'Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        });
+        const slot = { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId,
+            answerPolicy: 'when_addressed', createdAt: 1 };
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId, ownerAccountId: 'alice', access: accountId === 'alice' ? 'owner' : 'edit', grants: [],
+            participants: [accountId === 'alice' ? { ...slot, launch } : { ...slot, crewInvitation: true, invitedByAccountId: 'alice', display: { name: 'Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
+        });
+        homes.answer(serverId, `${path}/participants`, { body: roster });
+        let active = scenario === 'running';
+        let archivedAt = firstStartFailed ? 2 : null;
+        const sessionPath = `/v2/sessions/${sessionId}`;
+        const sessionAnswer = { select: () => ({ body: createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, serverId, active, archivedAt,
+            metadata: { path: '/workspace', host: 'model-machine', machineId: 'machine-a', flavor: 'codex' },
+            ...(scenario !== 'starting' ? { latestTurnStatus: 'failed', lastRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                code: 'agent_session_error', occurredAt: 2,
+                failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode: 1 },
+            } } : {}),
+        })) }) };
+        homes.answer(serverId, sessionPath, sessionAnswer);
+        homes.answer(serverId, `${sessionPath}?accessProjectionVersion=1`, sessionAnswer);
+        homes.answer(serverId, `POST ${sessionPath}/unarchive`, { select: () => {
+            archivedAt = null;
+            return { body: { archivedAt } };
+        } });
+        const refuse = scenario === 'refusal' || scenario === 'waiting refusal';
+        const resume = vi.fn(() => {
+            if (refuse) return { type: 'error', errorCode: 'agent_cli_not_ready', errorMessage: 'Agent runtime unavailable' };
+            active = true;
+            return { type: 'success', sessionId };
+        });
+        resumeAnswer = resume;
+        const content = { v: 1 as const, parts: [{ t: 'mention' as const, participant: { kind: 'session' as const, sessionId }, label: 'Reviewer' }] };
+        const localId = 'crew-ask';
+        const waiting = scenario === 'waiting retry' || scenario === 'waiting refusal' || scenario === 'colleague waiting';
+        if (waiting) {
+            thread.messages.push(DiscussionMessageV1Schema.parse({ ...thread.messages[0], id: 'waiting-ask', seq: 2, localId, authorAccountId: accountId,
+                content: { t: 'plain', v: content }, participantDeliveryV1: [{ participantSessionId: sessionId, disposition: 'held', code: 'session_input_target_unavailable' }] }));
+            await repository.refreshDiscussion(discussionId);
+            const message = repository.getSnapshot().threads[discussionId]?.messages.find(row => row.id === 'waiting-ask');
+            expect(message?.participantDeliveryV1).toMatchObject([{ disposition: 'held' }]);
+            if (!message) throw new Error('Missing waiting ask');
+            expect(repository.canRetryDelivery(message, roster)).toBe(accountId === 'alice');
+            if (scenario === 'colleague waiting') return;
+        }
+
+        if (scenario === 'running') {
+            getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true })]);
+        }
+        const readCount = () => homes.requestsFor(sessionPath).length + homes.requestsFor(`${sessionPath}?accessProjectionVersion=1`).length;
+        const readsBeforeAsk = readCount();
+        const address = { kind: 'discussion' as const, discussionId };
+        const outcome = waiting ? await repository.retryDelivery(discussionId, 'waiting-ask')
+            : await repository.post({ discussionId, localId, content,
+                draftSubmission: { scope, address, currentness: { address, mutationIds: {} } } });
+        expect(resume, JSON.stringify(outcome)).toHaveBeenCalledTimes(firstStartFailed && accountId === 'alice' ? 1 : 0);
+        if (refuse) {
+            expect(outcome).toMatchObject({ kind: 'failed', errorCode: 'agent_cli_not_ready' });
+            expect(homes.requestsFor(`${path}/messages`).filter(request => request.input)).toEqual([]);
+            expect(thread.messages).toHaveLength(waiting ? 2 : 1);
+            if (waiting) expect(repository.getSnapshot().threads[discussionId]?.messages.at(-1)?.localId).toBe(localId);
+        } else {
+            expect(outcome).toMatchObject({ kind: 'succeeded', value: { message: { localId } } });
+            expect(thread.messages.filter(message => message.localId === localId)).toHaveLength(1);
+            if (waiting) expect(thread.messages.at(-1)?.id).toBe('waiting-ask');
+        }
+        if (scenario === 'running' || accountId === 'bob') expect(readCount() - readsBeforeAsk).toBe(0);
+    });
 
 it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unreadable', 'requested', 'ambiguous', 'detached', 'archive_conflict', 'archive_unavailable', 'account_retired'] as const)(
     'uses ordinary Stop confirmation for participant removal (%s)', async confirmation => {

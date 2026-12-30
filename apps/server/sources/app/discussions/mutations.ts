@@ -946,7 +946,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         const actors = await projectDiscussionAccountActorsInTx(tx, [admitted.value]);
         const [message] = await projectDiscussionMessageDeliveriesInTx(tx, [projectDiscussionMessageV1(admitted.value, input.actorAccountId,
             actors.messages[0]?.accountActor ?? null, actors.messages[0]?.requesterAccountActor ?? null)]);
-        const pendingReceivers = message!.participantDeliveryV1?.filter(delivery => delivery.disposition === 'pending')
+        // Held addresses still carry an outstanding receiver obligation.
+        const pendingReceivers = message!.participantDeliveryV1?.filter(delivery => delivery.disposition !== 'failed')
             .map(delivery => delivery.participantSessionId) ?? [];
         if (pendingReceivers.length) await invalidateSessionRelationProjectionsInTx(tx, pendingReceivers);
         return discussionSuccess({ message: message!, messageSeq: discussion.messageSeq });

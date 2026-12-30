@@ -821,6 +821,70 @@ it('offers an Agent invited by its model as the default responder', async () => 
     } finally { await screen.unmount(); }
 });
 
+it('stops saying that an agent could not be started once the next message is sent', async () => {
+    const { serverId, roster, setRoster, fixture } = await prepareLongDiscussion();
+    const { DiscussionModelParticipantV1Schema } = await import('@happier-dev/protocol/discussions/participants');
+    const { buildDiscussionModelSlotMentionPayload } = await import('./discussionComposerDocument');
+    setRoster({ ...roster, participants: [DiscussionModelParticipantV1Schema.parse({
+        participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId: null,
+        launch: { executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } } },
+        answerPolicy: 'when_addressed', createdAt: 1,
+    })] });
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { dispatchThenFail: true });
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    const composer = (): React.ComponentProps<typeof DiscussionComposer> => screen.root.findByType(DiscussionComposer).props;
+    try {
+        await vi.waitFor(() => expect(composer().disabled).toBe(false));
+        await act(async () => { await composer().prepareParticipantMentions!({ text: '@Reviewer hello', mentions: [{
+            ...buildDiscussionModelSlotMentionPayload('reviewer-slot', 'Reviewer'), tokenText: '@Reviewer', start: 0, end: 9 }] }, () => true); });
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-notice')).not.toBeNull());
+        const before = fixture.messages.length;
+        await act(async () => composer().onSend({ v: 1, parts: [{ t: 'text', text: 'Go on' }] }));
+        await vi.waitFor(() => expect(fixture.messages.length).toBe(before + 1));
+        expect(screen.findByTestId('session-discussion-notice')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it.each(['a colleague', 'its inviter'] as const)('says to %s that the Crew member asked is not running and who can start it', async reader => {
+    const { t } = await import('@/text');
+    const { serverId, fixture, client, roster, setRoster } = await prepareDiscussionHome();
+    const route = '/v1/discussions/committed-thread';
+    expect((await client.create({ creationLocalId: 'stopped', messageLocalId: 'root', title: 'Launch',
+        content: { v: 1, parts: [{ t: 'text', text: 'Write one line' }] } })).kind).toBe('succeeded');
+    fixture.messages[0]!.participantDeliveryV1 = [{ participantSessionId: 'member-session', disposition: 'held', code: 'session_input_target_unavailable' }];
+    const discussion = fixture.stored()!.discussion;
+    homes.answer(serverId, `GET ${route}`, { body: { discussion: { ...discussion, participantSessionIds: ['member-session'] } } });
+    const inviter = reader === 'its inviter';
+    const display = { name: 'Copywriter', agentIdentity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } };
+    setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, accountActors: [...(roster.accountActors ?? []), {
+        v: 1, accountId: 'colleague', accessibility: 'current',
+        profile: { name: 'Inviter Ines', firstName: null, lastName: null, username: 'ines', avatarUrl: null },
+    }], participants: [{
+        participant: { kind: 'model', participantSlotId: 'copy' }, sessionId: 'member-session', answerPolicy: 'when_addressed', createdAt: 1,
+        crewInvitation: true, invitedByAccountId: inviter ? 'alice' : 'colleague',
+        ...(inviter ? { launch: { kind: 'crew_member', crewId: 'crew', crewRowId: 'copy', display } } : { display }),
+    }] }));
+    homes.answer(serverId, 'GET /v2/sessions/member-session', { status: 404, body: { error: 'Session not found' } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface /></AppPaneProvider>);
+    try {
+        const id = fixture.messages[0]!.id;
+        const stopped = t('session.collaboration.discussion.controls.crewNotRunning', { name: 'Copywriter' });
+        await vi.waitFor(() => {
+            const said = screen.findHostByTestId(`session-discussion-participant-held-${id}-member-session`)?.props.children;
+            if (inviter) expect(said).toBe(stopped);
+            else {
+                expect(said).toContain(stopped);
+                expect(said).toContain(t('session.collaboration.discussion.controls.crewInviterCanStart', { inviter: 'Inviter Ines' }));
+            }
+            expect(screen.findAllByTestId(`session-discussion-delivery-retry-${id}`).length > 0).toBe(inviter);
+        });
+    } finally { await screen.unmount(); }
+});
+
 it('gives two Agents of the same kind and model the same distinct names in the thread, To and the Agents panel', async () => {
     const { serverId, fixture, client, roster, setRoster } = await prepareDiscussionHome();
     const route = '/v1/discussions/committed-thread';

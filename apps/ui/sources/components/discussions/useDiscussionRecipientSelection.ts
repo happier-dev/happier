@@ -73,6 +73,13 @@ type WaitingDefault = Readonly<{
 }>;
 
 /** The one sentence for a default that hasn't started, in To before sending and in the notice after it. */
+/** A Crew member asked here whose Session doesn't run: its inviter starts it with Retry, everybody else reads who can. */
+export function describeStoppedMember(name: string, startedBy: 'viewer' | string | null): string {
+    const stopped = t('session.collaboration.discussion.controls.crewNotRunning', { name });
+    return startedBy === 'viewer' ? stopped
+        : joinHappierFacts(stopped, t('session.collaboration.discussion.controls.crewInviterCanStart', { inviter: startedBy }));
+}
+
 export function describeWaitingDefault(waiting: Readonly<{ memberName: string | null; inviterName: string | null }>): string {
     return waiting.memberName ? t('session.collaboration.discussion.controls.crewWaitsForInviter', { name: waiting.memberName, inviter: waiting.inviterName })
         : t('session.collaboration.discussion.controls.crewInviterFirst');
