@@ -319,6 +319,18 @@ describe('the Session Work operation source', () => {
                 await act(async () => { storage.setState({ sessions: { lead } }); });
                 expect(hook.getCurrent().leadStatus?.state).toBe('stopped');
                 await vi.waitFor(() => expect([...new Set(read)]).toEqual(['page']));
+
+                // It had just finished its turn, so only the person's Stop kept in its record tells that it stands still.
+                const ready = { ...lead, latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: Date.now(), meaningfulActivityAt: lead.createdAt };
+                await act(async () => { storage.setState({ sessions: { lead: ready } }); });
+                expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'ready' });
+                const stop = { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'stop', requestedAtMs: 1 };
+                const held = { ...ready, metadata: { ...lead.metadata!, sessionExplicitStopV1: stop } };
+                await act(async () => { storage.setState({ sessions: { lead: held } }); });
+                expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'stopped', tone: 'neutral' });
+                const running = { ...held, active: true, activeAt: Date.now() };
+                await act(async () => { storage.setState({ sessions: { lead: running }, sessionListRowsByServerId: { [serverId]: { lead: buildSessionListRenderableFromSession(running) } } }); });
+                expect(hook.getCurrent().leadStatus?.state).not.toBe('stopped');
             } finally { await hook.unmount(); }
         } finally { storage.setState(initial, true); await connection.dispose(); }
     });

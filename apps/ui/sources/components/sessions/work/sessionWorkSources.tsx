@@ -45,9 +45,10 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelations';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { sessionWorkStalledFromStatus, readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { sessionWorkStalledFromStatus, readSessionWorkStatusFacts, type SessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 import { getSessionWorkContextParts, hasPendingUserMessagesFromSource, readSessionOwnTitle, readUnreadSessionName } from '@/utils/sessions/sessionUtils';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
 import { projectSessionOpenApprovalRow, readSessionOpenApproval } from '@/sync/domains/session/listing/sessionOpenApprovalRows';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
@@ -317,6 +318,18 @@ function toGuestWorkReportSessionSource(
     };
 }
 
+/** A lead that had finished its turn when a person stopped it stands still like its helpers; it isn't done. */
+function withPersonStop(input: SessionRelationRecord, facts: SessionWorkStatusFacts): SessionWorkStatusFacts {
+    const { awareness } = facts;
+    // The list row doesn't keep who stopped it; the open Session does.
+    const session = 'record' in input ? input.baseSession ?? input.record : input;
+    if (awareness.operational.primary !== 'ready' || readSessionPresentationRecord(input).active || !isSessionHeldByPersonStop(session)) return facts;
+    return {
+        ...facts, settled: false, word: t('sessionWork.states.stopped'), statusLabelKey: undefined,
+        awareness: { ...awareness, processTerminalState: 'stopped', operational: { ...awareness.operational, primary: 'none' } },
+    };
+}
+
 const NO_WORK_TRIGGER_RUNS: ReadonlySet<string> = new Set();
 const describeAgentStatus: Parameters<typeof projectWork>[0]['describeAgentStatus'] = entry => resolveAgentActivityEntryStatus(entry).label;
 
@@ -503,12 +516,12 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         const input = readLead(state);
         if (!input) return null;
         const record = readSessionPresentationRecord(input);
-        return resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(record, Date.now(),
+        return resolveWorkStatusTone({ kind: 'session', facts: withPersonStop(input, readSessionWorkStatusFacts(record, Date.now(),
             readSessionPresentationInputSource({ record, baseSession: 'record' in input ? input.baseSession : undefined, serverId: params.serverId ?? undefined }),
             // A report kept for the lead's next turn is no message that waits for it.
             { hasPendingUserMessages: hasPendingUserMessagesFromSource(record,
                 countNextTurnHostInputs((state.sessionPending[params.sessionId]?.messages ?? []).filter(message =>
-                    isPendingOutboxProjectionVisible(message, params.accountScope)))) }),
+                    isPendingOutboxProjectionVisible(message, params.accountScope)))) })),
         });
     }), leadSessionScope);
     const leadCanWrite = useStorage((state) => {

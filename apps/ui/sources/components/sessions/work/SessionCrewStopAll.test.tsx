@@ -316,6 +316,21 @@ it('never says that everything stands still while a helper works', async () => {
     expect(crew.screen.getTextContent()).toContain(t('stepIn.standsStill'));
 });
 
+it('says nothing of a standstill while one that confirmed the Stop still runs', async () => {
+    boundary.stop.mockResolvedValue({ success: true, stopped: true });
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working', session: heldBy() }], heldBy());
+    await crew.press();
+    await crew.end(['builder', 'writer']);
+    expect(crew.screen.findHostByTestId('session-work-standstill')).toBeNull();
+    expect(crew.control()?.props.accessibilityState?.disabled ?? crew.control()?.props.disabled).toBe(true);
+    await crew.end(['lead', 'builder', 'writer']);
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.standsStill'));
+    // Written to again, the lead works; its helpers still stand.
+    await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions, lead: { ...state.sessions.lead!, metadata: RESUMABLE.metadata! } } })); });
+    await crew.end(['builder', 'writer']);
+    expect(crew.screen.findHostByTestId('session-work-standstill-go-on')).not.toBeNull();
+});
+
 it('stops the known helpers at once and the late ones with the same press', async () => {
     boundary.stop.mockResolvedValue({ success: true, stopped: true });
     const helpers = ['builder', 'writer', 'codes', 'tests'];

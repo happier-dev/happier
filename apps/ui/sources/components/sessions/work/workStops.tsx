@@ -17,6 +17,7 @@ import { selectedTargetActionFailure } from '@/components/sessions/actions/selec
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtimePresentation';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -306,6 +307,13 @@ function isBeingStopped(record: WorkStopRecord | undefined): boolean {
     return record?.status === 'pending' && record.code !== 'approval_request_created';
 }
 
+/** Confirmed, while its Session still runs with the Stop on it. The Stop goes from the Session once it is started again. */
+function isStillEnding(lead: SelectedWorkStopLead, item: WorkItem | undefined, record: WorkStopRecord | undefined, goOn: WorkGoOnOutcome | undefined): boolean {
+    if (record?.status !== 'done' || isGoingOn(goOn)) return false;
+    const session = readWorkSession(lead, item);
+    return session?.active === true && isSessionHeldByPersonStop(session);
+}
+
 /** Asked to go on, or gone on already: nothing more to press for it. */
 function isGoingOn(outcome: WorkGoOnOutcome | undefined): boolean {
     return outcome?.status === 'pending' || outcome?.status === 'done';
@@ -337,7 +345,8 @@ function readWorkStandstill(input: Readonly<{
         return view?.kind === 'no_answer' || (view && asking)
             ? [{ key, name: readWorkAgentName(lead, item), ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}), sinceMs: record.unansweredSinceMs ?? record.atMs, asking }] : [];
     });
-    if (members.some(({ key, record }) => isBeingStopped(record) && !silent.some(agent => agent.key === key))) return null;
+    if (members.some(({ key, item, record }) => isStillEnding(lead, item, record, goOnOutcomes.get(key))
+        || (isBeingStopped(record) && !silent.some(agent => agent.key === key)))) return null;
     const leadRecord = records.get(leadKey);
     const leadGoesOn = goOnOutcomes.get(leadKey)?.status;
     const standsStill = leadRecord !== undefined && rows.get(leadKey)?.status.state === 'stopped'
@@ -506,7 +515,8 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             ? [{ key, stoppedAtMs: record.atMs }] : [];
     }) : [];
     const standstill = lead ? readWorkStandstill({ lead, keys: stoppedKeys, records, rows, stoppedHelpers, unread, goOnOutcomes, helpers }) : null;
-    const stoppingAll = standstill === null && stoppedTogether.some(key => isBeingStopped(records.get(key)));
+    const stoppingAll = standstill === null && stoppedTogether.some(key => isBeingStopped(records.get(key))
+        || (lead !== null && isStillEnding(lead, rows.get(key), records.get(key), goOnOutcomes.get(key))));
     const goOn = async (keys: readonly string[]) => {
         if (!binding?.isCurrent() || !lead) return [];
         if (leadKey !== null && keys.includes(leadKey)) knownAtStopAll.current = null;
