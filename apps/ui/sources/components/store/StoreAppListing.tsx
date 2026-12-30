@@ -1,7 +1,8 @@
 import { DeploymentTemplateMappingCorrection } from '@/components/projects/deployments/DeploymentTemplateMappingCorrection';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { describeTemplateDiagnostic } from './describeTemplateDiagnostic';
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
+import { isStorePublisherVerified } from './catalog/storeCommunityFacts';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './catalog/storeAppListingFacts';
 import { useRegistryCuration } from '@/registries/useRegistrySuggestions';
@@ -266,6 +267,8 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
   // What it is above the name: the kind and, when the catalog files it, its category (S10 fix 7).
   const kicker = [storeKindWord('app'), category].filter(Boolean).join(' · ');
   const website = summary.links?.website ?? app?.documentationUrl;
+  // A verified creator is named with the check beside the name; otherwise the name is one of the header's facts.
+  const verified = isStorePublisherVerified(summary.publisher);
   const glyph = (icon: IconName) => (
     <Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
   );
@@ -280,12 +283,12 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
               mark={<StoreItemMark facts={markFacts} size={30} />}
               kicker={kicker}
               title={name}
-              details={<StoreVerifiedBadge publisher={summary.publisher} testID="store.app.verified" />}
+              details={verified ? storePublisherLine(summary.publisher, summary.publisher?.name ?? '', 'store.app.verified') : null}
               {...(prose.purpose ? { purpose: prose.purpose } : {})}
               facts={{
                 // Who publishes it, where it comes from and its release, on one line; the kind leads the kicker.
                 extra: [
-                  summary.publisher?.name,
+                  verified ? undefined : summary.publisher?.name,
                   catalogFacts.sourceTitle,
                   appRelease,
                 ].filter((fact): fact is string => Boolean(fact)),

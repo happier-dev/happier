@@ -10,8 +10,8 @@ import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreen
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStoreRegistryIdentity } from '../catalog/StoreRegistryIdentity';
-import { StoreVerifiedBadge } from '../catalog/StoreVerifiedBadge';
-import { storeVerificationLabel } from '../catalog/storeCommunityFacts';
+import { storePublisherLine } from '../catalog/StoreVerifiedBadge';
+import { isStorePublisherVerified, storeVerificationLabel } from '../catalog/storeCommunityFacts';
 import { storeKindWord } from '../catalog/storeKindCopy';
 
 import { directoryKeyOf } from '../StoreKindPage';
@@ -169,7 +169,9 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
             accessibilityLabel: row => [row.title, storeVerificationLabel(row.identity?.publisher)].filter(Boolean).join(', '),
             testID: row => `${testID}.${row.id}`,
         }),
-        titleMeta: row => <StoreVerifiedBadge publisher={row.identity?.publisher} testID={`store.discover.verified.${row.id}`} />,
+        // These rows carry no facts line: a verified creator is named with the check at the name's end.
+        titleMeta: row => isStorePublisherVerified(row.identity?.publisher)
+            ? storePublisherLine(row.identity?.publisher, row.identity?.publisher?.name ?? '', `store.discover.verified.${row.id}`) : null,
     }), [descriptionLines, onAdd, showKind, testID]);
     if (rows.length === 0) return null;
     return (

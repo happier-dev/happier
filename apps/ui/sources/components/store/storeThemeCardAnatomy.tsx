@@ -1,5 +1,5 @@
 import { storeVerificationLabel } from './catalog/storeCommunityFacts';
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -40,8 +40,7 @@ export function useStoreThemeCardAnatomy(): CollectionAnatomy<StoreThemeCardView
     return React.useMemo((): CollectionAnatomy<StoreThemeCardView> => ({
         glyph: () => null,
         title: (card) => card.name,
-        where: (card) => card.byline,
-      titleMeta: card => <StoreVerifiedBadge publisher={card.publisher} testID={`store.verified.${card.key}`} />,
+        where: (card) => storePublisherLine(card.publisher, card.byline, `store.verified.${card.key}`),
         reason: (card) => <StoreThemeCardFoot summary={card.summary} listing={card.listing} />,
         preview: (card) => <StoreThemeCardPreview faces={card.faces} mark={card.mark}
             sourceId={card.listing?.sourceId} itemId={card.listing?.itemId} version={card.listing?.version} />,

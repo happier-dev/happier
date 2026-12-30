@@ -57,7 +57,7 @@ export function StoreListingByline(props: Readonly<{
         <Avatar id={publisher.accountId ?? publisher.name} monogram={publisher.name} size={AVATAR_SIZE}
             imageUrl={creatorProfile?.avatarUrl} />
         <Text variant="body" emphasis="semiBold" numberOfLines={1}>{publisher.name}</Text>
-        <StoreVerifiedBadge publisher={publisher} iconOnly />
+        <StoreVerifiedBadge publisher={publisher} testID="store.listing.byline.verified" />
     </> : null;
     return (
         <View style={styles.row} testID="store.listing.byline">

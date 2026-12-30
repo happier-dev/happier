@@ -5,8 +5,8 @@ import * as React from 'react';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { StoreProjectScopeChip } from './StoreProjectScopeChip';
 import { StoreCatalogChips } from './StoreCatalogChips';
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
-import { storeCommunityFacts, storeVerificationLabel } from './catalog/storeCommunityFacts';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
+import { isStorePublisherVerified, storeCommunityFacts, storeVerificationLabel } from './catalog/storeCommunityFacts';
 import { storeCuratedRegistryCategories, storeCuratedRegistryItems, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
 import { StoreAppDefinitionEntries } from './StoreAppDefinitionEntries';
 import { View } from 'react-native';
@@ -1238,7 +1238,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const onwardColor = useUnistyles().theme.colors.text.secondary;
   // One description line keeps a desktop list's rows one height, beside a listing too; a phone row has room for two.
   const descriptionLines = useDeviceType() === 'phone' ? 2 : 1;
-  const anatomy = React.useMemo(
+  const rowAnatomy = React.useMemo(
     (): CollectionAnatomy<Row> =>
       ({
         ...buildCapabilityCollectionAnatomy<Row>({
@@ -1267,10 +1267,17 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           accessibilityLabel: row => [row.title, storeVerificationLabel(row.item?.publisher)].filter(Boolean).join(', '),
           testID: row => `store.kind.${props.kind}.row.${row.key}`,
         }),
-        titleMeta: row => <StoreVerifiedBadge publisher={row.item?.publisher} testID={`store.kind.${props.kind}.verified.${row.key}`} />,
       }),
     [addLabel, descriptionLines, onwardColor, props.kind],
   );
+  // The facts line opens with the creator's name; a verified creator's check stands directly after it.
+  const anatomy = React.useMemo((): CollectionAnatomy<Row> => ({
+    ...rowAnatomy,
+    byline: (row, layout) => isStorePublisherVerified(row.item?.publisher)
+      ? storePublisherLine(row.item?.publisher, (row.facts?.extra ?? []).map(fact => typeof fact === 'string' ? fact : fact.text).join(' · '),
+        `store.kind.${props.kind}.verified.${row.key}`)
+      : rowAnatomy.byline?.(row, layout),
+  }), [rowAnatomy, props.kind]);
   const [loadingMore, setLoadingMore] = React.useState(false);
   const loadMore = props.list.nextPage;
   const onLoadMore = React.useCallback(async () => {
