@@ -145,6 +145,8 @@ interface ExtendedNavigationOptions extends Partial<NativeStackHeaderProps['opti
 
 /** The Back glyph's drawn size: the phone header's icon size (phone-system lab D1). */
 const BACK_GLYPH_SIZE_PX = 24;
+/** Beside quiet words the arrow is a mark of the line, not the bar's control. */
+const BACK_QUIET_GLYPH_SIZE_PX = 14;
 
 /**
  * How far the Back chevron's ink starts inside its 24 px glyph box (the default family's chevron is drawn
@@ -164,16 +166,32 @@ export const DefaultBackButton: React.FC<{
     onPress: () => void;
     testID?: string;
     label?: string;
+    /**
+     * `title`: the words are the bar's only name and stand in its title's type. `quiet`: a small line above a page's
+     * title. Absent: the parent's name beside a bar's own title.
+     */
+    labelRole?: 'title' | 'quiet';
     accessibilityLabel?: string;
     /** A neighbour flush after Back (an identity mark): Back's reach on that side stops at half the gap to it. */
     trailingReachPx?: number;
-}> = ({ tintColor, onPress, testID, label, accessibilityLabel, trailingReachPx }) => {
+}> = ({ tintColor, onPress, testID, label, labelRole, accessibilityLabel, trailingReachPx }) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     // A Back drawn without a tint (a plugin's pushed detail publishing its way back to the band) takes the band's
     // own ink, so it reads in both themes rather than staying black on a dark band.
     const ink = tintColor ?? theme.colors.chrome.header.foreground;
     const bounded = trailingReachPx !== undefined;
+    if (label && labelRole === 'quiet') return (
+        <HappierPressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? t('common.back')} testID={testID} style={styles.backButtonTarget}>
+            {({ hovered }) => {
+                const quietInk = hovered ? theme.colors.text.primary : theme.colors.text.secondary;
+                return <>
+                    <Icon name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'} size={BACK_QUIET_GLYPH_SIZE_PX} color={quietInk} />
+                    <Text numberOfLines={1} style={[Typography.variant('body', 'medium'), styles.backButtonQuietLabel, { color: quietInk }]}>{label}</Text>
+                </>;
+            }}
+        </HappierPressable>
+    );
     return (
         <HappierPressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? t('common.back')} testID={testID}
             style={bounded ? [styles.backButtonTarget, styles.backButtonTargetBoundedTrailing] : styles.backButtonTarget}
@@ -183,7 +201,7 @@ export const DefaultBackButton: React.FC<{
                 size={BACK_GLYPH_SIZE_PX}
                 color={typeof ink === 'string' ? ink : theme.colors.chrome.header.foreground}
             />
-            {label ? <Text numberOfLines={1} style={[Typography.variant('reading'), styles.backButtonLabel, { color: ink }]}>{label}</Text> : null}
+            {label ? <Text numberOfLines={1} style={[Typography.variant(labelRole === 'title' ? 'heading' : 'reading'), styles.backButtonLabel, labelRole === 'title' ? styles.backButtonTitleLabel : null, { color: ink }]}>{label}</Text> : null}
         </HappierPressable>
     );
 };
@@ -437,6 +455,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     backButtonLabel: {
         marginLeft: theme.space.s4,
+        flexShrink: 1,
+    },
+    // Where a bar's title would start: Back's box and the title's own distance from it.
+    backButtonTitleLabel: {
+        marginLeft: theme.space.s12,
+    },
+    backButtonQuietLabel: {
+        marginLeft: theme.space.s6,
         flexShrink: 1,
     },
 }));

@@ -61,7 +61,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const { choices, test, environmentId, environmentName, key, revision } = version;
     const tested = new Set(test?.shares.map(({ versionId }) => versionId));
     const { busy, note, run } = useVersionEffect(environmentName);
-    const backControl = usePageBackControl('visitor-test.back', onBack);
+    const backControl = usePageBackControl('visitor-test.back', onBack, t('visitorVersions.tests'));
     const inTest = versionTestRuns(version);
     const stopped = test?.state === 'stopped';
     const kept = test?.state === 'kept' ? choices.find((choice) => choice.id === test.keptVersionId) ?? null : null;
@@ -167,7 +167,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-test" pageColumn="wide">
                 <PageHeader testID="visitor-test.header" title={title} titleStatement alwaysShowTitle alwaysShowBack
-                    navigationTitle={t('visitorVersions.tests')} description={status} actionsPlacement="page"
+                    description={status} actionsPlacement="page"
                     {...(running
                         ? { actions: <>{onTellMe && counted ? <RoundButton testID="visitor-test.tell" display="secondary" leading={<Icon name="bell" size={14} />} title={t('visitorVersions.tellMe')} onPress={onTellMe} /> : null}
                             <RoundButton testID="visitor-test.stop" display="secondary" title={t('visitorVersions.stop')} loading={busy === 'stop'} onPress={() => void stop()} /></> }

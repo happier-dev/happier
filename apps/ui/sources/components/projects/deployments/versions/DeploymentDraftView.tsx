@@ -37,7 +37,7 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
 }>) {
     const { environmentId, environmentName, key, revision } = draft;
     const phone = useDeviceType() === 'phone';
-    const backControl = usePageBackControl('visitor-draft.back', onBack);
+    const backControl = usePageBackControl('visitor-draft.back', onBack, t('visitorVersions.flags'));
     const { busy, note, run } = useVersionEffect(environmentName, t('visitorVersions.draftChangedMeanwhile'));
     const [edit, setEdit] = React.useState<DraftEdit | null>(null);
     const saved = wordsOf(draft);
@@ -67,7 +67,7 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
     return (
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-draft" pageColumn="wide">
-                <PageHeader testID="visitor-draft.header" title={changeTitle(draft)} alwaysShowTitle alwaysShowBack navigationTitle={t('visitorVersions.flags')}
+                <PageHeader testID="visitor-draft.header" title={changeTitle(draft)} alwaysShowTitle alwaysShowBack
                     description={t('visitorVersions.draftPurpose', { environment: environmentName })} actionsPlacement="page"
                     {...(next ? { actions: <RoundButton testID="visitor-draft.save" display="secondary" title={t('common.save')} disabled onPress={() => {}} /> } : {})}
                     primaryAction={next ?? { title: t('common.save'), testID: 'visitor-draft.save', disabled: edit === null, loading: busy === 'save', onPress: () => void save() }} />

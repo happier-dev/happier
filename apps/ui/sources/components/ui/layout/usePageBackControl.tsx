@@ -15,13 +15,22 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import type { NavigationBackControl } from './NavigationBackChrome';
 import { useChromeSafeAreaInsets } from './useChromeSafeAreaInsets';
 
-function PageBackControl(props: Readonly<{ style: React.ComponentProps<NavigationBackControl>['style']; testID: string; onBackRef: React.RefObject<() => void> }>) {
+const styles = StyleSheet.create(() => ({
+    // The small arrow stands on the title's edge itself; it has no wide glyph box to pull back.
+    quiet: { marginLeft: 0 },
+    // Long words shorten with the line they stand on.
+    words: { flexShrink: 1, minWidth: 0 },
+}));
+
+function PageBackControl(props: Readonly<{ style: React.ComponentProps<NavigationBackControl>['style']; testID: string; words: string | undefined; onBackRef: React.RefObject<() => void> }>) {
     const { theme } = useUnistyles();
     // A retained destination that is not in front must not draw (or publish) a Back of its own.
     const focused = useDestinationFocus();
+    const phone = useDeviceType() === 'phone';
     return focused ? (
-        <View style={props.style}>
-            <DefaultBackButton testID={props.testID} tintColor={theme.colors.text.primary} onPress={() => props.onBackRef.current()} />
+        <View style={[props.style, props.words ? styles.words : null, props.words && !phone ? styles.quiet : null]}>
+            <DefaultBackButton testID={props.testID} tintColor={theme.colors.text.primary} onPress={() => props.onBackRef.current()}
+                {...(props.words ? { label: props.words, labelRole: phone ? 'title' : 'quiet', accessibilityLabel: props.words } : {})} />
         </View>
     ) : null;
 }
@@ -30,14 +39,15 @@ function PageBackControl(props: Readonly<{ style: React.ComponentProps<Navigatio
  * The Back a hosted page hands to `NavigationBackChromeProvider`. A web workspace body has no native
  * header, so the page header draws this on the title line (and the phone's retained bar takes it when
  * it shows the title). The control keeps its identity across renders; `onBack` is read when pressed.
+ * `words` name the place the press leads to, seen and spoken; without them Back is the bare arrow.
  */
-export function usePageBackControl(testID: string, onBack: () => void): NavigationBackControl {
+export function usePageBackControl(testID: string, onBack: () => void, words?: string): NavigationBackControl {
     const onBackRef = React.useRef(onBack);
     onBackRef.current = onBack;
-    return React.useCallback(
-        ({ style }) => <PageBackControl style={style} testID={testID} onBackRef={onBackRef} />,
-        [testID],
-    );
+    return React.useMemo(() => Object.assign(
+        ({ style }: React.ComponentProps<NavigationBackControl>) => <PageBackControl style={style} testID={testID} words={words} onBackRef={onBackRef} />,
+        words ? { words } : {},
+    ), [testID, words]);
 }
 
 /**

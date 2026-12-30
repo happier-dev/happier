@@ -86,7 +86,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const version = change.environments.find((candidate) => candidate.environmentId === environmentId) ?? change.environments[0]!;
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
-    const backControl = usePageBackControl('visitor-flag.back', onBack);
+    const backControl = usePageBackControl('visitor-flag.back', onBack, t('visitorVersions.flags'));
     const { busy, note, run, setNote } = useVersionEffect(version.environmentName);
     const [choosing, setChoosing] = React.useState(false);
     const [draft, setDraft] = React.useState<FlagPlace | null>(null);
@@ -213,7 +213,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     return (
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-flag" pageColumn="wide">
-                <PageHeader testID="visitor-flag.header" title={changeTitle(change)} alwaysShowTitle alwaysShowBack navigationTitle={t('visitorVersions.flags')}
+                <PageHeader testID="visitor-flag.header" title={changeTitle(change)} alwaysShowTitle alwaysShowBack
                     {...(change.sentence ? { description: change.sentence } : {})} actionsPlacement="page"
                     actions={<>{phone ? null : somebody}{environments}{turnOff}</>}
                     {...(nextStep && !phone ? { primaryAction: nextStep } : {})}

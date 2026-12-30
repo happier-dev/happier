@@ -154,6 +154,8 @@ export type HappierPageHeaderProps = Readonly<{
   countPending?: boolean;
   /** The surrounding navigation's back control, when there is one. */
   renderBack?: HappierPageHeaderBackRender | null;
+  /** Back names where it leads: its words need the line above the title, however much room the gutter has. */
+  backAboveTitle?: boolean;
   /**
    * Added to the page's text inset on the leading side only: the title, its lines and the controls start this much
    * further in, on the edge of content that hangs beside a mark column (a workflow's steps on a phone). Absent: 0.
@@ -406,7 +408,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const inlineActions = hangsFromTitle || (!centered && props.actionsLayout === 'inline');
   // The mark keeps to the title's row; what supports the title runs under both, from the column's edge.
   const markOnTitleRow = props.markSpan === 'title' && Boolean(props.leading) && showTitle && !centered;
-  const backPlacement = resolveHappierPageBackPlacement({
+  const backPlacement = props.backAboveTitle && showsBack ? 'above-title' : resolveHappierPageBackPlacement({
     paneWidthPx: props.initialFrameWidthPx ?? detailWidthPx ?? measuredWidthPx, columnMaxWidthPx, backShown: showsBack,
   });
 
