@@ -7974,9 +7974,9 @@ function assertExpectedActionAccount(account: Pick<LazyActionAccountContext, 'ac
 
 async function readTranscriptInActionAccount(
   accountContext: LazyActionAccountContext | undefined,
-  input: Pick<Parameters<typeof readSessionTranscriptForAction>[0], 'context' | 'serverId' | 'signal'>,
-  read: (scope: Parameters<typeof readSessionTranscriptForAction>[1]) => ReturnType<typeof readSessionTranscriptForAction>,
-): ReturnType<typeof readSessionTranscriptForAction> {
+  input: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>[0], 'context' | 'serverId' | 'signal'>,
+  read: (scope: Parameters<typeof readSessionTranscriptForAction>[1]) => ReturnType<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>,
+): ReturnType<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>> {
   // Natural Voice references acquire their exact Home at the target resolver,
   // after the outer executor's Account capture. Borrow that resolved Home's
   // canonical lifetime here; focus and attempt-local state confer no authority.

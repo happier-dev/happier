@@ -521,7 +521,7 @@ describe('Broker streaming generation', () => {
                             preparationStarted.resolve();
                             await finishPreparation.promise;
                         }
-                        return { systemAppendBlocks: [], disabledActionIds: [] };
+                        return { systemAppendBlocks: [], disabledActionIds: [], memoryRecallGuidanceEnabled: false };
                     },
                 });
                 try {

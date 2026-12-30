@@ -485,7 +485,7 @@ describe('voiceAgentTurnStreams', () => {
               preparationStarted.resolve();
               await releasePreparation.promise;
             }
-            return { systemAppendBlocks: [], disabledActionIds: [] };
+            return { systemAppendBlocks: [], disabledActionIds: [], memoryRecallGuidanceEnabled: false };
           },
         });
         fixture = run;

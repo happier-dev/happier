@@ -19,7 +19,8 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 /** Host application facts stay local, separate from provider wire/session configuration. */
 export type VoiceRealtimePreparation = ProviderVoiceRealtimePreparation extends infer T
   ? T extends Readonly<{ kind: 'prepared' }>
-    ? T & Readonly<{ inUseVoice?: VoiceConversationInUseVoice; preparedInstructionsFor?: SessionAddress }>
+    ? T & Readonly<{ inUseVoice?: VoiceConversationInUseVoice; preparedInstructionsFor?: SessionAddress;
+      /** The service still holds this conversation itself. */ retainedConversationAvailable?: boolean }>
     : T
   : never;
 

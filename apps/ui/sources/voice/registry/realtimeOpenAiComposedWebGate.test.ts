@@ -2310,11 +2310,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
       const { HeldComputerAnnotation } = await import('@/components/computer/HeldComputerAnnotation');
       const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
+      if (!feature?.available) throw new Error('Expected Voice visual help');
+      const mountedFeature = feature;
+      const shownWindow = binding;
       function HeldViewer() {
-        const { heldAnnotation } = useMachineComputerVoiceShare({ feature: feature!, accountLifetime: accountLifetime!,
+        const { heldAnnotation } = useMachineComputerVoiceShare({ feature: mountedFeature, accountLifetime: accountLifetime!,
           scope: { serverId: accountLifetime!.scope.serverId, machineId: source.machineId,
             source: { kind: 'machine-person', personId: accountLifetime!.scope.accountId } },
-          selection: { sourceId: binding.sourceId, selectedTarget: source.target, provider: source.provider,
+          selection: { sourceId: shownWindow.sourceId, selectedTarget: source.target, provider: source.provider,
             access: 'use', consentGranted: true, approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } },
           execute: async () => { throw new Error('Undo the held drawing without contacting the Machine'); },
         });
@@ -2345,7 +2348,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         stt() { throw new Error('The App already transcribed the audio'); },
         tts: { async *synthesize() {} },
       }, defaultVoiceBridgeLimits, (type, fields) => { replies.emit(type, fields); },
-      code => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true, audioInput: false });
+      code => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true });
       async function askAboutTheArrows(id: string) {
         const start = sent().length;
         emit({ type: 'input_audio_buffer.speech_started', item_id: id, event_id: `${id}_start` });
@@ -4098,7 +4101,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         openedHomeTranscript = createDeferred<void>();
         const starting = composed.runtime.adapter.start({
           sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
-          ...(mode === 'new' && index === 1 ? { conversationSelection: { kind: 'new' } as const }
+          ...(mode === 'new' && index === 1 ? { conversationSelection: { kind: 'new', creationKey: 'fresh-openai-conversation' } as const }
             : index === 1 ? {} : { conversationSelection: selection }),
         });
         const peer = await browser.peerCreated(index);
@@ -4215,7 +4218,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
             await environment.selectColleagueSavedSecret();
           } else if (mode === 'memory off') {
             await sync.patchSessionMetadataWithRetry(OPENAI_HISTORY_SESSION_ID, metadata => ({
-              ...metadata, work: { ...metadata.work, memoryEnabled: false },
+              ...metadata, work: { ...(metadata.work as object | undefined), memoryEnabled: false },
             }));
           } else if (mode === 'ready') {
             const { persistVoiceConversationSpokenAssistantText } = await import('@/voice/transcript/voiceConversationTranscript');

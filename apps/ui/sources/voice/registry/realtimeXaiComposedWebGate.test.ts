@@ -1,3 +1,4 @@
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
@@ -1012,7 +1013,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         ...secret, updatedAt: secret.updatedAt + 1,
       })) });
       const { t } = await import('@/text');
-      const notice = t('voiceSurface.earlierConversationUnavailable', { service: environment.xaiEntry().declaration.title.fallback });
+      const notice = t('voiceSurface.earlierConversationUnavailable', { service: resolvePluginLocalizedStringV2Text(environment.xaiEntry().declaration.title) });
       const countNotes = () => selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
         .filter(entry => entry.kind === 'note' && entry.text === notice).length;
       const { persistVoiceConversationSpokenAssistantText } = await import('@/voice/transcript/voiceConversationTranscript');
@@ -1069,7 +1070,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       await waitForTestEvent(FakeWebSocket.subscribe, () => socket.sent.some(raw => JSON.parse(raw).type === 'session.update'), Boolean);
       expect(new URL(socket.url).searchParams.has('conversation_id')).toBe(false);
       const { t } = await import('@/text');
-      const notice = t('voiceSurface.earlierConversationUnavailable', { service: environment.xaiEntry().declaration.title.fallback });
+      const notice = t('voiceSurface.earlierConversationUnavailable', { service: resolvePluginLocalizedStringV2Text(environment.xaiEntry().declaration.title) });
       await vi.waitFor(() => expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
         .filter(entry => entry.kind === 'note' && entry.text === notice)).toHaveLength(1));
     } finally {

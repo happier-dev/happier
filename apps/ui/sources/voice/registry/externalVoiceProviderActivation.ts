@@ -9,6 +9,7 @@ import { projectDeclaredVoiceAgentIdentity, projectDeclaredVoiceSurfaceCapabilit
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { deriveVoiceCredentialBindingIdentityV1, VoiceProviderContributionSchema, type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
 import { readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { VoiceRealtimeJsonValueSchema, type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
@@ -967,7 +968,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
       };
   const config: BundledRealtimeProviderRuntimeConfig = Object.freeze({
     providerId,
-    providerTitle: declaration.title.fallback,
+    providerTitle: resolvePluginLocalizedStringV2Text(declaration.title),
     ...(input.providerRef
       ? {
           providerSource: Object.freeze({

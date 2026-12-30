@@ -15,11 +15,11 @@ import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryp
 
 type Input = Omit<Parameters<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>[0], 'context'> & { context?: unknown };
 type TranscriptPage = Exclude<SessionTranscriptGetResult, { ok: true }> | (
-    Omit<Extract<SessionTranscriptGetResult, { ok: true }>, 'items'> & {
+    Omit<Exclude<Extract<SessionTranscriptGetResult, { ok: true }>, { projection: string }>, 'items'> & {
         items: (SessionTranscriptGetItem & { localId?: string })[];
     }
 );
-function failure(errorCode: string): SessionTranscriptGetResult { return { ok: false, errorCode, errorMessage: errorCode }; }
+function failure(errorCode: string): Exclude<SessionTranscriptGetResult, { ok: true }> { return { ok: false, errorCode, errorMessage: errorCode }; }
 function refuse(code: string): never { throw Object.assign(new Error(code), { code }); }
 
 function readTranscriptPage(authority: ServerAccountRequestAuthority, check: () => void,

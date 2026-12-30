@@ -2292,10 +2292,7 @@ export function createBundledRealtimeProviderRuntime(
   const adapter: VoiceAdapterController = Object.freeze({
     id: providerId,
     engineKind: 'realtime',
-    get transcriptSource() {
-      const attemptId = runtime?.getOwnedAttemptId();
-      return (attemptId == null ? undefined : resourceAttempts.get(attemptId)?.transcriptSource) ?? config.providerSource;
-    },
+    ...(config.providerSource ? { transcriptSource: config.providerSource } : {}),
     conversationTargeting: config.execution.kind === 'experimental_agent_session_realtime'
       ? 'bound_conversation'
       : 'route_target',

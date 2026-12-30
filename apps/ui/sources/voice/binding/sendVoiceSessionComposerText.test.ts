@@ -6,6 +6,8 @@ import { createSessionFixture, waitForTestEvent } from '@/dev/testkit';
 import type { VoiceAdapterController } from '@/voice/session/types';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -762,7 +764,7 @@ describe('Voice composer through Sync HTTP custody', () => {
                 permissionMode: local.agent.permissionIntent, connectedServices: { v: 2, bindingsByServiceId: {} },
                 ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) }, { kind: 'session_root', sessionRootId: root.id }) });
         // The previous Start read this carrier. Publish the newer scope at its Home.
-        sessionMetadata.replaceSession(carrier.id, createPlainSessionByIdResponseFixture(carrier).session);
+        sessionMetadata.replaceSession(carrier.id, SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(carrier).session));
         getStorage().getState().applySessions([root]);
         await sync.ensureSessionVisibleForMessageRoute(carrier.id, { serverId: account.serverId, forceRefresh: true, hydrateMessages: false });
         expect(readVoiceSessionOwnerMetadataFromState(getStorage().getState(), {
