@@ -107,9 +107,13 @@ describe('Action schema sections', () => {
 
     const terminal = freezeActionCompletionContractV1(getActionSpec('deployments.deploy').completion!).terminalOutputSchema;
     const section = await read({ id: 'deployments.deploy', schemaPath: '/completion/terminalOutputSchema' });
-    expect(section.schemaSection?.schema).not.toHaveProperty('definitions');
-    expect(section.schemaSections.map(item => item.path)).toEqual(Object.keys(terminal.definitions ?? {})
-      .map(name => `/completion/terminalOutputSchema/definitions/${name}`));
+    if (surface === 'mcp') {
+      expect(section.schemaSection?.schema).not.toHaveProperty('definitions');
+      expect(section.schemaSections.map(item => item.path)).toEqual(Object.keys(terminal.definitions ?? {})
+        .map(name => `/completion/terminalOutputSchema/definitions/${name}`));
+    } else {
+      expect(JSON.stringify(section).length).toBeLessThan(50_000);
+    }
 
     const restored = await readCompleteActionSpecV1({ actionId: 'deployments.deploy', read });
     const { inputSchema, outputSchema, completion } = actionSpecToActionDefinitionV1(getActionSpec('deployments.deploy'),

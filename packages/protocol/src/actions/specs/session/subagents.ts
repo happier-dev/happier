@@ -223,6 +223,7 @@ function createSubagentActionSpecs() {
     requesterAccountContentDemandForInput: (input, context) =>
       Boolean(readCrewRunRowSelectorV1('subagents.delegate.start', input) && (readRecord(input).sessionId ?? context.defaultSessionId)),
     title: 'Hand off a task',
+    description: 'Start a Happier-managed delegation from a Crew row or selected Agent backend targets.',
     sideEffectClass: 'external', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
@@ -311,6 +312,7 @@ function createSubagentActionSpecs() {
       ],
     },
     examples: {
+      mcp: { argsExample: '{"backendTargetKeys":["agent:codex"],"instructions":"Summarize recent changes."}' },
       voice: { argsExample: '{"backendTargetKeys":["agent:codex"],"instructions":"Delegate the task."}' },
     },
 	    surfaces: {

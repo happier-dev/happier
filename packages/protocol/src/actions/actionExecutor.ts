@@ -8957,7 +8957,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             try {
               return { ok: true, result: {
                 ...(schemaPath !== undefined || (ctx.workflowActionContractRead !== true && (ctx.surface === 'agent' || ctx.surface === 'mcp' || ctx.surface === 'voice'))
-                  ? projectActionSpecSchemaSections(definition, schemaPath) : { actionSpec: definition }),
+                  ? projectActionSpecSchemaSections(definition, schemaPath, ctx.surface === 'agent' && ctx.workflowActionContractRead !== true
+                      ? { invocationContext } : undefined) : { actionSpec: definition }),
                 ...(invocationContext ? { invocationContext } : {}),
               } };
             } catch (error) {

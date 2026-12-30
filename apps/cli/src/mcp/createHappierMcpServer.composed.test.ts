@@ -71,7 +71,7 @@ import { ApprovalRequestV2Schema, decodePlainArtifactStoredContent } from '@happ
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { forEachJsonSchemaChild, type JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { AgentModelsProbeObservationSchema, AgentConfigOptionsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
-import { readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { readCompleteActionSpecV1, readHostActionDiscoveryDefinition, resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
@@ -1986,6 +1986,63 @@ describe('createHappierMcpServer real host admission', () => {
     } finally { await daemon.close(); }
   });
 
+  it('keeps every available Action spec readable inline over native MCP', async () => {
+    const sessionId = 'c666666666666666666666671';
+    const metadata = createTestMetadata({ machineId: 'machine-1', path: '/repo' });
+    const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => metadata,
+      features: { features: { workflows: { enabled: true }, executionRuns: { enabled: true } }, capabilities: {} } });
+    const runtime = createHappierMcpServer(hostClient(sessionId, {
+      getMetadataSnapshot: () => metadata, getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
+      getServerFeaturesSnapshot: () => daemon.serverFeaturesSnapshot,
+    }), { sessionCredentials: daemon.credentials });
+    try {
+      await withMcpClient(runtime, async client => {
+        const { tools } = await client.listTools();
+        for (const tool of tools) {
+          expect.soft(tool.description?.length ?? 0, tool.name).toBeLessThan(4096);
+          expect.soft(JSON.stringify(tool.inputSchema).length, tool.name).toBeLessThan(50_000);
+        }
+        const read = async (id: string, schemaPath?: string) => {
+          const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get',
+            arguments: { id, ...(schemaPath ? { schemaPath } : {}) } }));
+          const content = reply.content[0];
+          if (content?.type !== 'text') throw new Error('Missing discovery payload');
+          return { text: content.text, payload: JSON.parse(content.text), isError: reply.isError };
+        };
+        const { ACTION_IDS } = await import('@happier-dev/protocol/actions/actionIds');
+        for (const id of ['session.spawn_new', ...ACTION_IDS.filter(id => id !== 'session.spawn_new')]) {
+          const root = await read(id);
+          if (root.isError && root.payload.errorCode === 'action_disabled' && id !== 'session.spawn_new') continue;
+          expect(root.isError, root.text).not.toBe(true);
+          PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(root.payload);
+          expect.soft(root.text.length, id).toBeLessThan(50_000);
+        }
+
+        for (const actionId of ['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.input.handoff'] as const) {
+          const definition = await readCompleteActionSpecV1({ actionId, read: async ({ schemaPath }) => {
+            const response = await read(actionId, schemaPath);
+            expect(response.isError, response.text).not.toBe(true);
+            expect(response.text.length, `${actionId} ${schemaPath ?? 'overview'}`).toBeLessThan(50_000);
+            return response.payload;
+          } });
+          const spec = getActionSpec(actionId);
+          const canonical = readHostActionDiscoveryDefinition(spec, { surface: 'agent', includeOutputSchema: true });
+          expect(definition.inputSchema).toEqual(canonical.inputSchema);
+          expect(definition.outputSchema).toEqual(canonical.outputSchema);
+          expect(definition.completion).toEqual(canonical.completion);
+          expect(definition.inputHints).toEqual(canonical.inputHints);
+          if (actionId !== 'session.input.handoff') {
+            const example = definition.examples?.mcp?.argsExample;
+            expect(example, actionId).toBeDefined();
+            const decoded: unknown = JSON.parse(example!);
+            const effective = resolveActionCatalogSurfaceProjection(spec, 'agent').inputSchema.safeParse(decoded);
+            expect(effective.success, JSON.stringify(effective.error?.issues)).toBe(true);
+          }
+        }
+      });
+    } finally { await daemon.close(); }
+  });
+
   it('discovers complete widget and Board inputs over MCP and reads output schemas explicitly', async () => {
     const sessionId = 'c666666666666666666666666';
     const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => createTestMetadata() });
@@ -2004,30 +2061,16 @@ describe('createHappierMcpServer real host admission', () => {
         .toHaveProperty('includeOutputSchema');
       expect(tools.tools.find(tool => tool.name === 'action_spec_get')?.inputSchema.properties)
         .toHaveProperty('schemaPath');
-      const readDefinition = async (id: string, includeOutputSchema = false) => {
-        const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get', arguments: { id, includeOutputSchema } }));
-        expect(reply.isError, id).not.toBe(true);
-        const text = reply.content.find(content => content.type === 'text');
-        if (!text || text.type !== 'text') throw new Error('Missing discovery result');
-        expect(text.text.length, id).toBeLessThan(50000);
-        const payload: unknown = JSON.parse(text.text);
-        const result = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(payload);
-        const definition = ActionDiscoveryDefinitionV1Schema.parse(result.actionSpec);
-        for (const entry of result.schemaSections ?? []) {
-          const part = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get', arguments: { id, schemaPath: entry.path } }));
-          const partText = part.content.find(content => content.type === 'text');
-          if (!partText || partText.type !== 'text') throw new Error('Missing schema section');
-          expect(partText.text.length, entry.path).toBeLessThan(50000);
-          const section = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(JSON.parse(partText.text)).schemaSection;
-          if (!section) throw new Error('Missing schema section');
-          const [root, , name] = entry.path.slice(1).split('/');
-          const schema = root === 'inputSchema' ? definition.inputSchema : definition.outputSchema;
-          if (!schema || !name) throw new Error('Unknown schema root');
-          const definitions = schema.definitions && typeof schema.definitions === 'object' ? schema.definitions : {};
-          schema.definitions = { ...definitions, [name.replace(/~1/g, '/').replace(/~0/g, '~')]: section.schema };
-        }
-        return definition;
-      };
+      const readDefinition = (id: string, includeOutputSchema = false) => readCompleteActionSpecV1({
+        actionId: id, includeOutputSchema, read: async input => {
+          const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get', arguments: input }));
+          expect(reply.isError, id).not.toBe(true);
+          const text = reply.content.find(content => content.type === 'text');
+          if (text?.type !== 'text') throw new Error('Missing discovery result');
+          expect(text.text.length, input.schemaPath ?? id).toBeLessThan(50_000);
+          return JSON.parse(text.text);
+        },
+      });
       for (const id of ['widgets.catalog.list', 'boards.apply', 'home.hub.layout.update', 'session.board.item.upsert'] as const) {
         const definition = await readDefinition(id);
         expect(definition.id).toBe(id);

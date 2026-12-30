@@ -860,7 +860,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     },
     titleKey: "sessionGettingStarted.steps.createSession.copyLabel",
     title: 'Create Session',
-    description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder. If a folder is needed, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”',
+    description: 'Create a new Session on the requested Machine using the selected Agent. From an existing Session, omit executionTarget to start on this computer and put the first task in initialInput.text. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder. If a folder is needed, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”',
     prompting: { voiceHotPath: true },
     sideEffectClass: 'write', changesAccount: startChangesAccount,
     safety: 'safe',
@@ -910,6 +910,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       },
     },
     examples: {
+      mcp: { argsExample: '{"initialInput":{"text":"Inspect recent changes and report what you find."}}' },
       voice: { argsExample: '{"executionTarget":{"serverId":"active","machineId":"machine-1"},"directory":{"kind":"path","path":"/workspace/project"},"initialInput":{"text":"Help me inspect this workspace."}}' },
     },
     surfaces: {

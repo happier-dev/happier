@@ -221,6 +221,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
     );
     if (!result.ok || typeof result.result !== 'object' || result.result === null) return result;
     const payload = result.result as Readonly<Record<string, unknown>>;
+    if (payload.schemaSection !== undefined) return result;
     if (typeof payload.actionSpec !== 'object' || payload.actionSpec === null) return result;
     const actionSpec = payload.actionSpec as Readonly<Record<string, unknown>>;
     if (typeof actionSpec.id !== 'string' || !Object.prototype.hasOwnProperty.call(actionSpec, 'inputSchema')) return result;

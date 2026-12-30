@@ -192,10 +192,154 @@ function describeDefinition(body: unknown): string | undefined {
 }
 
 const TERMINAL_OUTPUT_SCHEMA_PATH = '/completion/terminalOutputSchema';
+// Claude Code saves unannotated successful MCP text at this boundary.
+// https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings
+const MCP_INLINE_TEXT_CHARS = 50_000;
+const PAGE_PATH = /^\/page\/([1-9]\d*)(\/.*)$/;
+
+function sectionCoordinates(path: string) {
+  const page = PAGE_PATH.exec(path);
+  return page ? { offset: Number(page[1]), pointer: page[2]! } : { offset: 0, pointer: path };
+}
 
 export function isActionOutputSchemaPath(path: string | undefined): boolean {
-  return path !== undefined && ['/outputSchema', TERMINAL_OUTPUT_SCHEMA_PATH]
-    .some(root => path === root || path.startsWith(`${root}/`));
+  if (path === undefined) return false;
+  const { pointer } = sectionCoordinates(path);
+  return ['/outputSchema', TERMINAL_OUTPUT_SCHEMA_PATH].some(root => pointer === root || pointer.startsWith(`${root}/`));
+}
+
+type ReadableSection = { path: string; description?: string };
+
+function readOwnPath(value: unknown, path: string): unknown {
+  for (const token of path.split('/').slice(1)) {
+    const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, key)) throw new Error('invalid_schema_path');
+    value = Reflect.get(value, key);
+  }
+  return value;
+}
+
+function readExampleFields(example: string | undefined): string[] {
+  if (!example) return [];
+  try {
+    const input: unknown = JSON.parse(example);
+    return input && typeof input === 'object' && !Array.isArray(input) ? Object.keys(input) : [];
+  } catch {
+    return [];
+  }
+}
+
+function projectAgentInputSummary(
+  definition: ActionDiscoveryDefinitionV1,
+  inputReference: JsonSchemaObject,
+) {
+  const source = definition.inputSchema;
+  const illustrated = new Set(readExampleFields(definition.examples?.mcp?.argsExample ?? definition.examples?.voice?.argsExample));
+  const fields = definition.inputHints?.fields ?? [];
+  const common = new Set([...illustrated, ...fields.filter(field => field.required).map(field => field.path.split('.')[0]!)]);
+  // Use the canonical schema for required fields, including each top-level union arm.
+  // UI hints marked required can refer to fields filled by the invoking Session.
+  const selected = projectActionSchemaForToolAdvertisement(source);
+  const summarize = (value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    const schema = value as JsonSchemaObject;
+    if (schema.type !== 'object') return { ...(typeof schema.type === 'string' ? { type: schema.type } : {}) };
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    for (const name of required) if (typeof name === 'string') common.add(name);
+    const properties = schema.properties;
+    return {
+      type: 'object',
+      ...(required.length ? { required } : {}),
+      ...(properties && typeof properties === 'object' ? { properties: Object.fromEntries(
+        Object.entries(properties).filter(([name]) => common.has(name)).map(([name, value]) => {
+          const field = value && typeof value === 'object' ? value as JsonSchemaObject : {};
+          return [name, typeof field.type === 'string' ? { type: field.type } : {}];
+        }),
+      ) } : {}),
+    };
+  };
+  const schema = Array.isArray(selected.anyOf)
+    ? { anyOf: selected.anyOf.map(summarize) } : Array.isArray(selected.oneOf)
+      ? { oneOf: selected.oneOf.map(summarize) } : summarize(selected);
+  return {
+    inputSchema: { ...inputReference, ...schema },
+    inputHints: definition.inputHints ? { ...definition.inputHints,
+      fields: fields.filter(field => common.has(field.path.split('.')[0]!)),
+    } : null,
+  };
+}
+
+function projectInlineActionSpec(
+  definition: ActionDiscoveryDefinitionV1,
+  schemaPath: string | undefined,
+  invocationContext: unknown,
+) {
+  const ref = (path: string) => ({ $ref: `happier-action-spec:${encodeURIComponent(definition.id)}#${path}` });
+  const { outputSchema, completion, ...metadata } = definition;
+  const sectionSpec = { ...metadata, description: null, inputHints: null, examples: null, inputSchema: ref('/inputSchema') };
+  if (schemaPath === undefined) {
+    const summary = projectAgentInputSummary(definition, ref('/inputSchema'));
+    const schemaSections: ReadableSection[] = [
+      { path: '/inputSchema', description: 'Full input. Use action_spec_get with this id and any listed schemaPath. To follow a local # reference, append its pointer to the schema root. For selectable values, call action_execute with actionId "action.options.resolve" and input {actionId, fieldPath}.' },
+      ...(definition.inputHints && summary.inputHints?.fields.length !== definition.inputHints.fields.length
+        ? [{ path: '/inputHints', description: 'All input hints.' }] : []),
+      ...(outputSchema ? [{ path: '/outputSchema', description: 'Full immediate result.' }] : []),
+      ...(completion ? [{ path: TERMINAL_OUTPUT_SCHEMA_PATH, description: 'Full result once the operation finishes.' }] : []),
+    ];
+    return {
+      actionSpec: { ...metadata, ...summary,
+        ...(outputSchema ? { outputSchema: ref('/outputSchema') } : {}),
+        ...(completion ? { completion: { ...completion, terminalOutputSchema: { $ref: `#${TERMINAL_OUTPUT_SCHEMA_PATH}` } } } : {}),
+      },
+      schemaSections,
+    };
+  }
+
+  const { pointer, offset } = sectionCoordinates(schemaPath);
+  const roots = ['/inputSchema', '/inputHints', '/outputSchema', TERMINAL_OUTPUT_SCHEMA_PATH];
+  if (!roots.some(root => pointer === root || pointer.startsWith(`${root}/`))) throw new Error('invalid_schema_path');
+  const value = readOwnPath(definition, pointer);
+  if (value === undefined || value === null) throw new Error('invalid_schema_path');
+  const reply = (schema: JsonSchemaObject, schemaSections: ReadableSection[]) => ({
+    actionSpec: sectionSpec, schemaSection: { path: schemaPath, schema }, schemaSections,
+  });
+  const size = (result: ReturnType<typeof reply>) => JSON.stringify({ ...result, invocationContext }).length;
+  const whole = reply({ value }, []);
+  if (offset === 0 && size(whole) < MCP_INLINE_TEXT_CHARS) return whole;
+  if (typeof value !== 'object') throw new Error('invalid_schema_path');
+
+  const source = Object.entries(value);
+  if (offset >= source.length) throw new Error('invalid_schema_path');
+  const kind = Array.isArray(value) ? 'array' : 'object';
+  const entries = new Map<string, unknown>();
+  const schemaSections: ReadableSection[] = [];
+  const page = (index: number) => index < source.length
+    ? { path: `/page/${index}${pointer}`, description: 'Continue this section.' } : undefined;
+  const baseSize = size(reply({ kind, entries: {} }, []));
+  let used = baseSize;
+  let index = offset;
+  for (; index < source.length; index += 1) {
+    const [key, child] = source[index]!;
+    const childPointer = { path: `${pointer}/${escapePointer(key)}`, description: 'Read this field separately.' };
+    const next = page(index + 1);
+    const roomForNext = next ? JSON.stringify(next).length + 1 : 0;
+    const entrySize = JSON.stringify([key, child]).length - 2 + Number(entries.size > 0);
+    if (used + entrySize + roomForNext < MCP_INLINE_TEXT_CHARS) {
+      entries.set(key, child);
+      used += entrySize;
+      continue;
+    }
+    // Carry a large child by its own pointer. Page boundaries otherwise keep
+    // sibling order and preserve the original JSON Schema definition names.
+    const pointerSize = JSON.stringify(childPointer).length + Number(schemaSections.length > 0);
+    if (baseSize + entrySize < MCP_INLINE_TEXT_CHARS && index > offset) break;
+    if (used + pointerSize + roomForNext >= MCP_INLINE_TEXT_CHARS && index > offset) break;
+    schemaSections.push(childPointer);
+    used += pointerSize;
+  }
+  const next = page(index);
+  if (next) schemaSections.push(next);
+  return reply({ kind, entries: Object.fromEntries(entries) }, schemaSections);
 }
 
 function schemaSectionPathParts(path: string): string[] {
@@ -224,7 +368,12 @@ function readSchemaSection(definition: ActionDiscoveryDefinitionV1, path: string
  * Definitions are already emitted by Zod's shared-schema projection. Keep their
  * local references intact; section paths are relative to the original full spec.
  */
-export function projectActionSpecSchemaSections(definition: ActionDiscoveryDefinitionV1, schemaPath?: string) {
+export function projectActionSpecSchemaSections(
+  definition: ActionDiscoveryDefinitionV1,
+  schemaPath?: string,
+  inlineMcp?: Readonly<{ invocationContext: unknown }>,
+) {
+  if (inlineMcp) return projectInlineActionSpec(definition, schemaPath, inlineMcp.invocationContext);
   const reference = (path: string) => ({ $ref: `happier-action-spec:${encodeURIComponent(definition.id)}#${path}` });
   const schemaSections: { path: string; description?: string }[] = [];
   const project = (schema: JsonSchemaObject, root: string): JsonSchemaObject => {
@@ -309,6 +458,52 @@ export async function readCompleteActionSpecV1(params: Readonly<{
     return parsed;
   };
   const root = await read();
+  const sections = root.schemaSections ?? [];
+  if (sections.some(section => section.path === '/inputSchema')) {
+    const materialize = async (path: string): Promise<unknown> => {
+      const first = await read(path);
+      const initial = first.schemaSection?.schema;
+      if (!initial) throw new Error('invalid_action_schema_section');
+      if (Object.hasOwn(initial, 'value')) return initial.value;
+      const values = new Map<string, unknown>();
+      const { pointer } = sectionCoordinates(path);
+      let response = first;
+      for (;;) {
+        const part = response.schemaSection?.schema;
+        if (!part || (part.kind !== 'object' && part.kind !== 'array') || part.kind !== initial.kind || !part.entries || typeof part.entries !== 'object'
+          || Array.isArray(part.entries)) throw new Error('invalid_action_schema_section');
+        for (const [key, value] of Object.entries(part.entries)) values.set(key, value);
+        let continuation: string | undefined;
+        for (const section of response.schemaSections ?? []) {
+          const coordinates = sectionCoordinates(section.path);
+          if (coordinates.pointer === pointer && coordinates.offset > sectionCoordinates(response.schemaSection!.path).offset) {
+            continuation = section.path;
+          } else if (section.path.startsWith(`${pointer}/`) && !section.path.slice(pointer.length + 1).includes('/')) {
+            const key = section.path.slice(pointer.length + 1).replace(/~1/g, '/').replace(/~0/g, '~');
+            values.set(key, await materialize(section.path));
+          } else {
+            throw new Error('invalid_action_schema_section');
+          }
+        }
+        if (!continuation) break;
+        response = await read(continuation);
+      }
+      return initial.kind === 'array' ? [...values].sort(([a], [b]) => Number(a) - Number(b)).map(([, value]) => value)
+        : Object.fromEntries(values);
+    };
+    const [inputSchema, outputSchema, inputHints, terminalOutputSchema] = await Promise.all([
+      materialize('/inputSchema'),
+      includeOutputSchema && root.actionSpec.outputSchema ? materialize('/outputSchema') : undefined,
+      sections.some(section => section.path === '/inputHints') ? materialize('/inputHints') : root.actionSpec.inputHints,
+      includeOutputSchema && root.actionSpec.completion ? materialize(TERMINAL_OUTPUT_SCHEMA_PATH) : undefined,
+    ]);
+    const { ActionDiscoveryDefinitionV1Schema } = await import('./actionDefinitionV1.js');
+    const { outputSchema: _output, completion, ...definition } = root.actionSpec;
+    return ActionDiscoveryDefinitionV1Schema.parse({ ...definition, inputSchema, inputHints,
+      ...(outputSchema !== undefined ? { outputSchema } : {}),
+      ...(includeOutputSchema && completion ? { completion: { ...completion, terminalOutputSchema } } : {}),
+    });
+  }
   const restore = async (schema: JsonSchemaObject, path: string,
     sections: readonly Readonly<{ path: string }>[]): Promise<JsonSchemaObject> => {
     if (sections.length === 0) return schema;
@@ -331,7 +526,6 @@ export async function readCompleteActionSpecV1(params: Readonly<{
       ...Object.fromEntries<JsonSchemaObject>(definitions),
     } };
   };
-  const sections = root.schemaSections ?? [];
   const inputSections = sections.filter(section => schemaSectionPathParts(section.path)[0] === 'inputSchema');
   const outputSections = sections.filter(section => schemaSectionPathParts(section.path)[0] === 'outputSchema');
   if (!root.actionSpec.outputSchema && outputSections.length) throw new Error('invalid_action_schema_section');
