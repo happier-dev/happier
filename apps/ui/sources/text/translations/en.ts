@@ -29218,7 +29218,7 @@ type EnglishNamespaces32 = TranslationOverlay<
   typeof sideQuestion & typeof askSomebody & typeof answerTogether & typeof investigation & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & typeof viewChecks & typeof repeatResult & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
-type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn>;
+type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn & typeof reviewImprove>;
 
 export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
