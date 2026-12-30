@@ -262,7 +262,8 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             connectionSave = { id: id.value, purpose: purpose.value, labels: labels.value, audience: {} };
         }
         const credentialRef = readDeploymentLinkCredentialRef(content.credentialPrincipal);
-        if (!credentialRef) return refuse('deployment_target_role_unavailable');
+        // The link's schema records its provider identity together with its principal.
+        if (!credentialRef || !content.providerIdentity) return refuse('deployment_target_role_unavailable');
         const name = linkChoice && branchCreationCorrelation
             ? `happier-run-${createHash('sha256').update(JSON.stringify([branchCreationCorrelation.runId,
                 branchCreationCorrelation.invocationId])).digest('hex').slice(0, 32)}`
