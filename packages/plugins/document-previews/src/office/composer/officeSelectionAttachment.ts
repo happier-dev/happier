@@ -13,7 +13,7 @@ import type { ComposerAttachmentAuthorPresentationV1 } from '@happier-dev/plugin
 
 import { OfficeAddressSchema, type OfficeAddress } from '../address.js';
 import { OfficeCellExcerptSchema } from '../contracts.js';
-import { DOCUMENT_PREVIEWS_PLUGIN_ID, OFFICE_ACTION_IDS } from '../officeActionIds.js';
+import { DOCUMENT_PREVIEWS_PLUGIN_ID, officeActionName } from '../officeActionIds.js';
 
 export const OFFICE_SELECTION_ATTACHMENT_LOCAL_ID = 'office-selection';
 export const OFFICE_SELECTION_RENDERER_ID = 'office-selection-cutout';
@@ -60,7 +60,8 @@ async function resolveOfficeSelections(
                     ...cells.map(({ ref, value, text, name }) =>
                         `${ref}${name ? ` ${name}` : ''}: ${text ?? value ?? ''}`.replace(/[\r\n]+/g, ' ')),
                     ...(omittedCellCount === undefined ? [] : [`There are ${omittedCellCount} more cells in this selection.`]),
-                    `Use office.inspect (${OFFICE_ACTION_IDS.inspect}) or office.edit (${OFFICE_ACTION_IDS.edit}) with this address.`,
+                    `To change this place in the file, run the Action ${officeActionName('edit')} with this address.`,
+                    `To read more of the file, run the Action ${officeActionName('inspect')}. Look up an Action's input before the first call.`,
                 ].join('\n'),
                 data: { address, outline: [...outline], cells: [...cells],
                     ...(omittedCellCount === undefined ? {} : { omittedCellCount }) },

@@ -96,8 +96,8 @@ test('addresses two places independently and reopens the remaining sent attachme
     expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining(JSON.stringify(second.address)) });
     expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining('Prices, Delivery, Glazes') });
     expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining('\nB6 Porcelain: €24\n') });
-    expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining('Use office.inspect') });
-    expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining('or office.edit') });
+    expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining('Action happier.document-previews/actions/office/edit') });
+    expect(result.attachments[0]).toMatchObject({ context: expect.stringContaining('Action happier.document-previews/actions/office/inspect') });
     expect(result.attachments[0]).not.toMatchObject({ context: expect.stringContaining('Prices B4') });
 
     const large = {
