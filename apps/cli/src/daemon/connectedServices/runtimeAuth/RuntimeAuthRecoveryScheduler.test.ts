@@ -1837,6 +1837,65 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     } finally { scheduler.dispose(); }
   });
 
+  it('keeps a deferred foreground restart waiting without arming another switch', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const classification = usageLimitClassification();
+    const sessionId = 'sess_terminal';
+    const reportId = 'runtime-auth-report:terminal';
+    const result = applyFailedResult('restart_disallowed_by_execution_policy', {
+      failurePhase: 'restart',
+      restartRefusalReason: 'not_daemon_started',
+    });
+    const restartFailed = applyFailedResult('restart_failed', {
+      failurePhase: 'restart',
+      restartRefusalReason: 'runner_identity_changed',
+      retryable: false,
+    });
+    const recover = vi.fn(async () => restartFailed);
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: Date.now,
+      baseBackoffMs: 100,
+      maxBackoffMs: 1_000,
+      jitterMs: () => 0,
+      recover,
+    });
+
+    try {
+      const intake = await scheduler.beginClassifiedFailure({ sessionId, reportId, classification });
+      if (!('attemptId' in intake) || !intake.attemptId) throw new Error('expected attempt identity');
+      const attemptId = intake.attemptId;
+
+      await expect(scheduler.enqueueApplyFailure({
+        sessionId, reportId, classification, expectedAttemptId: attemptId, result,
+      })).resolves.toBeNull();
+      await scheduler.settleResultByKey({
+        sessionId, serviceId: classification.serviceId, groupId: classification.groupId,
+        profileId: classification.profileId, expectedAttemptId: attemptId, result,
+        classificationResetsAtMs: null, classificationFailureKind: classification.kind,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(recover).not.toHaveBeenCalled();
+      expect(scheduler.read(sessionId)).toMatchObject({
+        status: 'waiting',
+        attemptId,
+        nextRetryAtMs: null,
+        terminalReason: null,
+      });
+
+      await scheduler.wake({ sessionId, reason: 'manual' });
+      expect(scheduler.read(sessionId)).toMatchObject({
+        status: 'cancelled',
+        attemptId,
+        terminalReason: 'restart_failed',
+      });
+    } finally {
+      scheduler.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('retries a provider_state_sharing_settings_unavailable apply failure instead of terminalizing (incident Jun-11 H-A)', async () => {
     const { RuntimeAuthRecoveryScheduler } = await loadModule();
     const diagnostics: unknown[] = [];

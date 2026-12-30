@@ -33,6 +33,7 @@ import {
 import {
   DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
   isRuntimeAuthRecoveryResetWaitReason,
+  readRuntimeAuthRecoveryDeferredRestartReason,
   resolveEarliestFutureWaitCandidateMs,
   resolveRuntimeAuthRecoveryProviderFloorMs,
   resolveRuntimeAuthRecoveryResultDisposition,
@@ -722,6 +723,7 @@ function classifyRecoveryFailureResult(result: unknown): (RuntimeAuthRecoveryFai
   }
   if (outer?.status !== 'switch_attempted') return null;
   const inner = asRecord(outer.result);
+  if (inner && readRuntimeAuthRecoveryDeferredRestartReason(inner)) return null;
   const applyFailure = inner?.status === 'generation_apply_failed'
     ? inner
     : inner?.status === 'apply_failed' ? asRecord(inner.applyResult) : null;

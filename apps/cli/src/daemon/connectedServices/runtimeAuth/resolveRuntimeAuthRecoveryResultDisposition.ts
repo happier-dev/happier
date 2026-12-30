@@ -50,7 +50,8 @@ export type RuntimeAuthRecoveryResultDisposition =
     | Readonly<{
         kind: 'durable_wait';
         nextRetryAtMs: number | null;
-        reason: ResetWaitReason | 'quota_proof_unavailable' | 'credential_unavailable';
+        reason: ResetWaitReason | 'quota_proof_unavailable' | 'credential_unavailable'
+            | NonNullable<ReturnType<typeof readRuntimeAuthRecoveryDeferredRestartReason>>;
     }>
     | Readonly<{ kind: 'terminal'; reason: string; nextRetryAtMs?: number; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>;
 
@@ -103,6 +104,12 @@ function resolveActionRequiredWaitCandidateMs(input: Readonly<{
         ?? (actionReason === 'usage_limit' ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
 }
 
+export function readRuntimeAuthRecoveryDeferredRestartReason(switchResult: Readonly<Record<string, unknown>>): 'restart_disallowed_by_execution_policy' | null {
+    return switchResult.status === 'generation_apply_failed' && switchResult.errorCode === 'restart_disallowed_by_execution_policy'
+        ? switchResult.errorCode
+        : null;
+}
+
 /** Canonical wait/terminal decision shared by retry, intake, and projection. */
 export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedProviderTiming & Readonly<{
     result: unknown;
@@ -142,6 +149,10 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
     if (outer?.status === 'temporary_retry_armed' || outer?.status === 'temporary_retry_unavailable') {
         return { kind: 'temporary_retry_handoff', status: outer.status, ready: isLocallyCompleteWithoutProof(input.result) };
     }
+
+    // The generation committed. A foreground terminal applies it on a later launch.
+    const deferredRestart = readRuntimeAuthRecoveryDeferredRestartReason(switchResult);
+    if (deferredRestart) return { kind: 'durable_wait', reason: deferredRestart, nextRetryAtMs: null };
 
     // A plan refusal can recover when a different member's limit clears.
     if (switchResult.status === 'no_eligible_member' && input.classificationFailureKind === 'plan') {

@@ -48,8 +48,8 @@ import {
 
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from './accountSettings';
-import { createTestAuth, createTestTerminalAuth, type TestAuth } from './auth';
-import { seedCliAuthForTestAccount } from './cliAuth';
+import { createPqEnrolledTestAccount, createTestAuth, type TestAuth } from './auth';
+import { readTestHomeServerIdentityId, seedCliAuthForTestAccount } from './cliAuth';
 import { daemonControlPostJson } from './daemon/controlServerClient';
 import { fetchJson } from './http';
 import { writeTestManifestForServer } from './manifestForServer';
@@ -753,7 +753,10 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       homeRequestProxy = await startHttpRequestRecordingProxy({ ...params.homeRequestProxy, targetBaseUrl: server.baseUrl });
     }
     const serverBaseUrl = homeRequestProxy?.baseUrl ?? server.baseUrl;
-    const auth = await createTestAuth(serverBaseUrl);
+    const enrolled = params.terminalCredential
+      ? await createPqEnrolledTestAccount(serverBaseUrl, await readTestHomeServerIdentityId(serverBaseUrl))
+      : undefined;
+    const auth = enrolled?.auth ?? await createTestAuth(serverBaseUrl);
     const daemonHomeDir = resolve(join(params.testDir, 'daemon-home'));
     const workspaceDir = resolve(join(params.testDir, 'workspace'));
     await mkdir(daemonHomeDir, { recursive: true });
@@ -762,7 +765,7 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
     execFileSync('git', ['init', '--quiet', workspaceDir]);
 
     const secret = auth.accountSigningSeed;
-    const daemonAuth = params.terminalCredential ? await createTestTerminalAuth(serverBaseUrl, auth) : auth;
+    const daemonAuth = enrolled?.terminal ?? auth;
     const { serverId } = await seedCliAuthForTestAccount({
       cliHome: daemonHomeDir,
       serverUrl: serverBaseUrl,
@@ -770,12 +773,14 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       mode: params.sessionEncryption ?? 'legacy',
     });
 
+    const account = { baseUrl: serverBaseUrl, token: auth.token };
+    const contentRoot = deriveAccountContentRootV2(secret);
     await upsertEncryptedAccountSettingsV2({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      ...(params.sessionEncryption === 'dataKey' ? {
-        material: { type: 'dataKey', machineKey: auth.accountMachineKey, contentRoot: deriveAccountContentRootV2(secret) },
-      } : { secret }),
+      ...account,
+      writePolicy: await readEncryptedAccountWritePolicy(account),
+      material: params.sessionEncryption === 'dataKey'
+        ? { type: 'dataKey', machineKey: auth.accountMachineKey, contentRoot }
+        : { type: 'legacy', secret, contentRoot },
       settings: {
         claudeUnifiedTerminalEnabled: true,
         claudeUnifiedTerminalHost: 'auto',
