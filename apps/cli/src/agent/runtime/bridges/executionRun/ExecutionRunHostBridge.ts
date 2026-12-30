@@ -4579,9 +4579,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } else if (startCaller?.heldStartEnvironment) {
       environments = [startCaller.heldStartEnvironment];
     }
-    const broughtEnvironment: RunStartEnvironmentV1 | undefined = startCaller?.heldCrewStart?.environment ?? selectRunStartEnvironmentV1(environments, {
+    const heldCrewEnvironment = startCaller?.heldCrewStart?.environment;
+    const selectedEnvironment = heldCrewEnvironment ? undefined : selectRunStartEnvironmentV1(environments, {
       profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,
     });
+    const broughtEnvironment: RunStartEnvironmentV1 | undefined = heldCrewEnvironment ?? selectedEnvironment;
     const broughtPreset = broughtEnvironment?.launchProfile ?? workflowPreset;
     const requester = resolveExecutionRunRequester(requestedBy);
     const request: ExecutionRunIngressStartParams = { ...ingress,
@@ -4905,7 +4907,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(broughtContent ? { broughtStartContent: broughtContent } : {}),
         ...(startContentOmissions ? { startContentOmissions } : {}),
         ...(!workflow && broughtEnvironment && Object.keys(broughtEnvironment.values).length > 0
-          ? { startEnvironment: { ...(broughtEnvironment.receipt ? { receipt: broughtEnvironment.receipt } : {}),
+          ? { startEnvironment: { ...(selectedEnvironment?.receipt ? { receipt: selectedEnvironment.receipt } : {}),
               names: Object.keys(broughtEnvironment.values) } } : {}),
         resolveSideQuestionNativeFork: (current, parent, callbacks) => {
           if (parent?.status !== 'applied' || !current.sessionId) return;

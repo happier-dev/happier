@@ -7,7 +7,7 @@ import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/mcp/ap
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1, type WorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 import type { AcpPermissionCallContext, AcpPermissionCausalAuthority } from '@/agent/acp/permissions/acpPermissionHandler';
@@ -135,7 +135,7 @@ export function deniesHostMediatedFsWrites(mode: PermissionMode): mode is 'read-
   return mode === 'read-only' || mode === 'plan';
 }
 
-function workspaceWriteRefusalReason(mode: 'read-only' | 'plan') {
+function workspaceWriteRefusalReason(mode: 'read-only' | 'plan'): WorkspaceWriteRefusalReasonV1 {
   return mode === 'read-only' ? READ_ONLY_WRITE_REFUSED_REASON_V1 : PLAN_WRITE_REFUSED_REASON_V1;
 }
 
