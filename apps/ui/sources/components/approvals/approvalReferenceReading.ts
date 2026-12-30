@@ -18,6 +18,7 @@ import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
+import { INTERNAL_TASK_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
@@ -194,10 +195,26 @@ function readApprovalProviderModelName(scope: ServerAccountScope | null | undefi
     return resolveModelDisplayName(manual ?? { id }, staticModels);
 }
 
+async function readApprovalTaskName(reference: Extract<ApprovalReference, { kind: 'task' }>,
+    account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    const { executeInternalTaskHostAction } = await import('@/sync/ops/actions/internalTaskAction');
+    const { id, ownerAccountId } = reference;
+    const result = await executeInternalTaskHostAction({ actionId: INTERNAL_TASK_READ_ACTION_ID_V1,
+        input: { taskId: id, ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, signal }, account).catch(() => null);
+    return result?.status === 'applied' && 'todo' in result ? result.todo.title.trim() || null : null;
+}
+
+function readTaskReferenceText(name: string | null, literal: string, resolving = false): ApprovalReferenceReading {
+    return name === null ? { text: literal, named: false, ...(resolving ? { resolving: true } : {}) } : { text: name, named: true };
+}
+
 /** An invocation has captured its Account; references are read there, never on the focused Home. */
 export async function readApprovalReferenceForConfirmation(reference: ApprovalReference | undefined,
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<ApprovalReferenceReading> {
     if (!reference) return { text: '', named: false };
+    if (reference.kind === 'task') {
+        return readTaskReferenceText(await readApprovalTaskName(reference, account, signal), reference.id);
+    }
     const scope = { serverId: account.serverId, accountId: account.accountId };
     if (reference.kind === 'providerConnection' && !reference.displayName) {
         account.assertCurrent();
@@ -696,6 +713,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     read: (account: LazyActionAccountContext) => Promise<string | null> }> | null {
     if (!reference) return null;
     const key = JSON.stringify(reference);
+    if (reference.kind === 'task') return { key, read: account => readApprovalTaskName(reference, account) };
     if (isApprovalUsageReference(reference)) {
         return { key, read: account => readApprovalUsageText(reference, account, readUsageSourceHomeDir(reference, account.serverId)) };
     }
@@ -861,6 +879,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const workflowRun = useApprovalWorkflowRun(reference?.kind === 'workflowRun' && ownHome ? reference.id : null);
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
+    if (reference?.kind === 'task') return readTaskReferenceText(lookup.value, literal || reference.id, lookup.resolving);
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
         launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectBaseline, projectCensusComplete, agents,

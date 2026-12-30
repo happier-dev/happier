@@ -1405,6 +1405,7 @@ function resolveCurrentIntentPresenter(
         ...(input.signal ? { signal: input.signal } : {}),
         isCurrent: input.isCurrent ?? (() => true),
         pluginUiProjection: input.pluginUiProjection,
+        accountScope: input.actionAccountLifetime?.scope,
         // The person pressed the button of the form they wrote it in.
         composedByPerson: isPresentedPluginSurfaceActionControl(input),
         fromAnotherPerson: input.hostAction?.context?.contentFromAnotherPerson === true,
@@ -4041,6 +4042,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     const feedback = createPluginSurfaceFeedbackHandlers({
         pluginUiProjection: input.pluginUiProjection,
         surfaceId: input.surfaceContext.surfaceId,
+        accountScope: input.actionAccountLifetime?.scope,
         resolveActionPolicy: (reference) => {
             const identity = normalizePluginUiMountedContributedActionReferenceV1({
                 callerPluginId: input.surfaceContext.pluginId,

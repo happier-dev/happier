@@ -1,14 +1,19 @@
 /**
  * What deleting a Task does to the Tasks inside it and to those that waited for it: one line in the shared confirmation.
- * `count` is a number of Tasks, `names` an already joined list, `title` the Task they stay in.
+ * `count` is a number of Tasks, `names` an already joined list, `title` the Task being deleted.
  */
 export type TaskDeletionCopy = Readonly<{
-    phaseTitle: string;
-    jobTitle: string;
-    /** Leads when anything can begin because of the deletion. */
+    phaseTitle: (params: { title: string | null }) => string;
+    jobTitle: (params: { title: string | null }) => string;
+    taskTitle: (params: { title: string | null }) => string;
+    confirmPhase: string;
+    confirmJob: string;
+    confirmTask: string;
+    taskLabel: string;
+    irreversible: string;
     canStart: (params: { count: number; names: string }) => string;
     andMore: (params: { count: number }) => string;
-    stayIn: (params: { count: number; title: string }) => string;
+    stayInJob: (params: { count: number }) => string;
     stayInList: (params: { count: number }) => string;
     incomplete: string;
 }>;

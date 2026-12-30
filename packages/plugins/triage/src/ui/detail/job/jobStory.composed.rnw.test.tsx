@@ -2,13 +2,14 @@
 import * as React from 'react';
 import { act } from 'react';
 import { expect, it } from 'vitest';
+import { PluginError, PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/plugin-sdk/errors';
 import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
-import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
+import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
@@ -41,6 +42,10 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   const opens: unknown[] = [];
   const edits: Writes = [];
   const creates: Writes = [];
+  const deletions: Array<{ action: unknown; input: unknown }> = [];
+  let cancelDelete = false;
+  const expected = { children: 1, released: [], revision: 'phase-preview', group: true,
+    parent: { taskId: job.id, title: job.title } } as const;
   const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: items, undoneOrder: [], completedOrder: [] });
   async function observe(item: Task) {
     const ref = internalTaskRef(item.id, item.ownerAccountId ?? viewer, viewer);
@@ -90,7 +95,14 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
         lists += 1;
         return list();
       }
-      if (action === 'tasks.internal.delete') return { kind: 'approval_request_created', artifactId: 'review', actionId: action };
+      if (action === 'tasks.internal.delete' || action === 'tasks.internal.read' || action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1) {
+        deletions.push({ action, input });
+        if (action === 'tasks.internal.delete') return { kind: 'approval_request_created', artifactId: 'review', actionId: action };
+        if (action === 'tasks.internal.read') return { status: 'applied', scope, todo: build, preview: expected };
+        if (cancelDelete) throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE });
+        todos = todos.filter(todo => todo.id !== build.id).map(todo => todo.parentId === build.id ? { ...todo, parentId: job.id } : todo);
+        return { status: 'deleted', scope, taskId: build.id };
+      }
       if (offline) {
         const unreachable = { status: 'failed', reason: 'server_unreachable' };
         if (action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) return unreachable;
@@ -123,7 +135,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, edits, creates, refuseEdits: () => { refuseEdit = true; }, goOffline: () => { offline = true; },
+  return { listReads: () => lists, opens, edits, creates, deletions, expected, declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, goOffline: () => { offline = true; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
 
@@ -239,14 +251,28 @@ it('describes the visible work without claiming the shared phase is done or show
   } finally { await ui.dispose(); }
 });
 
-it('leaves a deletion to its review instead of calling it a failed save', async () => {
-  const ui = await openStory(build, [job, build, review]);
+it.each([true, false])('asks to delete a phase from its job row and leaves a decline silent (%s)', async cancelled => {
+  const ui = await openStory(job, [job, build, review, empty]);
   try {
-    await pressLabel(`More for ${review.title}`);
-    const remove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => /Delete the Task/.test(node.textContent ?? ''))!;
+    if (cancelled) ui.declineDelete();
+    const before = ui.listReads();
+    await pressLabel(`More for ${build.title}`);
+    const remove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => /Delete the phase/.test(node.textContent ?? ''))!;
     await act(async () => { remove.click(); });
-    expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
-    expect(section('triage-job-sub-tasks').textContent).not.toMatch(/could not save|couldn’t be saved/i);
+    expect(ui.deletions).toEqual([
+      { action: 'tasks.internal.read', input: { taskId: build.id, preview: { kind: 'delete' } } },
+      { action: TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, input: { v: 1, taskId: build.id, expected: ui.expected } },
+    ]);
+    if (cancelled) {
+      expect(ui.listReads()).toBe(before);
+      const tasks = section('triage-job-sub-tasks');
+      expect(tasks.textContent).toContain(build.title);
+      expect(tasks.querySelector('[role="alert"]')).toBeNull();
+      expect(tasks.textContent).not.toMatch(/could not save|couldn’t be saved|cancelled/i);
+    } else {
+      expect(ui.listReads()).toBeGreaterThan(before);
+      expect(section('triage-job-sub-tasks').textContent).not.toContain(build.title);
+    }
   } finally { await ui.dispose(); }
 });
 

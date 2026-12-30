@@ -18,10 +18,12 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiMountedActionReferenceV1Schema, type PluginUiMountedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
-import { InternalTaskGraphPreviewV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import { readTaskDeletionConsequence, readTaskDeletionTitle } from '@/components/approvals/taskDeletionReview';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readTaskDeletionQuestion } from '@/components/approvals/taskDeletionReview';
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
 import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -110,6 +112,7 @@ function staleSurface(): PluginUiJsonValueV1 {
 export type CreatePluginSurfaceFeedbackHandlersInput = Readonly<{
     /** The surface whose retirement retires this plugin's pending feedback. */
     surfaceId: string;
+    accountScope?: ServerAccountScope;
     /**
      * The mount's admitted UI projection, used only to resolve the author's
      * declared Action-confirmation wording for the current locale.
@@ -244,9 +247,34 @@ async function readWorkItemOperandNames(projection: PluginUiProjectionModel | nu
 export async function preparePluginActionConfirmation(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
     isCurrent: () => boolean;
+    accountScope?: ServerAccountScope;
     /** The person asked for this from the form that showed the full content. */
     composedByPerson?: boolean;
 }>, request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
+    if (request.action.pluginId === INTERNAL_TASK_SOURCE_V1.pluginId && request.action.id === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1
+        && request.input && typeof request.input === 'object' && 'v' in request.input) {
+        const { v: _version, ...args } = request.input;
+        const task = InternalTaskDeleteInputSchema.safeParse(args).data;
+        if (task?.expected) {
+            const scope = input.accountScope;
+            let reading = { text: task.taskId, named: false };
+            if (scope) {
+                const [{ captureLazyActionAccountContext }, { readActionApprovalSubject }, { readApprovalReferenceForConfirmation }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'), import('@/components/approvals/actionApprovalPresentation'),
+                    import('@/components/approvals/approvalReferenceReading'),
+                ]);
+                const account = await captureLazyActionAccountContext(scope.serverId, request.signal, undefined, scope).catch(() => null);
+                if (account) {
+                    try {
+                        const reference = readActionApprovalSubject({ actionId: INTERNAL_TASK_DELETE_ACTION_ID_V1, actionArgs: task, serverId: scope.serverId });
+                        reading = await readApprovalReferenceForConfirmation(reference, account, request.signal);
+                    } finally { account.dispose(); }
+                }
+            }
+            if (!input.isCurrent() || request.signal?.aborted) return null;
+            return readTaskDeletionQuestion(task.expected, reading);
+        }
+    }
     const projection = input.pluginUiProjection;
     const owner = readCurrentAppShellPluginUiTranslationRuntime(projection);
     const scoped = owner && projection && !owner.matchesSource(projection, request.action.pluginId)
@@ -273,10 +301,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         : null;
     const declaredPresentation = resolveTargetActionConfirmationPresentation(declaredConfirmation, reviewedInput);
     const confirmation = declaredPresentation ?? { title: request.action.title };
-    const taskDeletion = request.action.pluginId === INTERNAL_TASK_SOURCE_V1.pluginId && request.action.id === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1
-        && request.input && typeof request.input === 'object' && 'expected' in request.input
-        ? InternalTaskGraphPreviewV1Schema.safeParse(request.input.expected).data : undefined;
-    const title = (taskDeletion === undefined ? null : readTaskDeletionTitle(taskDeletion)) ?? readConfirmationText(confirmation.title);
+    const title = readConfirmationText(confirmation.title);
     // The description is all that says what an undeclared confirmation does: shown as the plugin's own words, whoever
     // they were written for.
     const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
@@ -317,7 +342,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const operands = rows.map(row => `${row.title}: ${readConfirmationOperand(row)}`);
     // A title-only confirmation is not repeated above its reviewed fields; with neither, the
     // app-shell confirmation drops a body equal to its title.
-    const message = [body, taskDeletion === undefined ? null : readTaskDeletionConsequence(taskDeletion), operands.join('\n')].filter(Boolean).join('\n\n') || title;
+    const message = [body, operands.join('\n')].filter(Boolean).join('\n\n') || title;
     scoped?.dispose();
     return { title, message, ...decision };
 }
@@ -326,6 +351,7 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
     requester: InteractionTransientRequesterV1;
     signal?: AbortSignal;
     isCurrent: () => boolean;
+    accountScope?: ServerAccountScope;
     /**
      * The caller's admitted UI projection. Absent means no translation
      * authority is reachable here and the author's declared fallback wording is
@@ -489,6 +515,7 @@ export function createPluginSurfaceFeedbackHandlers(
             requester: input.interactionRequester,
             signal: retirement.signal,
             isCurrent,
+            accountScope: input.accountScope,
             pluginUiProjection: input.pluginUiProjection,
             composedByPerson: true,
         })

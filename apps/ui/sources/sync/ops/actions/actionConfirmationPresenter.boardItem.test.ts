@@ -1,6 +1,8 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { SessionSystemRecordStoredSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -121,6 +123,85 @@ describe('Action confirmations', () => {
                 await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
             } finally { await screen.unmount(); }
         } finally { account.dispose(); }
+    });
+
+    const taskId = '92f550c4-15bb-4010-aedd-390c6072ba46';
+    const expected = { children: 1, released: [], revision: 'reviewed', group: true,
+        parent: { taskId: 'job-1', title: 'Release the contract' } } as const;
+
+    async function taskOnHome(readable: boolean, ownerAccountId = 'reviewer') {
+        await homes.addHome({ name: 'Other', serverUrl: 'https://other-task.test', accountId: 'other' });
+        const serverId = await homes.addHome({ name: 'Tasks', serverUrl: 'https://task-review.test', accountId: 'reviewer', active: false });
+        const path = `/v1/tasks/${ownerAccountId}/${taskId}`;
+        // A Task read also projects its label colours from the Account's optional catalogue.
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        homes.answer(serverId, path, readable ? { body: { ownerAccountId, taskId, version: 1,
+            access: ownerAccountId === 'reviewer' ? 'owner' : 'edit', encryptionMode: 'plain', encryptedDataKey: null,
+            content: { t: 'plain', v: createTodoItemV1({ id: taskId, title: 'Legal check', group: true }, 1) },
+        } } : { status: 404, body: { error: 'task_not_found' } });
+        return { serverId, path };
+    }
+
+    it.each([true, false])('confirms phase deletion with the Task name when readable (%s)', async readable => {
+        const { serverId, path } = await taskOnHome(readable);
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const present = createActionConfirmationPresenter(account);
+            const actionId = 'tasks.internal.delete';
+            const spec = getActionSpec(actionId);
+            const input = spec.inputSchema.parse({ taskId, expected });
+            await expect(present({ actionId, input, preview: { summary: buildApprovalPreviewSummary(spec, input) },
+                context: { surface: 'ui', serverId } })).resolves.toBe(true);
+            const [title, body, buttons] = vi.mocked(Modal.confirm).mock.calls.at(-1)!;
+            expect(title).toBe(readable ? 'Delete the phase "Legal check"?' : 'Delete this phase?');
+            expect(body).toBe(readable ? 'Its Task stays in this job.' : `Its Task stays in this job.\n\nTask: ${taskId}`);
+            expect(buttons).toMatchObject({ confirmText: 'Delete the phase', destructive: true });
+            expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
+        } finally { account.dispose(); }
+    });
+
+    it('names the Task in the mounted plugin delete question on its captured Home', async () => {
+        const ownerAccountId = 'task-owner';
+        const { serverId, path } = await taskOnHome(true, ownerAccountId);
+        const [{ preparePluginActionConfirmation }, { PluginProjectedActionV2Schema }] = await Promise.all([
+            import('@/components/plugins/surfaces/pluginSurfaceFeedback'), import('@happier-dev/protocol/daemon/contributionRegistryProjection'),
+        ]);
+        const action = PluginProjectedActionV2Schema.parse({ pluginId: 'happier.triage', id: TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1,
+            occurrenceId: 'mounted-deletion', title: 'Delete a Happier task', dangerLevel: 'destructive', scopes: ['global'], surfaces: ['ui'],
+            execution: { target: 'daemon' }, available: true,
+            confirmation: { title: 'Delete this task?', body: 'This permanently deletes the Happier task.',
+                inputFields: [{ path: 'taskId', title: 'Task' }] },
+        });
+        expect(await preparePluginActionConfirmation({ isCurrent: () => true, accountScope: { serverId, accountId: 'reviewer' } },
+            { action, input: { v: 1, taskId, ownerAccountId, expected } })).toEqual({
+            title: 'Delete the phase "Legal check"?', message: 'Its Task stays in this job.', confirmLabel: 'Delete the phase', destructive: true,
+        });
+        expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
+    });
+
+    it.each([
+        ['tasks.internal.edit', { fields: { title: 'New title' } }],
+        ['tasks.internal.delete', { expected }],
+        ['tasks.internal.share', { principal: { kind: 'account', accountId: 'invitee' }, accessLevel: 'view' }],
+        ['tasks.internal.transition', { state: 'completed' }],
+        ['tasks.internal.edit', { fields: { title: 'New title' } }, false],
+    ] as const)('shows the scoped Task in the retained %s approval', async (actionId, change, readable = true) => {
+        const ownerAccountId = 'task-owner';
+        const { serverId, path } = await taskOnHome(readable, ownerAccountId);
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({ taskId, ownerAccountId, ...change,
+            ...(actionId === 'tasks.internal.share' ? { scope: { serverId, accountId: 'reviewer' } } : {}) });
+        const request = { actionId, actionArgs, status: 'open' } as const;
+        const { ActionApprovalFieldsCard } = await import('@/components/approvals/ActionApprovalFieldsCard');
+        const { describeApprovalActionFields } = await import('@/components/approvals/approvalFieldValues');
+        const screen = await renderScreen(createElement(ActionApprovalFieldsCard, { request, serverId, anatomy: 'page',
+            presentation: describeApprovalActionFields(request),
+        }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain(readable ? 'Legal check' : taskId);
+                expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
+            });
+        } finally { await screen.unmount(); }
     });
 
     it('offers the saved key in the Account sign-out question', async () => {

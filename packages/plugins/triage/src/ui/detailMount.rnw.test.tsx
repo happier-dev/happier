@@ -5301,7 +5301,10 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
         mounted.splice(mounted.indexOf(job), 1);
         await act(async () => { await job.dispose(); });
 
-        const child = await openGraphPage(graph, 'old');
+        const destinations: string[] = [];
+        const child = await openGraphPage(graph, 'old', {
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+        });
         await expect(child.getByText('Paused with Existing job')).resolves.toBeDefined();
         await pressGraphButton(child, 'Allow new work');
         await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
@@ -5311,6 +5314,25 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
         expect(graph.previews).toHaveLength(2);
         expect(graph.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' } });
         expect(graph.previews[1]).toMatchObject({ parent: { taskId: 'other', title: 'Renamed job' } });
+        await vi.waitFor(() => expect(destinations).toEqual([buildTriageRouteSubPathV1({
+            ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: graph.ref('other'),
+        })]));
+        await act(async () => { await child.updatePageLocation(destinations[0]!); });
+        await expect(child.getByRole('heading', { name: 'Renamed job' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('returns to the list after deleting a top-level Task from its detail', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        const destinations: string[] = [];
+        const page = await openGraphPage(graph, 'destination', {
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+        });
+        await pressGraphMenu(page, 'Delete task…');
+        await vi.waitFor(() => expect(graph.rows.has('todo.destination')).toBe(false));
+        await vi.waitFor(() => expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)));
+        expect(destinations).toEqual([]);
     } finally { await graph.kit.dispose(); }
 });
 

@@ -141,6 +141,7 @@ import { TriageTaskStory } from './taskStory.js';
 import { TriageTaskPauseBanner, TriageTaskPauseFormWithShareHint } from './taskPause.js';
 import { useTriageTaskPause } from './useTaskPause.js';
 import { useTriageTaskDeletion, TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel } from './useTaskLifecycle.js';
+import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
@@ -1422,9 +1423,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       await Promise.all([completePostMutation(), props.onTaskGraphChanged?.()]);
     },
   });
-  const taskDeletion = useTriageTaskDeletion(row.entryRef, () => {
-    props.onClose?.();
-    return props.onTaskGraphChanged?.();
+  const taskDeletion = useTriageTaskDeletion(row.entryRef, async parent => {
+    const opened = parent !== undefined
+      && (await openTriageLinkedEntry(hostApi, { ...row.entryRef, entryId: parent.taskId })).kind === 'opened';
+    if (!opened) props.onClose?.();
+    await props.onTaskGraphChanged?.();
   });
   const pauseControl = (hold: { reason?: string } | null) => ({
     action: taskPause.action, disabled: taskPause.busy,

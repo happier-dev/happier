@@ -302,7 +302,7 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
     }
     // The Home only routes the request: the thing acted on (a Machine, a Session, a person) is the subject when there
     // is one, before the Group and then the Team it happens in.
-    const rank = (reference: ApprovalActionReference) => reference.kind === 'home' ? 3
+    const rank = (reference: ApprovalActionReference) => reference.kind === 'task' ? -1 : reference.kind === 'home' ? 3
         : reference.kind === 'team' ? 2 : reference.kind === 'group' ? 1 : 0;
     return references.reduce<ApprovalActionReference | undefined>(
         (best, reference) => best === undefined || rank(reference) < rank(best) ? reference : best, undefined);

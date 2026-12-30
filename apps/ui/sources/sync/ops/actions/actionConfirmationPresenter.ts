@@ -3,7 +3,7 @@ import type { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/pr
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import { readTaskDeletionConsequence, readTaskDeletionTitle } from '@/components/approvals/taskDeletionReview';
+import { readTaskDeletionQuestion } from '@/components/approvals/taskDeletionReview';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readGatewayApprovalMachine, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
@@ -120,6 +120,21 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const reference = readActionApprovalSubject(presentationInput)
       ?? (actionId === 'scm.diffSummary.result.clear' && context.externalActionTarget?.kind === 'machine'
         ? { kind: 'machine' as const, id: context.externalActionTarget.machineId } : undefined);
+    const taskDeletion = actionId === INTERNAL_TASK_DELETE_ACTION_ID_V1 ? InternalTaskDeleteInputSchema.safeParse(input).data?.expected : undefined;
+    if (taskDeletion) {
+      const reading = await readApprovalReferenceForConfirmation(reference, accountContext, context.signal);
+      throwIfAborted(context.signal);
+      accountContext.assertCurrent();
+      const question = readTaskDeletionQuestion(taskDeletion, reading);
+      const message = context.contentFromAnotherPerson
+        ? [t('actionConfirmations.buttonFromAnotherPerson'), question.message].join('\n\n') : question.message;
+      const confirmed = await Modal.confirm(question.title, message, {
+        confirmText: question.confirmLabel, destructive: question.destructive, signal: context.signal,
+      });
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
     const destination = readGatewayApprovalMachine(presentationInput);
     const workflowRemoval = actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1
       ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
@@ -177,12 +192,10 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     }
     const creationReview = isSessionSpawnNewActionIdV1(actionId)
       ? (context as UiActionExecutorContext).sessionCreationReview : undefined;
-    const taskDeletion = actionId === INTERNAL_TASK_DELETE_ACTION_ID_V1 ? InternalTaskDeleteInputSchema.safeParse(input).data?.expected : undefined;
-    const title = (taskDeletion === undefined ? null : readTaskDeletionTitle(taskDeletion))
-      ?? (creationReview ? resolvePluginConfirmationText(creationReview.title) : presentation.title);
+    const title = creationReview ? resolvePluginConfirmationText(creationReview.title) : presentation.title;
     const confirmLabel = creationReview ? title : presentation.confirmLabel;
     const authoredBody = creationReview ? resolvePluginConfirmationText(creationReview.body) : null;
-    const confirmationSummary = [context.contentFromAnotherPerson ? t('actionConfirmations.buttonFromAnotherPerson') : null, authoredBody, reading.explained ? reading.text : null, presentation.summary, taskDeletion === undefined ? null : readTaskDeletionConsequence(taskDeletion), ...removalNotices].filter(Boolean).join('\n\n');
+    const confirmationSummary = [context.contentFromAnotherPerson ? t('actionConfirmations.buttonFromAnotherPerson') : null, authoredBody, reading.explained ? reading.text : null, presentation.summary, ...removalNotices].filter(Boolean).join('\n\n');
     // A receiving executor's carried review with host-discovered facts (the command a Service starts, a deploy's
     // effect, its included steps) reads through the approval family presenters, not as a bare sentence.
     const reviewFacts = preview !== undefined || reviewRecovery

@@ -15,6 +15,7 @@ export { readMaintenanceApprovalDomains } from './executor/hostReviewedChildrenV
 export { readPackageScriptApprovalName } from './specs/machineTerminal.js';
 
 import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAnswersV1.js';
+import { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { readOfflineAutomationEventName } from '../automations/automationTriggerDefinition.js';
@@ -288,6 +289,7 @@ export type ApprovalActionFieldRow =
   | Readonly<{ kind: 'unrepresentable'; path: string; title: string; reason: ApprovalUnrepresentableReason }>;
 
 export type ApprovalActionReference =
+  | Readonly<{ kind: 'task'; id: string; ownerAccountId?: string }>
   | Readonly<{ kind: 'sessionTag'; id: string }>
   | Readonly<{
       kind: 'session';
@@ -531,6 +533,10 @@ function describeCreatedIdentityPath(actionId: string): string | undefined {
 /** A host Action's own reading of one of its operands, ahead of the readings every Action shares. */
 function describeActionSpecificApprovalReference(actionId: string, field: ActionInputFieldHint, value: unknown, input: unknown): ApprovalActionReference | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
+  if (field.path === 'taskId' && INTERNAL_TASK_ACTION_IDS.some(id => id === actionId)) {
+    const ownerAccountId = isRecord(input) && typeof input.ownerAccountId === 'string' ? input.ownerAccountId.trim() : '';
+    return { kind: 'task', id: value, ...(ownerAccountId ? { ownerAccountId } : {}) };
+  }
   if (actionId === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 && field.path === 'signInId') return { kind: 'accountSignIn', id: value };
   if (actionId.startsWith('account.apiTokens.') && field.path === 'tokenId') return { kind: 'accountApiToken', id: value };
   if (isAccountApiTokenApprovalProfileActionIdV1(actionId) && field.path === 'profileId') return { kind: 'approvalProfile', id: value };

@@ -1,8 +1,8 @@
 import { usePluginHostApi } from '@happier-dev/plugin-ui';
 import { TriageTaskWriteResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 } from '../../../actions/tasksProtocol.js';
-import { internalTaskOwnerAccountIdV1 } from '../../../internalTasks/identity.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
+import { deleteTriageTask } from '../taskGraphActions.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
 
@@ -28,13 +28,10 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     if (result.kind === 'applied' || result.kind === 'uncertain') refresh();
     return result;
   }
-  async function remove(task: TriageJobTask, signal?: AbortSignal) {
-    const owner = internalTaskOwnerAccountIdV1(task.ref, '');
-    const result = await host.executeAction('tasks.internal.delete', {
-      taskId: task.ref.entryId, ...(owner ? { ownerAccountId: owner } : {}),
-    }, { signal });
-    if (result.status === 'deleted' || result.status === 'uncertain') refresh();
-    return result;
+  async function remove(task: TriageJobTask) {
+    const result = await deleteTriageTask(host, task.ref);
+    if (result.kind === 'deleted' || result.kind === 'uncertain') refresh();
+    return result.kind === 'deleted' || result.kind === 'cancelled' ? null : result;
   }
   return {
     addPhase: model === null ? null : (title: string, signal?: AbortSignal) => create(model.root, title, true, signal),
@@ -45,7 +42,6 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean, signal?: AbortSignal) => edit(task, {
       blockedBy: [...task.blockers.filter(ref => triageEntryRowKey(ref) !== blocker.key), ...(wait ? [blocker.ref] : [])],
     }, signal),
-    deletePhase: remove,
-    deleteTask: remove,
+    remove,
   };
 }

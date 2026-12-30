@@ -59,7 +59,7 @@ export async function deleteTriageTask(host: TaskActions, entryRef: TriageEntryR
     const value = await host.executeAction(TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, { v: 1, ...address, expected: preview.expected });
     if (isPluginActionApprovalRequestCreated(value)) return { kind: 'refused', reason: 'approvalRequired' } as const;
     const result = TriageDeleteTaskActionResultV1Schema.parse(value);
-    return result.status === 'deleted' ? { kind: 'deleted' } as const : internalTaskWriteFailure(result);
+    return result.status === 'deleted' ? { kind: 'deleted', parent: preview.expected.parent } as const : internalTaskWriteFailure(result);
   };
   try {
     const result = await attempt();

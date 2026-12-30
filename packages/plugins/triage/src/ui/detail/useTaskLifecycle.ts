@@ -14,7 +14,9 @@ export function taskLifecycleLabel(text: PluginTranslate, action: typeof TASK_PA
   return `${text('plugins.triage.text.deleteTask', 'Delete task')}…`;
 }
 
-export function useTriageTaskDeletion(entryRef: TriageEntryRefV1, onDeleted: () => void | Promise<void>) {
+type DeletedTaskParent = Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>['parent'];
+
+export function useTriageTaskDeletion(entryRef: TriageEntryRefV1, onDeleted: (parent: DeletedTaskParent) => void | Promise<void>) {
   const host = usePluginHostApi();
   const active = React.useRef(false);
   const [busy, setBusy] = React.useState(false);
@@ -32,7 +34,7 @@ export function useTriageTaskDeletion(entryRef: TriageEntryRefV1, onDeleted: () 
       setFailure(result);
       return result;
     }
-    void Promise.resolve().then(onDeleted).catch(() => {
+    void Promise.resolve().then(() => onDeleted(result.parent)).catch(() => {
       host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
         message: 'The task write settled, but its authoritative reread was unavailable.' });
     });

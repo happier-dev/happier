@@ -129,7 +129,7 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
         { id: 'rename', label: text('plugins.triage.tasks.job.rename', 'Rename') },
         { id: 'delete', label: text('plugins.triage.tasks.job.deletePhase', 'Delete the phase'), destructive: true },
       ],
-      onSecondaryAction: id => { if (id === 'add') editing.addTask?.(task); else if (id === 'rename') editing.rename(task); else editing.remove(task, true); },
+      onSecondaryAction: id => { if (id === 'add') editing.addTask?.(task); else if (id === 'rename') editing.rename(task); else editing.remove(task); },
     };
   }, [editing, text]);
   return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.job.phases', 'Phases')}
@@ -187,7 +187,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     ],
     onSecondaryAction: id => {
       const to = id.startsWith('move:') ? model.phases.find(phase => phase.key === id.slice(5)) : undefined;
-      if (to !== undefined) editing.move(piece, to); else if (id === 'rename') editing.rename(piece); else editing.remove(piece, false);
+      if (to !== undefined) editing.move(piece, to); else if (id === 'rename') editing.rename(piece); else editing.remove(piece);
     },
   }, [editing, model, text]);
   return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')}

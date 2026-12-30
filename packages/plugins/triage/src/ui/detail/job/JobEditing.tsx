@@ -18,7 +18,7 @@ export type TriageJobEditing = Readonly<{
   addTask: ((into: TriageJobTask) => void) | null;
   rename: (task: TriageJobTask) => void;
   move: (piece: TriageJobTask, to: TriageJobPhase) => void;
-  remove: (task: TriageJobTask, phase: boolean) => void;
+  remove: (task: TriageJobTask) => void;
   /** Makes a Task or phase wait for another one, or no longer. */
   connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean) => void;
   /** The name field and what a write said, where the person is looking. */
@@ -52,7 +52,7 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords): Triage
     rename: task => setNaming({ kind: 'rename', task }),
     move: (piece, to) => { const target = to.task; if (target !== null) run(() => edits.movePiece(piece, target)); },
     connect: (task, blocker, wait) => run(() => edits.connect(task, blocker, wait)),
-    remove: (task, phase) => run(() => phase ? edits.deletePhase(task) : edits.deleteTask(task)),
+    remove: task => run(() => edits.remove(task)),
     foot: field === null && failure === null ? null : <Stack gap="small">
       {field}
       <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} />

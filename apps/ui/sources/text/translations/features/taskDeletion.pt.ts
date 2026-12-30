@@ -1,11 +1,17 @@
 import { createTaskDeletionTranslations } from '../taskDeletionTranslations.shared';
 
 export const taskDeletion = createTaskDeletionTranslations({
-    phaseTitle: 'Eliminar esta fase?',
-    jobTitle: 'Eliminar este trabalho?',
+    phaseTitle: ({ title }) => title === null ? 'Eliminar esta fase?' : `Eliminar a fase «${title}»?`,
+    jobTitle: ({ title }) => title === null ? 'Eliminar este trabalho?' : `Eliminar o trabalho «${title}»?`,
+    taskTitle: ({ title }) => title === null ? 'Eliminar esta tarefa?' : `Eliminar «${title}»?`,
+    confirmPhase: 'Eliminar a fase',
+    confirmJob: 'Eliminar o trabalho',
+    confirmTask: 'Eliminar a tarefa',
+    taskLabel: 'Tarefa',
+    irreversible: 'Esta ação não pode ser desfeita.',
     canStart: ({ count, names }) => count === 1 ? `1 tarefa poderá então começar: ${names}.` : `${count} tarefas poderão então começar: ${names}.`,
     andMore: ({ count }) => `mais ${count}`,
-    stayIn: ({ count, title }) => count === 1 ? `A sua tarefa fica em ${title}.` : `As suas ${count} tarefas ficam em ${title}.`,
+    stayInJob: ({ count }) => count === 1 ? 'A sua tarefa fica neste trabalho.' : `As suas ${count} tarefas ficam neste trabalho.`,
     stayInList: ({ count }) => count === 1 ? 'A sua tarefa fica na sua lista.' : `As suas ${count} tarefas ficam na sua lista.`,
     incomplete: 'Algumas tarefas não podem ser abertas aqui, por isso pode haver mais a depender dela.',
 }, {

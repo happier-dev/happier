@@ -1,11 +1,17 @@
 import { createTaskDeletionTranslations } from '../taskDeletionTranslations.shared';
 
 export const taskDeletion = createTaskDeletionTranslations({
-    phaseTitle: 'Удалить этот этап?',
-    jobTitle: 'Удалить эту работу?',
+    phaseTitle: ({ title }) => title === null ? 'Удалить этот этап?' : `Удалить этап «${title}»?`,
+    jobTitle: ({ title }) => title === null ? 'Удалить эту работу?' : `Удалить работу «${title}»?`,
+    taskTitle: ({ title }) => title === null ? 'Удалить эту задачу?' : `Удалить «${title}»?`,
+    confirmPhase: 'Удалить этап',
+    confirmJob: 'Удалить работу',
+    confirmTask: 'Удалить задачу',
+    taskLabel: 'Задача',
+    irreversible: 'Это действие нельзя отменить.',
     canStart: ({ count, names }) => count === 1 ? `После этого можно будет начать 1 задачу: ${names}.` : `После этого можно будет начать задачи (${count}): ${names}.`,
     andMore: ({ count }) => `ещё ${count}`,
-    stayIn: ({ count, title }) => count === 1 ? `Задача из него останется в «${title}».` : `Задачи из него (${count}) останутся в «${title}».`,
+    stayInJob: ({ count }) => count === 1 ? 'Задача из этого этапа останется в этой работе.' : `Задачи из этого этапа (${count}) останутся в этой работе.`,
     stayInList: ({ count }) => count === 1 ? 'Задача останется в вашем списке.' : `Задачи (${count}) останутся в вашем списке.`,
     incomplete: 'Некоторые задачи здесь нельзя открыть, поэтому от удаляемой могут зависеть и другие.',
 }, {

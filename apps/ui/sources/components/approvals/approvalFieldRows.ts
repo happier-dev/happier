@@ -181,13 +181,13 @@ export const UNNAMED_REFERENCE_VALUE = '—';
 
 /** The reference was read and has no name here; its exact id stays in Technical details. */
 export function isUnnamedApprovalReference(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading): boolean {
-    return reference !== undefined && reference.kind !== 'setting' && !reading.named && !reading.resolving && !reading.explained;
+    return reference !== undefined && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.resolving && !reading.explained;
 }
 
 /** The existing reader owns naming; an unresolved identity stays in Technical details. */
 export function readableApprovalReferenceText(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading,
     format?: (name: string) => string): string {
-    const name = reference && reference.kind !== 'setting' && !reading.named && !reading.explained
+    const name = reference && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.explained
         ? t(reading.resolving ? 'common.loading' : 'common.unavailable')
         : reading.unnamedHome ? t('settingsAccount.thisHomeTitle') : reading.text;
     return format ? format(name) : name;
