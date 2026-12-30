@@ -2181,7 +2181,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // The origin publisher answers with its own decision result and receipt.
       if (!outcome.ok) return await recordDelivery(projectApprovalResultDeliveryV1(outcome, localId));
       const delivered = SessionInputAdmissionResultV1Schema.safeParse(readRecord(outcome.result).delivery);
-      return delivered.success ? { delivery: delivered.data } : null;
+      if (delivered.success) return { delivery: delivered.data };
     }
     if (!deps.sessionSendMessage) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
     const observed = buildApprovalDecisionResult(request);

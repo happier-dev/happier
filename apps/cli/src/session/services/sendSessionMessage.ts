@@ -146,7 +146,7 @@ import {
   type SessionMessageModelSelectionInput,
 } from './resolveSessionMessageModel';
 import { requestInactiveSessionResume, type InactiveSessionResumeResult } from './requestInactiveSessionResume';
-import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
+import { isSessionDataKeyNamedByOwner, readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqualityEnvelope';
@@ -183,7 +183,7 @@ export type SendSessionMessageResult =
        * from `unsupported`, which claims this Session or daemon cannot do it at
        * all — see `InactiveSessionResumeResult`.
        */
-      code: Extract<InactiveSessionResumeResult, { ok: false }>['code'] | typeof SESSION_MODEL_CHOICE_BY_OWNER_V1;
+      code: Extract<InactiveSessionResumeResult, { ok: false }>['code'] | typeof SESSION_MODEL_CHOICE_BY_OWNER_V1 | 'content_unavailable';
       candidates?: string[];
       message?: string;
       providerError?: ProviderErrorV1;
@@ -329,6 +329,8 @@ type SendSessionMessageParams = Readonly<{
    * so the computer's own mark says it, and the Home is asked for the start.
    */
   targetRunsHere?: Readonly<{ stoppedByPerson: boolean }>;
+  /** This approval result may only be sealed to the asking Session's owner-bound key. */
+  requireOwnBoundResultKey?: true;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   /**
@@ -1829,6 +1831,12 @@ export async function sendSessionMessage(
         ? { admissionResult: rejectedProtectedInputBeforeAdmission(sessionTarget.code, 'session.message.target_lookup') }
         : {}),
     };
+  }
+  if (params.requireOwnBoundResultKey && (sessionTarget.mode !== 'e2ee' || sessionTarget.ctx.encryptionVariant !== 'dataKey'
+    || readSessionAccessProjectionRoleV1(sessionTarget.rawSession) !== 'owner' || sessionTarget.rawSession.dataEncryptionKey == null
+    || !await isSessionDataKeyNamedByOwner({ credential: params.credentials, session: sessionTarget.rawSession,
+      sessionId: sessionTarget.sessionId, dataKey: sessionTarget.ctx.encryptionKey }))) {
+    return { ok: false, code: 'content_unavailable', effectAttempted: false };
   }
   if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
     throw new Error('Pending localId must not be blank');

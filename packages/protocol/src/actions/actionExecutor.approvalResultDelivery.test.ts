@@ -12,6 +12,8 @@ import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import type { ActionOperationSnapshotV1 } from './operations/v1.js';
 import { createRpcCallError, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { encodeBase64 } from '../crypto/base64.js';
+import { sealSessionMessageDataKeyBundle } from '../crypto/sessionDataKeyBundleWebCrypto.js';
 
 type Delivery = NonNullable<ActionExecutorDeps['sessionSendMessage']>;
 type DeliveryArgs = Parameters<Delivery>[0];
@@ -38,6 +40,7 @@ async function askAndDecide(
     checkSettlement?: 'interrupted' | 'cancelled';
     /** The asking computer delivers its own answer; this is the Home's route to it, which may refuse by throwing. */
     reachComputer?: () => void;
+    publicationWithoutReceipt?: true | 'afterPublishing';
     /** The deciding person's page, which goes away while the approved work runs. */
     decidingPage?: AbortController;
   }>,
@@ -98,11 +101,16 @@ async function askAndDecide(
   } satisfies Partial<ActionExecutorDeps>;
   const computer = createActionExecutor(deps);
   const currentAccount = { accountId: 'account', serverId: 'home', serverIdentityId: 'home' };
-  const executor = options.reachComputer ? createActionExecutor({ ...deps,
+  const executor = options.reachComputer || options.publicationWithoutReceipt ? createActionExecutor({ ...deps,
     approvalRequestOutcomePublication: async ({ artifactId, context }) => {
-      options.reachComputer!();
-      return await computer.replayApprovedApprovalRequest({ artifactId, currentAccount,
+      options.reachComputer?.();
+      if (options.publicationWithoutReceipt === true) return { ok: true, result: { status: stored?.status } };
+      const publication = await computer.replayApprovedApprovalRequest({ artifactId, currentAccount,
         callerAuthority: context.authority === 'present_user' ? 'present_user' : 'account_automation' });
+      if (options.publicationWithoutReceipt === 'afterPublishing' && publication.ok) {
+        return { ok: true, result: { status: stored?.status } };
+      }
+      return publication;
     } }) : computer;
   expect(
     await executor.execute(
@@ -350,6 +358,41 @@ describe('approval result delivery is a receipt beside the run record', () => {
     expect(flow.deliveries.map(({ localId }) => localId)).toEqual(Array(sends).fill('approval-result:title-proposal'));
     expect(flow.read()).toMatchObject({ status: 'executed', delivery: sends === 2 ? { status: 'accepted' } : refused });
     expect(flow.effects).toEqual(['origin-session']);
+  });
+
+  it.each([['approve', 'executed'], ['reject', 'rejected']] as const)(
+    'sends the %s result once when the computer acknowledges the decision without a delivery receipt',
+    async (decision, status) => {
+      const localId = 'approval-result:title-proposal';
+      const delivery = { status: 'accepted', localId } as const;
+      const flow = await askAndDecide({ decision, publicationWithoutReceipt: true, deliver: async () => delivery });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { status, delivery } });
+      expect(flow.read()).toMatchObject({ status, delivery });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { status, delivery } });
+      expect(flow.deliveries).toMatchObject([{ sessionId: 'origin-session', localId }]);
+    },
+  );
+
+  it('keeps one encrypted result when the computer sends before acknowledging without a receipt', async () => {
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const attemptedCiphertexts: string[] = [];
+    const admitted = new Map<string, string>();
+    const flow = await askAndDecide({
+      decision: 'reject',
+      publicationWithoutReceipt: 'afterPublishing',
+      deliver: async ({ localId, message }) => {
+        if (!localId) throw new Error('Approval result reached Pending without a local ID');
+        const ciphertext = encodeBase64(await sealSessionMessageDataKeyBundle(message, key), 'base64');
+        attemptedCiphertexts.push(ciphertext);
+        // Home's Pending transport rejects different bytes at the same input identity.
+        if (admitted.has(localId)) return { status: 'rejected', code: 'session_input_idempotency_conflict' };
+        admitted.set(localId, ciphertext);
+        return { status: 'accepted', localId };
+      },
+    });
+    expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'rejected' } });
+    expect(new Set(attemptedCiphertexts).size).toBe(2);
+    expect([...admitted.keys()]).toEqual(['approval-result:title-proposal']);
   });
 
   describe('when the Home refuses the call to the asking computer before forwarding it', () => {

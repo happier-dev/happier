@@ -1247,17 +1247,25 @@ it('asks the guest before archiving and runs once after their answer', async () 
   expect((await readRow(ownId)).archivedAt).toBeNull();
 }, 180_000);
 
-it("returns the guest's answer to the Agent that asked before archiving", async () => {
-  const journey = await openGuestJourney('plain', { 'session.archive': { approvalRequiredSurfaces: ['agent'] } });
+it.each(['plain', 'e2ee'] as const)("returns the %s guest's answer to the Agent that asked before archiving", async mode => {
+  const policy = { 'session.archive': { approvalRequiredSurfaces: ['agent'] as const } };
+  const key = randomBytes(32);
+  const journey = await openGuestJourney(mode, mode === 'plain' ? policy : undefined, 'admin', { key });
   const { fixture, guest, sessionId, ownId, unsharedId, createExecutor, socket, bootstrap } = journey;
   const { home, serverId, features } = fixture;
   // The asking computer is reachable, and the guest answers from a separate CLI.
-  const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true,
+  const device = mode === 'e2ee' ? await openGuestDevice(fixture, guest, createExecutor, bootstrap) : null;
+  const daemon = device ?? await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true,
     createExternalActionExecutor: ({ credentials, requester }) =>
       createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) });
-  fixture.cleanups.push(() => daemon.close());
-  const guestCli = createCliActionExecutorFromCredentials({ credentials: guest.credentials, serverId,
-    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => guest.credentials,
+  if (!device) fixture.cleanups.push(() => daemon.close());
+  if (device) {
+    await device.saveActions(policy);
+    await device.sendAnyRequest();
+  }
+  const credentials = { ...(device?.credentials ?? guest.credentials), credentialProvenance: 'stored_session' as const };
+  const guestCli = createCliActionExecutorFromCredentials({ credentials, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => credentials,
     resolveServerFeaturesSnapshot: () => features });
   const agent = await runAgent(fixture, journey, guest.accountId, daemon.machineSocket);
   await agent.ask();
@@ -1267,13 +1275,13 @@ it("returns the guest's answer to the Agent that asked before archiving", async 
   expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
   const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
   const readRequest = () => runWithServerHttpBaseUrl(home.baseUrl, () => createCliApprovalsArtifactStore({
-    credentials: guest.credentials, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl,
+    credentials, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl,
   }).approvalsGet({ artifactId, serverId }));
   const request = StoredApprovalRequestSchema.parse(await readRequest());
   expect(request).toMatchObject({ status: 'open', approval: { flow: 'deferred' },
     executionOriginV1: { accountId: guest.accountId, caller: { kind: 'session', sessionId },
       requesterSessionMachineId: home.machineId } });
-  expect(request.executionOriginV1.externalActionExecutionAuthorization).toBeUndefined();
+  if (mode === 'plain') expect(request.executionOriginV1.externalActionExecutionAuthorization).toBeUndefined();
   expect(await agent.act('approval.request.decide', { artifactId, decision: 'approve' })).toMatchObject({ ok: false });
   expect(await readRequest()).toMatchObject({ status: 'open' });
   expect((await readRow(ownId)).archivedAt).toBeNull();
@@ -1291,10 +1299,58 @@ it("returns the guest's answer to the Agent that asked before archiving", async 
     socket, sessionId, token: bootstrap?.credentials.token ?? guest.credentials.token,
     deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
   }));
-  expect(answer).toMatchObject({ didMaterialize: true, localId, message: { content: { t: 'plain' } } });
-  expect(JSON.stringify(answer.message?.content)).toContain(artifactId);
-  expect(JSON.stringify(answer.message?.content)).toContain('rejected');
+  expect(answer).toMatchObject({ didMaterialize: true, localId,
+    message: { content: { t: mode === 'plain' ? 'plain' : 'encrypted' } } });
+  const content = answer.message?.content;
+  const opened = content?.t === 'encrypted'
+    ? decryptSessionPayload({ ctx: { encryptionKey: key, encryptionVariant: 'dataKey' }, ciphertextBase64: content.c })
+    : content;
+  expect(JSON.stringify(opened)).toContain(artifactId);
+  expect(JSON.stringify(opened)).toContain('rejected');
   expect((await readRow(ownId)).archivedAt).toBeNull();
+}, 180_000);
+
+it("requires the asking Session's owner-bound key to deliver a guest's decision", async () => {
+  const key = randomBytes(32);
+  const journey = await openGuestJourney('e2ee', undefined, 'admin', { key });
+  const { fixture, guest, sessionId, createExecutor, bootstrap } = journey;
+  const { home, serverId, features } = fixture;
+  if (!guest.keys || !guest.secret) throw new Error('Missing guest keys');
+  const secret = guest.secret;
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
+  await device.saveActions({}, { 'session.message.send': ['agent'] });
+  await device.sendAnyRequest();
+  const targetId = await createSession(home, { ...guest, recipientPublicKey: guest.keys.publicKey, ownerSecret: secret, active: true });
+  const agent = await runAgent(fixture, journey, guest.accountId, device.machineSocket);
+  await agent.ask();
+  await agent.begin('ask a different Session');
+  const asked = await agent.act('session.message.send', { sessionId: targetId, localId: 'cross-session', message: 'Continue', reply: 'wait', timeoutSeconds: 1 });
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : asked);
+  const localId = `approval-result:${artifactId}`;
+  const nameKey = (namedKey: Uint8Array) => db.session.update({ where: { id: sessionId }, data: {
+    ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: { type: 'legacy', secret }, randomBytes: nacl.randomBytes,
+      ownerMetadata: { v: 1, sessionId, sessionKeyDigest: digestScopedSessionKey(sessionId, namedKey),
+        workspace: { machineId: home.machineId, path: home.baseDir } },
+    })),
+  } });
+  const credentials = { ...device.credentials, credentialProvenance: 'stored_session' as const };
+  const cli = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: home.baseUrl,
+    serverIdentityId: home.serverId, readCredentials: async () => credentials, resolveServerFeaturesSnapshot: () => features });
+  const decide = () => runWithServerHttpBaseUrl(home.baseUrl, () => cli.execute('approval.request.decide',
+    { artifactId, decision: 'reject' }, { surface: 'cli', authority: 'present_user', serverId,
+      runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } }));
+  await nameKey(randomBytes(32));
+  const rejected = await decide();
+  expect(rejected, JSON.stringify(rejected)).toMatchObject({ ok: true, result: { status: 'rejected',
+    delivery: { status: 'rejected', failureCause: { errorCode: 'content_unavailable' } } } });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId, localId } })).toBe(0);
+  await nameKey(key);
+  const delivered = await decide();
+  expect(delivered, JSON.stringify(delivered)).toMatchObject({ ok: true, result: { status: 'rejected',
+    delivery: { status: 'accepted', localId } } });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId, localId } })).toBe(1);
 }, 180_000);
 
 it("changes nothing for an encrypted guest whose choices and keys the owner's computer doesn't hold", async () => {
