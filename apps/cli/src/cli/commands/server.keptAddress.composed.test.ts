@@ -2,6 +2,9 @@ import { X509Certificate } from 'node:crypto';
 import dns from 'node:dns';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
 import { describe, expect, it, vi } from 'vitest';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -67,6 +70,8 @@ async function withCertificateHome(run: (home: Readonly<{
   saved: string;
   announced: string;
   profileId: string;
+  caCertificatePath: string;
+  homeDir: string;
   output: ReturnType<typeof captureConsoleLogAndMuteStdout>;
   requests: readonly RecordedRequest[];
   countGatewayConnections(): number;
@@ -75,6 +80,7 @@ async function withCertificateHome(run: (home: Readonly<{
 }>) => Promise<void>, options: Readonly<{
   keptAddressOrder: KeptAddressOrder;
   acceptAnnouncedCertificate?: boolean;
+  requirePlainProvision?: boolean;
   acceptSavedCertificate?: boolean;
   unknownMethod?: boolean;
   admitSavedAddress?: boolean;
@@ -135,6 +141,14 @@ async function withCertificateHome(run: (home: Readonly<{
         }));
       } else if (request.url === '/v1/auth/mtls') {
         if (acceptsCertificate(route) && presentedClientCertificate) {
+          if (options.requirePlainProvision) {
+            const body: Buffer[] = [];
+            for await (const chunk of request) body.push(Buffer.from(chunk));
+            if (JSON.parse(Buffer.concat(body).toString('utf8')).provisionPlain !== true) {
+              response.writeHead(403).end(JSON.stringify({ error: 'keyed-authentication-required' }));
+              return;
+            }
+          }
           response.end(JSON.stringify({ success: true, token: acceptedCertificateToken }));
         } else {
           response.writeHead(401).end();
@@ -237,7 +251,7 @@ async function withCertificateHome(run: (home: Readonly<{
       }
       const { id: profileId } = await getServerProfile(options.setByUrl ? 'custom' : 'Certificate Home');
       reloadConfiguration();
-      await run({ saved, announced, profileId, output, requests, countGatewayConnections: () => gatewayConnections,
+      await run({ saved, announced, profileId, caCertificatePath: server.caCertificatePath, homeDir, output, requests, countGatewayConnections: () => gatewayConnections,
         answerAnnouncedAs(identity) { announcedIdentity = identity; },
         redirectSavedRead(path, sameOrigin) {
           savedRedirect = { path, location: sameOrigin ? '/v1/features-alias' : `${announced}${path}` };
@@ -817,3 +831,57 @@ describe('certificate Home saved at a second HTTPS address', () => {
     });
   });
 });
+
+it.skipIf(process.platform === 'win32')('accepts a newcomer certificate confirmation after the real sign-in menu', async () => {
+  await withCertificateHome(async ({ caCertificatePath, homeDir, profileId }) => {
+    const driver = String.raw`
+import errno, fcntl, os, pty, select, signal, struct, sys, termios, time
+
+pid, terminal = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
+    os.execv(sys.argv[1], sys.argv[1:])
+
+seen = b''
+questions = [(b'Esc cancels.', b'3'),
+             (b'New here? This makes an Account without end-to-end encryption. [y/N]? ', b'y\r')]
+deadline = time.monotonic() + 40
+try:
+    while time.monotonic() < deadline:
+        if not select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        try:
+            seen += os.read(terminal, 2048)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            break
+        if questions and questions[0][0] in seen:
+            _, answer = questions.pop(0)
+            assert os.write(terminal, answer) == len(answer)
+            if not questions:
+                deadline = time.monotonic() + 8
+    print({2: 'no menu', 1: 'no question', 0: 'answer sent'}[len(questions)])
+finally:
+    os.close(terminal)
+    if os.waitpid(pid, os.WNOHANG)[0] == 0:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+`;
+    const { stdout } = await promisify(execFile)('python3', [
+      '-c', driver, process.execPath, '--conditions=happier-source',
+      '--import', '../../packages/cli-common/registerSourceRuntime.mjs',
+      'src/index.ts', 'auth', 'login', '--no-daemon-start',
+    ], {
+      cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+      env: {
+        PATH: process.env.PATH, HOME: homeDir, HAPPIER_HOME_DIR: homeDir, HAPPIER_NO_BROWSER_OPEN: '1',
+        NO_PROXY: '127.0.0.1', TERM: 'xterm-256color', NODE_EXTRA_CA_CERTS: caCertificatePath,
+        NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE,
+      },
+    });
+    expect(stdout.trim()).toBe('answer sent');
+    const credential = await readStoredCredentialCustodyForServerId(profileId);
+    expect(credential?.token === acceptedCertificateToken).toBe(true);
+  }, { keptAddressOrder: 'observe then set', acceptAnnouncedCertificate: true, requirePlainProvision: true });
+}, 60_000);

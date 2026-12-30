@@ -22,6 +22,7 @@ import { describeThisComputer } from '@/auth/describeThisComputer';
 import { onTerminalEnter } from '@/ui/onTerminalEnter';
 import { openBrowser, BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT } from '@/ui/openBrowser';
 import type { AuthMethod } from "./ink/AuthSelector";
+import { cleanupStdinAfterInk } from './ink/cleanupStdinAfterInk';
 import type { CliHomeCertificateMethod } from "@/auth/cliHomeCertificateSignIn";
 import { certificateAddressUnavailable, certificateGatewayNeeded, planCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import { activeMachineRegistrationServerId, ensureLocalMachineId, readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -690,7 +691,7 @@ async function selectAuthenticationMethod(
         import('react'),
     ]);
     if (signal?.aborted) return null;
-    return new Promise((resolve) => {
+    const method = await new Promise<AuthMethod | null>((resolve) => {
         let hasResolved = false;
         let app: ReturnType<typeof render> | null = null;
 
@@ -719,6 +720,8 @@ async function selectAuthenticationMethod(
         signal?.addEventListener('abort', onAbort, { once: true });
         if (signal?.aborted) onAbort();
     });
+    await cleanupStdinAfterInk({ stdin: process.stdin });
+    return method;
 }
 
 async function printTerminalMobilePairing(mobileUrl: string): Promise<void> {
