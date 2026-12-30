@@ -72,7 +72,7 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
         if (seen.has(placement.id)) throw new Error(`Duplicate composer placement id: ${placement.id}`);
         seen.add(placement.id);
         const presetPlacement = params.pinnedControlIds
-            ? (params.pinnedControlIds.includes(controlId) ? 'pinned' : 'overflow')
+            ? (params.pinnedControlIds.includes(controlId) ? 'pinned' as const : 'overflow' as const)
             : undefined;
         const allowedPlacements = presetPlacement ? [presetPlacement] : params.newSession && (controlId === 'machine' || controlId === 'path')
             ? ['pinned', 'overflow'] as const
