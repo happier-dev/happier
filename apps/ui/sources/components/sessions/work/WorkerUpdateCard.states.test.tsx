@@ -351,7 +351,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         await screen.pressByTestIdAsync('permission-footer.allow');
         await vi.waitFor(() => expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
             sessionId: worker.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-            payload: { id: 'first', approved: true },
+            payload: { id: 'first', requestCreatedAt: 1, approved: true },
         })));
         worker = { ...worker, agentStateVersion: worker.agentStateVersion + 1, pendingPermissionRequestCount: 0,
             agentState: { requests: {} } };
@@ -423,7 +423,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         await card.pressByTestIdAsync('permission-footer.allow');
         await vi.waitFor(() => expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
             sessionId: worker.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-            payload: { id: 'worker-request', approved: true },
+            payload: { id: 'worker-request', requestCreatedAt: 1, approved: true },
         })));
     });
 

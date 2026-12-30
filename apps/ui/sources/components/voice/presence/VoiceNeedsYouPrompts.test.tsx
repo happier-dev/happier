@@ -82,7 +82,7 @@ describe('VoiceNeedsYouPrompts', () => {
         await screen.pressByTestIdAsync('permission-footer.allow');
         expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
             serverUrl: 'https://session-actions.test', method: `${address.sessionId}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
-            params: { id: 'voice-request', approved: true },
+            params: { id: 'voice-request', requestCreatedAt: 1, approved: true },
         }));
     });
 });

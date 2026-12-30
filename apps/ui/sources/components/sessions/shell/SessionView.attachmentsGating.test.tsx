@@ -471,7 +471,7 @@ describe('SessionView attachments gating', () => {
     expect(storage.getState().sessions.s1.thinking).toBe(false);
   });
 
-  it('tells the transcript that an inactive Session is out of reach while its Machine is offline', async () => {
+  it('keeps the transcript answerable while only the Machine of its Session is offline', async () => {
     const tree = (await renderScreen(<AppPaneProvider>
           <SessionView id="s1" />
         </AppPaneProvider>)).tree;
@@ -485,7 +485,7 @@ describe('SessionView attachments gating', () => {
     });
 
     await waitForHomeGovernance(() => expect(uploadPrerequisites.machineReachability).toBe('unreachable'));
-    await waitForHomeGovernance(() => expect(readInteraction()).toMatchObject({ permissionDisabledReason: 'inactive', machineOffline: true }));
+    await waitForHomeGovernance(() => expect(readInteraction()).toMatchObject({ canApprovePermissions: true, permissionDisabledReason: undefined, machineOffline: true }));
   });
 
   it('does not wire drag/drop/paste attachments when attachments.uploads is disabled', async () => {

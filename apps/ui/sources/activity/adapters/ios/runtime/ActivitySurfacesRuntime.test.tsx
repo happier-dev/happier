@@ -2612,7 +2612,7 @@ describe('ActivitySurfacesRuntime', () => {
             metadata: { flavor: 'claude', path: '/repo', host: 'tester', machineId: 'machine_1' },
         });
         const sessionTarget = createActivityLiveSessionTarget(session.id, 'server-a');
-        const target = createLiveActivityAskTarget(sessionTarget, 'request-1', choiceId);
+        const target = createLiveActivityAskTarget(sessionTarget, 'request-1', choiceId, session.agentState!.requests!['request-1']!.createdAt!);
         const delivery = createDeferred<void>();
         let delivered = false;
         addUserInteractionListener.mockImplementationOnce(listener => {
