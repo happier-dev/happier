@@ -47,8 +47,8 @@ const onDownload = vi.fn();
 const onSaveCopy = vi.fn(async () => {});
 const onUseNewest = vi.fn(async () => {});
 
-async function show(state: ConnectedEditorState, readingSaved = false) {
-    const element = <ConnectedEditorPresenter fileName="prices.xlsx" state={state} readingSaved={readingSaved} selected={review} onClose={onClose} onLeave={() => {}}
+async function show(state: ConnectedEditorState, props: { readingSaved?: boolean; awayComputer?: string; canDownload?: boolean } = {}) {
+    const element = <ConnectedEditorPresenter fileName="prices.xlsx" state={state} {...props} selected={review} onClose={onClose} onLeave={() => {}}
         onFrameEvent={onFrameEvent} onTryAgain={onTryAgain} onDownload={onDownload}
         viewer={(notice) => <>{notice}<FileOnPage /></>}
         twoVersions={(refused) => <ConnectedEditorTwoVersions changed={refused.changed} stopped={refused.stopped}
@@ -115,7 +115,7 @@ describe('a document in the person’s own editor', () => {
 
     it('says the file is back only when it was saved and the page shows it', async () => {
         const back = t('files.pane.page.connectedEditorSaved');
-        await show(ended({ kind: 'saved', edition }), true);
+        await show(ended({ kind: 'saved', edition }), { readingSaved: true });
         expect(text()).toContain('the file');
         expect(text()).not.toContain(back);
         await show(ended({ kind: 'saved', edition }));
@@ -191,6 +191,24 @@ describe('a document in the person’s own editor', () => {
         expect(frame()!.referrerPolicy).toBe('no-referrer');
         expect(frame()!.sandbox).not.toContain('top-navigation');
         expect(String(frame()!.allow).split('; ').filter(value => value.startsWith('fullscreen'))).toEqual([`fullscreen ${editorOrigin}`]);
+    });
+
+    it('says under the open editor’s head where typed letters are while the computer is away, and keeps the same frame through recovery', async () => {
+        const open = { kind: 'open', launch } as const;
+        const away = t('files.pane.page.computerOff', { machine: 'Shop computer' });
+        await show(open);
+        await say(ready, window.origin);
+        await show(open, { awayComputer: 'Shop computer' });
+        const line = () => screen!.getTextContent(screen!.findByTestId('connected-editor-away')!);
+        expect(line()).toContain(away);
+        expect(line()).toContain(t('files.pane.page.connectedEditorAway'));
+        await show(open, { awayComputer: 'Shop computer', canDownload: true });
+        expect(line()).toContain(t('files.pane.page.connectedEditorAwayDownload'));
+        await show(open);
+        expect(text()).not.toContain(away);
+        expect(frame()).toBeDefined();
+        expect(mountedFrame).toHaveBeenCalledOnce();
+        expect(view.postMessage).toHaveBeenCalledOnce();
     });
 
     it('keeps the mounted editor and one launch across the phone viewport breakpoint', async () => {

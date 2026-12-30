@@ -206,8 +206,12 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorOtherAddress: string;
         connectedEditorOtherAddressFix: string;
         connectedEditorMacro: string;
+        connectedEditorAway: string;
+        connectedEditorAwayDownload: string;
         connectedEditorStopped: string;
         connectedEditorStoppedSaved: string;
+        connectedEditorUnconfirmed: string;
+        connectedEditorUnconfirmedMore: string;
         connectedEditorStoppedNone: string;
         connectedEditorStoppedRefused: string;
         connectedEditorElsewhere: string;
@@ -500,8 +504,12 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorOtherAddress: "Your document editor gives out a different address.",
             connectedEditorOtherAddressFix: "Its server has to use the address you connected.",
             connectedEditorMacro: "This file has macros, so your document editor can’t open it.",
+            connectedEditorAway: "What you typed since the last save is only in your editor. Keep this page open, or copy it from there.",
+            connectedEditorAwayDownload: "What you typed since the last save is only in your editor. Keep this page open, or download it there.",
             connectedEditorStopped: "Your document editor stopped.",
             connectedEditorStoppedSaved: "Your last save is here. Anything you typed after it may be missing.",
+            connectedEditorUnconfirmed: "It isn’t clear whether your last changes were saved.",
+            connectedEditorUnconfirmedMore: "Look at the file here before you go on.",
             connectedEditorStoppedNone: "Nothing was saved there, so your file is unchanged.",
             connectedEditorStoppedRefused: "Your last changes couldn’t be saved here.",
             connectedEditorElsewhere: "Open in your document editor.",

@@ -20,6 +20,7 @@ import { composeMountedHostApiHandlerFactories } from '@/components/plugins/surf
 import type { BoundPluginSurfaceMountedHostApiHandlersFactory } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 
 import { PluginMachineExecutionChipFitContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
+import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
@@ -126,6 +127,7 @@ export function createPluginDetailsDestinationLaunchScopeFacts(input: Readonly<{
     return Object.freeze({
         serverId: input.mount.serverId ?? null,
         machineId: input.mount.machineId ?? null,
+        projectionPhase: input.mount.projectionPhase,
         interactionEnabled: input.mount.projectionPhase === 'current'
             && input.mount.projectionInteractionEnabled === true,
     });
@@ -1141,18 +1143,19 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     const openSurface = targetNavigationBinding?.openSurface ?? fallbackOpenSurface;
     const resource = props.resolution.resource;
     const tabKey = props.details.tab.key;
-    const authority = React.useMemo(() => (
+    const authorityInput = React.useMemo(() => (
         scope && props.resolution.kind === 'available'
-            ? resolvePluginSurfaceLaunchAuthority({
+            ? {
                 placement: props.resolution.placement,
                 accountLifetime: scope.accountLifetime,
                 scoped: createPluginDetailsDestinationLaunchScopeFacts({
                     projection: props.projection,
                     mount: props.mount,
                 }),
-            })
+            }
             : null
     ), [props.mount, props.projection, props.resolution, scope]);
+    const authority = React.useMemo(() => authorityInput && resolvePluginSurfaceLaunchAuthority(authorityInput), [authorityInput]);
     const subscribe = React.useCallback((onStoreChange: () => void) => (
         scope ? scope.store.subscribe(onStoreChange) : () => {}
     ), [scope]);
@@ -1174,9 +1177,20 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     const fileLaunchField = useDetailsTabPresentationField(DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD);
     const retainedFileLaunch = fileLaunchField?.value as PluginDetailsDestinationLaunch | undefined;
     const currentDelivered = delivered ?? retainedFileLaunch ?? null;
+    const workspaceFileFrame = currentDelivered?.renderFrame && (
+        currentDelivered.binding?.openableContent?.ref.kind === 'workspaceFile'
+        || currentDelivered.binding?.openableWorkspaceFile !== undefined
+    );
+    // A delivered file frame can keep a live editor. Check the same producer
+    // identity against its retained placement without admitting new handoffs.
+    const retainedAuthority = !authority && workspaceFileFrame && authorityInput
+        ? resolvePluginSurfaceLaunchAuthority({ ...authorityInput, allowRetainedOffline: true })
+        : null;
+    const retainedMachineRemoved = useServerMachineRemoved(retainedAuthority?.serverId, retainedAuthority?.machineId);
+    const deliveredAuthority = authority ?? (retainedMachineRemoved ? null : retainedAuthority);
     const deliveredIsCurrent = props.resolution.kind === 'available' && isCurrentDetailsDestinationLaunch({
         launch: currentDelivered,
-        authority,
+        authority: deliveredAuthority,
         targetKind: props.targetKind,
         resource,
         tabKey,

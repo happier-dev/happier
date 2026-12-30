@@ -50,7 +50,7 @@ type FrameEvent = Readonly<{ kind: 'loaded' | 'failed'; origin: string }>;
 
 export type ConnectedOfficeEditorState =
     | Readonly<{ kind: 'idle' | 'opening' | 'cancelling' }>
-    | Readonly<{ kind: 'unreachable' }>
+    | Readonly<{ kind: 'unreachable'; wasOpen?: true }>
     | Readonly<{ kind: 'open'; launch: OfficeEditorLaunch }>
     | Readonly<{ kind: 'openElsewhere' | 'closing'; review: Review }>
     | Readonly<{ kind: 'ended'; review: Review; neverOpened?: true; outcome: Outcome }>;
@@ -70,7 +70,7 @@ type Attempt = {
     stopReason: 'close' | 'frameFailed' | null;
     stopRequested: boolean;
     watching: boolean;
-    observe(): void;
+    observe(waitForPublication?: boolean): void;
 };
 
 const idle = { kind: 'idle' } as const;
@@ -149,7 +149,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         current.stopReason = reason;
         publish(current, { kind: 'cancelling' });
         if (stillOpening) return;
-        current.observe();
+        current.observe(false);
         stop(current);
     };
 
@@ -164,7 +164,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         const current: Attempt = {
             mount, requestId, review, controller: new AbortController(), state: { kind: 'opening' },
             operation: null, editorOrigin: null, frameLoaded: false, checkingClose: false,
-            stopReason: null, stopRequested: false, watching: false, observe: () => observe(),
+            stopReason: null, stopRequested: false, watching: false, observe: waitForPublication => observe(waitForPublication),
         };
         attempt.current = current;
         publish(current, current.state);
@@ -197,13 +197,13 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 conclude(settled);
             }
         };
-        const observe = () => {
+        const observe = (waitForPublication = true) => {
             if (current.watching) return;
             current.watching = true;
             observed = true;
             void observeActionOperationByRequestId({
                 serverId, accountId, machineId, requestIdentity: { actionId, requestId },
-                requesterScopedLookup: true, signal,
+                requesterScopedLookup: true, waitForPublication, signal,
                 onUpdate(operation) {
                     if (!isCurrent(current)) return;
                     current.operation = operation;
@@ -218,12 +218,18 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                         stop(current);
                     }
                 },
-                onUnavailable: refuse,
+                onUnavailable(code) {
+                    // Once the editor has opened, a read that can't be made is no result of the editing.
+                    if (current.editorOrigin !== null || isActionOutcomeUnknownErrorCodeV1(code)) return;
+                    refuse(code);
+                },
             }).then(operation => {
                 if (!isCurrent(current)) return;
                 current.watching = false;
                 if (!operation) {
-                    if (current.state.kind !== 'ended') publish(current, { kind: 'unreachable' });
+                    if (current.state.kind !== 'open' && current.state.kind !== 'ended') {
+                        publish(current, { kind: 'unreachable', ...(current.editorOrigin !== null && { wasOpen: true as const }) });
+                    }
                     return;
                 }
                 const outcome = officeEditorOutcome.safeParse(operation.result);
@@ -254,7 +260,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 || isMachineRequestReachabilityFailure(createActionExecuteFailureError(result));
             if (outcomeUnknown) {
                 if (!current.stopReason) publish(current, { kind: 'unreachable' });
-                observe();
+                observe(!current.stopReason);
             } else if (unreachable) {
                 if (current.stopReason === 'close') finishWithoutSave(edition);
                 else publish(current, { kind: 'unreachable' });
@@ -273,7 +279,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
             return;
         }
         if (current.stopReason) {
-            observe();
+            observe(false);
             return;
         }
 
@@ -281,7 +287,8 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         if (launch.success) {
             try { current.editorOrigin = new URL(launch.data.editorUrl).origin; }
             catch { refuse('invalid_action_output'); return; }
-            observe();
+            // This operation answered, so its record exists: a missing one is gone, not late.
+            observe(false);
             if (!current.operation || !isActionOperationTerminal(current.operation.state)) {
                 publish(current, { kind: 'open', launch: launch.data });
             }
@@ -313,9 +320,13 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 return;
             }
             if (!input || current?.state.kind !== 'open' || current.checkingClose) return;
+            const startClosing = () => {
+                publish(current, { kind: 'closing', review: current.review });
+                current.observe(false);
+            };
             if (Platform.OS === 'web') {
                 if (!current.frameLoaded) cancelOpening(current, 'close');
-                else publish(current, { kind: 'closing', review: current.review });
+                else startClosing();
                 return;
             }
             // Native reports only load errors. Guest operations have no progress push.
@@ -333,7 +344,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 current.operation = operation;
                 cancelOpening(current, 'close');
             } else {
-                publish(current, { kind: 'closing', review: current.review });
+                startClosing();
             }
         },
         reportFrameEvent(event: FrameEvent) {

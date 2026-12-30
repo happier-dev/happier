@@ -1,5 +1,6 @@
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { PluginUiProjectionPhase } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { PluginUiDestinationProjection } from '@/sync/domains/plugins/ui/projection';
 import {
     PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY,
@@ -82,6 +83,7 @@ export function createPluginSurfaceLaunchAuthority(input: Readonly<{
 export function resolveSelectedPluginSurfaceLaunchAuthority(input: Readonly<{
     placement: PluginUiDestinationProjection | null;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
+    allowRetainedOffline?: true;
 }>): PluginSurfaceLaunchAuthority | null {
     if (!input.placement || input.accountLifetime?.isCurrent() === false) return null;
     const occurrenceId = typeof input.placement.occurrenceId === 'string'
@@ -106,11 +108,12 @@ export function resolveSelectedPluginSurfaceLaunchAuthority(input: Readonly<{
     }
     const origin = readPluginUiContributionOrigin(input.placement);
     const executionOrigin = origin?.executionOrigin ?? null;
+    const canPresent = origin?.phase === 'current' && origin.interactionEnabled === true
+        || input.allowRetainedOffline === true && origin?.phase === 'retainedOffline';
     if (
         !origin
         || !occurrenceId
-        || origin.phase !== 'current'
-        || origin.interactionEnabled !== true
+        || !canPresent
         || (
             executionOrigin !== null
             && (
@@ -139,6 +142,7 @@ export type PluginSurfaceScopedLaunchFacts = Readonly<{
     serverId: string | null;
     machineId: string | null;
     interactionEnabled: boolean;
+    projectionPhase?: PluginUiProjectionPhase;
 }>;
 
 function hasContributionOriginField(placement: PluginUiDestinationProjection): boolean {
@@ -156,6 +160,8 @@ export function resolvePluginSurfaceLaunchAuthority(input: Readonly<{
     placement: PluginUiDestinationProjection | null;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     scoped?: PluginSurfaceScopedLaunchFacts | null;
+    /** Only for a delivered workspace file frame matching its retained placement. */
+    allowRetainedOffline?: true;
 }>): PluginSurfaceLaunchAuthority | null {
     if (!input.placement || input.accountLifetime?.isCurrent() === false) return null;
 
@@ -171,6 +177,7 @@ export function resolvePluginSurfaceLaunchAuthority(input: Readonly<{
         return resolveSelectedPluginSurfaceLaunchAuthority({
             placement: input.placement,
             accountLifetime: input.accountLifetime,
+            allowRetainedOffline: input.allowRetainedOffline,
         });
     }
 
@@ -182,7 +189,8 @@ export function resolvePluginSurfaceLaunchAuthority(input: Readonly<{
     if (
         !scoped
         || !occurrenceId
-        || scoped.interactionEnabled !== true
+        || (scoped.interactionEnabled !== true
+            && !(input.allowRetainedOffline === true && scoped.projectionPhase === 'retainedOffline'))
         || !scoped.machineId
     ) {
         return null;

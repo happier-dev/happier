@@ -78,6 +78,11 @@ export function ConnectedEditorNewsLine(props: Readonly<{
         const what = t('files.pane.page.connectedEditorRefused');
         return <SurfaceFreshnessLine testID="connected-editor-refused" tone="warning" emphasis={what} reason={what} />;
     }
+    if (news.kind === 'unconfirmed') {
+        const what = t('files.pane.page.connectedEditorUnconfirmed');
+        return <SurfaceFreshnessLine testID="connected-editor-unconfirmed" tone="warning" emphasis={what}
+            reason={`${what} ${t('files.pane.page.connectedEditorUnconfirmedMore')}`} />;
+    }
     if (news.kind === 'stopped') {
         const what = t('files.pane.page.connectedEditorStopped');
         return <SurfaceFreshnessLine testID={`connected-editor-stopped-${news.lastSave}`} tone="warning" emphasis={what}

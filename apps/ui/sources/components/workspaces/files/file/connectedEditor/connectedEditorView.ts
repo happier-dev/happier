@@ -26,6 +26,8 @@ export type ConnectedEditorNews =
     | Readonly<{ kind: 'saved' }>
     | Readonly<{ kind: 'notOpened'; why: ConnectedEditorNotOpened }>
     | Readonly<{ kind: 'notSaved' }>
+    /** The editor was open and its result never arrived: the last changes may be saved or not. */
+    | Readonly<{ kind: 'unconfirmed' }>
     | Readonly<{ kind: 'stopped'; lastSave: 'none' | 'saved' | 'refused' }>;
 
 /** The server without its scheme: "office.acme.example". */
@@ -39,7 +41,8 @@ type Recovery = Readonly<{ id: string }>;
 /** The state of `useConnectedOfficeEditor`, as far as it is shown. */
 export type ConnectedEditorState =
     | Readonly<{ kind: 'idle' | 'opening' | 'cancelling' }>
-    | Readonly<{ kind: 'unreachable'; code?: string }>
+    /** wasOpen: the result of an editor that was open is unknown. */
+    | Readonly<{ kind: 'unreachable'; wasOpen?: true }>
     | Readonly<{ kind: 'open'; launch: ConnectedEditorLaunch }>
     | Readonly<{ kind: 'openElsewhere' | 'closing'; review: ConnectedEditorIdentity }>
     /** neverOpened: the request to open was itself refused, so there is nothing that could have been saved. */
@@ -88,7 +91,7 @@ export function resolveConnectedEditorView(state: ConnectedEditorState): Connect
         case 'open': return { kind: 'stage', stage: { kind: 'open', launch: state.launch } };
         case 'closing': return { kind: 'stage', stage: { kind: 'closing' } };
         case 'openElsewhere': return viewer({ kind: 'elsewhere' });
-        case 'unreachable': return viewer({ kind: 'notOpened', why: 'cannotLoad' });
+        case 'unreachable': return viewer(state.wasOpen ? { kind: 'unconfirmed' } : { kind: 'notOpened', why: 'cannotLoad' });
         case 'ended': break;
     }
     const { outcome } = state;

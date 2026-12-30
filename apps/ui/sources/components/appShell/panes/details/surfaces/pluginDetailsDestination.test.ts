@@ -17,6 +17,7 @@ import {
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
 import { createMachineFixture, renderHook, renderScreen as renderPanelScreen } from '@/dev/testkit';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { storage } from '@/sync/domains/state/storageStore';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { DetailsTabState } from '../workspace/detailsWorkspaceTypes';
@@ -251,6 +252,70 @@ describe('pluginDetailsDestination', () => {
             expect(await content?.read({ ref: content.ref, expectedRevision: 'revision-1', maxBytes: 22 })).toMatchObject({ status: 'ready' });
         }
     });
+    it.each(['replacement occurrence', 'removed computer', 'withdrawn last share'] as const)(
+        'keeps the delivered workspace File frame mounted offline until a %s', async withdrawal => {
+            const { placement, projection } = createDetailsTabProjection();
+            const details = createDetailsRenderInput();
+            const binding = createPrivateBinding();
+            const onMount = vi.fn();
+            const unavailableFallback = vi.fn();
+            function FileFrame() {
+                React.useEffect(() => { onMount(); }, []);
+                return null;
+            }
+            let stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging>;
+            function Launcher() { stage = usePluginDetailsDestinationLaunchStaging(); return null; }
+            const view = (selected: PluginUiSurfacePlacementProjection, phase: PluginUiProjectionPhase) => {
+                const renderer = createPluginDetailsDestinationSurfaceRenderer({
+                    targetKind: 'session',
+                    projection: { ...projection, surfacePlacementsById: { [selected.id]: selected } },
+                    mount: { sessionId: 'session-1', machineId: 'machine-1', serverId: runtime.serverId,
+                        platform: 'web', projectionPhase: phase, projectionInteractionEnabled: phase === 'current' },
+                });
+                return React.createElement(PluginDetailsDestinationLaunchScope, null,
+                    React.createElement(Launcher), React.createElement(DetailsSurfaceTabLifetimeScope,
+                        { scopeId: 'session:session-1', tabKey: details.tab.key }, renderer.render(details)));
+            };
+            const screen = await renderScreen(view(placement, 'current'));
+            await act(async () => {
+                runtime.pane.openDetailsTab(details.tab);
+                stage?.({ placement, targetKind: 'session', instanceKey: 'file-instance-1',
+                    input: binding.openableContent?.ref, binding, unavailableFallback,
+                    renderFrame: () => React.createElement(FileFrame) });
+            });
+            expect(screen.findByType(FileFrame)).toBeDefined();
+
+            await screen.update(view({
+                ...placement,
+                hostOrigin: { ...placement.hostOrigin, phase: 'retainedOffline', interactionEnabled: false },
+            }, 'retainedOffline'));
+            expect(screen.findByType(FileFrame)).toBeDefined();
+            expect(unavailableFallback).not.toHaveBeenCalled();
+
+            await screen.update(view(placement, 'current'));
+            expect(screen.findByType(FileFrame)).toBeDefined();
+            expect(onMount).toHaveBeenCalledTimes(1);
+
+            if (withdrawal === 'replacement occurrence') {
+                await screen.update(view({ ...placement, occurrenceId: 'replacement-viewer' }, 'current'));
+            } else {
+                const scope = captureActiveServerAccountScopeLifetime()?.scope;
+                if (!scope) throw new Error('The retained frame requires a scoped Home inventory');
+                await screen.update(view({
+                    ...placement,
+                    hostOrigin: { ...placement.hostOrigin, phase: 'retainedOffline', interactionEnabled: false },
+                }, 'retainedOffline'));
+                await act(async () => {
+                    await publishMachineInventoryForTest(scope, withdrawal === 'removed computer'
+                        ? [{ ...createMachineFixture({ id: 'machine-1' }), revokedAt: Date.now() }]
+                        : []);
+                });
+            }
+            expect(screen.findAllByType(FileFrame)).toHaveLength(0);
+            expect(unavailableFallback).toHaveBeenCalledWith(
+                expect.objectContaining({ reason: 'details_destination_launch_authority_changed' }),
+            );
+        });
     it('retains a pane seed through unavailable authority, but retires it for a known replacement occurrence', async () => {
         const { panePlacement, projection } = createDetailsPaneProjection();
         const mount = { sessionId: 'session-1', machineId: 'machine-1', serverId: runtime.serverId,

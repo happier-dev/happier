@@ -153,6 +153,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
 
     return <ConnectedEditorPresenter
         fileName={fileName} state={state} selected={currentReview?.connection ?? null} readingSaved={waitingForEdition}
+        awayComputer={away && !reachability.gone ? reachability.machineName : undefined} canDownload={canDownload}
         onClose={editor.close} onLeave={props.onLeave ?? editor.close} onFrameEvent={editor.reportFrameEvent}
         onTryAgain={() => {
             const review = reviews.find(row => row.editor === currentReview?.connection.title && row.server === currentReview?.connection.destination);

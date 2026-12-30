@@ -23,6 +23,8 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+
 import { useConnectedOfficeEditor } from './useConnectedOfficeEditor';
 import { resolveConnectedEditorView } from './connectedEditor/connectedEditorView';
 
@@ -64,6 +66,7 @@ type GuestOperation = {
     snapshot: ActionOperationSnapshotV1 | null;
     terminal: Promise<ActionOperationSnapshotV1>;
     unavailable?: true;
+    refusedRead?: string;
 };
 
 function operationSnapshot(
@@ -101,6 +104,7 @@ async function arrange(value: unknown, guest?: GuestOperation) {
     const custodian = guest ? { accountId: 'computer-owner', displayName: 'Computer owner' } : undefined;
     const access = custodian ? { custodian, accessClass: 'full' as const } : {};
     const requests: unknown[] = [];
+    let launched: ActionOperationSnapshotV1 | null = null;
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId, ...access,
         installationId: 'office-machine-installation',
         failure: result => guest?.unavailable
@@ -111,19 +115,26 @@ async function arrange(value: unknown, guest?: GuestOperation) {
             requests.push(input);
             if (!context.requestId) throw new Error('The original request must have an identity');
             admitted.resolve(context.requestId);
-            return await value;
+            const answer = await value;
+            // The computer keeps the operation's record before it answers with an editor.
+            if (answer === launch) launched = operationSnapshot(context.requestId, {
+                state: 'running', revision: 1, settledAt: undefined, result: undefined,
+            });
+            return answer;
         },
     });
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.operations.list', tokenEpoch: 0,
         machineId, ...access, installationId: 'office-machine-installation', requesterInvocation: 'optional',
-        execute: () => ({ items: guest?.snapshot ? [guest.snapshot] : [], nextCursor: null }) });
+        execute: () => ({ items: [guest ? guest.snapshot : launched].filter(item => item !== null), nextCursor: null }) });
     const stopped = createDeferred<unknown>();
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.operations.cancel', tokenEpoch: 0,
         machineId, ...access, installationId: 'office-machine-installation', requesterInvocation: 'optional',
         execute(input) { stopped.resolve(input); return { kind: 'requested' }; } });
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.operations.get', tokenEpoch: 0,
         machineId, ...access, installationId: 'office-machine-installation', requesterInvocation: 'optional',
+        failure: () => guest?.refusedRead ? { errorCode: guest.refusedRead, error: 'Refused', effectAttempted: false } : null,
         async execute() {
+            if (guest?.refusedRead) { joining.resolve(); return null; }
             if (!guest) return await new Promise(() => {});
             joining.resolve();
             return { kind: 'found', operation: await guest.terminal };
@@ -310,6 +321,106 @@ it.each([
             });
         });
         expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why } });
+    } finally { fixture.withdraw(); }
+});
+
+it.each([
+    { os: 'web', terminalAnswer: 'saved' },
+    { os: 'ios', terminalAnswer: 'saved' },
+    { os: 'web', terminalAnswer: 'empty List' },
+    { os: 'web', terminalAnswer: 'lost reply during closing' },
+] as const)('keeps the $os editor open after a lost read and handles a $terminalAnswer close', async ({ os, terminalAnswer }) => {
+    platform.os = os;
+    const reply = createDeferred<typeof launch>();
+    const terminal = createDeferred<ActionOperationSnapshotV1>();
+    const guest: GuestOperation = { snapshot: null, terminal: terminal.promise };
+    const fixture = await arrange(reply.promise, guest);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    const disconnect = createDeferred<void>();
+    let loseFirstRead = true;
+    const lostRead = vi.fn(async () => {
+        await disconnect.promise;
+        return new Response(null, { status: 502 });
+    });
+    setRuntimeFetch((input, init) => loseFirstRead && new URL(String(input)).pathname === '/v1/actions/action.operations.get'
+        ? lostRead() : homes.request(input, init));
+    try {
+        await act(async () => {
+            const opening = hook.getCurrent().open(connection);
+            const requestId = await fixture.admitted.promise;
+            guest.snapshot = operationSnapshot(requestId, {
+                state: 'running', revision: 1, settledAt: undefined, result: undefined,
+                progress: { kind: 'phase', phase: OFFICE_EDITOR_HOLDER_READ_PHASE, label: 'Office editor', review: recordedReview },
+            });
+            reply.resolve(launch);
+            await opening;
+        });
+        const open = hook.getCurrent().state;
+        expect(open.kind).toBe('open');
+        await waitFor(() => expect(lostRead).toHaveBeenCalledOnce());
+        const deliverLostReply = async () => {
+            loseFirstRead = false;
+            disconnect.resolve();
+            await lostRead.mock.results[0]?.value;
+        };
+        if (terminalAnswer !== 'lost reply during closing') {
+            await act(deliverLostReply);
+            expect(hook.getCurrent().state).toBe(open);
+        }
+        if (terminalAnswer === 'empty List') guest.snapshot = null;
+
+        await act(async () => {
+            hook.getCurrent().reportFrameEvent({ kind: 'loaded', origin: 'https://office.example' });
+            await hook.getCurrent().close();
+        });
+        if (terminalAnswer === 'lost reply during closing') {
+            expect(hook.getCurrent().state).toEqual({ kind: 'closing', review: recordedReview });
+            await act(deliverLostReply);
+        } else if (terminalAnswer === 'saved') {
+            expect(hook.getCurrent().state).toEqual({ kind: 'closing', review: recordedReview });
+            await fixture.joining.promise;
+            const requestId = await fixture.admitted.promise;
+            await act(async () => { terminal.resolve(operationSnapshot(requestId)); });
+        }
+        await waitFor(() => expect(hook.getCurrent().state).toEqual(terminalAnswer === 'saved'
+            ? { kind: 'ended', review: recordedReview, outcome: { kind: 'saved', edition: savedEdition } }
+            : { kind: 'unreachable', wasOpen: true }));
+        // Never "your file is unchanged": a save may have arrived.
+        if (terminalAnswer !== 'saved') expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
+            { kind: 'viewer', news: { kind: 'unconfirmed' } });
+        expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally {
+        disconnect.resolve();
+        setRuntimeFetch((input, init) => homes.request(input, init));
+        fixture.withdraw();
+    }
+});
+
+it.each(['refused', 'missing'] as const)('claims nothing about the file when the status of an opened editor is %s', async status => {
+    const reply = createDeferred<typeof launch>();
+    const guest: GuestOperation = { snapshot: null, terminal: new Promise(() => {}),
+        ...(status === 'refused' && { refusedRead: 'machine_share_sync_pending' }) };
+    const fixture = await arrange(reply.promise, guest);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => {
+            const opening = hook.getCurrent().open(connection);
+            const requestId = await fixture.admitted.promise;
+            if (status === 'refused') guest.snapshot = operationSnapshot(requestId, {
+                state: 'running', revision: 1, settledAt: undefined, result: undefined,
+            });
+            reply.resolve(launch);
+            await opening;
+        });
+        if (status === 'refused') {
+            await act(async () => { await fixture.joining.promise; });
+            await act(async () => { hook.getCurrent().reportFrameEvent({ kind: 'loaded', origin: 'https://office.example' }); });
+        }
+        expect(hook.getCurrent().state).toEqual({ kind: 'open', launch });
+        // 'missing' closes before the frame said that it loaded.
+        await act(async () => { await hook.getCurrent().close(); });
+        await waitFor(() => expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
+            { kind: 'viewer', news: { kind: 'unconfirmed' } }));
     } finally { fixture.withdraw(); }
 });
 

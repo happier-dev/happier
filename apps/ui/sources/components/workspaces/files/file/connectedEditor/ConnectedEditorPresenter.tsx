@@ -9,6 +9,10 @@ import { resolveConnectedEditorView, type ConnectedEditorIdentity, type Connecte
 
 export type ConnectedEditorPresenterProps = Readonly<{
     fileName: string;
+    /** The file's computer, while it doesn't answer. */
+    awayComputer?: string;
+    /** The editor offers a download that arrives here. */
+    canDownload?: boolean;
     state: ConnectedEditorState;
     /** What the person reviewed on this page; a page opened later takes it from the state. */
     selected: ConnectedEditorIdentity | null;
@@ -45,7 +49,7 @@ export function ConnectedEditorPresenter(props: ConnectedEditorPresenterProps) {
             {stage ? (
                 <View key="stage" style={styles.stage}>
                     <ConnectedEditorStageView fileName={props.fileName} editor={editor} stage={stage}
-                        onClose={props.onClose} onLeave={props.onLeave} onFrameEvent={props.onFrameEvent} />
+                        awayComputer={props.awayComputer} canDownload={props.canDownload} onClose={props.onClose} onLeave={props.onLeave} onFrameEvent={props.onFrameEvent} />
                 </View>
             ) : null}
         </View>

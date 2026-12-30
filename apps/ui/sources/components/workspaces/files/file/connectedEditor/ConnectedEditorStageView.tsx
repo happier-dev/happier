@@ -6,6 +6,7 @@ import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { FileIcon } from '@/components/ui/media/FileIcon';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { BaseModal } from '@/modal/components/BaseModal';
 import { t } from '@/text';
@@ -17,6 +18,8 @@ import { connectedEditorHost, type ConnectedEditorIdentity, type ConnectedEditor
 
 export type ConnectedEditorStageViewProps = Readonly<{
     fileName: string;
+    awayComputer?: string;
+    canDownload?: boolean;
     editor: ConnectedEditorIdentity;
     stage: ConnectedEditorStage;
     onClose: () => void;
@@ -32,6 +35,7 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
     const [phone] = React.useState(deviceType === 'phone');
     const { stage, editor } = props;
     const host = connectedEditorHost(editor.destination);
+    const away = stage.kind === 'open' && props.awayComputer ? t('files.pane.page.computerOff', { machine: props.awayComputer }) : null;
     const view = (
         <View testID="connected-editor" style={styles.root}>
             <PaneHeader
@@ -44,6 +48,8 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
                 actions={stage.kind === 'closing' ? undefined
                     : <ToolbarButton testID="connected-editor-close" label={t('common.close')} onPress={props.onClose} />}
             />
+            {away && <SurfaceFreshnessLine testID="connected-editor-away" glyph="cloud-slash" emphasis={away}
+                reason={`${away} ${t(props.canDownload ? 'files.pane.page.connectedEditorAwayDownload' : 'files.pane.page.connectedEditorAway')}`} />}
             <View style={styles.seat}>
                 {stage.kind === 'open' ? (
                     <ConnectedEditorFrame testID="connected-editor-frame" launch={stage.launch}
