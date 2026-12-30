@@ -354,11 +354,12 @@ function projectPluginOperationProgress(
             kind: 'phase',
             phase: update.phase,
             label: update.label,
+            ...(update.review ? { review: update.review } : {}),
         });
         if (!parsed.success || parsed.data.kind !== 'phase') {
             throw new TypeError('Invalid phase operation progress');
         }
-        return Object.freeze({ phase: parsed.data.phase, label: parsed.data.label });
+        return Object.freeze({ phase: parsed.data.phase, label: parsed.data.label, ...(parsed.data.review ? { review: parsed.data.review } : {}) });
     }
     const parsed = ActionOperationProgressV1Schema.safeParse({
         kind: 'indeterminate',
@@ -383,6 +384,7 @@ function unavailable(code: string, message: string): TargetActionInvocationResul
 
 export function createTargetActionInvocationRegistry(params: Readonly<{
     actions: readonly TargetActionInvocationRegistration[];
+    publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
     executionRealm?: 'account';
     admitContributedSessionReadSet?: ReturnType<typeof createActionExecutor>['admitContributedSessionReadSet'];
     resourceSessionHomeServerId?: string;
@@ -807,6 +809,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 const ownUiPress = context?.surface === 'ui'
                     && (isPresentUserHostInvocation(context)
                         || isHomeAdmittedPresentUserHostInvocation(context, 'action.invoke'));
+                const privateAcceptance = registration.definition.operation && ownUiPress && !invocation.caller
+                    && (invocation.invocationSurface ?? invocation.surface) === 'ui'
+                    && (!rootBinding || rootBinding.accountEncryptionMode !== undefined)
+                    ? operationAcceptance?.acceptInitialResult
+                    : undefined;
                 // An approved Artifact (live or its durable replay) admits only this Action's own
                 // host effects through `currentIntentParent`. The replay's port names this same
                 // root; it is that admission, not a reviewed parent for further contributed Actions.
@@ -1033,6 +1040,16 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ?? localCustody ?? invocation.approvalReplayMachine ?? scopedSessionMachine;
                     const serverIdentityId = invocation.externalActionContext?.serverIdentityId ?? localCustody?.serverIdentityId
                         ?? admittedContext?.serverIdentityId ?? invocation.approvalReplayMachine?.serverIdentityId;
+                    const publishDocumentListener = params.publishDocumentListener;
+                    const requesterAccount = seed.requesterAccount;
+                    const requesterAccountId = seed.admittedRequesterAccountId;
+                    const documentListener = privateAcceptance && publishDocumentListener && requesterAccount && requesterAccountId
+                        ? Object.freeze({
+                            isRequesterCurrent: (signal: AbortSignal) => requesterAccount.isCurrent(signal),
+                            publish: ({ port }: Readonly<{ port: number }>) => publishDocumentListener({
+                                requesterAccountId, port, signal: lifetime.signal,
+                            }),
+                        }) : undefined;
                     const context: PluginInvocationContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,
@@ -1052,13 +1069,26 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ...(invocation.approvalContext?.sessionTargetsV1
                             ? { sessionTargetsV1: invocation.approvalContext.sessionTargetsV1 } : {}),
                         ...(seed.messageAction ? { messageAction: seed.messageAction } : {}),
-                        ...(registration.definition.operation?.progress === 'reported' && operationProgress
+                        ...((registration.definition.operation?.progress === 'reported' && operationProgress) || privateAcceptance
                             ? {
                                 operation: Object.freeze({
                                     update: (progress: PluginActionOperationProgressUpdateV1): void => {
-                                        if (operationSettled || lifetime.signal.aborted) return;
-                                        operationProgress.update(projectPluginOperationProgress(progress));
+                                        if (operationSettled || lifetime.signal.aborted || registration.definition.operation?.progress !== 'reported') return;
+                                        operationProgress?.update(projectPluginOperationProgress(progress));
                                     },
+                                    ...(documentListener ? { documentListener } : {}),
+                                    ...(privateAcceptance ? {
+                                        accept: (value: JsonValue): void => {
+                                            if (operationSettled || lifetime.signal.aborted) return;
+                                            privateAcceptance(() => {
+                                                const projected = indexed.invocation.projectResult(value);
+                                                if (projected.status !== 'executed') {
+                                                    throw new PluginError({ code: projected.code, message: projected.message });
+                                                }
+                                                return projected.value;
+                                            });
+                                        },
+                                    } : {}),
                                 }),
                             }
                             : {}),

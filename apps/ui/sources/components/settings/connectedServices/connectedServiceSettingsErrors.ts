@@ -177,6 +177,9 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             ? t('connectedServices.errors.quotaRefreshFailed')
             : t('connectedServices.errors.generic');
     // The typed cause names what actually failed, so it wins over any generic copy for the code.
+    if (readConnectedServiceSettingsErrorDetailsCode(error) === 'office_editor_https_required') {
+        return t('homeGovernance.reach.httpsRequired');
+    }
     const cause = readAuthenticationCauseMessage(errorLike);
     if (cause) return cause;
 

@@ -1,5 +1,7 @@
 import {
+    artifactOpenableContentRevision,
     HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+    revisionFromWorkspaceStat,
     OpenableContentReadRequestV1Schema,
     OpenableContentReadResultV1Schema,
     OpenableContentRefV1Schema,
@@ -77,6 +79,7 @@ type OpenableContentEditionBinding = Readonly<{
 export type PluginSurfaceOpenableContentBinding = OpenableContentEditionBinding & Readonly<{
     workspaceFile?: PluginSurfaceOpenableWorkspaceFile;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
+    watchOpenedEdition?: (listener: () => void) => () => void;
     watch?: (listener: () => void) => () => void;
     resolveEdition?: (ref: OpenableContentRefV1) => OpenableContentEditionBinding | undefined;
 }>;
@@ -302,27 +305,6 @@ function revisionFromBytes(bytes: Uint8Array): string {
     return revisionFromWorkspaceStat(bytes.byteLength, bytesToHex(sha256(bytes)));
 }
 
-/**
- * One revision that answers for bytes, not just for metadata.
- *
- * Size and modification time alone were not a content identity: a rewrite that
- * preserves length and restores mtime — a formatter, a checkout, an rsync with
- * `--times` — and any filesystem whose mtime granularity is coarser than the
- * edit both produced the same revision for different bytes, so a viewer holding
- * it saw no change and kept presenting stale content as current.
- *
- * The daemon's content hash closes that: it names the bytes themselves, even
- * when a rewrite preserves size and every filesystem timestamp. An older
- * daemon does not report it, so this owner refuses a revision-backed binding
- * rather than presenting metadata as byte currentness.
- */
-function revisionFromWorkspaceStat(
-    sizeBytes: number,
-    contentHash: string,
-): string {
-    return `workspace-file:${sizeBytes}:${contentHash}`;
-}
-
 type WorkspaceOpenableContentMetadata =
   | Readonly<{ status: 'ready'; sizeBytes: number; revision: string }>
   | Readonly<{ status: 'unavailable'; errorCode?: string; missing?: true }>
@@ -492,6 +474,10 @@ function appendOpenableCopySuffix(name: string, suffix: string): string {
     return dot > 0 ? `${name.slice(0, dot)}${suffix}${name.slice(dot)}` : `${name}${suffix}`;
 }
 
+export function readWorkspaceOpenableContentRevisionSha256(revision: string): string | undefined {
+    return /^workspace-file:\d+:([0-9a-f]{64})$/.exec(revision)?.[1];
+}
+
 function createWorkspaceOpenableContentSave(input: Readonly<{
     target: WorkspaceFileSystemTarget;
     filePath: string;
@@ -552,7 +538,7 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
             }
 
             const original = request.as === 'replace' ? request.expectedRevision : null;
-            const expectedHash = original === null ? null : /^workspace-file:\d+:([0-9a-f]{64})$/.exec(original)?.[1];
+            const expectedHash = original === null ? null : readWorkspaceOpenableContentRevisionSha256(original);
             if (expectedHash === undefined) return { status: 'changed' };
             const separator = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
             const folder = filePath.slice(0, separator + 1);
@@ -615,6 +601,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     // edit it has not read.
     const classification: OpenableContentClassificationMemo = { current: null };
     let openedEdition: OpenedWorkspaceFileEdition | null = null;
+    const editionListeners = new Set<() => void>();
 
     const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => (
         await statWorkspaceOpenableContent({
@@ -688,7 +675,11 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             // filename promised text.
             const derived = deriveWorkspaceFileOpenableContentKind(filePath, bytes);
             const content = encodeOpenableContent(bytes, derived);
-            if (input.retainOpenedEdition) openedEdition = { bytes, sha256: digest, mimeType: derived.mimeType };
+            if (signal?.aborted) return { status: 'cancelled' };
+            if (input.retainOpenedEdition && openedEdition?.sha256 !== digest) {
+                openedEdition = { bytes, sha256: digest, mimeType: derived.mimeType };
+                for (const listener of editionListeners) listener();
+            }
             return {
                 status: 'ready',
                 content,
@@ -712,13 +703,15 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         stat,
         read,
         ...(watch ? { watch } : {}),
-        ...(input.retainOpenedEdition ? { readOpenedEdition: () => openedEdition } : {}),
+        ...(input.retainOpenedEdition ? {
+            readOpenedEdition: () => openedEdition,
+            watchOpenedEdition: (listener: () => void) => {
+                editionListeners.add(listener);
+                return () => { editionListeners.delete(listener); };
+            },
+        } : {}),
         ...(input.writable === false ? {} : { save: createWorkspaceOpenableContentSave(input) }),
     });
-}
-
-function artifactOpenableContentRevision(bodyVersion: number, hash: string): string {
-    return `artifact:${bodyVersion}:${hash}`;
 }
 
 type ArtifactOpenableContentEdition = Readonly<{

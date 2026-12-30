@@ -90,6 +90,7 @@ export type ResolvedTrackedAction = Readonly<{
 /** Exact existing host-sink updates; private remote continuations consume this owner. */
 export const ActionOperationProgressUpdateSchema = z.strictObject({ label: z.optional(z.string()),
   phase: z.optional(ActionOperationProgressPhaseV1Schema), queueAhead: z.optional(z.number()),
+  review: z.optional(z.strictObject({ title: z.string(), destination: z.string() })),
   current: z.optional(z.number()), total: z.optional(z.number()), steps: z.optional(z.readonly(z.array(ActionOperationProgressStepV1Schema))), approval: z.optional(ActionApprovalRequestCreatedResultSchema) });
 export type ActionOperationProgressUpdate = Readonly<z.infer<typeof ActionOperationProgressUpdateSchema>>;
 

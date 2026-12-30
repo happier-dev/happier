@@ -94,6 +94,8 @@ export type LocalServicePublicPreviewRoutes = Readonly<{
         request: DaemonLocalServicePublicPreviewCopyUrlRequestV1,
         context?: RpcHandlerContext,
     ): Promise<DaemonLocalServicePublicPreviewCopyUrlResponseV1>;
+    /** Host-only. Bind it to the admitted operation before passing it to a document holder. */
+    publishDocumentListener?: ReturnType<typeof createTemporaryPreviewRoutes>['publishDocumentListener'];
     readNativeRoutes?: ReturnType<typeof createTemporaryPreviewRoutes>['readActiveRoutes'];
 }>;
 
@@ -240,7 +242,10 @@ export function createLocalServicePublicPreviewServerRoutes(
 
     return {
         getStatus,
-        ...(temporary ? { readNativeRoutes: temporary.readActiveRoutes } : {}),
+        ...(temporary ? {
+            readNativeRoutes: temporary.readActiveRoutes,
+            publishDocumentListener: temporary.publishDocumentListener,
+        } : {}),
         async createExposure(request, context) {
             if (request.temporaryProvider) {
                 if (!temporary) throw new RpcError('public_preview_disabled', 'public_preview_disabled');

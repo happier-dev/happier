@@ -159,6 +159,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     admitContributedSessionReadSet?: Parameters<typeof createTargetActionInvocationRegistry>[0]['admitContributedSessionReadSet'];
     resourceSessionHomeServerId?: string;
     executionRealm?: 'account';
+    publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
     bindNativeDaemonAction?(identity: Readonly<{ pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1 }>,
         invokeDefault: TargetActionInvocationRegistration['handler']):
         TargetActionInvocationRegistration['handler'] | undefined;
@@ -896,6 +897,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 dispose: () => lease.dispose(),
             });
         },
+        ...(params.publishDocumentListener ? { publishDocumentListener: params.publishDocumentListener } : {}),
     } satisfies Parameters<typeof createTargetActionInvocationRegistry>[0];
     const invocations = createTargetActionInvocationRegistry(options);
     return {

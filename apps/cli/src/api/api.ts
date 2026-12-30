@@ -515,6 +515,12 @@ export class ApiClient {
     this.getLocalServicesRuntimeActionRoutes = provider;
   }
 
+  async publishDocumentListener(request: Parameters<NonNullable<NonNullable<LocalServicesRuntimeActionRoutes['publicPreviewRoutes']>['publishDocumentListener']>>[0]) {
+    const routes = this.getLocalServicesRuntimeActionRoutes?.()?.publicPreviewRoutes;
+    if (!routes?.publishDocumentListener) throw Object.assign(new Error('Document route unavailable'), { code: 'office_editor_document_route_unavailable' });
+    return await routes.publishDocumentListener(request);
+  }
+
   // PMS-WIRE: the machine-sync bootstrap (write-path owner) publishes the single observability store
   // + daemon scope here so the runtime-action dispatch (read-path owner) reads back the SAME store.
   setPeerMediationObservabilityRuntimeActionContextProvider(

@@ -165,6 +165,37 @@ export type FilesPaneTranslations = Readonly<{
         artifactShareFailed: (params: Readonly<{ team: string }>) => string;
         artifactSourceChanged: string;
         artifactOpenLatest: string;
+        connectedEditorOpenIn: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorDescription: string;
+        connectedEditorReads: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorOpen: string;
+        connectedEditorFrame: (params: Readonly<{ name: string; editor: string }>) => string;
+        connectedEditorOpening: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorSaving: string;
+        connectedEditorSavingLeave: string;
+        connectedEditorUnchanged: string;
+        connectedEditorUnreachable: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorUnreachableWhy: string;
+        connectedEditorCannotLoad: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorFormat: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorConnection: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorStopped: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorStoppedSaved: string;
+        connectedEditorStoppedNone: string;
+        connectedEditorStoppedRefused: string;
+        connectedEditorMacro: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorElsewhere: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorElsewhereMore: string;
+        connectedEditorSaved: string;
+        connectedEditorSavedMore: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorChanged: string;
+        connectedEditorRefused: string;
+        connectedEditorNotSaved: string;
+        connectedEditorYours: string;
+        connectedEditorNewest: string;
+        connectedEditorFrom: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorSaveCopy: string;
+        connectedEditorUseNewest: string;
         fromMachine: (params: Readonly<{ machine: string }>) => string;
     }>;
     /** P7 language features on the File page: the card, the state note, Problems and References. */
@@ -398,6 +429,37 @@ export const filesPaneTranslationsEnglish = { en: {
             artifactShareFailed: ({ team }) => "Saved for you, but it couldn’t be shared with " + team + ".",
             artifactSourceChanged: "This file changed after you opened it, so nothing was shared. Open the newest version, then share it.",
             artifactOpenLatest: "Open newest version",
+            connectedEditorOpenIn: ({ editor }) => "Open in " + editor,
+            connectedEditorDescription: "Your file goes to this server so you can edit it there. What you save comes back here.",
+            connectedEditorReads: ({ editor }) => editor + " can read this file while it is open.",
+            connectedEditorOpen: "Open",
+            connectedEditorFrame: ({ name, editor }) => name + ", open in " + editor,
+            connectedEditorOpening: ({ editor }) => "Opening in " + editor + "…",
+            connectedEditorSaving: "Saving your last changes…",
+            connectedEditorSavingLeave: "You can leave this page. Saving goes on without it.",
+            connectedEditorUnchanged: "Your file is unchanged.",
+            connectedEditorUnreachable: ({ editor }) => editor + " can’t reach this computer.",
+            connectedEditorUnreachableWhy: "Both have to be on the same private network.",
+            connectedEditorCannotLoad: ({ editor }) => editor + " couldn’t open this file.",
+            connectedEditorFormat: ({ editor }) => editor + " can’t open this kind of file.",
+            connectedEditorConnection: ({ editor }) => editor + " can’t be used right now.",
+            connectedEditorMacro: ({ editor }) => "This file has macros, so " + editor + " can’t open it.",
+            connectedEditorStopped: ({ editor }) => editor + " stopped.",
+            connectedEditorStoppedSaved: "Your last save is here. Anything you typed after it may be missing.",
+            connectedEditorStoppedNone: "Nothing was saved there, so your file is unchanged.",
+            connectedEditorStoppedRefused: "Your last changes couldn’t be saved here.",
+            connectedEditorElsewhere: ({ editor }) => "Open in " + editor + ".",
+            connectedEditorElsewhereMore: "What you save there comes back here.",
+            connectedEditorSaved: "Saved.",
+            connectedEditorSavedMore: ({ editor }) => "What you changed in " + editor + " is here now.",
+            connectedEditorChanged: "This file changed while you were editing.",
+            connectedEditorRefused: "Your version couldn’t be saved here.",
+            connectedEditorNotSaved: "Nothing is lost: here are both.",
+            connectedEditorYours: "Your version",
+            connectedEditorNewest: "Newest version",
+            connectedEditorFrom: ({ editor }) => "From " + editor,
+            connectedEditorSaveCopy: "Save as a copy",
+            connectedEditorUseNewest: "Use this, drop mine",
             fromMachine: ({ machine }) => "from " + machine,
         },
         intelligence: {

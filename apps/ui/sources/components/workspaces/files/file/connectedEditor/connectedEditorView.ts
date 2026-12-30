@@ -1,0 +1,87 @@
+import { OFFICE_EDITOR_HOLDER_UNREACHABLE } from '@happier-dev/plugins-office-editor';
+
+/** What the connected editor's page is showing now; the hook's state is mapped onto it by the page that mounts it. */
+export type ConnectedEditorLaunch = Readonly<{
+    editorUrl: string;
+    form: Readonly<{ access_token: string; access_token_ttl: string }>;
+}>;
+
+/** The connection as the person reviewed it: the name they gave it, and its server. */
+export type ConnectedEditorIdentity = Readonly<{ title: string; destination: string }>;
+
+/** Why the document never opened there. The file is unchanged in each. */
+export type ConnectedEditorNotOpened = 'unreachable' | 'cannotLoad' | 'format' | 'macro' | 'connection' | 'https';
+
+/** While one of these holds, the editor stands in the file's place. */
+export type ConnectedEditorStage =
+    | Readonly<{ kind: 'opening' }>
+    | Readonly<{ kind: 'open'; launch: ConnectedEditorLaunch }>
+    | Readonly<{ kind: 'closing' }>;
+
+/** One quiet line over the ordinary viewer. */
+export type ConnectedEditorNews =
+    | Readonly<{ kind: 'elsewhere' }>
+    | Readonly<{ kind: 'saved' }>
+    | Readonly<{ kind: 'notOpened'; why: ConnectedEditorNotOpened }>
+    | Readonly<{ kind: 'notSaved' }>
+    | Readonly<{ kind: 'stopped'; lastSave: 'none' | 'saved' | 'refused' }>;
+
+/** The server without its scheme: "office.acme.example". */
+export function connectedEditorHost(destination: string): string {
+    try { return new URL(destination).host; } catch { return destination; }
+}
+
+type Edition = Readonly<{ revision: string; sha256: string }>;
+type Recovery = Readonly<{ id: string }>;
+
+/** The state of `useConnectedOfficeEditor`, as far as it is shown. */
+export type ConnectedEditorState =
+    | Readonly<{ kind: 'idle' | 'opening' | 'cancelling' }>
+    | Readonly<{ kind: 'unreachable'; code?: string }>
+    | Readonly<{ kind: 'open'; launch: ConnectedEditorLaunch }>
+    | Readonly<{ kind: 'openElsewhere' | 'closing'; review: ConnectedEditorIdentity }>
+    | Readonly<{ kind: 'ended'; review: ConnectedEditorIdentity; outcome:
+        | Readonly<{ kind: 'saved' | 'unchanged'; edition: Edition }>
+        | Readonly<{ kind: 'refused'; code: string; edition?: Edition; recovery?: Recovery }>
+        | Readonly<{ kind: 'stopped'; edition: Edition; lastSave: 'none' | 'saved' | 'refused'; recovery?: Recovery }> }>;
+
+export type ConnectedEditorView =
+    | Readonly<{ kind: 'viewer'; news: ConnectedEditorNews | null }>
+    | Readonly<{ kind: 'stage'; stage: ConnectedEditorStage }>
+    | Readonly<{ kind: 'twoVersions'; recovery: Recovery; changed: boolean; stopped: boolean }>;
+
+const NOT_OPENED_CODES: Readonly<Record<string, ConnectedEditorNotOpened>> = {
+    office_editor_provider_unavailable: 'connection',
+    office_editor_connection_unavailable: 'connection',
+    office_editor_https_required: 'https',
+    office_editor_format_unsupported: 'format',
+    office_editor_macro_content: 'macro',
+    office_editor_load_failed: 'cannotLoad',
+    [OFFICE_EDITOR_HOLDER_UNREACHABLE]: 'unreachable',
+};
+
+/** The guarded writer's words for: the file is no longer the one that was opened. */
+const SAVED_FIRST_CODES: readonly string[] = ['version_mismatch', 'hash_mismatch'];
+
+const viewer = (news: ConnectedEditorNews | null): ConnectedEditorView => ({ kind: 'viewer', news });
+
+export function resolveConnectedEditorView(state: ConnectedEditorState): ConnectedEditorView {
+    switch (state.kind) {
+        case 'idle':
+        case 'cancelling': return viewer(null);
+        case 'opening': return { kind: 'stage', stage: { kind: 'opening' } };
+        case 'open': return { kind: 'stage', stage: { kind: 'open', launch: state.launch } };
+        case 'closing': return { kind: 'stage', stage: { kind: 'closing' } };
+        case 'openElsewhere': return viewer({ kind: 'elsewhere' });
+        case 'unreachable': return viewer({ kind: 'notOpened', why: 'cannotLoad' });
+        case 'ended': break;
+    }
+    const { outcome } = state;
+    if (outcome.kind === 'saved') return viewer({ kind: 'saved' });
+    if (outcome.kind === 'unchanged') return viewer(null);
+    if (outcome.recovery) return { kind: 'twoVersions', recovery: outcome.recovery,
+        changed: outcome.kind === 'refused' && SAVED_FIRST_CODES.includes(outcome.code), stopped: outcome.kind === 'stopped' };
+    if (outcome.kind === 'stopped') return viewer({ kind: 'stopped', lastSave: outcome.lastSave });
+    const why = NOT_OPENED_CODES[outcome.code];
+    return viewer(why ? { kind: 'notOpened', why } : { kind: 'notSaved' });
+}

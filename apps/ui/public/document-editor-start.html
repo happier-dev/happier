@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+</head>
+<body>
+<script>
+(() => {
+    const host = window.parent;
+    const hostOrigin = window.origin;
+    if (host === window || hostOrigin === 'null') return;
+
+    const reportReturn = () => host.postMessage({ type: 'happier.document-editor.returned' }, hostOrigin);
+    if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') {
+        reportReturn();
+        return;
+    }
+    window.addEventListener('pageshow', event => { if (event.persisted) reportReturn(); });
+
+    const fields = ['access_token', 'access_token_ttl'];
+    function receive({ source, origin, data }) {
+        if (source !== host || origin !== hostOrigin || data === null || typeof data !== 'object'
+            || Object.keys(data).length !== 2 || data.type !== 'happier.document-editor.launch') return;
+
+        const launch = data.launch;
+        if (launch === null || typeof launch !== 'object' || Object.keys(launch).length !== 2
+            || typeof launch.editorUrl !== 'string' || !/^https:\/\//i.test(launch.editorUrl)) return;
+
+        let destination;
+        try { destination = new URL(launch.editorUrl); } catch { return; }
+        if (destination.protocol !== 'https:' || destination.username || destination.password) return;
+
+        const formData = launch.form;
+        if (formData === null || typeof formData !== 'object' || Object.keys(formData).length !== fields.length
+            || !fields.every(name => Object.hasOwn(formData, name) && typeof formData[name] === 'string')) return;
+
+        window.removeEventListener('message', receive);
+        const form = document.createElement('form');
+        form.method = 'post';
+        form.action = destination.href;
+        for (const name of fields) {
+            const field = document.createElement('input');
+            field.type = 'hidden';
+            field.name = name;
+            field.value = formData[name];
+            form.append(field);
+        }
+        document.body.append(form);
+        form.submit();
+        form.remove();
+    }
+    window.addEventListener('message', receive);
+    host.postMessage({ type: 'happier.document-editor.ready' }, hostOrigin);
+})();
+</script>
+</body>
+</html>

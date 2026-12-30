@@ -43,11 +43,12 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
     const format = (Object.keys(officeFileExtensions) as HostedOfficeFormat[])
         .find(candidate => officeFileExtensions[candidate].some(extension => path.endsWith(extension)));
     if (!format) return null;
-    return { ref: ref.data, source: source.data, format, ...author };
+    return { ref: ref.data, source: source.data, format, ...author,
+        ...('readOnlySnapshot' in launchInput && launchInput.readOnlySnapshot === true ? { readOnlySnapshot: true } : {}) };
 }
 
 export function watchOfficeFile(context: RenderContext, file: OfficeDocumentOptions['file']): OfficeDocumentOptions['watchFile'] {
-    if (file.source.kind !== 'workspaceFile') return;
+    if (file.source.kind !== 'workspaceFile' || file.readOnlySnapshot) return undefined;
     return listener => {
         const controller = new AbortController();
         let release: (() => void) | undefined;

@@ -237,6 +237,7 @@
     "@happier-dev/plugins-sentry": "0.0.0",
     "@happier-dev/plugins-seo-dataforseo": "0.0.0",
     "@happier-dev/plugins-seo": "0.0.0",
+    "@happier-dev/plugins-office-editor": "0.0.0",
     "@happier-dev/plugins-social": "0.0.0",
     "@happier-dev/plugins-telemetry": "0.0.0",
     "@happier-dev/plugins-triage": "0.0.0",

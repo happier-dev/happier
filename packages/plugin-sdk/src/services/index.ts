@@ -419,9 +419,11 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
         openReadTransfer?(input: Readonly<{ paths: readonly string[] }>): Promise<Readonly<{ id: string }>>;
         /** Metadata for the immediate entries of one checkout-relative directory. Use `.` for the root. */
         listDirectory(path: string): Promise<readonly Readonly<{ name: string; kind: 'file' | 'directory' }>[] | undefined>;
-        /** Only available for write admission. Related hashes are checked at the same publication boundary. */
+        /** Only available for write admission. Related hashes are checked at the same publication boundary.
+         * With confirmOnError, a started write can finish after cancellation and a thrown write gets
+         * one exact digest check in the same checkout before its native custody is released. */
         replaceFile?(input: Readonly<{ path: string; bytes: Uint8Array; expectedHash: string | null;
-            expectedOperandHashes?: Readonly<Record<string, string | null>> }>): Promise<
+            expectedOperandHashes?: Readonly<Record<string, string | null>>; confirmOnError?: true }>): Promise<
             Readonly<{ success: true; hash: string }> | Readonly<{ success: false; errorCode: string; error: string }>>;
     }> | undefined>;
 }>;

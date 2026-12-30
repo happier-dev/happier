@@ -6,7 +6,7 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
-import { buildFilePageMenuActions, FilePageHeader, useRetainedMenuActions } from './FilePageHeader';
+import { buildFilePageMenuActions, FilePageHeader, useRetainedMenuActions, type FilePageConnectedEditorReview } from './FilePageHeader';
 import { formatFilePageBytes } from './FilePageStates';
 import { useFilePageSharing } from './useFilePageSharing';
 import { useFilePageDetailsActions } from './useFilePageDetailsActions';
@@ -39,6 +39,10 @@ export function FilePagePluginViewerHeader(
     onRevealInFilesTree?: (path: string) => void;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
     onOpenLatest?: () => void;
+    renderPage?: (chrome: Readonly<{
+      header: (editors: readonly FilePageConnectedEditorReview[]) => React.ReactNode;
+      download: () => void;
+    }>) => React.ReactNode;
   }>,
 ) {
   const reachability = useCheckoutReachability(props.scope);
@@ -82,6 +86,24 @@ export function FilePagePluginViewerHeader(
   const fileDetails = useFilePageDetailsActions({ path: props.filePath,
     kind: viewerKind.kind, kindLabel: t(viewerKind.labelKey as never) as string,
     language: getFileLanguageFromPath(props.filePath), sizeBytes: props.sizeBytes });
+  const header = (connectedEditors: readonly FilePageConnectedEditorReview[]) => <FilePagePluginHeaderChrome
+    {...props} connectedEditors={connectedEditors} share={share} edit={requestEdit} size={size}
+    machineReachable={machineReachable} unavailableReason={unavailableReason} fileDetails={fileDetails} />;
+  return props.renderPage
+    ? <>{props.renderPage({ header, download: () => { void share.download?.(); } })}</>
+    : header([]);
+}
+
+function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewerHeader>[0] & Readonly<{
+  connectedEditors: readonly FilePageConnectedEditorReview[];
+  share: ReturnType<typeof useFilePageSharing>;
+  edit: () => void;
+  size: ReturnType<typeof useSurfaceStateSize>;
+  machineReachable: boolean;
+  unavailableReason: string;
+  fileDetails: ReturnType<typeof useFilePageDetailsActions>;
+}>) {
+  const { share, size, machineReachable, unavailableReason, fileDetails } = props;
   const menuActions = useRetainedMenuActions(buildFilePageMenuActions(
     {
       machineReachable,
@@ -109,7 +131,7 @@ export function FilePagePluginViewerHeader(
       originalFile: share.originalFile,
     },
     size === 'phone' ? 'phone' : 'page',
-    { details: fileDetails, downloadBusy: share.busy },
+    { details: fileDetails, downloadBusy: share.busy, connectedEditors: props.connectedEditors },
   ));
   const fileName = props.filePath.split('/').pop() ?? props.filePath;
   return (
@@ -127,7 +149,7 @@ export function FilePagePluginViewerHeader(
       displayMode="file"
       onDisplayMode={noop}
       find={null}
-      edit={props.onEdit ? { kind: 'edit', onPress: requestEdit } : null}
+      edit={props.onEdit ? { kind: 'edit', onPress: props.edit } : null}
       menuActions={menuActions}
       diffMode="pending"
       onDiffMode={noop}

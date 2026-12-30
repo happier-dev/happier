@@ -379,6 +379,26 @@ than requiring a full-file preview.
 
 If a file has no textual diff (for example an image or binary blob), Happier avoids crashing the diff renderer and falls back to the correct preview/placeholder path instead.
 
+#### Use your own document editor
+
+In the unreleased 0.3 development build, you can edit a Word, Excel or
+PowerPoint file (`.docx`, `.xlsx`, `.pptx`) in a Collabora Online server that
+you already run. Happier doesn't include or host an editor server.
+
+1. Open **Settings → Connected Accounts**, choose **Collabora Online** and enter
+   the server's `https://` address.
+2. Open the file and choose the editor in the file menu. Happier shows the
+   server's address before anything is sent.
+3. Edit and save there. Your changes are saved to the same file. Choose
+   **Close** to return to the ordinary viewer.
+
+The editor server has to reach the computer that holds the file over your
+private network (Tailscale). The server can read the file while it is open. Files with macros can't be opened in
+the connected editor.
+
+If the file changed in the meantime, Happier doesn't overwrite it. It shows your
+version beside the newest one, and you can save yours as a copy.
+
 ### Editing behavior
 
 The editor is meant to feel like a real editor, not a disposable preview:

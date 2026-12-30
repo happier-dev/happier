@@ -11,10 +11,30 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./office-address": {
+      "happier-source": "./src/office/address.ts",
+      "types": "./dist/office/address.d.ts",
+      "default": "./dist/office/address.js"
+    },
+    "./office-recovery-contract": {
+      "happier-source": "./src/office/contracts.ts",
+      "types": "./dist/office/contracts.d.ts",
+      "default": "./dist/office/contracts.js"
+    },
+    "./office-write": {
+      "happier-source": "./src/office/engine.ts",
+      "types": "./dist/office/engine.d.ts",
+      "default": "./dist/office/engine.js"
+    },
     "./manifest": {
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
+    },
+    "./office-action-contract": {
+      "happier-source": "./src/office/officeActionContract.ts",
+      "types": "./dist/office/officeActionContract.d.ts",
+      "default": "./dist/office/officeActionContract.js"
     },
     "./action-ids": {
       "happier-source": "./src/office/officeActionIds.ts",
@@ -55,12 +75,12 @@
     "@betteroffice/xlsx-react": "0.8.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
+    "@happier-dev/protocol": "0.0.0",
     "docxodus": "17.3.0",
     "fflate": "^0.4.9",
     "saxes": "^6.0.0"
   },
   "devDependencies": {
-    "@happier-dev/protocol": "0.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "~19.3.0",
     "react": "19.3.0",

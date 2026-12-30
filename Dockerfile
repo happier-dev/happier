@@ -186,7 +186,7 @@ COPY apps/browser-extension/tabGroupStatus.js ./apps/browser-extension/tabGroupS
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 4
 RUN node apps/ui/tools/voice/webVadAssets.cjs apps/ui/dist
-RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/writeWebAppCsp.mjs apps/ui/dist /repo/webapp-csp.conf
+RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/writeWebAppCsp.mjs apps/ui/dist /repo/webapp-csp.conf /repo/webapp-standalone.conf
 RUN node scripts/pipeline/release/precompress-ui-web-assets.mjs --dir apps/ui/dist --gzip-only
 
 FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS webapp
@@ -199,6 +199,7 @@ COPY docker/webapp-entrypoint.sh /docker-entrypoint.d/40-happier-runtime.sh
 RUN chmod +x /docker-entrypoint.d/40-happier-runtime.sh
 COPY --from=webapp-builder /repo/apps/ui/dist /usr/share/nginx/html
 COPY --from=webapp-builder /repo/webapp-csp.conf /etc/nginx/conf.d/happier-csp.conf
+COPY --from=webapp-builder /repo/webapp-standalone.conf /etc/nginx/happier-standalone.conf
 # sub_filter injects the runtime config into HTML; precompressed HTML would bypass it.
 RUN find /usr/share/nginx/html -name '*.html.gz' -delete
 RUN rm /etc/nginx/conf.d/default.conf
@@ -220,19 +221,7 @@ server { \
         return 200 "ok\n"; \
     } \
     \
-    location = /mcp-app-sandbox.html { \
-        root /usr/share/nginx/html; \
-        add_header Cache-Control "no-store"; \
-        add_header Content-Security-Policy "$happier_webapp_csp" always; \
-        add_header Content-Security-Policy-Report-Only "$happier_webapp_csp_report_only" always; \
-        sub_filter "<head>" "<head>"; \
-        error_page 404 = @sandbox_not_found; \
-        try_files $uri =404; \
-    } \
-    \
-    location @sandbox_not_found { \
-        return 404; \
-    } \
+    include /etc/nginx/happier-standalone.conf; \
     \
     location /_expo/ { \
         root   /usr/share/nginx/html; \

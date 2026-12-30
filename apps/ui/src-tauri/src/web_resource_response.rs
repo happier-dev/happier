@@ -1,9 +1,12 @@
-//! Response exceptions for the existing opaque HTML guest host.
+//! Bundled HTML documents with a policy separate from the desktop shell.
 use std::borrow::Cow;
 use tauri::http::{
     header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE},
     HeaderValue, Request, Response,
 };
+
+const STANDALONE_DOCUMENTS: &[(&str, &str, &[u8])] =
+    include!("web_app_standalone_documents.generated.rs");
 
 #[cfg(desktop)]
 pub(crate) fn configure<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
@@ -23,23 +26,26 @@ fn apply_guest_response(request: Request<Vec<u8>>, response: &mut Response<Cow<'
             .is_some_and(|authority| authority == "tauri.localhost"),
         _ => false,
     };
-    if !bundled_origin || uri.path() != "/mcp-app-sandbox.html" {
+    if !bundled_origin {
         return;
     }
+    let Some(&(_, policy, body)) = STANDALONE_DOCUMENTS
+        .iter()
+        .find(|(path, _, _)| *path == uri.path())
+    else {
+        return;
+    };
 
-    // Tauri 2.12 applies the app CSP to every bundled HTML response. This opaque
-    // guest has its own policy in the canonical public document; intersecting
-    // it with the app policy would disable guest scripts and embedding.
-    response.headers_mut().insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'self'"),
-    );
+    // Tauri 2.12 applies the App CSP to bundled HTML before this hook.
+    response
+        .headers_mut()
+        .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
     response.headers_mut().insert(
         CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    // Serve the real guest even if Tauri's asset lookup fell back to index.html.
-    *response.body_mut() = Cow::Borrowed(include_bytes!("../../public/mcp-app-sandbox.html"));
+    // Serve the real document even if the asset lookup fell back to index.html.
+    *response.body_mut() = Cow::Borrowed(body);
 }
 
 #[cfg(test)]
@@ -81,11 +87,41 @@ mod tests {
     }
 
     #[test]
+    fn office_editor_launch_replaces_the_app_body_and_policy_on_bundled_origins() {
+        for origin in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ] {
+            let request = Request::builder()
+                .uri(format!("{origin}/document-editor-start.html?guest=1"))
+                .body(Vec::new())
+                .unwrap();
+            let mut response = response();
+            apply_guest_response(request, &mut response);
+            let policy = response.headers()[CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(policy.starts_with("default-src 'none'; script-src 'sha256-"));
+            assert!(
+                policy.ends_with("; form-action https:; frame-ancestors 'self'; base-uri 'none'")
+            );
+            assert_eq!(response.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+            assert_eq!(
+                response.body().as_ref(),
+                include_bytes!("../../public/document-editor-start.html")
+            );
+        }
+    }
+
+    #[test]
     fn app_and_external_responses_keep_the_app_policy_and_body() {
         for uri in [
             "tauri://localhost/index.html",
             "tauri://localhost/mcp-app-sandbox.html/other",
             "https://example.com/mcp-app-sandbox.html",
+            "https://example.com/document-editor-start.html",
+            "tauri://localhost/document-editor-start.html/extra",
             "tauri://other/mcp-app-sandbox.html",
             "tauri://localhost:1234/mcp-app-sandbox.html",
         ] {

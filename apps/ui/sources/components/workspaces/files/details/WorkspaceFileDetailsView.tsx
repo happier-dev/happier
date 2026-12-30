@@ -11,6 +11,7 @@ import { Platform, ScrollView, View } from 'react-native';
 
 import { buildFilePageMenuActions, FilePageHeader, FilePageToolbar, useRetainedMenuActions } from '@/components/workspaces/files/file/FilePageHeader';
 import { FilePagePluginViewerHeader } from '@/components/workspaces/files/file/FilePagePluginViewerHeader';
+import { WorkspaceConnectedEditor } from '@/components/workspaces/files/file/connectedEditor/WorkspaceConnectedEditor';
 import { OfficeFileActivity } from '@/components/workspaces/files/file/OfficeFileActivity';
 import { resolveFilePageEditControl } from '@/components/workspaces/files/file/filePageModel';
 import { FileCodeSkeleton, FilePartialFooter, FileReadingLine, FileTooLargeState, formatFilePageBytes } from '@/components/workspaces/files/file/FilePageStates';
@@ -151,6 +152,7 @@ import {
     PluginDetailsViewerChoiceChrome,
     createPluginDetailsDestinationTab,
     usePluginDetailsDestinationLaunchStaging,
+    type PluginDetailsFilePageRender,
     type PluginDetailsViewerChoiceModel,
 } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import { createWorkspaceFileOpenableContentBinding, deriveWorkspaceFileOpenableContentKind, readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
@@ -365,7 +367,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
     canSelect: boolean;
     selectCandidate: (candidateId: string, details: DetailsSurfaceRenderInputV1) => Promise<void>;
     localizePluginText: PluginLocalizedTextResolver;
-    renderFrame: (context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>, selected: WorkspaceFileViewerMatch, body: React.ReactNode) => React.ReactNode;
+    renderFrame: (context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>, selected: WorkspaceFileViewerMatch, render: PluginDetailsFilePageRender) => React.ReactNode;
 }>): boolean {
     const replaceTab = input.currentDetails.callbacks.replaceTab;
     if (!replaceTab) return false;
@@ -397,7 +399,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
             details: context.details,
             localizePluginText: input.localizePluginText,
         }),
-        renderFrame: (context, body) => input.renderFrame(context, input.selected, body),
+        renderFrame: (context, render) => input.renderFrame(context, input.selected, render),
         unavailableFallback: (fallback) => {
             fallback.details.callbacks.replaceTab?.(
                 fallback.details.tab.key,
@@ -528,12 +530,19 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     const sizeBytes = stat?.status === 'ready' ? stat.sizeBytes : null;
     const { requestEdit, onRevealInFilesTree, filePath, fileRootPath } = props;
     const renderFrame = React.useCallback((context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>,
-        selected: WorkspaceFileViewerMatch, body: React.ReactNode) => {
-        if (!scope) return body;
+        selected: WorkspaceFileViewerMatch, render: PluginDetailsFilePageRender) => {
+        if (!scope) return render.frame(null, render.viewer());
         const office = selected.identity.pluginId === OFFICE_ACTION_REFS.inspect.pluginId;
-        const renderHeader = (activityFact?: React.ReactNode) => (
+        const connectedOffice = office && selected.match.selector !== 'relativePath';
+        const renderPage = (activityFact?: React.ReactNode) => (
             <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
             activityFact={activityFact}
+            renderPage={chrome => connectedOffice && binding && host ? <WorkspaceConnectedEditor
+                key={context.details.tab.key}
+                binding={binding} scope={scope} host={host} sessionId={props.sessionId}
+                workspaceRefId={props.workspaceRefId} filePath={filePath} render={render} chrome={chrome}
+                onLeave={context.details.callbacks.closeTab ? () => context.details.callbacks.closeTab?.(context.details.tab.key) : undefined} />
+                : render.frame(chrome.header([]), render.viewer())}
             sessionId={props.sessionId} workspaceRefId={props.workspaceRefId} targetKind={host?.targetKind}
             onRevealInFilesTree={onRevealInFilesTree}
             readOpenedEdition={binding?.readOpenedEdition}
@@ -548,10 +557,10 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             } : undefined} />
         );
         return office && host?.targetKind === 'session' && props.sessionId
-            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath} renderHeader={renderHeader}>{body}</OfficeFileActivity>
-            : <>{renderHeader()}{body}</>;
+            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath}>{renderPage}</OfficeFileActivity>
+            : renderPage();
     }, [binding, scope, filePath, fileRootPath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
-        props.sessionId, props.workspaceRefId, host?.targetKind]);
+        props.sessionId, props.workspaceRefId, host]);
 
     const selectCandidate = React.useCallback(async (
         candidateId: string,

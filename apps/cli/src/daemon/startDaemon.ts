@@ -2472,6 +2472,7 @@ export async function startDaemon(
         },
       },
       resolveComposerMediaStageTransferRpcHandler: createDaemonPluginTransferRpcResolver(() => apiMachineForSessions),
+      publishDocumentListener: request => api.publishDocumentListener(request),
       async openWorktreeCheckout(input) {
         if (!apiMachineForSessions) throw new PluginError({ code: 'filesystem_identity_custody_unavailable',
           message: 'Requester-bound checkout access is unavailable' });

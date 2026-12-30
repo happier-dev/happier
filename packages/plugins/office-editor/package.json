@@ -1,0 +1,51 @@
+{
+  "name": "@happier-dev/plugins-office-editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/filePage.js",
+  "types": "./dist/filePage.d.ts",
+  "exports": {
+    ".": {
+      "happier-source": "./src/filePage.ts",
+      "types": "./dist/filePage.d.ts",
+      "default": "./dist/filePage.js"
+    },
+    "./manifest": {
+      "happier-source": "./src/manifest.ts",
+      "types": "./dist/manifest.d.ts",
+      "default": "./dist/manifest.js"
+    },
+    "./happier-plugin-ui/connected-account-authentication": {
+      "happier-source": "./src/account.ts",
+      "types": "./dist/account.d.ts",
+      "default": "./dist/account.js"
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    ".happier-plugin",
+    ".happier-plugin-build",
+    "package.json"
+  ],
+  "scripts": {
+    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "test": "../../../apps/stack/bin/hstack-exec --script=test:local",
+    "test:local": "vitest run --config vitest.config.ts",
+    "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/plugins-document-previews": "0.0.0",
+    "@happier-dev/protocol": "0.0.0",
+    "fflate": "0.8.4",
+    "saxes": "6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.2",
+    "vitest": "5.1.2"
+  }
+}

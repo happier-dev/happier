@@ -149,7 +149,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                     actions={!narrow && typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type',
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
-                    status={current?.status} onAdd={() => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
+                    status={current?.status} onAdd={file.readOnlySnapshot ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
                         void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
                     }} onDismiss={dismiss} />
             </div>

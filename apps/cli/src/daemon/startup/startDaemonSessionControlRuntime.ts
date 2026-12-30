@@ -10947,6 +10947,7 @@ export async function startDaemonSessionControlRuntime(
         get machineId() { return params.machineId; },
         signal: shutdownCancellationDomains.daemonWorkSignal,
         isEnabled: () => localServicesActionFeatureGate.isEnabled('localServices.temporaryPreview'),
+        readDocumentMaxTtlMs: () => localServicesActionFeatureGate.readTemporaryPreviewMaxTtlMs(),
         describe: id => getTemporaryRelayAccessOffer({ kind: 'builtin', id }),
         inspect: (id, signal) => inspectTemporaryRelayAccess({ provider: { kind: 'builtin', id }, ctx: temporaryRelayContext, signal }),
         acquire: (request, context) => acquireTemporaryPreview(request, context),

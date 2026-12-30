@@ -406,10 +406,10 @@ describe('Session plugin File responsive presentation', () => {
                 stage({ placement, targetKind: 'session', instanceKey: 'file-instance-1',
                     input: binding.openableContent?.ref, binding,
                     unavailableFallback: () => runtime.pane.replaceDetailsTab(details.tab.key, createWorkspaceFileDetailsTab('demo-v2.cast')),
-                    header: () => React.createElement(FilePagePluginViewerHeader, {
+                    renderFrame: (_context, render) => render.frame(React.createElement(FilePagePluginViewerHeader, {
                         scope: { serverId: runtime.serverId, machineId: 'machine-1', rootPath: '/workspace' },
                         filePath: 'demo-v2.cast', sizeBytes: 22, sessionId: 'session-1', targetKind: 'session',
-                        onEdit: () => {} }) });
+                        onEdit: () => {} }), render.viewer()) });
             });
             for (const layout of ['desktop-1280', 'phone-390', 'desktop-return']) {
                 flushSync(() => {

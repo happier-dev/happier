@@ -699,6 +699,9 @@ importers:
       '@happier-dev/plugins-openai':
         specifier: 0.0.0
         version: link:../../packages/plugins/openai
+      '@happier-dev/plugins-office-editor':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/office-editor
       '@happier-dev/plugins-openai-compat':
         specifier: 0.0.0
         version: link:../../packages/plugins/openai-compat
@@ -1918,6 +1921,9 @@ importers:
       '@happier-dev/plugins-seo-dataforseo':
         specifier: 0.0.0
         version: link:../../packages/plugins/seo-dataforseo
+      '@happier-dev/plugins-office-editor':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/office-editor
       '@happier-dev/plugins-social':
         specifier: 0.0.0
         version: link:../../packages/plugins/social
@@ -3793,6 +3799,9 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       docxodus:
         specifier: 17.3.0
         version: 17.3.0(react@19.3.0)
@@ -3803,9 +3812,6 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
     devDependencies:
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.5
@@ -4592,6 +4598,34 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
+        version: 5.1.2(patch_hash=01d38f0b4454e697bf09142b118c767a26ddaa996d33dadaa92fefac636afc47)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+
+  packages/plugins/office-editor:
+    dependencies:
+      '@happier-dev/plugin-sdk':
+        specifier: 0.0.0
+        version: link:../../plugin-sdk
+      '@happier-dev/plugins-document-previews':
+        specifier: 0.0.0
+        version: link:../document-previews
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
+      fflate:
+        specifier: 0.8.4
+        version: 0.8.4
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.5
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: 5.1.2
         version: 5.1.2(patch_hash=01d38f0b4454e697bf09142b118c767a26ddaa996d33dadaa92fefac636afc47)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/ohmypi:

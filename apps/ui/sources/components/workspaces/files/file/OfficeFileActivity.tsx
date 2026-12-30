@@ -26,12 +26,11 @@ import { readActiveOfficeSelectionMessage, resolveActiveOfficeSelectionFile } fr
 const execute = createFrontDoorActionExecute();
 
 /** Both Office status placements read the same active turn and the same exact checkout. */
-export function OfficeFileActivity({ scope, sessionId, path, renderHeader, children }: Readonly<{
+export function OfficeFileActivity({ scope, sessionId, path, children }: Readonly<{
     scope: WorkspaceScopeBase;
     sessionId: string;
     path: string;
-    renderHeader: (activity?: React.ReactNode) => React.ReactNode;
-    children: React.ReactNode;
+    children: (activity?: React.ReactNode) => React.ReactNode;
 }>) {
     const phone = useSurfaceStateSize() === 'phone';
     const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
@@ -66,12 +65,11 @@ export function OfficeFileActivity({ scope, sessionId, path, renderHeader, child
         agent: activity?.agent ?? t('session.collaboration.readiness.facts.agent'), place,
     }) : null;
     return <>
-        {renderHeader(status ? <View style={styles.fact} testID="office-file-activity-header">
+        {children(status ? <View style={styles.fact} testID="office-file-activity-header">
             {phone ? null : <Text variant="meta" accessible={false}>·</Text>}
             <ActivitySpinner size={12} />
             <Text variant="meta" numberOfLines={1}>{status}</Text>
         </View> : undefined)}
-        {children}
         {phone && status ? <View style={styles.bar} testID="office-file-activity-bar">
             <ActivitySpinner size={14} />
             <Text variant="label" numberOfLines={1} style={styles.barWords}>{status}</Text>

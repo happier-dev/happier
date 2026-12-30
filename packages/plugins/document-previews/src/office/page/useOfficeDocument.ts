@@ -26,6 +26,7 @@ export type OfficeDocumentOptions = {
         authorName?: string;
         inspectArtifactReview?: true;
         beforeFailure?: string;
+        readOnlySnapshot?: true;
     }>;
     container: HTMLElement | null;
     loadAdapter: () => Promise<CreateOfficeAdapter>;
@@ -139,7 +140,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
         }
 
         async function inspectReview(requested: string | undefined) {
-            if (signal.aborted) return;
+            if (signal.aborted || file.readOnlySnapshot) return;
             const artifact = file.source.kind === 'artifact';
             if (artifact && (!file.inspectArtifactReview || !file.change || file.change.after.sha256 !== observedSha256)) return;
             const previous = changeId;
@@ -247,7 +248,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                 }
                 await adapter.open(edition.bytes);
                 if (signal.aborted) return;
-                if (adapter.read && adapter.following) {
+                if (!file.readOnlySnapshot && adapter.read && adapter.following) {
                     typingEdition = new AbortController();
                     typing = createOfficeTyping({ ...edition, adapter: { ...adapter, read: adapter.read, following: adapter.following },
                         host, ref: openedRef, locale: options.current.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,

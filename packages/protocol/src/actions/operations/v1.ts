@@ -181,6 +181,7 @@ export const ActionOperationProgressV1Schema = lazyZodSchema(() => z.discriminat
     kind: z.literal('phase'),
     phase: ActionOperationProgressPhaseV1Schema,
     label: ActionOperationProgressLabelV1Schema,
+    review: z.optional(z.strictObject({ title: z.string().check(z.minLength(1)), destination: z.string().check(z.minLength(1)) })),
     steps: z.optional(z.readonly(z.array(ActionOperationProgressStepV1Schema))),
     /** Current target FIFO observation, not a percentage or admission token. */
     queueAhead: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),

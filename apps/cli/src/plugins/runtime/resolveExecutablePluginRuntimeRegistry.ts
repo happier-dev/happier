@@ -629,6 +629,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         openWorktreeCheckout?: OpenWorktreeCheckout;
         /** Decides under which system user this Machine opens files an admitted requester names. */
         resolveRequesterWorkspaceReader?: ResolveRequesterWorkspaceReader;
+        publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
         resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
         executeNativeReviewCount?: import('@/api/apiMachine').ApiMachineClient['executeNativeReviewCount'];
         worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
@@ -5812,6 +5813,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
     const designRender = daemonRuntimeActions?.designRender;
     targetActionInvocations = buildTargetActionInvocationRegistry({
+        publishDocumentListener: params?.publishDocumentListener,
         bindNativeDaemonAction(identity, invokeDefault) {
             if (!isOwnSessionReviewCountActionV1(identity)) {
                 return designRender && bindDaemonDesignRenderAction(designRender, identity);

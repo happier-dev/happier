@@ -1021,6 +1021,8 @@ export type ActionExecutorContext = Readonly<{
      * With a time, it waits that long at most for the launch to end; without, it reads what is known now. */
     observeSessionBirth?(observe: (launchEndTimeoutMs?: number) => Promise<SessionSpawnNewResultV1 | null>): void;
     accept(result: unknown): void;
+    /** Project and release the reply once, for the original caller only. */
+    acceptInitialResult?(project: () => unknown): void;
   }>;
   /** Receiving host's in-process runner port. Never serialized or accepted from Action input. */
   runActionOperation?: ActionExecutorDeps['runActionOperation'];

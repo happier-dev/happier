@@ -37,6 +37,31 @@ export type {
 export const DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1 = 256 * 1024;
 export const HARD_OPENABLE_CONTENT_MAX_BYTES_V1 = 10_000_000;
 
+/**
+ * One revision that answers for bytes, not just for metadata.
+ *
+ * Size and modification time alone were not a content identity: a rewrite that
+ * preserves length and restores mtime — a formatter, a checkout, an rsync with
+ * `--times` — and any filesystem whose mtime granularity is coarser than the
+ * edit both produced the same revision for different bytes, so a viewer holding
+ * it saw no change and kept presenting stale content as current.
+ *
+ * The daemon's content hash closes that: it names the bytes themselves, even
+ * when a rewrite preserves size and every filesystem timestamp. An older
+ * daemon does not report it, so this owner refuses a revision-backed binding
+ * rather than presenting metadata as byte currentness.
+ */
+export function revisionFromWorkspaceStat(
+    sizeBytes: number,
+    contentHash: string,
+): string {
+    return `workspace-file:${sizeBytes}:${contentHash}`;
+}
+
+export function artifactOpenableContentRevision(bodyVersion: number, hash: string): string {
+    return `artifact:${bodyVersion}:${hash}`;
+}
+
 const OPAQUE_OPENABLE_CONTENT_HANDLE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
 const OpenableContentHandleV1Schema = lazyZodSchema(() => z.string().check(
   z.minLength(1), z.maxLength(256), z.regex(OPAQUE_OPENABLE_CONTENT_HANDLE, 'Openable content handles must be opaque URL-safe tokens.'),

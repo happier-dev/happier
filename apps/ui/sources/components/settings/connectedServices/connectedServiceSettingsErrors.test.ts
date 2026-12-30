@@ -20,6 +20,11 @@ const neonConfigurationValues: ConnectedAccountAuthenticationContext['configurat
 const supabaseConfigurationValues: ConnectedAccountAuthenticationContext['configuration']['values'] = { organizationSlug: 'org-example' };
 
 describe('connected-service settings errors', () => {
+  it('explains why an HTTP Office editor address is refused', () => {
+    expect(resolveConnectedServiceSettingsErrorMessage({ status: 'rejected', diagnostic: {
+      code: 'office_editor_https_required', severity: 'error',
+    } })).toBe(t('homeGovernance.reach.httpsRequired'));
+  });
   it('repairs missing account configuration without asking for a new sign-in', () => {
     expect(resolveConnectedAccountRepair('vercel_project_required')).toBe('configuration');
     expect(resolveConnectedAccountRepair('credential_unavailable')).toBeUndefined();

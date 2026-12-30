@@ -34,6 +34,7 @@ export const generators = [
     { run: ['packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs'], writes: ['packages/plugins/pi/src/agent/auth/nativeProviderAuthEnv.generated.ts'] },
     { run: ['packages/embed/scripts/generateThemeTokenIds.mjs', '--write'], writes: ['packages/embed/src/themeTokenIds.ts'] },
     { run: ['packages/analytics/scripts/buildBrowserScript.mjs'], writes: ['packages/plugins/telemetry/src/analytics/browserScript.generated.ts'] },
+    { run: ['apps/ui/scripts/generateDesktopStandaloneDocuments.mjs'], writes: ['apps/ui/src-tauri/src/web_app_standalone_documents.generated.rs'] },
     { run: ['apps/ui/tools/pdfjs/buildPdfjsWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts'] },
     { run: ['apps/ui/tools/tiptap/buildTiptapWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated.ts'] },
     { run: ['apps/ui/tools/codemirror/buildCodeMirrorWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/code/editor/bridge/codemirrorWebViewBundle.generated.ts'] },

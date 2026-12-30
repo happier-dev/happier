@@ -18,6 +18,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { WorkspaceFileEditorHeaderModel } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileEditorHeaderModel';
 import type { FilePageDetailsModel } from './useFilePageDetailsActions';
 import { Typography } from '@/constants/Typography';
+import type { CustomModalCallerProps } from '@/modal/types';
 import { resolveScmDiffAreaLabels } from '@/scm/diff/diffAreaLabels';
 import type { ScmProjectInFlightOperation } from '@/sync/runtime/orchestration/projectManager';
 import { t } from '@/text';
@@ -25,6 +26,7 @@ import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingCh
 
 import { FilePageAttributionFact, FilePageDeletionFact } from './FilePageAttributionFact';
 import { FilePageBreadcrumb } from './FilePageBreadcrumb';
+import type { ConnectedEditorDialogProps } from './ConnectedEditorDialog';
 import { resolveFileMenuItems, type FileMenuContext } from './fileMenus';
 import { resolveFilePageEditControl, type FileDiffMode, type FileDisplayMode, type FilePageEditControl, type FilePageMode, type FilePageModeOption } from './filePageModel';
 
@@ -46,6 +48,13 @@ const BACKGROUND_CHOICES = [
     { id: 'dark', titleKey: 'files.viewer.backgroundDark' },
 ] as const;
 
+export type FilePageConnectedEditorReview = CustomModalCallerProps<ConnectedEditorDialogProps> & Readonly<{ id: string }>;
+
+export async function showFilePageConnectedEditorReview(review: FilePageConnectedEditorReview): Promise<void> {
+    const [{ Modal }, { ConnectedEditorDialog }] = await Promise.all([import('@/modal'), import('./ConnectedEditorDialog')]);
+    Modal.show({ component: ConnectedEditorDialog, props: review });
+}
+
 /**
  * The File page's `⋯` rows from the one item list (`fileMenus.ts`), for the built-in and plugin-viewer headers alike:
  * Background is a chooser (Checkerboard · Light · Dark, remembered per kind on the device, FV4s), Copy path
@@ -55,11 +64,12 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
     details?: FilePageDetailsModel | null;
     wrapChecked?: boolean;
     downloadBusy?: boolean;
+    connectedEditors?: readonly FilePageConnectedEditorReview[];
 }> = {}): PageHeaderMenuAction[] {
     const background = extras.details?.background ?? null;
     return resolveFileMenuItems(context, surface).flatMap((item): PageHeaderMenuAction[] => {
         if (item.id === 'background' && !background) return [];
-        return [{
+        const action: PageHeaderMenuAction = {
             id: item.id,
             title: item.title ?? t(item.titleKey),
             testID: `file-menu-${item.id}`,
@@ -80,7 +90,16 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
                 })),
             } : {}),
             onSelect: (intent) => item.run(intent),
-        }];
+        };
+        if (item.id !== 'download' || !extras.connectedEditors?.length) return [action];
+        const editorRows = extras.connectedEditors.map(({ id, ...review }): PageHeaderMenuAction => ({
+            id: `connected-editor-${id}`,
+            testID: `file-menu-connected-editor-${id}`,
+            title: t('files.pane.page.connectedEditorOpenIn', { editor: review.editor }),
+            category: item.group,
+            onSelect: () => showFilePageConnectedEditorReview(review),
+        }));
+        return [action, ...editorRows];
     });
 }
 

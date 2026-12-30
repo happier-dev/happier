@@ -82,7 +82,7 @@ type ActiveInvocation = Readonly<{
   controller: AbortController;
   cancellation: 'unsupported' | 'supported';
   result: Promise<ActionExecuteResult>;
-  acceptance: Promise<ActionExecuteResult>;
+  acceptance: Promise<Readonly<{ result: ActionExecuteResult; initialCallerOnly?: true }>>;
   notifyCancellationRequested: () => void;
   prepareCancellation: (context: ActionOperationCancellationContext) => Promise<void>;
   resumeSetupReview: () => void;
@@ -234,13 +234,21 @@ export function createActionOperationRunner(deps: Readonly<{
     const { observeSessionCommit, ...spawnIdentity } = { observeSessionCommit: undefined, ...spawnSelection };
     const terminalSpawnObserver = action.actionId === 'session.spawn_new' && observeSessionCommit !== true;
     const approvedDeploymentObserver = isDeploymentRolloutActionIdV1(action.actionId) && Boolean(request.approvedActionReplay);
-    const observeInvocation = async (operationId: string, invocation: Pick<ActiveInvocation, 'result' | 'acceptance'>): Promise<ActionExecuteResult> => {
+    const observeInvocation = async (
+      operationId: string,
+      invocation: Pick<ActiveInvocation, 'result' | 'acceptance'>,
+      initialCaller = false,
+    ): Promise<ActionExecuteResult> => {
+      const admissionReceipt = (): ActionExecuteResult => ({
+        ok: true, result: { status: 'accepted', operationId, machineId: request.scope.machineId },
+      });
       if (request.response === 'admission') {
         void invocation.result.catch(() => undefined);
-        return { ok: true, result: { status: 'accepted', operationId, machineId: request.scope.machineId } };
+        return admissionReceipt();
       }
       if (!approvedDeploymentObserver) return await (terminalSpawnObserver || request.response === 'terminal'
-        ? invocation.result : Promise.race([invocation.result, invocation.acceptance]));
+        ? invocation.result : Promise.race([invocation.result, invocation.acceptance.then(acceptance =>
+          acceptance.initialCallerOnly && !initialCaller ? admissionReceipt() : acceptance.result)]));
       // Approval settlement consumes the existing operation's terminal evidence,
       // while ordinary callers can still return its earlier private acceptance.
       const settledResult = () => {
@@ -336,8 +344,13 @@ export function createActionOperationRunner(deps: Readonly<{
         cancellationListeners.add(listener);
         return () => { cancellationListeners.delete(listener); };
       };
-      let accept!: (result: ActionExecuteResult) => void;
-      const acceptance = new Promise<ActionExecuteResult>((resolve) => { accept = resolve; });
+      let resolveAcceptance: ((value: Awaited<ActiveInvocation['acceptance']>) => void) | undefined;
+      const acceptance: ActiveInvocation['acceptance'] = new Promise(resolve => { resolveAcceptance = resolve; });
+      const accept = (result: ActionExecuteResult, initialCallerOnly?: true) => {
+        const resolve = resolveAcceptance;
+        resolveAcceptance = undefined;
+        resolve?.({ result, initialCallerOnly });
+      };
       const acceptFinite = (): void => {
         const operation = deps.store.get(request.scope, operationId);
         if (operation?.domainRef?.kind === 'projectCommand') accept({ ok: true, result: { operation } });
@@ -423,7 +436,12 @@ export function createActionOperationRunner(deps: Readonly<{
                 observeSessionBirth: (read: (launchEndTimeoutMs?: number) => Promise<import('@happier-dev/protocol').SessionSpawnNewResultV1 | null>) => sessionBirth.retain(operationId, read),
               } : {}),
               ...(previousSessionCreationFailure ? { previousSessionCreationFailure } : {}),
-              ...(resumeActionRequest && previousRestoreSnapshot ? { previousRestoreSnapshot } : {}), accept: (result) => {
+              ...(resumeActionRequest && previousRestoreSnapshot ? { previousRestoreSnapshot } : {}),
+              acceptInitialResult(project) {
+                if (!resolveAcceptance || controller.signal.aborted) return;
+                accept({ ok: true, result: project() }, true);
+              },
+              accept: (result) => {
               if (isFiniteProjectCommand(action.actionId)) acceptFinite();
               else {
                 if (action.actionId === 'session.spawn_new') {
@@ -775,7 +793,7 @@ export function createActionOperationRunner(deps: Readonly<{
         decideSetupReview: retainedReview.decide,
         notifyCancellationRequested: () => { for (const listener of cancellationListeners) listener(); },
         prepareCancellation: async context => { for (const listener of cancellationListeners) await listener(context); } });
-      return await observeInvocation(operationId, { result, acceptance });
+      return await observeInvocation(operationId, { result, acceptance }, true);
     };
     if (existing) {
       request.onOperation?.(existing);

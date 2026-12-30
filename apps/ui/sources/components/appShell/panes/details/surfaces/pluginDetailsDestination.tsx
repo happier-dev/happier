@@ -134,6 +134,14 @@ export function createPluginDetailsDestinationLaunchScopeFacts(input: Readonly<{
     });
 }
 
+type DetailsFilePageBody = NonNullable<BoundPluginSurfaceBinding['openableContent']>;
+
+/** The parts a host page places around, or beside, the viewer it opened. */
+export type PluginDetailsFilePageRender = Readonly<{
+    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput: PluginUiLaunchInputV1 }>, key?: string) => React.ReactNode;
+    frame: (header: React.ReactNode, body: React.ReactNode) => React.ReactNode;
+}>;
+
 export type PluginDetailsDestinationRenderContext = Readonly<{
     resource: PluginDetailsDestinationResourceV1;
     tabKey: string;
@@ -164,7 +172,7 @@ export type PluginDetailsDestinationLaunch = Readonly<{
     /**
      * Host-owned page chrome around the viewer and its chooser.
      */
-    renderFrame?: (context: PluginDetailsDestinationRenderContext, body: React.ReactNode) => React.ReactNode;
+    renderFrame?: (context: PluginDetailsDestinationRenderContext, render: PluginDetailsFilePageRender) => React.ReactNode;
     /**
      * Host-private recovery for a previously delivered opaque launch. It may
      * replace this tab with an incumbent built-in tab, but never receives a
@@ -1253,25 +1261,19 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
 }
 
 function PluginDetailsDestinationSurfaceFrame(props: Readonly<{
-    renderFrame?: (body: React.ReactNode) => React.ReactNode;
+    header?: React.ReactNode;
     viewerChoice: PluginDetailsViewerChoiceModel | null;
     children: React.ReactNode;
 }>): React.ReactElement {
-    const body = (
-        <>
+    return (
+        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+            {props.header ?? null}
             {props.viewerChoice ? <PluginDetailsViewerChoiceChrome model={props.viewerChoice} /> : null}
             <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
                 {props.children}
             </View>
-        </>
+        </View>
     );
-    let frame: React.ReactNode = body;
-    try {
-        frame = props.renderFrame?.(body) ?? body;
-    } catch {
-        // The viewer body remains available if its optional host chrome fails.
-    }
-    return <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{frame}</View>;
 }
 
 function isCurrentDetailsDestinationLaunch(input: Readonly<{
@@ -1489,7 +1491,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     // A Details tab is a plugin page beside the Session: its body takes the App page's column, so the plugin's
     // toolbars, sheets and editors stand on the page edge its header already keeps. As there, the plugin owns its
     // scrolling, so the body stops above a phone's floating tab bar.
-    const placementHost = (
+    const viewer: PluginDetailsFilePageRender['viewer'] = (edition, key) => (
         <PluginSurfaceFocusEligibilityProvider active>
             <FloatingChromeClearedFrame style={pluginPageContentFrameStyle}>
             <PluginPageColumnEdges>
@@ -1499,20 +1501,29 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
                 pluginUiProjection={props.projection}
                 projectionInteractionEnabled={props.mount.projectionPhase === 'current'
                     && props.mount.projectionInteractionEnabled === true}
-                binding={surfaceBinding}
-                launchInput={launch?.input}
-                mountInstanceKey={resource.instanceKey}
+                key={key}
+                binding={edition ? { openableContent: edition.binding } : surfaceBinding}
+                launchInput={edition?.launchInput ?? launch?.input}
+                mountInstanceKey={edition ? undefined : resource.instanceKey}
                 subPath={undefined}
             />
             </PluginPageColumnEdges>
             </FloatingChromeClearedFrame>
         </PluginSurfaceFocusEligibilityProvider>
     );
-    return viewerChoice || launch?.renderFrame
-        ? <PluginDetailsDestinationSurfaceFrame
-            renderFrame={launch?.renderFrame ? (body) => launch.renderFrame?.(context, body) : undefined}
-            viewerChoice={viewerChoice}>{placementHost}</PluginDetailsDestinationSurfaceFrame>
-        : placementHost;
+    const frame: PluginDetailsFilePageRender['frame'] = (header, body) => (
+        <PluginDetailsDestinationSurfaceFrame header={header} viewerChoice={viewerChoice}>{body}</PluginDetailsDestinationSurfaceFrame>
+    );
+    if (launch?.renderFrame) {
+        let page: React.ReactNode = null;
+        try {
+            page = launch.renderFrame(context, { viewer, frame });
+        } catch {
+            // The viewer remains available if its optional host chrome fails.
+        }
+        return <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{page ?? frame(null, viewer())}</View>;
+    }
+    return viewerChoice ? <>{frame(null, viewer())}</> : <>{viewer()}</>;
 }
 
 export function createPluginDetailsDestinationSurfaceRenderer(input: Readonly<{
