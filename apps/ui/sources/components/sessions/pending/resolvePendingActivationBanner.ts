@@ -19,7 +19,7 @@ export type PendingActivationBannerPresentation = Readonly<{
     /** Whose Stop holds a `held` Session. */
     holdCause?: SessionInputHeldCauseV1;
     titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine'
-        | 'managedWake.rentalOwnerWakeRequired' | 'managedWake.ownRentalWakeRequired';
+        | 'managedWake.rentalOwnerWakeRequired' | 'managedWake.ownRentalWakeRequired' | 'session.pendingActivation.queued.title';
     detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail' | 'session.pendingActivation.queued.title';
 }>;
 

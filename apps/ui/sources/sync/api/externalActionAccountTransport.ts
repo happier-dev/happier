@@ -1950,12 +1950,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             return (await defaultsReader)(targets, source);
         };
         const invocation = params.invocation;
+        const { directory, agentTarget: leader } = spawnInput;
         if (encryptedRestrictedSpawn && foreignGuest && account.credentialAuthorityKind === 'account'
             && !params.movesSession && !params.copiesSession
             && invocation?.surface === 'ui' && invocation.authority === 'present_user' && invocation.caller.kind === 'host'
-            && spawnInput.directory.kind === 'path') {
-            const directory = spawnInput.directory.path;
-            const leader = spawnInput.agentTarget;
+            && directory?.kind === 'path' && leader) {
+            const path = directory.path;
             const permissionMode = spawnInput.permissionMode ?? 'default';
             const home = getCachedServerFeaturesSnapshot({ serverId: account.serverId });
             // Optional reads use the time already spent preparing and admitting the ordinary start.
@@ -1966,7 +1966,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     machineId: spawnMachineId,
                     sessionId: deriveScopedStartSessionIdV1({ homeId: binding.serverIdentityId, accountId: binding.accountId,
                         machineId: spawnMachineId, requestId: binding.requestId }),
-                    directory, leader, permissionMode, starterDepth: params.restrictedStartWorkDepth ?? 0,
+                    directory: path, leader, permissionMode, starterDepth: params.restrictedStartWorkDepth ?? 0,
                     readDefaults: readStartDefaults, signal: params.signal,
                 }),
             ).catch(() => undefined);
