@@ -4,7 +4,7 @@ import type { WorkerUpdateHeadlineFactsV1, WorkerUpdateV1 } from '@happier-dev/p
 
 import { resolveTranscriptWorkflowRunReference } from '@/components/sessions/transcript/references/transcriptWorkflowRunReference';
 
-export type LatestWorkerUpdate = Readonly<WorkerUpdateHeadlineFactsV1 & { messageId: string }>;
+export type LatestWorkerUpdate = Readonly<WorkerUpdateHeadlineFactsV1 & { messageId: string; createdAt: number }>;
 export type TranscriptWorkflowRunStarts = ReadonlyMap<string, string>;
 export type LatestWorkerUpdates = Readonly<{
     /** The latest nonempty delivered headline across worker kinds, in transcript order. */
@@ -34,11 +34,11 @@ export function readTranscriptWorkflowRunStarts(messages: Iterable<Message>): Tr
     return starts;
 }
 
-function projectUpdate(messageId: string, update: WorkerUpdateV1): LatestWorkerUpdate {
+function projectUpdate(message: Message, update: WorkerUpdateV1): LatestWorkerUpdate {
     // Spread preserves the discriminated worker kind/outcome relationship without retaining bodies.
     const { result: _result, deliverables: _deliverables, truncated: _truncated, transcriptPointer: _pointer,
         runtimeIssueV1: _issue, engine: _engine, canInspect: _inspect, v: _version, ...facts } = update;
-    return { messageId, ...facts };
+    return { messageId: message.id, createdAt: message.createdAt, ...facts };
 }
 
 /** The same latest-message rule for stored transcripts and supplied read-only slices. */
@@ -57,7 +57,7 @@ export function buildLatestWorkerUpdates(messages: readonly Message[]): LatestWo
     const workflowRunStarts = readTranscriptWorkflowRunStarts(messages);
     if (latest.size === 0 && !workflowRunStarts) return EMPTY_LATEST_WORKER_UPDATES;
     return { latestMessage: latestMessage ? { messageId: latestMessage.id } : null, workflowRunStarts, ...Object.fromEntries([...latest].map(([kind, workers]) => [kind,
-        Object.fromEntries([...workers].map(([id, message]) => [id, projectUpdate(message.id, readUpdate(message)!)])),
+        Object.fromEntries([...workers].map(([id, message]) => [id, projectUpdate(message, readUpdate(message)!)])),
     ])) };
 }
 
@@ -100,7 +100,7 @@ export function applyLatestWorkerUpdateChanges(input: Readonly<{
         if (current?.messageId === message.id && current.headline === update.headline
             && current.ownerState === update.ownerState && current.wake === update.wake) continue;
         projected = { ...projected, [update.workerKind]: {
-            ...projected[update.workerKind], [update.workerId]: projectUpdate(message.id, update),
+            ...projected[update.workerKind], [update.workerId]: projectUpdate(message, update),
         } };
     }
     return projected;

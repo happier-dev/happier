@@ -250,7 +250,7 @@ describe('messages domain: transcript renderable aggregates', () => {
         // Another outcome is a new native occurrence; replaying one event id cannot rewrite its content.
         domain.applyMessages('s1', [notice('failed-outcome', 25, 'Latest result', 'failed')]);
         expect(get().sessionMessages.s1.latestWorkerUpdates?.session?.worker).toMatchObject({
-            headline: 'Latest result', ownerState: 'failed', wake: 'needs_you',
+            headline: 'Latest result', ownerState: 'failed', wake: 'needs_you', createdAt: 25,
         });
         const failedOutcome = get().sessionMessages.s1.latestWorkerUpdates;
         expect(get().sessionMessages.s1.messagesById[failedOutcome!.latestMessage!.messageId]).toMatchObject({
