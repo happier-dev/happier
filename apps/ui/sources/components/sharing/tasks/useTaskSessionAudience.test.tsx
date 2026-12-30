@@ -21,6 +21,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -42,6 +43,7 @@ const sessionId = 'review-session';
 const nora = { kind: 'account', accountId: 'nora' } as const;
 const eli = { kind: 'account', accountId: 'eli' } as const;
 const mira = { kind: 'account', accountId: 'mira' } as const;
+const kim = { kind: 'account', accountId: 'kim' } as const;
 const ren = { kind: 'account', accountId: 'ren' } as const;
 const team = { kind: 'team', teamId: 'design' } as const;
 const otherTeam = { kind: 'team', teamId: 'other-team' } as const;
@@ -167,8 +169,8 @@ it('rereads the audience after reopening, Stop and a partially refused Share Aga
     expect(removes()).toEqual([]);
     await first.unmount();
 
-    const miraView = directView(mira, 'Mira');
-    grants = [directView(nora, 'Nora'), miraView, ...[team, otherTeam].map(subject => ({
+    const kimView = directView(kim, 'Kim');
+    grants = [directView(nora, 'Nora'), directView(mira, 'Mira'), ...[team, otherTeam].map(subject => ({
         grant: { subject, accessLevel: subject === team ? 'view' as const : 'edit' as const,
             canApprovePermissions: false, requiredByTeamPolicy: false },
         principal: { ...subject, name: subject.teamId },
@@ -177,14 +179,19 @@ it('rereads the audience after reopening, Stop and a partially refused Share Aga
     const reopened = await mount();
     const recipients = () => reopened.getCurrent().audience?.recipients.map(({ principal }) => principal);
     const leftOut = () => reopened.getCurrent().audience?.leftOut;
+    const losesView = () => (reopened.getCurrent().audience?.losesView ?? []).map(({ principal }) => principal);
+    const stop = () => reopened.getCurrent().stopSharing(losesView());
     await vi.waitFor(() => {
         expect(recipients()).toEqual(expect.arrayContaining([nora, eli, mira, team]));
         expect(reopened.getCurrent().audience?.sharedWithOthers).toBe(false);
     });
-    expect(removes()).toEqual([]);
-
+    // Everybody with a plain View of their own, also by hand; not who gets in another way, or may do more.
+    expect(losesView()).toHaveLength(3);
+    expect(losesView()).toEqual(expect.arrayContaining([nora, mira, team]));
+    // Exactly whom the question named loses it: Mira, who left the Task since, and not Kim, who got it since.
     taskPeople = [eli, ren];
-    await act(async () => { await expect(reopened.getCurrent().stopSharing()).resolves.toMatchObject({ kind: 'stopped' }); });
+    grants.push(kimView);
+    await act(async () => { await expect(stop()).resolves.toMatchObject({ kind: 'stopped' }); });
     await vi.waitFor(() => {
         expect(recipients()).not.toContainEqual(nora);
         expect(recipients()).toContainEqual(eli);
@@ -195,13 +202,14 @@ it('rereads the audience after reopening, Stop and a partially refused Share Aga
         expect(leftOut()).toContainEqual(expect.objectContaining({ principal: nora, reason: 'not_shared' }));
         expect(leftOut()).not.toContainEqual(expect.objectContaining({ principal: eli, reason: 'not_shared' }));
     });
+    expect(removes()).toHaveLength(3);
     expect(removes().map(({ input }) => input)).toEqual(expect.arrayContaining([
         { sessionId, subject: nora, onlyUnapprovedView: true },
-        { sessionId, subject: eli, onlyUnapprovedView: true },
+        { sessionId, subject: mira, onlyUnapprovedView: true },
         { sessionId, subject: team, onlyUnapprovedView: true },
     ]));
-    expect(grants.map(({ grant }) => grant.subject)).toEqual([mira, otherTeam]);
-    expect(grants).toContainEqual(miraView);
+    expect(grants.map(({ grant }) => grant.subject)).toEqual([otherTeam, kim]);
+    expect(grants).toContainEqual(kimView);
     await act(async () => {
         await expect(reopened.getCurrent().shareAgain()).resolves.toEqual({ kind: 'notShared', reason: 'session_access_subject_ineligible' });
     });
@@ -218,7 +226,7 @@ it('rereads the audience after reopening, Stop and a partially refused Share Aga
     });
 
     loseRemoveResponse = true;
-    await act(async () => { await expect(reopened.getCurrent().stopSharing()).resolves.toMatchObject({ kind: 'notStopped' }); });
+    await act(async () => { await expect(stop()).resolves.toMatchObject({ kind: 'notStopped' }); });
     await vi.waitFor(() => {
         expect(recipients()).not.toContainEqual(nora);
         expect(recipients()).toContainEqual(eli);
@@ -235,6 +243,8 @@ it('rereads the audience after reopening, Stop and a partially refused Share Aga
     grants = [directView(nora, 'Nora')];
     const { FormerTaskSession } = await import('./FormerTaskSession');
     const page = () => <FormerTaskSession taskRef={taskRef} sessionId={sessionId} availability="available" lifetime={lifetime} onSharing={() => {}} />;
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    onTestFinished(() => confirm.mockRestore());
     const former = await renderScreen(page());
     const said = () => former.getTextContent();
     await vi.waitFor(() => expect(said()).toContain(t('sessionWork.cameBack.person.stillShared')));
@@ -247,5 +257,6 @@ it('rereads the audience after reopening, Stop and a partially refused Share Aga
     await vi.waitFor(() => expect(former.findByTestId('task-person:stop-sharing')).not.toBeNull());
     await pressTestInstanceAsync(former.findHostByTestId('task-person:stop-sharing'));
     await vi.waitFor(() => expect(former.findByTestId('task-person:still-shared')).toBeNull());
+    expect(confirm.mock.calls.map(([, , options]) => options?.people?.[0]?.people.map(({ name }) => name))).toEqual([['Nora']]);
     expect(grants).toEqual([]);
 });

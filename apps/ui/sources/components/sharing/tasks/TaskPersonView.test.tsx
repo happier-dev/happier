@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { SessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import type { PersonOnTask } from './personOnTask';
@@ -22,8 +25,9 @@ vi.mock('@/components/sessions/panes/SessionInPane', () => ({ SessionInPane: () 
 
 afterEach(standardCleanup);
 
-const WORK: TaskPersonViewProps['work'] = { worker: { kind: 'closed' }, followers: null, followersUnread: false, sharedWithOthers: false, onLeave: async () => true, onStopSharing: async () => true, onShareAgain: async () => true, onOpen: () => {}, onSharing: () => {} };
+const WORK: TaskPersonViewProps['work'] = { worker: { kind: 'closed' }, followers: null, followersUnread: false, sharedWithOthers: false, losesView: [], onLeave: async () => true, onStopSharing: async () => true, onShareAgain: async () => true, onOpen: () => {}, onSharing: () => {} };
 const NORA: TaskFollower = { key: 'nora', name: 'Nora', face: null, shared: true };
+const NORA_VIEW = { principal: { kind: 'account' as const, accountId: 'nora' }, name: 'Nora' };
 const KIM: TaskFollower = { key: 'kim', name: 'Kim', face: null, shared: true, cannot: 'No key yet' };
 const SESSION = { serverId: 'home', sessionId: 'session-1' };
 const READY: Extract<OpenWorkState, { kind: 'ready' }> = { kind: 'ready',
@@ -162,13 +166,21 @@ it.each<Readonly<[string, readonly TaskFollower[], () => string]>>([
     expect(screen.getTextContent(screen.findByTestId('task-person:followed')!)).toContain(line());
 });
 
-it('stops sharing with one press, offers it again, and says when a change did not go through', async () => {
-    const stop = vi.fn(async () => false), again = vi.fn(async () => true);
-    const page = (followers: readonly TaskFollower[]) => <Page person={{ kind: 'working', accountId: 'sam', mine: true }}
-        work={{ worker: { kind: 'open', session: SESSION }, followers, onStopSharing: stop, onShareAgain: again }} />;
+it('names who loses View before it stops sharing, offers it again, and says when a change did not go through', async () => {
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
+    onTestFinished(() => confirm.mockRestore());
+    const stop = vi.fn(async (_named: readonly PrincipalRefV1[]) => false), again = vi.fn(async () => true);
+    const page = (followers: readonly TaskFollower[] | null) => <Page person={{ kind: 'working', accountId: 'sam', mine: true }}
+        work={{ worker: { kind: 'open', session: SESSION }, followers, followersUnread: followers === null, losesView: followers ? [NORA_VIEW] : [], onStopSharing: stop, onShareAgain: again }} />;
     const screen = await renderScreen(page([NORA]));
     await pressTestInstanceAsync(screen.findHostByTestId('task-person:stop-sharing'));
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0]![2]?.people).toEqual([expect.objectContaining({ people: [expect.objectContaining({ name: 'Nora' })] })]);
+    expect(stop).not.toHaveBeenCalled();
+    await pressTestInstanceAsync(screen.findHostByTestId('task-person:stop-sharing'));
+    expect(stop.mock.calls).toEqual([[[NORA_VIEW.principal]]]);
+    expect(screen.findByTestId('task-person:sharing-failure')).not.toBeNull();
+    // Offline who sees it can't be read again either.
+    await screen.update(page(null));
     expect(screen.findByTestId('task-person:sharing-failure')).not.toBeNull();
 
     await screen.update(page([{ ...NORA, shared: false, cannot: 'Not shared' }]));
@@ -178,11 +190,10 @@ it('stops sharing with one press, offers it again, and says when a change did no
     expect(screen.findByTestId('task-person:sharing-failure')).toBeNull();
 });
 
-it('leads to the Share window when somebody let in by hand still follows after the stop', async () => {
+it('leads to the Share window when nobody who follows would lose View here', async () => {
     const shared: unknown[] = [];
     const screen = await renderScreen(<Page person={{ kind: 'working', accountId: 'sam', mine: true }}
         work={{ worker: { kind: 'open', session: SESSION }, followers: [NORA], onSharing: session => { shared.push(session); } }} />);
-    await pressTestInstanceAsync(screen.findHostByTestId('task-person:stop-sharing'));
     expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.person.everybodyHere'));
     expect(screen.findByTestId('task-person:stop-sharing')).toBeNull();
     await pressTestInstanceAsync(screen.findHostByTestId('task-person:sharing'));
@@ -217,7 +228,7 @@ it.each<Readonly<[string, Partial<TaskPersonViewProps['work']>]>>([
 
 it.each(['unread', 'locked'] as const)('still names who can follow, with its Stop, while their own Session is %s', async kind => {
     const screen = await renderScreen(<Page person={{ kind: 'working', accountId: 'sam', mine: true }}
-        work={{ worker: { kind, session: SESSION }, followers: [NORA] }} />);
+        work={{ worker: { kind, session: SESSION }, followers: [NORA], losesView: [NORA_VIEW] }} />);
     expect(screen.getTextContent(screen.findByTestId('task-person:followed')!)).toContain(t('sessionWork.cameBack.person.everybodyHere'));
     expect(screen.findByTestId('task-person:stop-sharing')).not.toBeNull();
 });

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { classifySessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { buildTaskResourceChangeEntityIdV1, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { subscribeSessionAccessChange } from '@/components/sessions/access/subscribeSessionAccessChange';
@@ -24,6 +25,8 @@ type Audience = Readonly<{
     recipients: readonly VisibleTaskRecipient[];
     leftOut: readonly VisibleTaskRecipientLeftOut[];
     sharedWithOthers: boolean;
+    /** Who has a plain View of their own that Stop would take, by hand or by the join. */
+    losesView: readonly VisibleTaskRecipient[];
 }>;
 type StopResult = { kind: 'stopped' } | { kind: 'notStopped'; reason: string };
 type ShareResult = { kind: 'shared' } | { kind: 'notShared'; reason: string };
@@ -66,6 +69,9 @@ async function readAudience(target: Target, signal: AbortSignal): Promise<Audien
     const taskSubjects = new Set(taskRoster.initials.grants.map(({ subject }) => sharePrincipalKey(subject)));
     const sharedWithOthers = [...direct].some(key => !taskSubjects.has(key));
     const names = await readVisibleTaskRecipientNames(target.taskRef, taskRoster, signal);
+    const removable = new Set(sessionRoster.grants.flatMap(({ grant, allowedTransitions }) =>
+        grant.accessLevel === 'view' && !grant.canApprovePermissions && allowedTransitions.canRemove ? [sharePrincipalKey(grant.subject)] : []));
+    const losesView = names.filter(person => removable.has(sharePrincipalKey(person.principal)));
     const recipients: VisibleTaskRecipient[] = [];
     const leftOut: VisibleTaskRecipientLeftOut[] = [];
     const allowed = new Set<string>();
@@ -89,7 +95,7 @@ async function readAudience(target: Target, signal: AbortSignal): Promise<Audien
     return { recipients: recipients.map(person => {
         const state = person.principal.kind === 'account' ? readiness?.get(person.principal.accountId) : undefined;
         return state ? { ...person, readiness: state } : person;
-    }), leftOut, sharedWithOthers };
+    }), leftOut, sharedWithOthers, losesView };
 }
 
 function accessFailureReason(error: unknown): string {
@@ -136,28 +142,29 @@ export function useTaskSessionAudience({ taskRef, sessionId, availability, lifet
         return () => { refresh.current = null; unsubscribe(); unsubscribeTask(); pending?.abort(); };
     }, [active, target]);
 
-    async function changeSharing(kind: 'stop' | 'share'): Promise<string | null> {
+    /** Takes the plain View of exactly `stop`, or without it shares with whoever on the Task has no share yet. */
+    async function changeSharing(stop?: readonly PrincipalRefV1[]): Promise<string | null> {
         if (!target?.isCurrent?.()) return 'action_not_admitted';
         try {
-            const current = await readVisibleTaskRoster(target.taskRef);
-            if (current.kind !== 'ready') return current.reason;
             const client = createSessionAccessClient(target);
-            let existing: Set<string> | undefined;
-            if (kind === 'share') {
+            let subjects = stop;
+            if (!subjects) {
+                const current = await readVisibleTaskRoster(target.taskRef);
+                if (current.kind !== 'ready') return current.reason;
                 const roster = await readSessionGrantRoster(target);
                 if (roster.visibility !== 'complete' || roster.owner.accountId !== target.scope.accountId) return 'session_access_forbidden';
-                existing = new Set(roster.grants.map(({ grant }) => sharePrincipalKey(grant.subject)));
+                const existing = new Set(roster.grants.map(({ grant }) => sharePrincipalKey(grant.subject)));
+                subjects = current.initials.grants.flatMap(({ subject }) => existing.has(sharePrincipalKey(subject)) ? [] : [subject]);
             }
             let failure: string | null = null;
-            for (const { subject } of current.initials.grants) {
+            for (const subject of subjects) {
                 try {
-                    if (kind === 'stop') await client.remove(subject, { onlyUnapprovedView: true });
-                    else if (!existing?.has(sharePrincipalKey(subject))) {
-                        if (subject.kind === 'account') {
-                            await client.set({ subject, accessLevel: 'view', canApprovePermissions: false, atLeastView: true });
-                        } else {
-                            await client.set({ subject, accessLevel: 'view', canApprovePermissions: false });
-                        }
+                    if (stop) {
+                        await client.remove(subject, { onlyUnapprovedView: true });
+                    } else if (subject.kind === 'account') {
+                        await client.set({ subject, accessLevel: 'view', canApprovePermissions: false, atLeastView: true });
+                    } else {
+                        await client.set({ subject, accessLevel: 'view', canApprovePermissions: false });
                     }
                 } catch (error) {
                     failure ??= accessFailureReason(error);
@@ -174,12 +181,12 @@ export function useTaskSessionAudience({ taskRef, sessionId, availability, lifet
     return {
         audience: settled?.target === target ? settled.audience : null,
         failed: settled !== undefined && settled.target === target && settled.audience === null,
-        async stopSharing(): Promise<StopResult> {
-            const reason = await changeSharing('stop');
+        async stopSharing(named: readonly PrincipalRefV1[]): Promise<StopResult> {
+            const reason = await changeSharing(named);
             return reason === null ? { kind: 'stopped' } : { kind: 'notStopped', reason };
         },
         async shareAgain(): Promise<ShareResult> {
-            const reason = await changeSharing('share');
+            const reason = await changeSharing();
             return reason === null ? { kind: 'shared' } : { kind: 'notShared', reason };
         },
     };

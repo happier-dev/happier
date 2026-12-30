@@ -20,10 +20,11 @@ import { t } from '@/text';
 
 import { ClosedScreen, OpenScreen } from './ClosedScreen';
 import type { PersonOnTask } from './personOnTask';
-import { readFollowingSentence, readLeaveSentence, TaskFollowedLine, TaskFollowersScreen, TaskLiveScreen, TaskMannerChoice, TaskReadAlongLine, type TaskFollower, type TaskWorkManner } from './TaskFollowing';
+import { readFollowingSentence, readLeaveSentence, TaskFollowedLine, TaskFollowersScreen, TaskLiveScreen, TaskMannerChoice, TaskReadAlongLine, type StopSharingPress, type TaskFollower, type TaskWorkManner } from './TaskFollowing';
 import type { OpenWorkResult, OpenWorkState } from './useTaskOpenWork';
 import type { DeclineTaskInput, TakeTaskInput } from './useTaskPersonTop';
 import type { TaskWorker } from './useTaskWorker';
+import type { VisibleTaskRecipient } from './visibleTaskRoster';
 
 const HAND = 'hand';
 
@@ -51,8 +52,10 @@ export type TaskPersonViewProps = Readonly<{
         followers: readonly TaskFollower[] | null; followersUnread: boolean;
         /** Somebody outside the Task was let into the Session. */
         sharedWithOthers: boolean;
+        /** Who loses View when they stop sharing. */
+        losesView: readonly VisibleTaskRecipient[];
         /** Whether the change went through. */
-        onLeave: () => Promise<boolean>; onStopSharing: () => Promise<boolean>; onShareAgain: () => Promise<boolean>;
+        onLeave: () => Promise<boolean>; onStopSharing: StopSharingPress; onShareAgain: () => Promise<boolean>;
         onOpen: (session: SessionAddress) => void; onSharing: (session: SessionAddress) => void;
     }>;
     /** The answer to a question stands at the page's foot, so it stays in view on a long Task. `null`: no foot. */
@@ -220,7 +223,7 @@ function Working(props: TaskPersonViewProps & Readonly<{ person: Extract<PersonO
     const { theme } = useUnistyles();
     const [menu, setMenu] = React.useState(false);
     if (worker.kind === 'closed') return <OnIt person={{ ...person, kind: person.mine ? 'mine' : 'onIt' }} name={name} followed={person.mine ? props.former : undefined} />;
-    const followed = (session: SessionAddress) => <TaskFollowedLine followers={work.followers} unread={work.followersUnread || worker.kind === 'unread'} sharedWithOthers={work.sharedWithOthers}
+    const followed = (session: SessionAddress) => <TaskFollowedLine followers={work.followers} unread={work.followersUnread || worker.kind === 'unread'} sharedWithOthers={work.sharedWithOthers} losesView={work.losesView}
         onStop={work.onStopSharing} onShareAgain={work.onShareAgain} onSharing={() => work.onSharing(session)} />;
     if (worker.kind === 'locked' || worker.kind === 'unread') return <OnIt person={{ ...person, kind: person.mine ? 'mine' : 'onIt' }} name={name}
         locked={worker.kind === 'locked' ? worker.session : undefined} followed={person.mine ? followed(worker.session) : undefined} />;

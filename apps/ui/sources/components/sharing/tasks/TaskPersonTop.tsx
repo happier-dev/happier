@@ -66,8 +66,8 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
         agents={agents} agentId={agentId} onAnswer={answer} onWrite={write} onFoot={props.onFoot}
         title={props.title} open={openWork} followersOf={followersOf}
         work={{
-            worker, followers: audience && followersOf(audience), followersUnread: audienceFailed, sharedWithOthers: audience?.sharedWithOthers === true, onSharing: openSharing,
-            onStopSharing: async () => (await stopSharing()).kind === 'stopped',
+            worker, followers: audience && followersOf(audience), followersUnread: audienceFailed, sharedWithOthers: audience?.sharedWithOthers === true, losesView: audience?.losesView ?? [], onSharing: openSharing,
+            onStopSharing: async named => (await stopSharing(named)).kind === 'stopped',
             onShareAgain: async () => (await shareAgain()).kind === 'shared',
             onOpen: session => void navigateToSession(session.sessionId, { serverId: session.serverId }),
             onLeave: async () => {

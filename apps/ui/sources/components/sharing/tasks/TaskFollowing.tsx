@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -12,6 +13,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
@@ -22,7 +24,9 @@ import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { presentSessionAwarenessV1 } from '@/utils/sessions/sessionUtils';
 import { joinList } from '@/utils/text/joinList';
 
+import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { OpenScreen } from './ClosedScreen';
+import type { VisibleTaskRecipient } from './visibleTaskRoster';
 
 // The whole Session view: loaded only where somebody's work is shown.
 const SessionInPane = retryableLazy(() => import('@/components/sessions/panes/SessionInPane')
@@ -162,13 +166,16 @@ function readFollowedLine(followers: readonly TaskFollower[], sharedWithOthers: 
 }
 
 /** Under your own running part: who can follow, and at its end the one press that stops or starts sharing. */
-export function TaskFollowedLine(props: Readonly<{ followers: readonly TaskFollower[] | null; unread: boolean; sharedWithOthers: boolean; onStop: () => Promise<boolean>; onShareAgain: () => Promise<boolean>; onSharing: () => void }>) {
+export function TaskFollowedLine(props: Readonly<{ followers: readonly TaskFollower[] | null; unread: boolean; sharedWithOthers: boolean; losesView: readonly VisibleTaskRecipient[]; onStop: StopSharingPress; onShareAgain: () => Promise<boolean>; onSharing: () => void }>) {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
-    const { pressed, failed, stopped, press, stop } = useSharingPress(props.onStop);
+    const { pressed, failed, press, stop } = useSharingPress(props.losesView, props.onStop);
     const { followers, sharedWithOthers } = props;
     // Nothing is said about who sees it while that can't be read, but the way to Share stays.
-    if (followers === null) return props.unread ? <View style={styles.line}><StopSharing pressed={false} byHand onStop={stop} onSharing={props.onSharing} /></View> : null;
+    if (followers === null) return props.unread ? <View style={styles.followed}>
+        <View style={styles.line}><StopSharing pressed={false} byHand onStop={stop} onSharing={props.onSharing} /></View>
+        {failed ? <SharingFailed /> : null}
+    </View> : null;
     const shared = followers.some(follower => follower.shared);
     const words = readFollowedLine(followers, sharedWithOthers);
     const line = <><Icon name={shared || sharedWithOthers ? 'eye' : 'lock'} size={14} color={theme.colors.text.secondary} /><Text variant="meta" style={styles.lineWords}>{words}</Text></>;
@@ -177,7 +184,7 @@ export function TaskFollowedLine(props: Readonly<{ followers: readonly TaskFollo
             {followers.length > 0 ? <HappierPressable testID="task-person:followers" accessibilityRole="button" accessibilityState={{ expanded: open }}
                 accessibilityLabel={words} onPress={() => setOpen(value => !value)} style={styles.lineSaid}>{line}</HappierPressable>
                 : <View style={styles.lineSaid}>{line}</View>}
-            {shared || sharedWithOthers ? <StopSharing pressed={pressed} byHand={stopped || !shared} onStop={stop} onSharing={props.onSharing} />
+            {shared || sharedWithOthers ? <StopSharing pressed={pressed} byHand={props.losesView.length === 0} onStop={stop} onSharing={props.onSharing} />
                 : followers.length > 0 ? <TextLinkButton testID="task-person:share-again" size="meta" disabled={pressed}
                     label={t('sessionWork.cameBack.person.shareAgain')} onPress={() => press(props.onShareAgain)} /> : null}
         </View>
@@ -186,16 +193,29 @@ export function TaskFollowedLine(props: Readonly<{ followers: readonly TaskFollo
     </View>;
 }
 
-function useSharingPress(onStop: () => Promise<boolean>) {
-    const [state, setState] = React.useState<'idle' | 'pressed' | 'failed' | 'stopped'>('idle');
-    const press = (change: () => Promise<boolean>, done: 'idle' | 'stopped' = 'idle') => {
+/** `named`: everybody the question named; exactly they lose View. */
+export type StopSharingPress = (named: readonly PrincipalRefV1[]) => Promise<boolean>;
+
+function useSharingPress(losesView: readonly VisibleTaskRecipient[], onStop: StopSharingPress) {
+    const [state, setState] = React.useState<'idle' | 'pressed' | 'failed'>('idle');
+    const press = (change: () => Promise<boolean>) => {
         setState('pressed');
-        void change().then(changed => setState(changed ? done : 'failed'), () => setState('failed'));
+        void change().then(changed => setState(changed ? 'idle' : 'failed'), () => setState('failed'));
     };
-    return { pressed: state === 'pressed', failed: state === 'failed', stopped: state === 'stopped', press, stop: () => press(onStop, 'stopped') };
+    const stop = async () => {
+        const people = losesView.map(({ principal, name }) => {
+            const { key, displayName } = presentSharePrincipal({ ref: principal, name });
+            return { id: key, name: displayName };
+        });
+        if (await Modal.confirm(t('sessionWork.cameBack.person.stopAsk'), t('sessionWork.cameBack.person.stopAskWhy'), {
+            destructive: true, confirmText: t('sessionWork.cameBack.person.stopNow'),
+            people: [{ label: t('sessionWork.cameBack.person.losesView'), people }],
+        })) press(() => onStop(losesView.map(({ principal }) => principal)));
+    };
+    return { pressed: state === 'pressed', failed: state === 'failed', press, stop: () => { void stop(); } };
 }
 
-/** One press takes back what the join gave. Whoever still follows was let in by hand, which only the Share window changes. */
+/** Takes back the plain View of the Task's people. Whoever still follows then has another way in, which only the Share window changes. */
 function StopSharing(props: Readonly<{ pressed: boolean; byHand: boolean; onStop: () => void; onSharing: () => void }>) {
     return props.byHand ? <TextLinkButton testID="task-person:sharing" size="meta" label={t('sessionWork.cameBack.person.stopSharing')} onPress={props.onSharing} />
         : <TextLinkButton testID="task-person:stop-sharing" size="meta" disabled={props.pressed} label={t('sessionWork.cameBack.person.stopNow')} onPress={props.onStop} />;
@@ -223,13 +243,13 @@ function LockedReason({ session: address }: Readonly<{ session: SessionAddress }
 }
 
 /** For as long as a Session that no longer works on the Task is still shared. `unread`: that can't be read just now. */
-export function TaskStillSharedLine(props: Readonly<{ unread: boolean; byHand: boolean; onStop: () => Promise<boolean>; onSharing: () => void }>) {
+export function TaskStillSharedLine(props: Readonly<{ unread: boolean; losesView: readonly VisibleTaskRecipient[]; onStop: StopSharingPress; onSharing: () => void }>) {
     const { theme } = useUnistyles();
-    const { pressed, failed, stopped, stop } = useSharingPress(props.onStop);
+    const { pressed, failed, stop } = useSharingPress(props.losesView, props.onStop);
     return <View testID="task-person:still-shared" style={styles.followed}>
         <View style={styles.line}>
             {props.unread ? null : <View style={styles.lineSaid}><Icon name="eye" size={14} color={theme.colors.text.secondary} /><Text variant="meta" style={styles.lineWords}>{t('sessionWork.cameBack.person.stillShared')}</Text></View>}
-            <StopSharing pressed={pressed} byHand={stopped || props.byHand} onStop={stop} onSharing={props.onSharing} />
+            <StopSharing pressed={pressed} byHand={props.losesView.length === 0} onStop={stop} onSharing={props.onSharing} />
         </View>
         {failed ? <SharingFailed /> : null}
     </View>;

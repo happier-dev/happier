@@ -46,7 +46,7 @@ export function TaskPersonSpecimen({ scene = 'asked', session }: Readonly<{ scen
         <TaskPersonView person={person} name={name} title="Explain the checkout drop" serverId="specimen" face={size => <Avatar id={person.accountId} size={size} />}
             viewerFace={size => <Avatar id="viewer" size={size} />} agents={AGENTS} agentId={hand ? null : 'claude'} onAnswer={refuse} onWrite={noop} onFoot={setFoot}
             open={{ state: START, choose: async () => {}, take: async () => ({ kind: 'audienceChanged' }) }} followersOf={() => FOLLOWERS}
-            work={{ worker: session ? { kind: 'open', session } : { kind: 'reading' }, followers: FOLLOWERS, followersUnread: false, sharedWithOthers: false, onLeave: async () => false, onStopSharing: async () => false, onShareAgain: async () => false, onOpen: noop, onSharing: noop }}
+            work={{ worker: session ? { kind: 'open', session } : { kind: 'reading' }, followers: FOLLOWERS, followersUnread: false, sharedWithOthers: false, losesView: [{ principal: { kind: 'account', accountId: 'nora' }, name: 'Nora' }], onLeave: async () => false, onStopSharing: async () => false, onShareAgain: async () => false, onOpen: noop, onSharing: noop }}
             completion={completes ? <RoundButton size="normal" display="secondary" title="Mark as done" onPress={noop} /> : undefined} />
     </ScrollView>{foot ? <PagePinnedBar style={styles.foot}>{foot}</PagePinnedBar> : null}</View>;
 }
