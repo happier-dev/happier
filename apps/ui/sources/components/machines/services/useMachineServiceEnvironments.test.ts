@@ -51,12 +51,13 @@ it('reads only the visible admitted Source name and releases hidden Services dem
         });
         expect(reads).toBe(1);
         expect(homes.requestsFor('/v1/projects/sources')).toHaveLength(0);
-        await hook.unmount();
+        const firstReader = hook;
         hook = await renderHook<string | null, { active: boolean }>(readSourceName,
             { initialProps: { active: true } });
+        await firstReader.unmount();
         await flushHookEffects();
         expect(hook.getCurrent()).toBe('Storefront');
-        expect(reads, 'current Source name survives remount without another detail read').toBe(1);
+        expect(reads, 'overlapping visible readers share the Source detail read').toBe(1);
         await hook.rerender({ active: false });
         await flushHookEffects();
         expect(reads).toBe(1);

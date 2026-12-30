@@ -924,7 +924,7 @@ describe('useNewSessionScreenModel (installables)', () => {
             const nativeCalls = () => network.requests.filter(({ method, payload }) => method === 'capabilities.invoke'
                 && typeof payload === 'object' && payload !== null && 'method' in payload && payload.method === 'probeCatalogs');
             expect(nativeCalls()).toEqual([]);
-            expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual(['file', 'session', 'composerReference', 'skill', 'slashCommand', 'expression']);
+            expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual(['file', 'session', 'discussion', 'composerReference', 'skill', 'slashCommand', 'wayOfWorking', 'expression']);
             await act(async () => {
                 const suggestions = await model?.simpleProps?.emptyAutocompleteSuggestions('/go');
                 expect(suggestions?.some((suggestion: { text?: string }) => suggestion.text === '/goal')).toBe(true);
@@ -2317,16 +2317,18 @@ describe('useNewSessionScreenModel (installables)', () => {
         })));
     });
 
-    it('enables workspace, session, plugin-reference and slash autocomplete before a session exists', async () => {
+    it('enables workspace, session, discussion, plugin-reference and slash autocomplete before a session exists', async () => {
         const hook = await renderNewSessionScreenModel();
         const model = hook.getCurrent();
 
         expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual([
             'file',
             'session',
+            'discussion',
             'composerReference',
             'skill',
             'slashCommand',
+            'wayOfWorking',
             'expression',
         ]);
 

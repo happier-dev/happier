@@ -291,7 +291,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const { CapturedComparisonFilesView } = await import('./CapturedComparisonFilesView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
         const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
-        const { retainCapturedScmFile } = await import('@/sync/ops/scmDiffSummary/generate');
+        const { capturedScmFileReadKey, retainCapturedScmFile } = await import('@/sync/ops/scmDiffSummary/generate');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const comparison = ScmComparisonSchema.parse({ id: 'a'.repeat(64), source: { kind: 'session', sessionId },
             repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'complete', reasons: [],
@@ -303,7 +303,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const scope = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
         await vi.waitFor(() => expect(scope.getCurrent().binding).toBeTruthy());
         const binding = scope.getCurrent().binding!;
-        const evidenceKey = JSON.stringify([serverId, 'captured-account', sessionId, undefined, '/repo/exact', comparison.id]);
+        const evidenceKey = capturedScmFileReadKey(binding.scope, { sessionId }, '/repo/exact', comparison.id);
         await act(async () => retainCapturedScmFile(binding, { sessionId, cwd: '/repo/exact' }, evidenceKey,
             { ...comparison.inventory.files[0]!, evidence: changedFile.evidence }));
         const after = screen.findByType(ChangedFilesReview).props;
