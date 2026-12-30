@@ -1,3 +1,8 @@
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { Modal } from '@/modal';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -270,6 +275,9 @@ const NO_VIEWERS: readonly SessionHumanPresenceViewer[] = Object.freeze([]);
 const PRESENCE_FACE_LIMIT = 3;
 /** Retained last-known presence is quieter than live presence (the facepile's own de-emphasis). */
 const STALE_PRESENCE_FACE_OPACITY = STALE_PRESENCE_OPACITY;
+/** Tasks opens its own draft; a Discussion only hands over what was said. */
+const makeDiscussionTaskAction = { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'tasks/open-create-v1' } as const;
+const makeDiscussionTaskActionKey = buildQualifiedPluginContributionKey(makeDiscussionTaskAction);
 /** Pending rows render locally but have no committed message reference or selection authority. */
 type DiscussionDisplayMessage = Omit<DiscussionOpenedMessageV1, 'messageRef'> & Readonly<{ messageRef?: DiscussionOpenedMessageV1['messageRef'] }>;
 
@@ -1481,11 +1489,38 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             }
         }
     }, [device, pane.closeDetails, props.source, props.standaloneSurface, router, sendTemplate]);
-    // The selection bar's one primary: Ask an agent about what was selected (CR5).
     const canAskAgent = discussion?.capabilities.askAgent === true && props.source?.canLaunchExecutionRuns === true;
-    const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[] | undefined>(() => canAskAgent
-        ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: true, onPress: askAgentAboutSelection }]
-        : undefined, [askAgentAboutSelection, canAskAgent]);
+    const canMakeTask = useAppShellPluginUiProjection(view =>
+        areServerAccountScopesEqual(view.accountLifetime?.scope, props.scope)
+        && view.pluginUiProjection?.actionsById[makeDiscussionTaskActionKey] !== undefined,
+    props.active && discussion !== null);
+    const taskExecution = useMountedActionExecution(canMakeTask ? props.scope : null);
+    const discussionTitleForDraft = discussion?.title;
+    const makeTaskFromSelection = React.useCallback(async (selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => {
+        const prepared = prepareSelection(selected);
+        if (!prepared) return false;
+        try {
+            const result = await taskExecution.execute('action.invoke', {
+                action: makeDiscussionTaskAction,
+                input: { originDiscussion: {
+                    serverId: prepared.source.serverId,
+                    discussionId: prepared.source.discussionId,
+                    ...(discussionTitleForDraft == null ? {} : { title: discussionTitleForDraft }),
+                    quotes: prepared.entries.map(({ id, label, text }) => ({ messageId: id, author: label, text })),
+                } },
+            }, { retainEffectResult: true });
+            if (result.ok && result.result && typeof result.result === 'object'
+                && 'status' in result.result && result.result.status === 'applied') return true;
+        } catch {
+            // The mounted executor can throw when its client action no longer has a destination.
+        }
+        if (taskExecution.isCurrent()) Modal.alert(t('common.error'), t('session.collaboration.discussion.selection.makeTaskError'));
+        return false;
+    }, [discussionTitleForDraft, prepareSelection, taskExecution.execute, taskExecution.isCurrent]);
+    const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[]>(() => [
+        ...(canAskAgent ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: !canMakeTask, onPress: askAgentAboutSelection }] : []),
+        ...(canMakeTask ? [{ testID: 'session-discussion-selection-make-task', label: t('session.collaboration.discussion.selection.makeTask'), icon: 'list-checks', primary: true, onPress: makeTaskFromSelection }] : []),
+    ], [askAgentAboutSelection, canAskAgent, canMakeTask, makeTaskFromSelection]);
     const sendSelectionToComposer = React.useCallback(async (selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => {
         const prepared = prepareSelection(selected);
         if (!prepared) return;

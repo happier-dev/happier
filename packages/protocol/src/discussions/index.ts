@@ -13,6 +13,7 @@ export * from './participants.js';
 export * from './replyTargets.js';
 export * from './access.js';
 export * from './messageRefs.js';
+export { DiscussionAddressV1ProtocolSchema } from './references.js';
 export * from './executableParticipants.js';
 export * from './secondOpinion.js';
 export * from './secondOpinionActions.js';

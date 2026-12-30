@@ -14,6 +14,7 @@ import { TRIAGE_ACCOUNT_RESOURCES } from '../../accountDefinition.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import { setTaskOriginError, setTaskOriginReview } from '../../corpus/marks/setPinned.js';
 import { TriageTaskOrigin, TriageTaskOriginLink } from './taskOrigin.js';
+import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -284,4 +285,29 @@ it('does not abort or re-issue tasks/origin-v1 when SurfaceContext translations 
   // Single userMarks read (1 identityTag + 1 get) for both originError and originReview.
   expect(userMarkTagSpy).toHaveBeenCalledTimes(1);
   expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { serverId: 'fixture-home', name: 'From Falling sales', reads: 1 },
+  // Another Home's Discussion is never asked for here; its own page says who may read it.
+  { serverId: 'other-home', name: 'From a discussion', reads: 0 },
+])('names the Discussion a task came from as this reader may see it, and opens it ($name)', async ({ serverId, name, reads }) => {
+  const asked: unknown[] = [];
+  const opens: unknown[] = [];
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'task-discussion', mountNonce: serverId },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageTaskDiscussionLink discussion={{ serverId, discussionId: 'thread-1' }} />),
+    surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'sarah' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      executeAction: ({ input }) => { asked.push(input); return { discussion: { title: 'Falling sales' } }; },
+      openResource: ({ resource }) => { opens.push(resource); },
+    },
+  });
+  mounted.push(fixture);
+  const link = await fixture.findByRole('button', { name });
+  await act(async () => { await fixture.press(link); });
+  expect(asked).toHaveLength(reads);
+  expect(opens).toEqual([{ kind: 'discussion', serverId, discussionId: 'thread-1' }]);
 });

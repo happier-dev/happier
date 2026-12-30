@@ -133,6 +133,7 @@ import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskField
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageTaskStory } from './taskStory.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
+import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
@@ -1465,6 +1466,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
   const renderDetailBody = (task: TriageEditTaskPlacementV1) => {
+    const taskDiscussion = isTask ? props.exactRead?.taskFields?.discussion : undefined;
+    const discussionLink = taskDiscussion == null ? null : <TriageTaskDiscussionLink discussion={taskDiscussion} />;
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
     // its whole detail scrolls itself, but a task's chapters are Triage's own.
@@ -1472,7 +1475,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       <ScrollArea clipContentOverflow style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <TriageTaskStory
         task={task}
-        notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}
+        notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{discussionLink}{notes}</Stack>}
         entryRef={row.entryRef}
         review={taskReview}
         claimRelease={claimRelease}
@@ -1594,6 +1597,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
               overviewTail={(
                 <>
                   {isTask ? <TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} /> : null}
+                  {discussionLink}
                   {/* A task read through a tabbed source (a GitHub issue on Tasks) keeps its relations after the
                       source's own chapters, as sections. */}
                   {task.relations.blockedBy?.list('section') ?? null}

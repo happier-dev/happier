@@ -8,6 +8,7 @@ import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defi
 import { TaskResourceErrorV1Schema, TaskResourceV1Schema } from './taskResourceV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+import { DiscussionAddressV1Schema } from '../discussions/references.js';
 export * from './todoLabelColoursV1.js';
 const scopeIdentity = z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) });
 const sessionIdentity = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(scopeIdentity, { sessionId: z.string().check(z.minLength(1)) }));
@@ -64,6 +65,7 @@ const taskFields = {
   notes: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),
   assignee: z.optional(asProtocolZod(TodoAssigneeV1ProtocolSchema)),
   parentId: z.optional(z.string().check(z.minLength(1))),
+  discussion: z.optional(DiscussionAddressV1Schema),
   group: z.optional(z.literal(true)),
   // Personal ids retain their existing stored shape; other sources keep their
   // complete canonical identity, never a provider id stripped of its scope.

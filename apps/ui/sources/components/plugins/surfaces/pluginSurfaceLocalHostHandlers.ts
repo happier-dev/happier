@@ -1,9 +1,10 @@
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDataViewScheduleRoute } from '@/components/workflows/workflowsRoutes';
+import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { createPluginDeviceState } from './pluginDeviceState';
 import {
@@ -115,6 +116,12 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const { resource } = parsed;
+            if (resource.kind === 'discussion') {
+                router.push(buildDiscussionRouteHref({ target: {
+                    kind: 'discussion', address: { serverId: resource.serverId }, discussionId: resource.discussionId,
+                } }) as Href);
+                return null;
+            }
             const anchor = await readHostedResourceAnchor(parsed.anchor, options);
             if (resource.kind === 'expression_pack') {
                 const { accountLifetime, mountSignal } = input;

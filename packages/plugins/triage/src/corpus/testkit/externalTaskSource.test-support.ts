@@ -34,6 +34,7 @@ export type ExternalTaskSourceOptions = Readonly<{
     scopeSelection?: boolean;
     completedScan?: boolean;
     completedScanSupport?: boolean;
+    declaresDiscussion?: boolean;
     unboundedCompleted?: boolean;
     accountSource?: boolean;
     findings?: boolean;
@@ -60,7 +61,8 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
             ...(options.versionedEdits ? { versionedEdits: true } : {}),
             taskCapabilities: {
                 ...(options.completedScanSupport === false ? {} : { completedScan: true }),
-                createFields: ['title'], editFields: ['title'],
+                createFields: options.declaresDiscussion ? ['title', 'discussion'] : ['title'],
+                editFields: options.declaresDiscussion ? ['title', 'discussion'] : ['title'],
                 completingTransitionId: 'finish',
                 transitions: [{ id: 'begin', label: 'Begin', state: { presentation: 'active', nativeLabel: 'Started', stage: 'started' } },
                     {

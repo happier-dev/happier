@@ -4,7 +4,7 @@ import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiAc
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  Action, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
+  Action, Avatar, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
   ReplyQuote, ScrollArea, Stack, TaskStatusGlyph, Text, Toggle,
   useMarkdownEditorModeControl, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
   type ActionFormFieldHint, type PropertyNameTones,
@@ -25,6 +25,7 @@ import { useTriageTaskCommit, useTriageTaskWriteState, type TaskEditRead } from 
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
 import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
+import { formatDiscussionTaskBody } from './formatDiscussionTaskBody.js';
 import { projectTriageTaskDraftStatusV1 } from './taskDraftStatus.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { TriageTaskOriginLink, TriageTaskReviewOriginLink } from './taskOrigin.js';
@@ -291,6 +292,10 @@ export function TriageCreateTaskFields(props: Readonly<{
   const linkedSession = useLinkedSessionOpen();
   const origin = props.draft?.origin;
   const sessionTarget = props.draft?.linkSession ?? origin?.sessionId;
+  const originDiscussion = props.draft?.originDiscussion;
+  const [leftOut, setLeftOut] = React.useState<ReadonlySet<string>>(() => new Set());
+  const keptQuotes = React.useMemo(() => originDiscussion?.quotes.filter(quote => !leftOut.has(quote.messageId)) ?? [],
+    [originDiscussion, leftOut]);
   const originContext = <Stack gap="small">
     {props.draft?.originError === undefined ? null : <TriageTaskOriginLink origin={props.draft.originError} />}
     {props.draft?.originReview === undefined ? null : <TriageTaskReviewOriginLink origin={props.draft.originReview} />}
@@ -307,6 +312,20 @@ export function TriageCreateTaskFields(props: Readonly<{
     {origin.repository === undefined ? null : <Text variant="meta" tone="secondary"
       value={text('plugins.triage.tasks.draft.repository', 'Session repository: {repository}', { repository: origin.repository.repository })} />}
     </Stack>}
+  </Stack>;
+  // What was said, under who said it, stands between the title and the person's own notes, as it is saved.
+  const discussionQuotes = originDiscussion === undefined ? null : <Stack gap="medium">
+    {keptQuotes.map(quote => <ReplyQuote key={quote.messageId} kind="message" form="full" leading={<Avatar name={quote.author} />}
+      source={{ state: 'available', label: quote.author, text: quote.text }}
+      trailing={<IconButton icon={<Icon name="close" size="small" tone="secondary" />} disabled={write.busy}
+        accessibilityLabel={text('plugins.triage.tasks.draft.leaveOutQuote', 'Leave out what {author} said', { author: quote.author })}
+        onPress={() => setLeftOut(previous => new Set([...previous, quote.messageId]))} />} />)}
+    {leftOut.size === 0 ? null : <Row gap="small" align="center">
+      <Text variant="meta" tone="secondary" value={pluralCount('tasks.draft.leftOut', leftOut.size,
+        { one: '{count} message left out', other: '{count} messages left out' })} />
+      <Button variant="plain" size="small" title={text('plugins.triage.tasks.draft.putBack', 'Put back')} disabled={write.busy}
+        onPress={() => setLeftOut(new Set())} />
+    </Row>}
   </Stack>;
   // A source that names its places (a repository, team or project) offers those; any other offers one place per task
   // kind it creates. The source decides every place, its operands and why one can't be used.
@@ -474,7 +493,8 @@ export function TriageCreateTaskFields(props: Readonly<{
   }, [titleReady, titleFocus]);
   // The place sets where the task goes; the draft never offers those fields as typed ids.
   const draftFields = fields.filter(field => chosen?.place === undefined || (field !== 'scopeId' && field !== 'projectId'));
-  const unsupportedBody = typeof draft.body === 'string' && draft.body.length > 0 && !fields.includes('body');
+  const notes = typeof draft.body === 'string' ? draft.body : '';
+  const unsupportedBody = (notes.length > 0 || keptQuotes.length > 0) && !fields.includes('body');
   const [expanded, setExpanded] = React.useState<string | null>(null);
   const { multiConnectionFamilies, choicesByGroup } = React.useMemo(
     () => indexTriageTaskPlaceChoicesV1(choices),
@@ -647,6 +667,7 @@ export function TriageCreateTaskFields(props: Readonly<{
     return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>
       <ScrollArea style={TASK_DRAFT_FILL_STYLE}><Stack gap="medium">
         {originContext}
+        {discussionQuotes}
         <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure}
           context={{ sourceName: chosen?.family, operation: 'create' }}
           sourceUrl={write.result?.kind === 'uncertain' ? write.result.observation?.locator.webUrl : undefined} />
@@ -720,10 +741,13 @@ export function TriageCreateTaskFields(props: Readonly<{
       && value !== null && value !== undefined && !(Array.isArray(value) && value.length === 0)));
     // The place's operands go to the source unchanged: its fields, then its narrower place's, and its opaque place id.
     const placeId = child?.placeId ?? chosen.place?.placeId;
+    const body = formatDiscussionTaskBody(keptQuotes, notes);
     return write.prepare(TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, { v: 1,
       source: chosen.source.configured.instance.source, sourceInstanceId: chosen.source.sourceInstanceId,
       kindId: chosen.kind.id, fields: { ...chosenFields, ...chosen.place?.fields, ...child?.fields, title: trimmed,
-        ...(fields.includes('body') && typeof draft.body === 'string' && draft.body.length > 0 ? { body: draft.body } : {}),
+        ...(fields.includes('body') && body.length > 0 ? { body } : {}),
+        ...(fields.includes('discussion') && originDiscussion !== undefined
+          ? { discussion: { serverId: originDiscussion.serverId, discussionId: originDiscussion.discussionId } } : {}),
       }, ...(placeId === undefined ? {} : { placeId }),
       ...(initialStatus.initialStatusId === undefined ? {} : { initialStatusId: initialStatus.initialStatusId }),
       ...(sessionTarget !== undefined && linkSession ? { linkSession: sessionTarget } : {}),
@@ -838,6 +862,7 @@ export function TriageCreateTaskFields(props: Readonly<{
             placeholder={text('plugins.triage.tasks.draft.titlePlaceholder', 'Task title')} value={title} required disabled={locked}
             onChange={value => setDraft(previous => ({ ...previous, title: value }))} onSubmitEditing={() => undefined}
             testID={TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1} />
+          {discussionQuotes}
           {!fields.includes('body') ? null : <MarkdownEditor presentation="document" modeControl={notesMode} accessibilityLabel={text('plugins.triage.tasks.body', 'Notes')}
             placeholder={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes, or type / for blocks…')} disabled={locked}
             value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => setDraft(previous => ({ ...previous, body: value }))} />}

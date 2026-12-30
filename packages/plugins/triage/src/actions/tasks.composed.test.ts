@@ -222,6 +222,19 @@ async function withExternalTaskSource(
 }
 
 describe('Tasks through a separately authored source and registered aggregate Actions', () => {
+    it.each([false, true])('refuses Discussion links before dispatching an external source write (declares field: %s)', async (declaresDiscussion) => {
+        await withExternalTaskSource(async ({ aggregate, writes }) => {
+            const discussion = { serverId: 'discussion-home', discussionId: 'thread' };
+            expect(await aggregate.invokeAction('tasks/create-v1', {
+                v: 1, source, sourceInstanceId: instanceId, kindId: 'issue', fields: { title: 'External task', discussion },
+            }, { surface: 'agent' })).toEqual({ kind: 'refused', reason: 'unsupportedField' });
+            expect(await aggregate.invokeAction('tasks/edit-v1', {
+                v: 1, sourceInstanceId: instanceId, entryRef, fields: { discussion: null },
+            }, { surface: 'agent' })).toEqual({ kind: 'refused', reason: 'unsupportedField' });
+            expect(writes).toEqual([]);
+        }, { declaresDiscussion });
+    });
+
     it('refuses a Happier revision on an external task before dispatching an unconditional write', async () => {
         await withExternalTaskSource(async ({ aggregate, writes }) => {
             const address = { v: 1, sourceInstanceId: instanceId, entryRef, expectedVersion: 2 };

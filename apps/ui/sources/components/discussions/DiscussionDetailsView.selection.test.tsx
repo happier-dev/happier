@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Modal } from '@/modal';
 import {
   SessionMessageAccountActorV1Schema,
   type SessionMessageAccountActorV1,
@@ -27,6 +28,10 @@ import {
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import type { SessionDiscussionDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -3334,6 +3339,54 @@ describe('DiscussionDetailsView selection', () => {
     } finally {
       Object.assign(thread, previous);
     }
+  });
+
+  it('offers Make a task for ordered nonadjacent quotes without Ask Agent and keeps them when opening fails', async () => {
+    launchability.current = false;
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    onTestFinished(() => { alert.mockRestore(); });
+    const thread = snapshot.threads['discussion-a'];
+    thread.messages.push(openedMessage({
+      id: 'message-b', discussionId: 'discussion-a', localId: null, seq: 3,
+      authorAccountId: 'mention-private-456', producerV1: null,
+      accountActor: SessionMessageAccountActorV1Schema.parse({
+        v: 1, accountId: 'mention-private-456',
+        profile: { firstName: 'Bob', lastName: null, username: null, avatarUrl: null },
+      }),
+      content: { v: 1, parts: [{ t: 'text', text: 'Use the checklist' }] },
+      mentionedAccountIds: [], createdAt: 3,
+    }));
+    const pluginUiProjection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
+      v: 2, generation: 1, actionsById: { 'happier.triage/tasks/open-create-v1': {
+        id: 'tasks/open-create-v1', pluginId: 'happier.triage', occurrenceId: 'triage-one',
+        title: 'Create task', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
+        dangerLevel: 'safe', execution: { target: 'client',
+          client: { artifactId: 'triage-mounted-ui-action-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
+        available: true,
+      } },
+    }));
+    const screen = await renderScreen(
+      <AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+        machineId: null, serverId: 'srv_discussion_selection_a', platform: 'web',
+        accountLifetime: captureActiveServerAccountScopeLifetime(),
+        reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+      }}>
+        <DiscussionDetailsView
+          target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+          active
+        />
+      </AppShellPluginUiProjectionValueProvider>,
+    );
+    await selectMessage(screen, 'message-b');
+    await selectMessage(screen, 'message-a');
+    expect(screen.findByTestId('session-discussion-selection-ask-agent')).toBeNull();
+    expect(screen.findByTestId('session-discussion-selection-make-task')).not.toBeNull();
+    await press(screen, 'session-discussion-selection-make-task');
+    expect(alert).toHaveBeenCalledWith(t('common.error'), t('session.collaboration.discussion.selection.makeTaskError'));
+    await press(screen, 'transcript-selection-copy');
+    expect(clipboard).toHaveBeenLastCalledWith(expect.stringMatching(/Alice[\s\S]*Please look @Liam Reed[\s\S]*Bob[\s\S]*Use the checklist/u));
+    expect(clipboard.mock.lastCall?.[0]).not.toContain('Agent result');
   });
 
   it('offers Ask Agent only while the Session can launch an interactive run', async () => {

@@ -1,5 +1,5 @@
 import {
-    defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber,
+    defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, DiscussionAddressV1ProtocolSchema,
     defineProtocolObject, defineProtocolString, defineProtocolUnion, TodoClaimMutationV1ProtocolSchema,
     type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
@@ -35,6 +35,7 @@ const taskFields = {
     estimate: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]).optional(),
     parent: defineProtocolUnion([TriageEntryRefV1Schema, defineProtocolLiteral(null)]).optional(),
     blockedBy: defineProtocolArray(TriageEntryRefV1Schema).optional(),
+    discussion: defineProtocolUnion([DiscussionAddressV1ProtocolSchema, defineProtocolLiteral(null)]).optional(),
 } as const;
 export const TriageTaskFieldsV1Schema = defineProtocolObject(taskFields, { policy: 'closed' });
 export type TriageTaskFieldsV1 = ReturnType<typeof TriageTaskFieldsV1Schema.parse>;

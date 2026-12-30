@@ -203,6 +203,7 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         defineProtocolLiteral('scopeId'), defineProtocolLiteral('projectId'),
         defineProtocolLiteral('priority'), defineProtocolLiteral('dueDate'),
         defineProtocolLiteral('estimate'), defineProtocolLiteral('parent'), defineProtocolLiteral('blockedBy'),
+        defineProtocolLiteral('discussion'),
     ]);
 
     const transitionFieldAddress = { id: TriageIdentifierV1ProtocolSchema, label: TriageTextV1ProtocolSchema };

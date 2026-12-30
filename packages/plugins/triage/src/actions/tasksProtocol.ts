@@ -1,5 +1,5 @@
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import {
     TriageEntryLocatorV1Schema,
@@ -40,9 +40,21 @@ export const TriageTaskDraftOriginV1Schema = defineProtocolObject({
     /** A suggestion only, taken from the Session's accepted checkout. */
     repository: ScmHostingRepositoryIdentityV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
+const TriageTaskDraftDiscussionOriginV1Schema = defineProtocolObject({
+    serverId: defineProtocolString({ minLength: 1 }),
+    discussionId: defineProtocolString({ minLength: 1 }),
+    title: defineProtocolString().optional(),
+    quotes: defineProtocolArray(defineProtocolObject({
+        messageId: defineProtocolString({ minLength: 1 }),
+        author: defineProtocolString(),
+        text: defineProtocolString(),
+    }, { policy: 'closed' }), { minItems: 1 }),
+}, { policy: 'closed' });
+
 export const TriageTaskDraftV1Schema = defineProtocolObject({
     title: defineProtocolString().optional(), body: defineProtocolString().optional(),
     origin: TriageTaskDraftOriginV1Schema.optional(),
+    originDiscussion: TriageTaskDraftDiscussionOriginV1Schema.optional(),
     originError: TriageTaskOriginErrorV1Schema.optional(),
     originReview: TriageTaskOriginReviewV1Schema.optional(),
     linkSession: SessionTargetV1Schema.optional(),

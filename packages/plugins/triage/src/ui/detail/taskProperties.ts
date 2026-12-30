@@ -79,12 +79,13 @@ export const TRIAGE_TASK_FIELD_TITLES_V1 = {
   estimate: 'Estimate',
   parent: 'Parent',
   blockedBy: 'Blocked by',
-} as const satisfies Record<TriageTaskFieldV1, string>;
+} as const satisfies Record<Exclude<TriageTaskFieldV1, 'discussion'>, string>;
 
 export function triageTaskFieldTitleV1(
   text: Text,
   field: TriageTaskFieldV1,
 ): string {
+  if (field === 'discussion') return '';
   return text(
     `plugins.triage.tasks.fields.${field}`,
     TRIAGE_TASK_FIELD_TITLES_V1[field],

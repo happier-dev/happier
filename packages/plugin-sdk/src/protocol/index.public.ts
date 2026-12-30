@@ -336,6 +336,7 @@ export {
 } from './triageEntryRef.js';
 
 export { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from './taskClaims.js';
+export { DiscussionAddressV1ProtocolSchema } from './taskClaims.js';
 /** Deployment target choice readers embed the same preparation custody schema. */
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
 

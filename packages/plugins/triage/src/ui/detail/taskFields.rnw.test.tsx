@@ -1007,6 +1007,49 @@ it('keeps message context and an optional Session link through create, and shows
   expect(saved).toHaveLength(1);
 });
 
+it('lets a person leave out and put back Discussion quotes before saving them with their own notes', async () => {
+  const source = createTriageSourceV1Fixture();
+  const originDiscussion = { serverId: 'home-a', discussionId: 'discussion-a', title: 'Release checklist', quotes: [
+    { messageId: 'one', author: 'Alice', text: 'First line\n> **quoted Markdown**' },
+    { messageId: 'three', author: 'Bob', text: 'Second quote' },
+  ] };
+  const writes: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'discussion-create', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+      configured: source.configuredInstance, sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
+      displayLabel: 'Engineering',
+    }]} sourcesLoaded sourcesUnavailableReason={null}
+      draft={{ title: 'Editable title', body: 'Own notes', originDiscussion }}
+      onApplied={async () => undefined} onClose={() => undefined} />),
+    surfaceContext: createSurfaceContextFixture({
+      targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create', false,
+        ['title', 'body', 'discussion']),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: ({ input }) => {
+      writes.push(TriageCreateTaskActionInputV1Schema.parse(input));
+      return { kind: 'applied', observation: source.getResult };
+    } },
+  });
+  mounted.push(fixture);
+  expect(document.body.textContent).toContain('Second quote');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave out what Bob said' })); });
+  expect(document.body.textContent).not.toContain('Second quote');
+  expect(document.body.textContent).toContain('1 message left out');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Put back' })); });
+  expect(document.body.textContent).toContain('Second quote');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave out what Bob said' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(writes.map(write => write.fields)).toEqual([{
+    title: 'Editable title', body: '> **Alice**\n>\n> First line\n> > **quoted Markdown**\n\nOwn notes',
+    discussion: { serverId: 'home-a', discussionId: 'discussion-a' },
+  }]);
+});
+
 type NativeTaskTest = Readonly<{
   entryRef: TriageEntryRefV1;
   instance: typeof jiraInstance;

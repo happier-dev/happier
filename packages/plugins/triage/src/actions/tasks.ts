@@ -6,11 +6,11 @@ import type { TriageDataActionContext, TriageDataActionHandler } from './dataCon
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema, isInternalTaskReferenceV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema, isInternalTaskReferenceV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { configuredSourceInstanceIsOwnedBy, findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
-import { renderSourceQualifiedId } from '../corpus/identity/components.js';
+import { renderSourceQualifiedId, sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
@@ -85,7 +85,8 @@ async function writeTask(request: TaskWriteRequest, context: TriageDataActionCon
         }
         if (request.role !== 'transition') {
             const fields = request.role === 'create' ? kind.taskCapabilities?.createFields : kind.taskCapabilities?.editFields;
-            if (Object.keys(request.input.fields).some((field) => !fields?.some((supported) => supported === field))) {
+            if (Object.keys(request.input.fields).some((field) => !fields?.some((supported) => supported === field)
+                || field === 'discussion' && !sameTriageSourceIdentity(address.source, INTERNAL_TASK_SOURCE_V1))) {
                 return { kind: 'refused', reason: 'unsupportedField' };
             }
         }

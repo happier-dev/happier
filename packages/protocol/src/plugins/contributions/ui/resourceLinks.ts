@@ -4,6 +4,7 @@ import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedS
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
 import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
+import { discussionAddressV1ProtocolFields } from '../../../discussions/references.js';
 
 const ResourceKindProtocolSchema = defineProtocolUnion([
   defineProtocolLiteral('pullRequest'), defineProtocolLiteral('issue'),
@@ -67,11 +68,14 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
 /**
  * Live host requests may also open a checkout file, a mounted Session's Board item, a public sticker's pack callout,
- * or the New schedule form with a saved Data View already chosen.
+ * a Discussion, or the New schedule form with a saved Data View already chosen.
  * Stored Workflow links retain their existing grammar.
  */
 const hostOpenResourceIntentSchema = defineProtocolUnion([
   PluginUiOpenResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('discussion'), ...discussionAddressV1ProtocolFields,
+  }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('session_board_item'), itemId: defineProtocolString({ minLength: 1 }),
   }, { policy: 'closed' }),

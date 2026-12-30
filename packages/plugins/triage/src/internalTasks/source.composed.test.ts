@@ -778,6 +778,8 @@ describe('registered internal Happier task source', () => {
         sessionId: 'session-old', linkedAtMs: 19 }] });
       expect(rows.get('todo.old-task')).toEqual({ value: predecessor, version: 1 });
       expect((await corpus.collections.sessionLinks.query({ index: 'by-session', prefix: ['session-old'], order: 'asc' })).rows).toEqual([]);
+      const discussion = { serverId: 'discussion-home', discussionId: 'thread' };
+      const replacementDiscussion = { serverId: 'other-home', discussionId: 'thread' };
       const externalBlockers = [
         { source: { pluginId: 'acme.tracker', localId: 'issues' }, kindId: 'issue', collisionScope: 'project-1', entryId: 'old-task' },
         { source: { pluginId: 'acme.other-tracker', localId: 'issues' }, kindId: 'issue', collisionScope: 'project-1', entryId: 'old-task' },
@@ -800,7 +802,7 @@ describe('registered internal Happier task source', () => {
         v: 1, source, sourceInstanceId: instance.instance.sourceInstanceId, kindId: 'task',
         ...(initialStatusId === undefined ? {} : { initialStatusId }),
         originReview,
-        fields: { title: 'New work', body: 'Keep the whole\nmultiline note', parent: { source, ...localRef }, labelIds: ['personal'], blockedBy: externalBlockers },
+        fields: { title: 'New work', body: 'Keep the whole\nmultiline note', parent: { source, ...localRef }, labelIds: ['personal'], blockedBy: externalBlockers, discussion },
       }, invocation())));
       expect(createResult).toMatchObject({ kind: 'createdAndLinkAttempted', reviewLink: 'linked' });
       if (createResult.kind !== 'createdAndLinkAttempted') throw new Error('Expected the Review link to be attempted');
@@ -813,6 +815,7 @@ describe('registered internal Happier task source', () => {
       const aggregateAddress = { v: 1, sourceInstanceId: instance.instance.sourceInstanceId, entryRef: { source, ...address.localRef } };
       const before = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', address));
       if (before.kind !== 'present') throw new Error('Expected the created task');
+      expect(before.taskFields?.discussion).toEqual(discussion);
       const version = rows.get('todo.new-task')!.version;
       expect(before.snapshot).toHaveProperty('version', version);
       const newBlockers = [{ source, ...localRef }, ...externalBlockers];
@@ -824,7 +827,8 @@ describe('registered internal Happier task source', () => {
       }
       const blockersAfterEdit = begun ? externalBlockers : newBlockers;
       const edited = TriageTaskWriteResultV1Schema.parse(await measureWrite('edit', () => kit.invokeAction('tasks/edit-v1', { ...aggregateAddress,
-        expectedVersion: version, fields: { title: 'Edited once', ...(begun ? {} : { blockedBy: newBlockers }) } }, invocation())));
+        expectedVersion: version, fields: { title: 'Edited once', discussion: replacementDiscussion,
+          ...(begun ? {} : { blockedBy: newBlockers }) } }, invocation())));
       expect(edited).toMatchObject({ kind: 'applied', observation: { snapshot: { version: version + 1 } } });
       for (const [action, fields] of [['tasks/edit-v1', { fields: { title: 'Stale edit' } }],
         ['tasks/transition-v1', { transitionId: 'completed' }]] as const) {
@@ -837,6 +841,8 @@ describe('registered internal Happier task source', () => {
       expect(rows.get('todo.index')?.value).toEqual({ undoneOrder: ['new-task', 'old-task'], completedOrder: [] });
       await kit.dispose();
       kit = await open();
+      const reopened = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', address));
+      expect(reopened).toMatchObject({ kind: 'present', taskFields: { discussion: replacementDiscussion } });
       const readOrigin = (taskRef: typeof localRef) => kit.invokeAction('tasks/read-origin-review-v1', {
         v: 1, entryRef: { source, ...taskRef },
       }, invocation());

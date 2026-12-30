@@ -7,6 +7,8 @@ import { projectDiscussionMessageReferences, resolveDiscussionMessageSpeakerLabe
 import { formatSelectedMessagesForClipboard } from '@/components/sessions/transcript/messageSelection/formatSelectedMessagesForClipboard';
 import type { TranscriptBulkCopyFormat } from '@/components/sessions/transcript/messageSelection/_types';
 
+type DiscussionSelectionEntry = Readonly<{ id: string; label: string; text: string }>;
+
 type SendSelectionSource = Omit<DiscussionSelectionSourceV1, 'draftCorrelationId'>;
 
 export type SelectableDiscussionMessage = DiscussionOpenedMessageV1 & Readonly<{
@@ -84,9 +86,9 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
     roleLabels: Readonly<{ user: string; assistant: string }>;
     /** The same `Via Agent` attribution the row renders, kept in the copied label. */
     agentAttributionLabel: string;
-}>): Readonly<{ text: string; source: SendSelectionSource }> | null {
+}>): Readonly<{ text: string; source: SendSelectionSource; entries: readonly DiscussionSelectionEntry[] }> | null {
     const selected = new Set(params.selectedMessageIds);
-    const entries: Array<Readonly<{ id: string; seq: number; role: 'user'; label: string; text: string }>> = [];
+    const entries: Array<DiscussionSelectionEntry & Readonly<{ seq: number; role: 'user' }>> = [];
     for (const message of params.messages) {
         if (!selected.has(message.id) || !isSelectableDiscussionMessage(message)) continue;
         // Preserve the committed source instead of relabelling a stale row after
@@ -107,7 +109,7 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
         entries.push({ id: message.id, seq: message.seq, role: 'user', label, text });
     }
     entries.sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id));
-    if (entries.length === 0) return null;
+    if (entries.length === 0 || entries.length !== selected.size) return null;
 
     const source = omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true }).parse({
         kind: 'discussion',
@@ -121,5 +123,6 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
             roleLabels: params.roleLabels,
         }),
         source,
+        entries,
     };
 }

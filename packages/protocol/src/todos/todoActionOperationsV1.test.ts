@@ -11,6 +11,29 @@ import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js'
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it('creates, replaces and clears a Discussion link and keeps it across title-only edits', async () => {
+    const { port } = planGraphFixture();
+    const base = { scope: { serverId: 'task-home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'task' };
+    const first = { serverId: 'discussion-home', discussionId: 'thread-1' };
+    const second = { serverId: 'other-home', discussionId: 'thread-1' };
+    const edit = (fields: object) => executeInternalTaskAction({
+      ...base, actionId: 'tasks.internal.edit', input: { taskId: 'task', fields },
+    });
+    const read = () => executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId: 'task' } });
+
+    await expect(executeInternalTaskAction({ ...base, actionId: 'tasks.internal.create',
+      input: { fields: { title: 'Follow up', discussion: first } },
+    })).resolves.toMatchObject({ status: 'applied', todo: { discussion: first } });
+    await expect(edit({ discussion: second })).resolves.toMatchObject({ status: 'applied' });
+    await expect(edit({ dueAt: 1798588800000 })).resolves.toMatchObject({ status: 'applied', todo: { discussion: second } });
+    await expect(edit({ title: 'New title' })).resolves.toMatchObject({ status: 'applied' });
+    await expect(read()).resolves.toMatchObject({ status: 'applied', todo: { title: 'New title', discussion: second } });
+    await expect(edit({ discussion: null })).resolves.toMatchObject({ status: 'applied' });
+    const cleared = await read();
+    expect(cleared).toMatchObject({ status: 'applied' });
+    expect(cleared).not.toHaveProperty('todo.discussion');
+  });
+
   it('uses visible open children as foreign phase evidence and requires owner completeness to settle it', () => {
     const group = createTodoItemV1({ id: 'phase', title: 'Phase', group: true }, 1);
     const project = (...children: ReturnType<typeof createTodoItemV1>[]) => createTodoBlockerStateReaderV1(

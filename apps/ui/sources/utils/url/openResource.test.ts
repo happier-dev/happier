@@ -108,6 +108,14 @@ describe('open resource intent', () => {
     pluginId: PLUGIN_MANIFEST.id, contributionId: 'triage', surfaceId: 'triage-surface',
     placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
   };
+  it('opens a Discussion from a plugin page using the link Home', async () => {
+    const surface = openResourceSurface;
+    const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
+      deviceScope: { serverId: 'task-home', accountId: 'person' } });
+    expect(await host.openResource!({ version: 1, requestId: 'open-discussion', surface, method: 'openResource',
+      payload: { kind: 'discussion', serverId: 'discussion-home', discussionId: 'thread/one' } })).toBeNull();
+    expect(router.push).toHaveBeenCalledWith('/discussions/thread%2Fone?serverId=discussion-home');
+  });
   it('opens an Artifact in the bound Home through the canonical Artifact viewer', async () => {
     const surface = openResourceSurface;
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
