@@ -971,7 +971,10 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it.each(['verified email', 'unverified email', 'pending receipt and unverified email', 'settled receipt before Vault publication', 'failed check before Vault publication', 'refused receipt'] as const)(
+    it.each([
+        'verified email', 'unverified email', 'pending receipt and unverified email', 'settled receipt before Vault publication',
+        'failed check before Vault publication', 'refused receipt', 'ended subscription', 'subscription ends before retry',
+    ] as const)(
         'checks a returning Backup Vault checkout once with %s',
         async (scenario) => {
             const accountId = 'vault-return-account';
@@ -1007,7 +1010,9 @@ describe('PlanSupporterScreen', () => {
             const matchesCheckout = (input: unknown) => !!input && typeof input === 'object' && 'checkoutId' in input
                 && input.checkoutId === checkoutId;
             const failedCheck = scenario === 'failed check before Vault publication';
-            const waitingForVault = scenario === 'pending receipt and unverified email' || scenario === 'settled receipt before Vault publication' || failedCheck;
+            const endsOnRetry = scenario === 'subscription ends before retry';
+            const waitingForVault = scenario === 'pending receipt and unverified email' || scenario === 'settled receipt before Vault publication'
+                || failedCheck || endsOnRetry;
             let laterReceipt = false;
             homes.answer(serverId, 'POST /v1/billing/refresh', {
                 select: (input) => {
@@ -1019,6 +1024,9 @@ describe('PlanSupporterScreen', () => {
                     }
                     if (scenario === 'refused receipt') {
                         return { body: { ok: true, checkoutReceipt: { status: 'refused', reason: 'checkout_failed' } } };
+                    }
+                    if (scenario === 'ended subscription' || endsOnRetry) {
+                        return { body: { ok: true, checkoutReceipt: { status: 'settled' }, backupVaultCheckoutEnded: true } };
                     }
                     if (matchesCheckout(input)) subscription = paidVault;
                     return { body: { ok: true, checkoutReceipt: { status: 'settled' } } };
@@ -1088,17 +1096,29 @@ describe('PlanSupporterScreen', () => {
                             subscription = paidVault;
                             await act(async () => { await refreshAccountPlan(); });
                         }
-                        await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-active')).toBeTruthy());
-                        expect(sheet.findByTestId('backup-vault-check-again')).toBeNull();
-                        expect(sheet.findByTestId('plan-manage-vault')).toBeTruthy();
+                        if (endsOnRetry) {
+                            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-confirm')).toBeTruthy());
+                            expect(sheet.findByTestId('backup-vault-check-again')).toBeNull();
+                            await sheet.unmount();
+                            sheet = await openVaultSheet(screen);
+                            expect(sheet.findByTestId('backup-vault-confirm')).toBeTruthy();
+                        } else {
+                            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-active')).toBeTruthy());
+                            expect(sheet.findByTestId('backup-vault-check-again')).toBeNull();
+                            expect(sheet.findByTestId('plan-manage-vault')).toBeTruthy();
+                        }
                         expect(sheet.findByTestId('backup-vault-error')).toBeNull();
                     }
-                } else if (scenario === 'refused receipt') {
+                } else if (scenario === 'refused receipt' || scenario === 'ended subscription') {
                     await vi.waitFor(() => expect(screen.findByTestId('plan-add-on-vault')?.props.onPress).toBeTypeOf('function'));
                     sheet = await openVaultSheet(screen);
                     expect(sheet.findByTestId('backup-vault-confirm')).toBeTruthy();
-                    expect(sheet.getTextContent()).toContain(t('planSurface.checkoutPaymentIncomplete'));
                     expect(sheet.findByTestId('backup-vault-check-again')).toBeNull();
+                    if (scenario === 'refused receipt') {
+                        expect(sheet.getTextContent()).toContain(t('planSurface.checkoutPaymentIncomplete'));
+                    } else {
+                        expect(sheet.findByTestId('backup-vault-error')).toBeNull();
+                    }
                 } else {
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatBackupVaultSubscription(paidVault)));
                     expect(modal.show!.mock.calls).toHaveLength(opened);

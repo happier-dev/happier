@@ -146,9 +146,9 @@ async function readBackupVaultSubscription(
     if (matches.length === 0) return { status: "none" } as const;
     const [existing, duplicate] = matches;
     if (!existing || duplicate) return { status: "unavailable" } as const;
-    const current = readLiveBackupVaultTier(config, existing)?.tier;
+    const current = readLiveBackupVaultTier(config, existing);
     if (!current) return { status: "unavailable" } as const;
-    return { status: "single", subscription: existing, tier: current } as const;
+    return { status: "single", subscription: existing, tier: current.tier, pendingTier: current.pendingTier } as const;
 }
 
 function readVaultOffer(env: NodeJS.ProcessEnv, offerId: string) {
@@ -322,14 +322,18 @@ export function registerPolarSessions(
                     return await changedPlan("plan_changed");
                 }
                 if (existing.status === "none") return unavailable();
-                // Every change of an ending subscription renews it again, so nothing is written without that yes.
+                const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
+                if (smaller && existing.pendingTier?.id === vault.tier.id) return await settled("unchanged");
                 if (existing.subscription.cancel_at_period_end === true && renewalShown !== true) return await changedPlan("plan_ending");
+                if (existing.tier.id === vault.tier.id && existing.pendingTier) {
+                    await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(existing.subscription.id));
+                    return await settled("changed");
+                }
                 if (existing.tier.id === vault.tier.id) {
                     if (existing.subscription.cancel_at_period_end !== true) return await settled("unchanged");
                     await writePolarSubscriptionChange(() => polar.resumeSubscription(existing.subscription.id));
                     return await settled("changed", "resumed");
                 }
-                const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
                 await switchPolarSubscriptionProduct(polar, request.userId, existing.subscription, vault.tier.polarProductId,
                     smaller ? "next_period" : "invoice");
                 return await settled("changed", smaller ? "scheduled" : undefined);

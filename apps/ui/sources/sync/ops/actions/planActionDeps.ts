@@ -250,7 +250,12 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 ? await readRefreshedHostedVoiceBalance(active) : undefined;
             account.assertCurrent();
             if (!active.isCurrent()) return refusal('action_account_scope_changed');
-            const result = { ok: true as const, ...billing };
+            const { backupVaultCheckoutEnded, ...receipt } = billing;
+            const result = {
+                ok: true as const,
+                ...receipt,
+                ...(context.surface === 'ui' && backupVaultCheckoutEnded ? { backupVaultCheckoutEnded } : {}),
+            };
             if (voice) {
                 if (voice.status === 'ready' && voice.data) return { ...result, voiceBalance: voice.data };
                 if (!billing.checkoutReceipt) return refusal(voice.status === 'unavailable' ? 'voice_unavailable' : 'voice_balance_read_failed');

@@ -581,13 +581,17 @@ async function settlePurchaseReference({ billingReference, appUserId, shouldCont
     shouldContinue: () => boolean;
 }>, transport?: PurchaseTransport, checkoutId?: string): Promise<{
     checkoutReceipt?: BillingCheckoutReceiptV1;
+    backupVaultCheckoutEnded?: true;
     supporterCodeStatus?: SupporterCodeStatusV1;
 }> {
     if (!shouldContinue()) return {};
     try {
         if (billingReference === 'account') {
             const result = await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
-            return result?.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {};
+            return result?.checkoutReceipt ? {
+                checkoutReceipt: result.checkoutReceipt,
+                ...(result.backupVaultCheckoutEnded ? { backupVaultCheckoutEnded: result.backupVaultCheckoutEnded } : {}),
+            } : {};
         }
         if (checkoutId !== undefined) return {};
         const code = appUserId ?? (await fetchAccountSupporter(transport?.signal, transport?.request)).record?.code;

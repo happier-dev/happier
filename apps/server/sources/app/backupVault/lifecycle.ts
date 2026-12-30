@@ -175,7 +175,8 @@ export async function reconcileVerifiedBackupVaultInTx(tx: Tx, input: Readonly<{
     const previous = projectStoredAccountBackupVault(stored, config);
     if (previous && subscriptions.some(subscription => isMonthlySubscription(subscription)
         && isPossibleActiveBackupVaultSubscription(subscription, config, previous))) {
-        const changed = await writeVerifiedAccountBackupVaultInTx(tx, accountId, previous, stored);
+        // The current grant can survive an unmapped product, while its old schedule has no provider confirmation.
+        const changed = await writeVerifiedAccountBackupVaultInTx(tx, accountId, { ...previous, nextStorageLimitBytes: undefined }, stored);
         await clearBackupVaultLapseInTx(tx, accountId);
         return { changed, attachedAndLapsed: false, expiredLapse: null };
     }

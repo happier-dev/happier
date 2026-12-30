@@ -273,8 +273,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const data = entry.data;
     const returnedVault = vaultReceipt && vaultReceipt.checkout.checkoutId === vaultCheckoutId && vaultReceipt.checkout.scope.isCurrent()
         ? vaultReceipt : null;
+    const vaultReceiptStatus = returnedVault?.result.status;
     const vaultWaiting = !!vaultCheckoutId && !data?.backupVaultSubscription
-        && returnedVault?.result.status !== 'refused';
+        && vaultReceiptStatus !== 'refused' && vaultReceiptStatus !== 'ended';
     const openVault = () => {
         let modalId: string | undefined;
         if (vaultWaiting) {

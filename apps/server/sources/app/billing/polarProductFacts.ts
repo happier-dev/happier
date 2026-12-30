@@ -174,7 +174,9 @@ export function readLiveBackupVaultTier(config: BackupVaultConfig, subscription:
     const productId = subscription.product_id;
     if (!productId || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) || !isMonthlySubscription(subscription)) return null;
     const tier = resolveBackupVaultTierByProductId(config, productId);
-    return tier && { tier, productId };
+    if (!tier) return null;
+    const pending = resolveBackupVaultTierByProductId(config, subscription.pending_update?.product_id ?? undefined);
+    return { tier, productId, pendingTier: pending && pending.storageBytes !== tier.storageBytes ? pending : null };
 }
 
 /** Keep an existing Vault grant or lapse receipt when the catalog cannot rule out a live price replacement. */

@@ -200,8 +200,8 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     const result = await checkCheckoutReceipt(actions, { ...pending, scope }, () => currentPending.current === pending);
     setBusy(null);
     pending.onReturnReceipt?.(result);
-    if (result.status === 'refused') setPending(null);
-    // A first Vault shows itself once the plan carries it; a paid checkout never falls back to the offer.
+    if (result.status === 'refused' || result.status === 'ended') setPending(null);
+    // A first Vault awaiting plan publication stays pending.
     if (result.status === 'settled' && pending.subscribedAtOpen) setPending(null);
     if (result.status === 'refused' || result.status === 'failed') {
       setError({ message: result.message, resolvedBy: result.status === 'failed' && !pending.subscribedAtOpen ? 'activation' : undefined });

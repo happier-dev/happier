@@ -36,6 +36,17 @@ describe('AccountPlanResponseV1Schema', () => {
     }
   });
 
+  it('carries a scheduled Vault size alongside its current size and period end', () => {
+    const current = { storageBytes: 500_000_000_000, endsAt: 1_800_000_000_000 };
+    const plan = (backupVaultSubscription: typeof current & { nextStorageLimitBytes?: number }) =>
+      AccountPlanResponseV1Schema.parse({ ...legacyResponse, backupVaultSubscription }).backupVaultSubscription;
+
+    const scheduled = { ...current, nextStorageLimitBytes: 100_000_000_000 };
+    expect(plan(scheduled)).toEqual(scheduled);
+    expect(plan(current)).toEqual(current);
+    expect(() => plan({ ...current, nextStorageLimitBytes: 0 })).toThrow();
+  });
+
   it('preserves independent contributor and Wallet projections', () => {
     const response = {
       ...legacyResponse,

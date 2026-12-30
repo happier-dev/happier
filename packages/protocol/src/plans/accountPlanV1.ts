@@ -192,6 +192,8 @@ export const BillingRefreshResultV1Schema = lazyZodSchema(() => z.object({
   checkoutReceipt: z.optional(BillingCheckoutReceiptV1Schema),
   /** Full refund of the named Team checkout. Team subscription status is read separately. */
   checkoutRefunded: z.optional(z.literal(true)),
+  /** The subscription purchased by the named paid Backup Vault checkout has ended. */
+  backupVaultCheckoutEnded: z.optional(z.literal(true)),
 }));
 /** What the refresh Action answers: the Home's refresh, with what the app then learned. */
 export const BillingRefreshActionResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -697,6 +699,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   backupVaultSubscription: z.optional(z.object({
     subscriptionId: z.optional(z.string().check(z.minLength(1))),
     storageBytes: z.int().check(z.positive()),
+    /** The provider-confirmed size scheduled for the end of the current period. */
+    nextStorageLimitBytes: z.optional(z.int().check(z.positive())),
     renews: z.optional(z.boolean()),
     endsAt: z.optional(z.nullable(z.int())),
   })),

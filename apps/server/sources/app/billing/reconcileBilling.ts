@@ -23,7 +23,7 @@ import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarSubscription } from "./polarClient";
 import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
-import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarOrderChargedPeriod, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND, type PolarAccountPlanRenewalFacts } from './polarProductFacts';
+import { isIdentifiedBackupVaultOrder, isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarOrderChargedPeriod, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND, type PolarAccountPlanRenewalFacts } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import { hasRevenueCatPurchaseReceiptInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
@@ -132,10 +132,11 @@ export function readPolarBackupVaultSubscription(
     for (const subscription of subscriptions) {
         const verified = readLiveBackupVaultTier(config, subscription);
         if (!verified) continue;
-        const { tier, productId } = verified;
+        const { tier, productId, pendingTier } = verified;
         if (!best || tier.storageBytes > best.storageBytes) {
             best = { productId, subscriptionId: subscription.id,
                 tierId: tier.id, storageBytes: tier.storageBytes,
+                nextStorageLimitBytes: pendingTier?.storageBytes,
                 renews: subscription.cancel_at_period_end !== true,
                 endsAt: toDate(subscription.current_period_end)?.getTime() ?? null };
         }
@@ -332,6 +333,7 @@ function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: st
  */
 export async function reconcileBillingForRef(ref: string, deps: ReconcileBillingDeps, transferFrom: readonly string[] = []): Promise<Readonly<{
     changed: boolean; providerRecoveryNeeded?: boolean; checkoutReceipt?: BillingCheckoutReceiptV1;
+    backupVaultCheckoutEnded?: true;
 }>> {
     if (!isBillingRef(ref)) return { changed: false };
     if (deps.localOnly && !isAccountIdForStorageKey(ref)) return { changed: false };
@@ -595,6 +597,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             let checkoutReceipt: BillingCheckoutReceiptV1 | undefined;
+            let backupVaultCheckoutEnded: true | undefined;
             let verifiedPolarSubscriptions: readonly PolarSubscription[] | undefined;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
             for (const { id, facts, revenueCat, providerPlans, subscriberFacts, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
@@ -649,7 +652,13 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         const kind = resolvePolarBillingProductKind(checkoutOrder, table.config?.plans ?? []);
                         const waitingForPlan = kind !== null && table.planOrder.includes(kind) && checkoutOrder.subscription_id != null
                             && !hasCompletedPolarCheckoutSubscription(checkoutOrder, subscriptions);
-                        if (!waitingForPlan) checkoutReceipt = { status: "settled" };
+                        if (!waitingForPlan) {
+                            checkoutReceipt = { status: "settled" };
+                            if (isIdentifiedBackupVaultOrder(checkoutOrder, backupVaultConfig)) {
+                                const subscription = subscriptions.find(item => item.id === checkoutOrder.subscription_id);
+                                if (subscription?.status === "canceled" && toDate(subscription.ended_at)) backupVaultCheckoutEnded = true;
+                            }
+                        }
                     }
                 }
                 let backupVaultChanged = false;
@@ -705,7 +714,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 changed ||= plan.changed || subscriptionsChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
-            return { changed, recovery, checkoutReceipt, verifiedPolarSubscriptions };
+            return { changed, recovery, checkoutReceipt, backupVaultCheckoutEnded, verifiedPolarSubscriptions };
         }, { isolationLevel: "Serializable" });
         const polar = deps.polar;
         const config = table.config;
@@ -760,5 +769,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         && !(deps.returnCheckoutReceiptWhileVaultRevocationPending && deps.paidCheckout && result.checkoutReceipt)) {
         throw new Error('backup_vault_b2_key_revocation_pending');
     }
-    return { changed: result.changed, ...(result.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {}) };
+    return {
+        changed: result.changed,
+        ...(result.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {}),
+        ...(result.backupVaultCheckoutEnded ? { backupVaultCheckoutEnded: result.backupVaultCheckoutEnded } : {}),
+    };
 }

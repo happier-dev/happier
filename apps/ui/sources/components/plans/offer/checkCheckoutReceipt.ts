@@ -10,7 +10,7 @@ import { formatPlanCheckoutActionError, formatPlanCheckoutError, planCheckoutAct
 
 type PendingCheckout = Readonly<{ checkoutId?: string; acceptsSupporterCode?: boolean; scope: ServerAccountScopeLifetime }>;
 type CheckoutCheck =
-    | { status: 'pending' | 'settled' | 'stale' }
+    | { status: 'pending' | 'settled' | 'ended' | 'stale' }
     | { status: 'refused' | 'failed'; message: string };
 
 export async function checkCheckoutReceipt(
@@ -32,7 +32,7 @@ export async function checkCheckoutReceipt(
             const failure = planCheckoutActionFailure(result.errorCode);
             return { status: 'failed', message: failure === 'failed' ? t('planSurface.checkFailed') : formatPlanCheckoutError(failure) };
         }
-        const { checkoutReceipt: receipt, supporterCodeStatus } = BillingRefreshActionResultV1Schema.parse(result.result);
+        const { checkoutReceipt: receipt, supporterCodeStatus, backupVaultCheckoutEnded } = BillingRefreshActionResultV1Schema.parse(result.result);
         if (receipt?.status === 'refused') {
             // The checkout page did open: what failed there is the payment.
             const message = receipt.reason === 'checkout_failed'
@@ -47,6 +47,7 @@ export async function checkCheckoutReceipt(
             if (supporterCodeStatus === 'applied') return { status: 'settled' };
             if (supporterCodeStatus === 'revoked') return { status: 'refused', message: formatPlanCheckoutActionError('checkout_failed') };
         }
+        if (checkout && backupVaultCheckoutEnded) return { status: 'ended' };
         return { status: checkout && receipt?.status === 'settled' ? 'settled' : 'pending' };
     } catch {
         // A transport failure leaves the checkout available to check again.

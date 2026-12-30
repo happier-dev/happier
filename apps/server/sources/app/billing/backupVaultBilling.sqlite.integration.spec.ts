@@ -154,6 +154,53 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         }
     });
 
+    it("reports an ended Vault only for the subscription bought by the returning checkout", async () => {
+        const account = await db.account.create({ data: {
+            id: randomUUID(), publicKey: `pk-${randomUUID()}`,
+        }, select: { id: true } });
+        const checkoutId = randomUUID();
+        const customer = { external_id: account.id };
+        const customerId = "cus_returning_vault";
+        const subscriptionId = "sub_bought_by_checkout";
+        const metadata = { reference_id: account.id };
+        const order = {
+            id: "ord_returning_vault", checkout_id: checkoutId, subscription_id: subscriptionId, product_id: VAULT_100GB_PRODUCT_ID,
+            status: "paid", paid: true, created_at: "2025-12-15T00:00:00Z", net_amount: 500, currency: "usd",
+            customer_id: customerId, customer, metadata,
+        };
+        const ended = {
+            id: "sub_from_another_checkout", status: "canceled", ended_at: "2026-01-15T00:00:00Z",
+            product_id: VAULT_100GB_PRODUCT_ID, recurring_interval: "month", customer_id: customerId, customer, metadata,
+        };
+        const subscriptions = [ended];
+        const fetchImpl = vi.fn<typeof fetch>(async input => {
+            const { pathname } = new URL(String(input));
+            if (pathname === `/v1/checkouts/${checkoutId}`) return Response.json({
+                status: "succeeded", external_customer_id: account.id, customer_id: customerId, product_id: VAULT_100GB_PRODUCT_ID,
+            });
+            const items = pathname === "/v1/orders/" ? [order] : pathname === "/v1/subscriptions/" ? subscriptions : undefined;
+            if (items) return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+            throw new Error(`Unexpected Polar operation ${pathname}`);
+        });
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env: VAULT_BILLING_ENV, fetchImpl });
+        const refresh = () => app.inject({
+            method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": account.id }, payload: { checkoutId },
+        });
+        try {
+            const fresh = await refresh();
+            expect(fresh.statusCode, fresh.body).toBe(200);
+            expect(fresh.json()).toEqual({ ok: true, checkoutReceipt: { status: "settled" } });
+
+            subscriptions.push({ ...ended, id: subscriptionId });
+            const expired = await refresh();
+            expect(expired.statusCode, expired.body).toBe(200);
+            expect(expired.json()).toEqual({ ok: true, checkoutReceipt: { status: "settled" }, backupVaultCheckoutEnded: true });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("admits web checkout without a mailbox and reconciles monthly Backup Vault entitlement independently of Artifact storage", async () => {
         const checkoutId = randomUUID();
         let providerCheckout: Record<string, unknown> = {};
@@ -165,7 +212,15 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             const changed = init?.method === "PATCH" ? subscriptions.find(item => url.pathname === `/v1/subscriptions/${item.id}`) : undefined;
             if (changed) {
                 const change = JSON.parse(String(init?.body));
-                if (change.product_id && change.proration_behavior !== "next_period") changed.product_id = change.product_id;
+                if (change.product_id) {
+                    if (change.proration_behavior === "next_period") {
+                        changed.pending_update = { product_id: change.product_id };
+                    } else {
+                        changed.product_id = change.product_id;
+                        changed.pending_update = null;
+                    }
+                }
+                if (change.pending_update === null) changed.pending_update = null;
                 if (typeof change.cancel_at_period_end === "boolean") changed.cancel_at_period_end = change.cancel_at_period_end;
                 if (loseChangeReply) {
                     loseChangeReply = false;
@@ -430,20 +485,54 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             env.HAPPIER_BACKUP_VAULT__CONFIG = originalVaultConfig;
             expect((await deliverWebhook()).statusCode).toBe(200);
 
-            // Changing the size shows at once, without waiting for Polar's webhook. A smaller size starts with the next bill.
+            // A second plan read sees the same scheduled size without calling Polar.
             const changeSize = async (tier: string, answer: object = { status: "changed" }) => {
+                const shown = await readPlan();
                 const response = await app.inject({
                     method: "POST", url: "/v1/billing/plan-switch", headers,
-                    payload: { offerId: `backup_vault:${tier}`, renewalShown: true },
+                    payload: { offerId: `backup_vault:${tier}`, vaultSubscriptionId: shown.backupVaultSubscription?.subscriptionId, renewalShown: true },
                 });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toEqual(answer);
+                expect.soft(response.json()).toEqual(answer);
                 return (await readVault())?.tierId;
             };
+            const beforeSchedule = fetchImpl.mock.calls.length;
             expect(await changeSize("vault_500gb")).toBe("vault_500gb");
             expect(await changeSize("vault_100gb", { status: "changed", vaultChange: "scheduled" })).toBe("vault_500gb");
-            vault100.product_id = VAULT_100GB_PRODUCT_ID;
+            const beforeReopen = fetchImpl.mock.calls.length;
+            expect.soft((await readPlan()).backupVaultSubscription).toMatchObject({
+                storageBytes: 500 * GB, nextStorageLimitBytes: 100 * GB, endsAt: Date.parse("2027-01-15T00:00:00Z"),
+            });
+            expect(fetchImpl.mock.calls).toHaveLength(beforeReopen);
+            expect(await changeSize("vault_100gb", { status: "unchanged" })).toBe("vault_500gb");
+            expect.soft((await readPlan()).backupVaultSubscription).toHaveProperty("nextStorageLimitBytes", 100 * GB);
+            expect(await changeSize("vault_500gb")).toBe("vault_500gb");
+            expect.soft((await readPlan()).backupVaultSubscription).not.toHaveProperty("nextStorageLimitBytes");
+            expect.soft(fetchImpl.mock.calls.slice(beforeSchedule)
+                .filter(([, init]) => init?.method === "PATCH")
+                .map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+                { cancel_at_period_end: false },
+                { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" },
+                { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" },
+                { pending_update: null },
+            ]);
+
+            expect(await changeSize("vault_100gb", { status: "changed", vaultChange: "scheduled" })).toBe("vault_500gb");
+            Object.assign(vault100, { product_id: replacementProductId, pending_update: null });
             expect((await deliverWebhook()).statusCode).toBe(200);
+            const unmapped = (await readPlan()).backupVaultSubscription;
+            expect(unmapped).toHaveProperty("storageBytes", 500 * GB);
+            expect(unmapped).not.toHaveProperty("nextStorageLimitBytes");
+            vault100.product_id = VAULT_500GB_PRODUCT_ID;
+            expect(await changeSize("vault_100gb", { status: "changed", vaultChange: "scheduled" })).toBe("vault_500gb");
+            expect((await readPlan()).backupVaultSubscription).toHaveProperty("nextStorageLimitBytes", 100 * GB);
+            Object.assign(vault100, { product_id: VAULT_100GB_PRODUCT_ID, pending_update: null });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect((await readPlan()).backupVaultSubscription).not.toHaveProperty("nextStorageLimitBytes");
+            // A scheduled provider upgrade can be brought forward with a single invoice.
+            Object.assign(vault100, { pending_update: { product_id: VAULT_500GB_PRODUCT_ID } });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect.soft((await readPlan()).backupVaultSubscription).toHaveProperty("nextStorageLimitBytes", 500 * GB);
             const shownVault = (await readPlan()).backupVaultSubscription;
             expect(shownVault).toMatchObject({ storageBytes: 100 * GB, subscriptionId: vault100.id });
             const upgrade = () => app.inject({
@@ -456,6 +545,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
             expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
             expect.soft((await readPlan()).backupVaultSubscription).toMatchObject({ storageBytes: 500 * GB, renews: true });
+            expect((await readPlan()).backupVaultSubscription).not.toHaveProperty("nextStorageLimitBytes");
             const repeated = await upgrade();
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json()).toEqual({ status: "unchanged" });
@@ -485,7 +575,10 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             });
             expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
 
-            // 5. Canceling Backup Vault clears dedicated vault entitlement immediately
+            // 5. Canceling Backup Vault clears dedicated vault entitlement and its scheduled change.
+            Object.assign(vault500, { pending_update: { product_id: VAULT_100GB_PRODUCT_ID } });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect.soft((await readPlan()).backupVaultSubscription).toHaveProperty("nextStorageLimitBytes", 100 * GB);
             vault100.status = "canceled";
             vault500.status = "canceled";
             subscriptions.push({ id: "sub_unrelated_unknown", status: "active",
@@ -496,6 +589,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 metadata: { reference_id: account.id }, product: { metadata: { happier_kind: "pro" } } });
             expect((await deliverWebhook()).statusCode).toBe(200);
             expect(await readVault()).toBeNull();
+            expect((await readPlan()).backupVaultSubscription).toBeUndefined();
         } finally {
             await app.close();
         }

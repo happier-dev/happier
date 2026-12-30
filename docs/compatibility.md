@@ -1285,7 +1285,13 @@ For Backup Vault, `GET /v1/account/plan` includes the optional
 subscription to match before changing it, using `409 plan_changed` and the
 existing refresh flow if it differs or is gone. Older Apps omit the field and
 retain the previous behavior. The App omits it when the Home does not send an ID,
-so older strict Homes still accept the request.
+so older strict Homes still accept the request. The optional
+`backupVaultSubscription.nextStorageLimitBytes` comes from the scheduled Polar
+product in the verified Vault readback (`SimpleCache`, `billing.polar-backup-vault.v1:<accountId>`).
+The existing `endsAt` is the current period's end. Older clients ignore the new
+field and saved readbacks without it remain valid. Repeating a scheduled
+downgrade leaves billing unchanged, and choosing the current size clears the
+scheduled change without renewing an ending subscription.
 
 Home Billing uses `endsAt` (including null) for grants and `effectiveAt` with
 `reviewedSource` for a paid change. A stale grant form and a stale paid confirmation
@@ -1333,6 +1339,13 @@ the checkout refusal. Updated Apps accept replies from earlier Homes without
 the flag and display the receipt those Homes return. The detailed refund is
 for the App's own UI. Machine callers of `billing.refresh` receive the existing
 closed Action receipt.
+
+Account billing refresh can return `backupVaultCheckoutEnded: true` alongside a
+settled receipt when Polar confirms the subscription purchased by that checkout
+has ended. The App returns to the available Vault state. An earlier App drops
+the optional HTTP field. An updated App keeps the existing receipt behavior
+when the Home omits it. Machine callers continue to receive the settled receipt
+without this App detail.
 
 Detached Supporter Code checks return an optional `supporterCodeStatus` from
 `billing.refresh` after checking the stored code and applying any proof to the

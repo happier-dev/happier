@@ -103,6 +103,7 @@ const VerifiedBackupVaultSchema = z.object({
     subscriptionId: z.optional(z.string()),
     tierId: z.enum(BACKUP_VAULT_TIER_IDS),
     storageBytes: z.int().check(z.positive()),
+    nextStorageLimitBytes: z.optional(z.int().check(z.positive())),
     renews: z.optional(z.boolean()),
     endsAt: z.optional(z.nullable(z.int())),
 });

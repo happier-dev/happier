@@ -239,7 +239,10 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
             });
             return reply.send({
                 ok: true,
-                ...(checkout ? { checkoutReceipt: result.checkoutReceipt ?? { status: "pending" } } : {}),
+                ...(checkout ? {
+                    checkoutReceipt: result.checkoutReceipt ?? { status: "pending" },
+                    backupVaultCheckoutEnded: result.backupVaultCheckoutEnded,
+                } : {}),
             });
         } catch (error) {
             if (isProviderError(error)) return reply.code(502).send({ error: "provider_unavailable" });
