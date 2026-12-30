@@ -63,6 +63,7 @@ import CircleArrowUp01Icon from '@hugeicons/core-free-icons/CircleArrowUp01Icon'
 import CircleArrowUpLeftIcon from '@hugeicons/core-free-icons/CircleArrowUpLeftIcon';
 import CircleDashedIcon from '@hugeicons/core-free-icons/CircleDashedIcon';
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon';
+import CleanIcon from '@hugeicons/core-free-icons/CleanIcon';
 import ClipboardCopyIcon from '@hugeicons/core-free-icons/ClipboardCopyIcon';
 import ClipboardIcon from '@hugeicons/core-free-icons/ClipboardIcon';
 import ClipboardPasteIcon from '@hugeicons/core-free-icons/ClipboardPasteIcon';
@@ -258,6 +259,7 @@ import TextIcon from '@hugeicons/core-free-icons/TextIcon';
 import TextItalicIcon from '@hugeicons/core-free-icons/TextItalicIcon';
 import TextStrikethroughIcon from '@hugeicons/core-free-icons/TextStrikethroughIcon';
 import TextUnderlineIcon from '@hugeicons/core-free-icons/TextUnderlineIcon';
+import ThirdBracketIcon from '@hugeicons/core-free-icons/ThirdBracketIcon';
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon';
 import TickDouble01Icon from '@hugeicons/core-free-icons/TickDouble01Icon';
 import Timer01Icon from '@hugeicons/core-free-icons/Timer01Icon';
@@ -327,6 +329,8 @@ export const HUGE_ICON_REGISTRY = {
     get 'bookmark'() { return Bookmark01Icon; },
     get 'bookmark-plus'() { return BookmarkPlusIcon; },
     get 'books'() { return Books01Icon; },
+    get 'brackets-curly'() { return ThirdBracketIcon; },
+    get 'broom'() { return CleanIcon; },
     get 'browsers'() { return BrowserIcon; },
     get 'bug'() { return Bug01Icon; },
     get 'calendar'() { return Calendar01Icon; },

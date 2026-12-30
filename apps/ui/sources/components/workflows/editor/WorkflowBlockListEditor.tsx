@@ -640,7 +640,7 @@ function WorkflowBlockList(
 const END_LIST_PRESENTATION = {
   onRunFailure: { tone: 'failure', icon: 'warning-circle', title: 'workflows.map.whenRunFails',
     note: 'workflows.map.whenRunFailsSub', add: 'workflows.stepFailure.addRunFailureSteps' },
-  alwaysAtEnd: { tone: 'always', icon: 'checks', title: 'workflows.map.alwaysAtEnd',
+  alwaysAtEnd: { tone: 'always', icon: 'broom', title: 'workflows.map.alwaysAtEnd',
     note: 'workflows.map.alwaysAtEndSub', add: 'workflows.stepFailure.addAlwaysAtEndSteps' },
 } as const;
 

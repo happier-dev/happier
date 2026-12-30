@@ -473,7 +473,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         {onOpenSettings === undefined ? null : (
           <View testID={`${testIDPrefix}-starts-settings`} style={styles.startsFoot}>
             {/* What every run starts with, one press from the settings that hold it. */}
-            <TextLinkButton testID={`${testIDPrefix}-starts-inputs`} tone="quiet" size="meta" icon="code"
+            <TextLinkButton testID={`${testIDPrefix}-starts-inputs`} tone="quiet" size="meta" icon="brackets-curly"
               label={withCount(t('workflows.canvas.inputs'), inputCount)} onPress={() => onOpenSettings('inputs')} />
             <TextLinkButton testID={`${testIDPrefix}-starts-defaults`} tone="quiet" size="meta" icon="sliders-horizontal"
               label={t('workflows.canvas.defaults')} onPress={() => onOpenSettings('defaults')} />

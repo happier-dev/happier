@@ -231,7 +231,7 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={agent}
             subject={{ kind: 'block', blockId: agent.id }} presentation="pane" onChange={() => {}} testIDPrefix="opts" />);
         expect(screen.findByTestId('opts-only-when')?.props.accessibilityLabel)
-            .toBe('workflows.condition.onlyWhen: workflows.condition.addCondition');
+            .toBe('workflows.run.stepIo.onlyWhen: workflows.condition.addCondition');
         await screen.pressByTestIdAsync('opts-only-when');
         expect(screen.findByTestId('opts-condition-row')).not.toBeNull();
     });

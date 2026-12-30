@@ -424,6 +424,9 @@ export function WorkflowStepIoInputPane(
           );
         })
       )}
+      {props.onInsert === undefined || codeInputs !== undefined || visible.length === 0 ? null : (
+        <Text style={styles.insertHint}>{t('workflows.run.stepIo.insertHint')}</Text>
+      )}
     </View>
   );
 }
@@ -476,11 +479,11 @@ function InputSectionGlyph(props: Readonly<{
       iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} />;
   }
   const name = block !== null ? WORKFLOW_BLOCK_KIND_GLYPH[block.kind]
-    : props.unavailable ? 'lock' : SOURCE_GLYPH[props.reference.kind] ?? 'code';
+    : props.unavailable ? 'lock' : SOURCE_GLYPH[props.reference.kind] ?? 'brackets-curly';
   return <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
 }
 
-/** The mark of a source that is no step; the workflow's own inputs keep the code mark. */
+/** The mark of a source that is no step; the workflow's own inputs are the braces. */
 const SOURCE_GLYPH: Readonly<Partial<Record<WorkflowValueReference['kind'], IconName>>> = {
   trigger_event: 'lightning',
   step_failure: 'warning',
@@ -552,6 +555,12 @@ const styles = StyleSheet.create((theme) => ({
   note: {
     paddingHorizontal: theme.space.s16,
     paddingVertical: theme.space.s12,
+  },
+  insertHint: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.tertiary,
+    paddingHorizontal: theme.space.s20,
+    paddingTop: theme.space.s8,
   },
   noteText: {
     ...Typography.variant('meta'),

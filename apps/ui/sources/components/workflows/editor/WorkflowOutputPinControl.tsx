@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -52,6 +53,7 @@ export function WorkflowOutputPinControl(
     invocationId?: string | undefined;
   }>,
 ): React.ReactElement | null {
+  const { theme } = useUnistyles();
   const pins = useWorkflowPinnedOutputs(props.scope, props.workflowId);
   const pinned = findWorkflowPinnedOutput(pins, props.occurrencePath) !== null;
   const available = pinned || props.output !== undefined;
@@ -76,6 +78,7 @@ export function WorkflowOutputPinControl(
     <ToolbarButton
       testID={`${props.testIDPrefix}-${pinned ? 'unpin' : 'pin'}`}
       label={label}
+      {...(pinned ? {} : { icon: <Icon name="push-pin" size={ICON_SIZE.xs} color={theme.colors.text.primary} /> })}
       onPress={() => { void commands.invoke(key); }}
     />
   );

@@ -157,7 +157,7 @@ const CANVAS_CONTAINER_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], 
     parallel: WORKFLOW_BLOCK_KIND_GLYPH.parallel,
     stepFailure: 'warning-circle',
     onRunFailure: 'warning-circle',
-    alwaysAtEnd: 'checks',
+    alwaysAtEnd: 'broom',
 };
 
 const MAP_LABELS = {

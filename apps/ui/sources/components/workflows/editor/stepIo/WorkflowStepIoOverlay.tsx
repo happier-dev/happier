@@ -5,6 +5,7 @@ import {
   ScrollView,
   View,
   type LayoutChangeEvent,
+  type TextInput as NativeTextInput,
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -27,6 +28,8 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { KeyboardShortcutHint } from '@/components/ui/keyboard/KeyHint';
+import { InlineCode } from '@/components/ui/text/InlineCode';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -51,6 +54,7 @@ import { workflowBlockKindLabel, workflowBlockReferenceLabel, workflowBlockShown
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
+import { parseThemeColor } from '@/theme/parseThemeColor';
 import { joinList } from '@/utils/text/joinList';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
@@ -60,7 +64,14 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
-import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary } from '../WorkflowBlockSummary';
+import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../WorkflowBlockActionsMenu';
+import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../WorkflowBlockSummary';
+import {
+  copyWorkflowBlockYamlAction,
+  duplicateWorkflowBlockAction,
+  removeWorkflowBlockAction,
+  type WorkflowBlockEditActionContext,
+} from '../workflowBlockEditActions';
 import { useWorkflowPinnedOutputs } from '../WorkflowOutputPinControl';
 import { useWorkflowStepOccurrences } from '../useWorkflowTestRunPresentation';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
@@ -148,7 +159,7 @@ function readStepPosition(draft: WorkflowEditorDraft, blockId: string): string |
 /**
  * The Step I/O overlay (Plan D `UD4`, `OD-D3`): one step opened over the dimmed editor, with what it reads (Input),
  * what it is and how it runs (Step | Settings), and what it returns (Output) side by side. Its header renames the step
- * in place and offers Test step, Expand/Restore and Close; Escape and a press on the dim close it. Below the room for
+ * in place and offers Test step, the step's own actions, Expand/Restore and Close; Escape and a press on the dim close it. Below the room for
  * three columns, and on a phone, it is one page with one level of tabs. The Input and Output widths are remembered
  * on this device; a double-click on a divider returns one to its default.
  */
@@ -199,6 +210,9 @@ export function WorkflowStepIoOverlay(
     onClose: () => void;
     /** Opens another step in the overlay (its previous and next arrows). */
     onOpenBlock?: (blockId: string) => void;
+    /** The page's own block edits, for the header's ⋯ (Duplicate, Delete); without them it offers no edits. */
+    blockEdits?: WorkflowBlockEditActionContext;
+    onCopyBlockYaml?: (block: WorkflowEditorDraft['blocks'][number]) => void;
     /** Where the page's tool band ends: the overlay opens under it. */
     topInsetPx?: number;
     /** The Agents and models the head's engine line names, as the step's List card reads them. */
@@ -300,8 +314,36 @@ export function WorkflowStepIoOverlay(
   const [kind, name, label, runs, agentId] =
     facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [WorkflowBlockShownKind, string, string, string, string | null]);
   const renderStepTab = props.renderStepTab;
+  const nameRef = React.useRef<NativeTextInput | null>(null);
 
   if (facts === null) return null;
+  const focusName = () => nameRef.current?.focus();
+  const openBlock = findWorkflowBlock(draftStore.get(), blockId);
+  const { blockEdits } = props;
+  // The Canvas card's ⋯ offers the same edits; here a copy opens in this overlay and a deleted step closes it.
+  const blockActions: readonly WorkflowBlockAction[] = openBlock === null ? [] : [
+    ...(!props.editable || blockEdits === undefined ? [] : [
+      { id: 'rename', label: t('common.rename'), icon: 'pencil-simple', onSelect: focusName },
+      { ...duplicateWorkflowBlockAction({
+        ...blockEdits,
+        onSelect: (id) => {
+          blockEdits.onSelect(id);
+          if (id !== null) props.onOpenBlock?.(id);
+        },
+      }, openBlock), icon: 'copy' },
+    ] satisfies WorkflowBlockAction[]),
+    ...(props.onCopyBlockYaml === undefined ? [] : [
+      { ...copyWorkflowBlockYamlAction(props.onCopyBlockYaml, openBlock), icon: 'file-text' as const },
+    ]),
+    ...(!props.editable || blockEdits === undefined ? [] : [((remove: WorkflowBlockAction): WorkflowBlockAction => ({
+      ...remove,
+      icon: 'trash',
+      onSelect: () => {
+        remove.onSelect();
+        props.onClose();
+      },
+    }))(removeWorkflowBlockAction(blockEdits, openBlock))]),
+  ];
 
   const editCodeInput = (index: number, reference?: WorkflowValueReference) => {
     props.onChange(updateWorkflowBlock(draftStore.get(), blockId, block => {
@@ -378,8 +420,9 @@ export function WorkflowStepIoOverlay(
       /> : null}
     </View>
   ) : null;
-  const outputPane = (
+  const outputPane = (scrollRef: React.Ref<ScrollView>) => (
     <WorkflowStepIoOutputPane
+      scrollRef={scrollRef}
       draftStore={draftStore}
       blockId={blockId}
       onChange={(next) => props.onChange(next)}
@@ -438,6 +481,7 @@ export function WorkflowStepIoOverlay(
             placeholder: label,
             accessibilityLabel: t('workflows.run.stepIo.renameStep'),
             editable: props.editable,
+            controlRef: nameRef,
             onChangeText: (next) =>
               props.onChange(
                 setWorkflowBlockName(draftStore.get(), blockId, next),
@@ -451,6 +495,9 @@ export function WorkflowStepIoOverlay(
           }}
         />
         </View>
+        {/* A quiet cue that the name is written here; the name itself is the control. */}
+        {props.editable ? <StepIoRenameCue onPress={focusName} /> : null}
+        <StepIoRetryPill draftStore={draftStore} blockId={blockId} testID={`${id}-retry`} />
         </View>
         {kind === 'step' && kindLabel !== null ? (
           <StepIoEngineKindLine draftStore={draftStore} blockId={blockId} kindLabel={kindLabel}
@@ -500,6 +547,7 @@ export function WorkflowStepIoOverlay(
           />
         </View>
       )}
+      {stepPosition === null || props.compact ? null : <View style={styles.headerDivider} />}
       {canTestStep ? (
         <ToolbarButton
           icon={<StepIoTestGlyph />}
@@ -537,6 +585,7 @@ export function WorkflowStepIoOverlay(
           testID={`${id}-test-step`}
         />
       ) : null}
+      <WorkflowBlockActionsMenu blockLabel={label} actions={blockActions} testID={`${id}-actions`} />
     </>
   );
 
@@ -561,6 +610,7 @@ export function WorkflowStepIoOverlay(
       renderStepTab={renderStepTab}
       settings={props.settings}
       {...(kindLabel === null ? {} : { settingsNote: kindLabel })}
+      {...(openBlock === null ? {} : { settingsKind: openBlock.kind })}
       {...(props.topInsetPx === undefined ? {} : { topInsetPx: props.topInsetPx })}
     />
   );
@@ -578,6 +628,22 @@ function StepIoMark(props: Readonly<{ name: IconName; testID?: string }>) {
       <Icon name={props.name} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
     </View>
   );
+}
+
+/** The pencil beside a name that is written in place. The name is the control: this only points at it. */
+function StepIoRenameCue(props: Readonly<{ onPress: () => void }>) {
+  const { theme } = useUnistyles();
+  return (
+    <Pressable accessible={false} focusable={false} tabIndex={-1} aria-hidden importantForAccessibility="no-hide-descendants" onPress={props.onPress}
+      style={styles.renameCue}>
+      <Icon name="pencil-simple" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+    </Pressable>
+  );
+}
+
+function StepIoRetryPill(props: Readonly<{ draftStore: WorkflowEditorDraftStore; blockId: string; testID: string }>) {
+  const block = useWorkflowEditorSelector(props.draftStore, (draft) => findWorkflowBlock(draft, props.blockId));
+  return block === null ? null : <WorkflowRetryPill block={block} testID={props.testID} />;
 }
 
 function StepIoTestGlyph() {
@@ -605,12 +671,15 @@ export function WorkflowStepIoFrame(props: Readonly<{
   glyph?: IconName;
   kindLine?: string;
   inputPane: React.ReactNode | ((compactNoticeShown: boolean) => React.ReactNode);
-  outputPane: React.ReactNode;
+  /** A pane with a foot of its own scrolls itself, on the ref it is given. */
+  outputPane: React.ReactNode | ((scrollRef: React.Ref<ScrollView>) => React.ReactNode);
   onSelectOutputResult?: () => void;
   renderStepTab?: ((navigation: WorkflowStepIoNavigation) => React.ReactNode) | null;
   settings: WorkflowStepIoSettings;
   /** The subject's kind, read beside the Settings column's name. */
   settingsNote?: string;
+  /** The kind as the workflow's document writes it, at the end of that line. */
+  settingsKind?: string;
   /** Where the host's tool band ends; the layer, its dim and the surface start below it. */
   topInsetPx?: number;
 }>): React.ReactElement {
@@ -649,6 +718,11 @@ export function WorkflowStepIoFrame(props: Readonly<{
     else outputScrollRef.current?.scrollTo({ y: 0, animated: true });
   }, [onSelectOutputResult, tabs]);
   const navigation = { onShowResult };
+  const output = typeof outputPane === 'function' ? outputPane(outputScrollRef) : (
+    <ScrollView ref={outputScrollRef} style={styles.fill} keyboardShouldPersistTaps="handled">
+      {outputPane}
+    </ScrollView>
+  );
 
   useEscapeLayer({
     priority: ESCAPE_LAYER_PRIORITIES.overlay,
@@ -717,6 +791,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
           testID={`${id}-close`}
         />
       )}
+      {/* The Close button already says what it does; the key is for people who see it. */}
+      {tabs ? null : <View aria-hidden importantForAccessibility="no-hide-descendants"><KeyboardShortcutHint label="Escape" /></View>}
     </View>
     </>
   );
@@ -729,6 +805,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
     <View style={styles.centreTabs}>
       <SegmentedTabBar<WorkflowStepIoCentreTab>
         compact
+        presentation="plain"
+        plainDensity="compact"
         segmentSizing="content"
         tabs={[
           { id: 'step', label: t('workflows.run.stepIo.step') },
@@ -790,15 +868,14 @@ export function WorkflowStepIoFrame(props: Readonly<{
       </ResizableDockedPane> : null}
       {showsCentre ? (
         <View style={tabs ? styles.fill : styles.centre} testID={tabs ? undefined : `${id}-centre`}>
-          {tabs ? null : <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} {...(props.settingsNote ? { note: props.settingsNote } : {})} />}
+          {tabs ? null : <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} {...(props.settingsNote ? { note: props.settingsNote } : {})}
+            {...(props.settingsKind ? { action: <InlineCode>{props.settingsKind}</InlineCode> } : {})} />}
           {tabs ? null : centreTabs}
           <View style={styles.fill}>{centre}</View>
         </View>
-      ) : (
-        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
-          {compactTab === 'input' ? inputPane : outputPane}
-        </ScrollView>
-      )}
+      ) : compactTab === 'input' ? (
+        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">{inputPane}</ScrollView>
+      ) : <View style={styles.fill}>{output}</View>}
       {!tabs ? (
         <ResizableDockedPane
           widthPx={fitted.output}
@@ -817,11 +894,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
           resizeEdge="left"
           testID={`${id}-output-pane`}
         >
-          <View style={[styles.fill, styles.outputPaneFrame]}>
-            <ScrollView ref={outputScrollRef} style={styles.fill} keyboardShouldPersistTaps="handled">
-              {outputPane}
-            </ScrollView>
-          </View>
+          <View style={[styles.fill, styles.outputPaneFrame]}>{output}</View>
         </ResizableDockedPane>
       ) : null}
     </View>
@@ -938,7 +1011,8 @@ const styles = StyleSheet.create((theme) => ({
   backLabel: { flex: 1, minWidth: 0 },
   title: { flex: 1, minWidth: 0 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
-  nameField: { flex: 1, minWidth: 0 },
+  nameField: { flexShrink: 1, minWidth: 0 },
+  renameCue: { padding: theme.space.s4 },
   stepNumber: {
     ...Typography.variant('heading', 'semiBold'),
     ...Typography.tabular(),
@@ -953,6 +1027,7 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
   },
+  headerDivider: { width: RNStyleSheet.hairlineWidth, height: theme.space.s16, marginHorizontal: theme.space.s4, backgroundColor: theme.colors.border.strong },
   stepNav: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   stepPosition: {
     ...Typography.variant('meta'),
@@ -962,9 +1037,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   columns: { flex: 1, minHeight: 0, flexDirection: 'row' },
   compactNotice: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s8 },
-  // The values stand on the raised plane's quietest step, apart from what the step does with them (lab `.ioc.in`).
+  // A breath of ink over the raised plane, apart from what the step does with the values (lab `.ioc.in`), so their
+  // marks and counts still read on it.
   inputPaneFrame: {
-    backgroundColor: theme.colors.surface.inset,
+    backgroundColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.015).rgb().string() ?? theme.colors.surface.inset,
     borderRightWidth: RNStyleSheet.hairlineWidth,
     borderRightColor: theme.colors.border.default,
   },

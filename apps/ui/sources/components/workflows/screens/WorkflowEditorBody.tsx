@@ -1791,6 +1791,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             testStepPending={props.testStepPending === true}
             onClose={closeSettingsPopover}
             onOpenBlock={openStepIoBlock}
+            blockEdits={{ readDraft, onChange, onSelect: props.onSelectBlock,
+                ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }) }}
+            onCopyBlockYaml={copyBlockYaml}
             topInsetPx={!phoneNavigation && hasPageCommands && !suitePage ? bandBottomPx : 0}
             testIDPrefix={testIDPrefix}
         />

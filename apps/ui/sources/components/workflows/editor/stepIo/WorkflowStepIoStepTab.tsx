@@ -133,7 +133,13 @@ function StepTabBody(
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled" testID={`${testIDPrefix}-step`}>
       <View style={styles.promptSection}>
-        <Text style={styles.sectionLabel}>{t('workflows.run.stepIo.prompt')}</Text>
+        <View style={styles.promptHead}>
+          <Text style={styles.sectionLabel}>{t('workflows.run.stepIo.prompt')}</Text>
+          {/* Input stands beside it only in the columns. */}
+          {!props.editable || stacked ? null : (
+            <Text style={styles.promptHint} numberOfLines={1}>{t('workflows.run.stepIo.promptHint')}</Text>
+          )}
+        </View>
         <WorkflowStepIoPromptBox>
           <WorkflowStepPrompt
             step={step}
@@ -355,6 +361,8 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
+  promptHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: theme.space.s12 },
+  promptHint: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1 },
   sectionLabel: {
     ...Typography.variant('body', 'medium'),
     color: theme.colors.text.secondary,

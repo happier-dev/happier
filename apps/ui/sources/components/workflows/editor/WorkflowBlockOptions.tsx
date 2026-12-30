@@ -188,6 +188,13 @@ const styles = StyleSheet.create((theme) => ({
     fieldStackPane: {
         paddingHorizontal: theme.space.s16,
     },
+    paneHeading: { marginHorizontal: theme.space.s20, paddingTop: theme.space.s16, paddingBottom: theme.space.s4 },
+    paneHeadingRuled: {
+        marginTop: theme.space.s12,
+        borderTopWidth: RNStyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.default,
+    },
+    paneHeadingText: { ...Typography.variant('body', 'medium'), color: theme.colors.text.secondary },
     pushValue: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -403,10 +410,19 @@ function StepOptionPushValue(props: Readonly<{ label: string; value: string; onP
     );
 }
 
+/** A Settings tab section's name: quiet, over its rows; the line above it starts the next section (lab `io-agent-settings`). */
+function PaneSectionHeading(props: Readonly<{ title: string; ruled?: boolean }>): React.ReactElement {
+    return (
+        <View style={[styles.paneHeading, props.ruled ? styles.paneHeadingRuled : null]}>
+            <Text accessibilityRole="header" aria-level={2} style={styles.paneHeadingText}>{props.title}</Text>
+        </View>
+    );
+}
+
 /** "Only when" as a field: its condition, or the dashed place that adds one. Both open the condition editor. */
 function OnlyWhenField(props: Readonly<{ draft: WorkflowEditorDraft; block: WorkflowBlock; onOpen: () => void; testIDPrefix: string }>): React.ReactElement {
     const condition = blockCondition(props.block);
-    const label = t('workflows.condition.onlyWhen');
+    const label = t('workflows.run.stepIo.onlyWhen');
     const testID = `${props.testIDPrefix}-only-when`;
     return (
         <StepOptionRow trackKey="only-when" label={label}>
@@ -903,7 +919,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             {settingsTab && !whereSet ? (
                 // Everything here follows the workflow: one line says what it uses; opening it shows the rows,
                 // and changing one makes it this step's own (then the group stays open).
-                <ItemGroup title={t('workflows.page.sections.whereTitle')}><BareSectionContent><WorkflowInspectorGroup
+                <><PaneSectionHeading title={t('workflows.run.stepIo.where')} /><ItemGroup header="none"><BareSectionContent><WorkflowInspectorGroup
                     presentation="line"
                     disclosure={props.groupDisclosure ?? NO_DISCLOSURE}
                     {...(props.onChangeGroupDisclosure === undefined ? {} : { onChangeDisclosure: props.onChangeGroupDisclosure })}
@@ -916,13 +932,16 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     attention={false}
                     valueSet={false}
                     testID={`${testIDPrefix}-group-where`}
-                >{whereRows}</WorkflowInspectorGroup></BareSectionContent></ItemGroup>
+                >{whereRows}</WorkflowInspectorGroup></BareSectionContent></ItemGroup></>
+            ) : settingsTab ? (
+                <><PaneSectionHeading title={t('workflows.run.stepIo.where')} /><ItemGroup header="none">{whereRows}</ItemGroup></>
             ) : (
                 <ItemGroup title={t('workflows.page.sections.whereTitle')}>{whereRows}</ItemGroup>
             )}
 
             {/* This step (lab round 1116b bstep-v-Aopen): when it runs, then its own choices, each on the label track. */}
-            <ItemGroup title={settingsTab ? t('workflows.run.stepIo.whenAndFailure') : t('workflows.page.sections.thisStepTitle')}>
+            {settingsTab ? <PaneSectionHeading ruled title={t('workflows.run.stepIo.whenAndFailure')} /> : null}
+            <ItemGroup {...(settingsTab ? { header: 'none' as const } : { title: t('workflows.page.sections.thisStepTitle') })}>
                 <BareSectionContent>
                     <View style={[styles.fieldStack, settingsTab ? styles.fieldStackPane : null]}>
                     <OnlyWhenField draft={draft} block={step} onOpen={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix} />
@@ -949,7 +968,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                             <Text style={styles.switchWords}>{t('workflows.run.stepIo.notifyWords')}</Text>
                         </StepOptionRow>
                     )}
-                    <StepOptionRow trackKey="review" label={t('workflows.page.inspector.reviewTitle')} testID={`${testIDPrefix}-review`}>
+                    <StepOptionRow trackKey="review" label={t('workflows.run.stepIo.review')} testID={`${testIDPrefix}-review`}>
                         <Switch
                             testID={`${testIDPrefix}-review-switch`}
                             accessibilityLabel={t('workflows.page.inspector.reviewTitle')}

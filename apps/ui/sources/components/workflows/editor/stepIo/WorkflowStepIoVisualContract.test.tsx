@@ -5,6 +5,7 @@ import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflo
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
+import type { WorkflowBlockAction } from '../WorkflowBlockActionsMenu';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { View } from 'react-native';
@@ -47,6 +48,7 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOutputPane } = await import('./WorkflowStepIoOutputPane');
 const { WorkflowStepIoFrame, WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
+const { WorkflowBlockActionsMenu } = await import('../WorkflowBlockActionsMenu');
 const { WorkflowLoopOptions } = await import('../WorkflowLoopEditor');
 
 const twoStepDefinition: WorkflowDefinitionV1 = {
@@ -186,6 +188,45 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(centreBar).toBeDefined();
     expect(centreBar?.props.compact).toBe(true);
     expect(centreBar?.props.segmentSizing).toBe('content');
+  });
+
+  it('offers the open step its own edits: a copy opens here and a deleted step closes the overlay', async () => {
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition,
+      blocks: twoStepDefinition.blocks.map(block => block.id === 'step-2' && block.kind === 'step' ? { ...block, retry: { maxAttempts: 3 } } : block) });
+    const blockEdits = { readDraft: draftStore.get, onChange: vi.fn((next: WorkflowEditorDraft) => draftStore.set(next)), onSelect: vi.fn(), onBlockRemoved: vi.fn() };
+    const onClose = vi.fn(); const onOpenBlock = vi.fn(); const onCopyBlockYaml = vi.fn();
+    const overlay = (editable: boolean) => (
+      <WorkflowStepIoOverlay draftStore={draftStore} blockId="step-2" initialTab="settings"
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable={editable} compact={false} anchorRef={{ current: null }}
+        renderStepTab={null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
+        runDefinition={null} runHistory={emptyHistory} runLifetime={null} debugCut={null} canSeedRun={false}
+        pinScope={null} onClose={onClose} onOpenBlock={onOpenBlock} blockEdits={blockEdits} onCopyBlockYaml={onCopyBlockYaml} testIDPrefix="wf" />
+    );
+    const screen = await renderScreen(overlay(true));
+    const actions = () => screen.findAllByType(WorkflowBlockActionsMenu)[0]!.props.actions as readonly WorkflowBlockAction[];
+    const choose = (id: string) => act(async () => { actions().find(action => action.id === id)!.onSelect(); });
+    expect(screen.getTextContent()).toContain('workflows.canvas.retryCount');
+    expect(actions().map(({ id }) => id)).toEqual(['rename', 'duplicate', 'copyYaml', 'remove']);
+
+    await choose('copyYaml');
+    expect(onCopyBlockYaml.mock.calls[0]?.[0]).toMatchObject({ id: 'step-2' });
+
+    await choose('duplicate');
+    const copy = draftStore.get().blocks[2]!;
+    expect(copy).toMatchObject({ kind: 'step', name: 'Extract cards' });
+    expect(onOpenBlock).toHaveBeenCalledExactlyOnceWith(copy.id);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Somebody who can only read it can still take it along.
+    await screen.update(overlay(false));
+    expect(actions().map(({ id }) => id)).toEqual(['copyYaml']);
+    await screen.update(overlay(true));
+
+    await choose('remove');
+    expect(draftStore.get().blocks.map(({ id }) => id)).toEqual(['step-1', copy.id, 'loop-1']);
+    expect(blockEdits.onBlockRemoved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onOpenBlock).toHaveBeenCalledOnce();
   });
 
   it('shows the configured Agent mark and the Repeat source and concurrency in Step headers', async () => {
