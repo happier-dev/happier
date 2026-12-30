@@ -16,6 +16,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./public-branch": {
+      "happier-source": "./src/actions/publicBranch.ts",
+      "types": "./dist/actions/publicBranch.d.ts",
+      "default": "./dist/actions/publicBranch.js"
+    },
     "./managed-repository-webhook": {
       "happier-source": "./src/githubManagedRepositoryWebhook.ts",
       "types": "./dist/githubManagedRepositoryWebhook.d.ts",

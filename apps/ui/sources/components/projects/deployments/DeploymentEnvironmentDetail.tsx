@@ -5,6 +5,7 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RAILWAY_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
@@ -1028,7 +1029,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       if (!deploy || !targetLinkId) return;
       const branch = detail.content?.definition.kind === 'repository' ? detail.content.definition.ref : undefined;
       const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch }, { source: projectSource.source?.source });
-      await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...((hosted.brokerReview || hosted.hostedBrokerEntry) && branch ? { branch } : {}) }
+      const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry
+        || hosted?.hostedReview?.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1;
+      await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
         : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
     };
     const liveSource = active.snapshot.value?.facts?.source ?? null;

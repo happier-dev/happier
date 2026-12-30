@@ -21,6 +21,7 @@ import {
     type AdmittedDeploymentTargetCheckSecretUse,
 } from "@/app/account/savedSecrets/admittedSecretUse";
 import { isPluginError } from "@happier-dev/cli-common/plugins/errors";
+import { RAILWAY_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from "./hostedDeploymentTargetRead";
 import type { TelegramHostedStatusNotice } from "@happier-dev/plugins-channel-telegram/hosted";
@@ -364,10 +365,20 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
     signal.throwIfAborted();
 
     const http = createHostedDeploymentHttp(target, grant.value.secretValue, globalThis.fetch);
-    const operands = bindPlatformDeploymentReceipt(job.receipt.operation.operands, {
+    const operation = job.receipt.operation;
+    let operands = bindPlatformDeploymentReceipt(operation.operands, {
         id: job.deploymentId, revision: job.revision, actionOperationId: job.actionOperationId,
     });
-    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, job.receipt.operation.role,
+    if (job.receipt.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1 && 'sourceIntent' in operands) {
+        const { sourceIntent, repositoryAccess } = operands;
+        if (sourceIntent.kind === 'repositoryRef' && sourceIntent.branch && !sourceIntent.commitSha && repositoryAccess) {
+            const { readPublicGithubBranchHead } = await import('@happier-dev/plugins-scm-github/public-branch');
+            const commitSha = await readPublicGithubBranchHead(repositoryAccess.repository, sourceIntent.branch,
+                createFetchPluginHttpRuntime(globalThis.fetch), signal);
+            if (commitSha) operands = { ...operands, sourceIntent: { ...sourceIntent, commitSha } };
+        }
+    }
+    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, operation.role,
         operands, { http, signal, now: Date.now }) };
 }
 

@@ -2021,10 +2021,17 @@ describe('hosted deployment admission', () => {
     });
 
     it.each([
-        { target: apiTargets[1], finalOutcome: 'failed' as const },
-        { target: apiTargets[2], finalOutcome: 'failed' as const },
-        { target: apiTargets[3], finalOutcome: 'succeeded' as const },
-    ])('observes queued Brokerless $target.kind deploys across restart to terminal $finalOutcome', async ({ target, finalOutcome }) => {
+        { target: apiTargets[1], finalOutcome: 'failed' as const, branch: 'release/current' },
+        { target: apiTargets[1], finalOutcome: 'succeeded' as const, branch: 'main' },
+        { target: apiTargets[1], finalOutcome: 'succeeded' as const, branch: 'private/source', githubStatus: 404, connectedBranch: 'private/source' },
+        { target: apiTargets[1], finalOutcome: 'failed' as const, branch: 'private/source', githubStatus: 404, connectedBranch: 'main' },
+        { target: apiTargets[1], finalOutcome: 'failed' as const, branch: 'private/source', githubStatus: 404, connectedBranch: null },
+        { target: apiTargets[1], finalOutcome: 'succeeded' as const, branch: 'release/rate-limited', githubStatus: 429, connectedBranch: 'release/rate-limited' },
+        { target: apiTargets[2], finalOutcome: 'failed' as const, branch: undefined },
+        { target: apiTargets[3], finalOutcome: 'succeeded' as const, branch: undefined },
+    ])('observes queued Brokerless $target.kind deploys across restart to terminal $finalOutcome ($branch, connected $connectedBranch)', async ({
+        target, finalOutcome, branch, githubStatus, connectedBranch,
+    }) => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
         await withHostedDeploymentFixture(async ({ account, source, createEnvironment, post }) => {
@@ -2036,13 +2043,39 @@ describe('hosted deployment admission', () => {
             expect(saved.statusCode, saved.body).toBe(200);
             const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
             const hostedCredential = { resourceId, resourceRevision };
+            const chosenBranch = branch ?? 'main';
+            const commitSha = (branch ? 'd' : 'e').repeat(40);
+            let sent = 0;
+            let branchReads = 0;
             let observeCalls = 0;
             const provider = vi.fn<typeof fetch>(async (url, init) => {
                 const { origin, pathname } = new URL(String(url));
                 const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
+                if (origin === 'https://api.github.com') {
+                    expect(init?.method).toBe('GET');
+                    expect(new Headers(init?.headers).get('authorization')).toBeNull();
+                    if (pathname === '/repos/example/backend') {
+                        return githubStatus ? Response.json({}, { status: githubStatus })
+                            : Response.json({ full_name: 'example/backend', default_branch: 'main' });
+                    }
+                    expect(pathname).toBe(`/repos/example/backend/branches/${encodeURIComponent(chosenBranch)}`);
+                    return Response.json({ name: chosenBranch, commit: { sha: commitSha } });
+                }
                 expect(origin).toBe(target.origin);
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                if (target.kind === 'railway' && body.includes('ReadConnectedBranch')) {
+                    branchReads += 1;
+                    expect(JSON.parse(body).variables).toEqual({ projectId: 'project', serviceId: 'service', environmentId: 'environment' });
+                    return Response.json({ data: { deploymentTriggers: {
+                        pageInfo: { hasNextPage: false },
+                        edges: connectedBranch ? [{ node: { branch: connectedBranch } }] : [],
+                    } } });
+                }
                 if (target.kind === 'railway' && body.includes('serviceInstanceDeployV2')) {
+                    sent += 1;
+                    expect(JSON.parse(body).variables).toEqual({
+                        serviceId: 'service', environmentId: 'environment', ...(githubStatus ? {} : { commitSha }),
+                    });
                     return Response.json({ data: { serviceInstanceDeployV2: 'provider-op-2' } });
                 }
                 if (target.kind === 'railway' && body.includes('ObserveDeployment')) {
@@ -2097,11 +2130,20 @@ describe('hosted deployment admission', () => {
             try {
                 const deployed = await post(`${path}/deploy`, {
                     serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(),
+                    ...(branch === undefined ? {} : { branch }),
                 });
                 expect(deployed.statusCode, deployed.body).toBe(200);
                 const accepted = DeploymentReceiptResultV1Schema.parse(deployed.json());
                 if (!accepted.ok) throw new Error(accepted.error);
                 await worker.settled();
+                expect(branchReads).toBe(githubStatus ? 1 : 0);
+                if (githubStatus && connectedBranch !== branch) {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                        .resolves.toMatchObject({ state: 'failed', acceptedHostedOperation: { outcome: { error: 'deployment_source_unavailable' } } });
+                    expect(sent).toBe(0);
+                    return;
+                }
+                if (target.kind === 'railway') expect(sent).toBe(1);
                 await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
                     .resolves.toMatchObject({ state: 'running', settledAt: null, requestedByAccountId: account.id,
                         acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'provider-op-2' } } });

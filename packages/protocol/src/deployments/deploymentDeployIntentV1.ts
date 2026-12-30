@@ -20,6 +20,8 @@ import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSe
 
 export { DeploymentHostedCredentialPinV1Schema };
 
+export const RAILWAY_DEPLOYMENT_TARGET_KEY_V1 = 'happier.deploy.railway/railway';
+
 export const AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 = 'This Environment has a new owner. Open the trigger and save it again.';
 
 /** Authored deploy operands shared by deployment and token preparation. */

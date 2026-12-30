@@ -45,6 +45,12 @@ const inspectService = `query InspectRepository($environmentId: String!, $servic
   serviceInstance(environmentId: $environmentId, serviceId: $serviceId) { ${serviceFields} serviceName source { repo } }
   gitHubRepoAccessAvailable(fullRepoName: $repo) { hasAccess isPublic }
 }`;
+const readConnectedBranch = `query ReadConnectedBranch($projectId: String!, $environmentId: String!, $serviceId: String!) {
+  deploymentTriggers(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId) {
+    edges { node { branch } }
+    pageInfo { hasNextPage }
+  }
+}`;
 const submitDeploy = `mutation DeployReviewedCommit($environmentId: String!, $serviceId: String!, $commitSha: String) {
   serviceInstanceDeployV2(environmentId: $environmentId, serviceId: $serviceId, commitSha: $commitSha)
 }`;
@@ -267,12 +273,26 @@ async function deploy(input: DeploymentTargetDeployInputV1, context: RailwayAcco
   if (input.providerDeploymentId) return observe(input, context);
   const source = input.sourceIntent;
   if (source.kind !== 'repository' && source.kind !== 'repositoryRef') throw new PluginError({ code: 'repository_required' });
-  if (source.kind === 'repositoryRef' && source.branch && !source.commitSha) {
-    throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
-  }
   const commitSha = source.kind === 'repository' ? source.sha : source.commitSha;
-  const { environmentId, serviceId } = readRailwayCoordinates(input);
+  const { projectId, environmentId, serviceId } = readRailwayCoordinates(input);
   const graphql = railwayGraphql(context);
+  if (source.kind === 'repositoryRef' && source.branch && !commitSha) {
+    let connectedBranch: unknown;
+    try {
+      const result = await graphql(readConnectedBranch, { projectId, environmentId, serviceId });
+      const triggers = object(result.deploymentTriggers);
+      const edges: unknown = triggers?.edges;
+      if (object(triggers?.pageInfo)?.hasNextPage === false && Array.isArray(edges) && edges.length === 1) {
+        connectedBranch = object(object(edges[0])?.node)?.branch;
+      }
+    } catch {
+      context.signal.throwIfAborted();
+    }
+    if (!connectedBranch || connectedBranch !== source.branch.replace(/^refs\/heads\//, '')) {
+      throw new PluginError({ code: 'deployment_source_unavailable', retryable: false, effectAttempted: false,
+        details: { phase: 'source' } });
+    }
+  }
   try {
     // The source owner already reconciled the retained link with the reviewed repository.
     const result = await graphql(submitDeploy, { environmentId, serviceId, ...(commitSha ? { commitSha } : {}) });

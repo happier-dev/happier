@@ -4,6 +4,8 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetRoleV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1, VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 
+import { RAILWAY_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+
 const targets = {
     [VERCEL_DEPLOYMENT_TARGET_KEY_V1]: {
         ...VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1,
@@ -15,7 +17,7 @@ const targets = {
             readStatusIntervalMs: module.readVercelDeploymentStatusIntervalMs,
         })),
     },
-    'happier.deploy.railway/railway': {
+    [RAILWAY_DEPLOYMENT_TARGET_KEY_V1]: {
         origin: 'https://backboard.railway.com', purpose: 'cloud-api',
         contributionId: 'runtime', inspectActionId: 'targets-inspect-v1',
         load: () => import('@happier-dev/plugins-deploy-railway/hosted').then(module => ({
