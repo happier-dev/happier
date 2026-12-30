@@ -302,44 +302,6 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                         effects
                     ]`);
                     const resetFocus = () => evaluatePage('anchor.focus(); effects.length = 0');
-                    for (const [kind, sameStart] of [['id', false], ['data-testid', false], ['id', true]] as const) {
-                        await evaluatePage(`(() => {
-                            production.after(staging);
-                            if (${sameStart}) for (const row of [production, staging]) {
-                                row.cells[0].outerHTML = '<td>Healthy</td><td>' + row.cells[0].textContent + '</td>';
-                            }
-                            production.querySelector('input').value = '1';
-                            staging.querySelector('input').value = '3';
-                            const markSlots = () => [...document.querySelectorAll('tr input')].forEach((input, slot) => {
-                                input.removeAttribute('id');
-                                input.removeAttribute('data-testid');
-                                input.setAttribute(${JSON.stringify(kind)}, 'replicas-' + slot);
-                            });
-                            markSlots();
-                            window.sortDeployments = () => { staging.after(production); markSlots(); };
-                        })()`);
-                        const observed = (await readElements()).find(element => element.name === 'Replicas'
-                            && element.context === (sameStart ? 'Healthy Staging' : 'Staging'))!;
-                        await evaluatePage('sortDeployments()');
-                        await resetFocus();
-                        expect.soft(await run('setValue', observed.selector, '2'), `${target.viewId} ${kind}`).toMatchObject({ ok: true });
-                        expect.soft(await observations(), `${target.viewId} ${kind}`).toEqual(['1', '2', installed ? 'staging' : 'fixture-focus',
-                            [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
-                    }
-                    await evaluatePage(`production.after(staging);
-                        for (const [row, value] of [[production, '1'], [staging, '3']]) {
-                            row.deleteCell(0);
-                            row.cells[0].outerHTML = '<th scope="row">' + row.cells[0].textContent + '</th>';
-                            const input = row.querySelector('input');
-                            input.removeAttribute('id');
-                            input.removeAttribute('data-testid');
-                            input.value = value;
-                        }
-                        effects.length = 0;`);
-                    const rows = await readElements();
-                    const stagingInput = rows.find(element => element.name === 'Replicas' && element.context === 'Staging')!.selector;
-                    const stagingButton = rows.find(element => element.name === 'Edit' && element.context === 'Staging')!.selector;
-                    const reorder = rows.find(element => element.name === 'Reorder')!.selector;
                     const pick = async (targetExpression: string, preview = false) => {
                         const point = await evaluatePage(`(() => {
                             const rect = (${targetExpression}).getBoundingClientRect();
@@ -361,6 +323,47 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                             }, target.browserSessionId);
                         return result as { selectorPath: string };
                     };
+                    for (const [kind, sameStart] of [['id', false], ['data-testid', false], ['id', true]] as const) {
+                        await evaluatePage(`(() => {
+                            production.after(staging);
+                            if (${sameStart}) for (const row of [production, staging]) {
+                                row.cells[0].outerHTML = '<td>Healthy</td><td>' + row.cells[0].textContent + '</td>';
+                            }
+                            production.querySelector('input').value = '1';
+                            staging.querySelector('input').value = '3';
+                            const markSlots = () => [...document.querySelectorAll('tr input')].forEach((input, slot) => {
+                                input.removeAttribute('id');
+                                input.removeAttribute('data-testid');
+                                input.setAttribute(${JSON.stringify(kind)}, 'replicas-' + slot);
+                            });
+                            markSlots();
+                            window.sortDeployments = () => { staging.after(production); markSlots(); };
+                        })()`);
+                        const context = sameStart ? 'Healthy Staging' : 'Staging';
+                        const observed = (await readElements()).find(element => element.name === 'Replicas' && element.context === context)!;
+                        const { selectorPath } = await pick("staging.querySelector('input')");
+                        expect.soft(selectorPath, `${target.viewId} ${kind} ${context}`).toBe(`role=textbox[name="Replicas"][context="${context}"]`);
+                        expect.soft(selectorPath, `${target.viewId} ${kind} ${context}`).toBe(observed.selector);
+                        await evaluatePage('sortDeployments()');
+                        await resetFocus();
+                        expect.soft(await run('setValue', selectorPath, '2'), `${target.viewId} ${kind} ${context}`).toMatchObject({ ok: true });
+                        expect.soft(await observations(), `${target.viewId} ${kind}`).toEqual(['1', '2', installed ? 'staging' : 'fixture-focus',
+                            [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
+                    }
+                    await evaluatePage(`production.after(staging);
+                        for (const [row, value] of [[production, '1'], [staging, '3']]) {
+                            row.deleteCell(0);
+                            row.cells[0].outerHTML = '<th scope="row">' + row.cells[0].textContent + '</th>';
+                            const input = row.querySelector('input');
+                            input.removeAttribute('id');
+                            input.removeAttribute('data-testid');
+                            input.value = value;
+                        }
+                        effects.length = 0;`);
+                    const rows = await readElements();
+                    const stagingInput = rows.find(element => element.name === 'Replicas' && element.context === 'Staging')!.selector;
+                    const stagingButton = rows.find(element => element.name === 'Edit' && element.context === 'Staging')!.selector;
+                    const reorder = rows.find(element => element.name === 'Reorder')!.selector;
                     await evaluatePage(`window.identityScans = 0;
                         const queryAll = document.querySelectorAll.bind(document);
                         document.querySelectorAll = selector => {
@@ -386,6 +389,14 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                         expect.soft((await pick(`document.querySelector(${JSON.stringify(targetSelector)})`)).selectorPath, target.viewId).toBe(locator);
                     }
 
+                    const anchorPick = await pick('anchor');
+                    expect.soft(anchorPick.selectorPath, target.viewId).toBe('#fixture-focus');
+                    await evaluatePage(`for (const [label, row] of Object.entries({ production, staging })) {
+                        row.querySelector('td').insertAdjacentHTML('beforeend', '<i data-testid="note-' + label + '">Note</i>');
+                    }`);
+                    const notePick = await pick("staging.querySelector('i')");
+                    expect.soft(notePick.selectorPath, target.viewId).toMatch(/^read-only=/u);
+                    expect.soft(await run('click', notePick.selectorPath), target.viewId).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
                     await evaluatePage('window.replacementClicks = 0');
                     const iconPick = await pick('document.querySelector("#mutable-scope span")');
                     const archivedButton = rows.find(element => element.name === 'Archive')!;
