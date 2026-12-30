@@ -862,7 +862,7 @@ async function readInvocationResultPath(
     if (target && path[target.pathIndex] === WORKFLOW_READING_RESULT_FIELD_V1 && declaresWorkflowReadingReportV1(target.block)) {
       if (target.pathIndex === 0) {
         const reading = record.reading;
-        if (!reading) throw new WorkflowInputResolutionError('missing_reference');
+        if (!isWorkflowJsonObject(reading)) throw new WorkflowInputResolutionError('missing_reference');
         return selectWorkflowResultPath(reading, path.slice(1), missingPathCode);
       }
       const result = await readInvocationResult(record, store, frame, sessionContext, (member) => {
@@ -870,7 +870,7 @@ async function readInvocationResultPath(
         const reading = member.reading;
         const { [WORKFLOW_READING_RESULT_FIELD_V1]: _authoredReport, ...ordinary } =
           isWorkflowJsonObject(member.result) ? member.result : {};
-        return reading ? { ...ordinary, [WORKFLOW_READING_RESULT_FIELD_V1]: reading } : ordinary;
+        return isWorkflowJsonObject(reading) ? { ...ordinary, [WORKFLOW_READING_RESULT_FIELD_V1]: reading } : ordinary;
       });
       return selectWorkflowResultPath(result, path, missingPathCode);
     }
@@ -2737,7 +2737,7 @@ function isWorkflowTestExcluded(blockId: string, scope: WorkflowInvocationPath['
 
 /** The suite editor puts one test and its per-test hooks in their own Group. */
 function readWrappedSuiteTest(block: Extract<WorkflowBlock, { kind: 'group' }>, context: ExecutionContext) {
-  if (context.definition.purpose !== 'suite' || block.purpose === 'setup') return;
+  if (context.definition.purpose !== 'suite' || block.purpose === 'setup') return undefined;
   const [first, second] = block.body;
   if (block.body.length === 2 && first?.kind === 'group' && first.purpose === 'setup' && second?.kind === 'workflow') {
     return { test: second, index: 1 };
@@ -2745,6 +2745,7 @@ function readWrappedSuiteTest(block: Extract<WorkflowBlock, { kind: 'group' }>, 
   if (block.body.length === 1 && first?.kind === 'workflow' && block.always?.length) {
     return { test: first, index: 0 };
   }
+  return undefined;
 }
 
 /** One status predicate and failure progression for every ordered Workflow list. */
@@ -4728,9 +4729,6 @@ async function executeActionBlock(
       });
       return await fail(settlement.code, 'failed', true, result, settlement.failureCause, removalMessage ?? settlement.message);
     }
-    if (settlement.kind !== 'completed') {
-      return await fail(settlement.code ?? 'action_failed', 'failed', true, undefined, undefined, removalMessage);
-    }
     const completionContext = frozen.actionContract.completion ? await context.deps.action.buildContext({
       runId: context.runId, invocationRecordId: row.recordId, authorization: context.authorization,
       source: context.source,
@@ -4875,6 +4873,7 @@ async function executeActionBlock(
   const outputSchema = readWorkflowActionOutputSchemaV1(frozen.actionContract);
   if (!isWorkflowJsonObject(outputSchema)) return await failOutputSchema();
   const validated = resultHeld ? { ok: true as const, value: completed.value }
+    : result === undefined ? { ok: false as const, reason: 'not_strict_json' as const }
     : validateExecutionRunProfileResult(result, { kind: 'json', schema: outputSchema });
   const capturedExecution = {
     ...(capturedOutput !== undefined && row.execution?.kind === 'action'

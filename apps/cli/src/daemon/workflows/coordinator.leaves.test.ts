@@ -212,7 +212,7 @@ describe('workflow Action leaves', () => {
   });
 
   it.each([{ code: 0, report: undefined, reason: 'missing_report' },
-    { code: 7, report: { reading: { kind: 'unavailable', reason: 'malformed_report' },
+    { code: 7, report: { reading: { kind: 'unavailable' as const, reason: 'malformed_report' as const },
       revision: 'sha', environment: 'test', runner: 'machine' }, reason: 'malformed_report' }])(
     'retains a typed unavailable reading and the ordinary command result ($reason)', async ({ code, report, reason }) => {
       const output = { exitCode: code, stdout: 'ordinary output', stderr: '' };

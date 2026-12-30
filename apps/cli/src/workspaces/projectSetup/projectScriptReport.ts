@@ -41,6 +41,7 @@ async function readProjectScriptReport(path: string): Promise<WorkflowReadingV1>
 async function cleanupProjectScriptReport(path: string): Promise<'failed' | undefined> {
     try {
         await currentWorkspaceSource().rm(path, { force: true });
+        return undefined;
     } catch {
         logger.warn('Project Script report file cleanup failed');
         return 'failed';
