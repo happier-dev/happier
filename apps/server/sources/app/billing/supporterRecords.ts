@@ -147,7 +147,7 @@ export type SupporterPurchaseFacts = Readonly<{
     revokesExistingOnly?: true;
     /** A provider reported a refund without an exact earning payment date. */
     refundWithoutPurchaseDate?: true;
-    /** Exact dates of fully refunded one-time Polar Supporter purchases. */
+    /** Exact order dates of fully refunded Polar purchases that earn Supporter status. */
     refundedPolarSupporterPurchaseDates?: readonly number[];
     /** Starts of the refunded subscription periods, also while another purchase earns the status. */
     refundedPeriodStarts?: readonly number[];

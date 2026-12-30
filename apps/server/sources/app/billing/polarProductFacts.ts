@@ -77,6 +77,21 @@ export function hasYearlyPlusProductTag(item: Pick<PolarSubscription, 'product'>
     return interval === 'year' && kind !== null && isPolarAccountPlanInterval(kind, interval);
 }
 
+/** Positive order items must agree on the exact coverage period. */
+export function readPolarOrderChargedPeriod(order: Pick<PolarOrder, 'items'>): Readonly<{ startsAt: Date; endsAt: Date }> | undefined {
+    let period: { startsAt: Date; endsAt: Date } | undefined;
+    for (const item of order.items ?? []) {
+        // A prorated credit can share the order but does not define the new paid term.
+        if (item.amount <= 0) continue;
+        const startsAt = Date.parse(item.start_timestamp ?? '');
+        const endsAt = Date.parse(item.end_timestamp ?? '');
+        if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt) || startsAt >= endsAt) return undefined;
+        if (period && (period.startsAt.getTime() !== startsAt || period.endsAt.getTime() !== endsAt)) return undefined;
+        period = { startsAt: new Date(startsAt), endsAt: new Date(endsAt) };
+    }
+    return period;
+}
+
 /** Polar keeps the checkout date after conversion and advances the current period each renewal. */
 export function readPolarSubscriptionPayment(subscription: PolarSubscription): Readonly<{
     beganWithTrial: boolean;

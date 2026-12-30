@@ -13,7 +13,7 @@ import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativ
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
 import { isRevenueCatRefund, type RevenueCatWebhookEvent } from './revenueCatClient';
-import { hasYearlyPlusProductTag, productKind } from './polarProductFacts';
+import { hasYearlyPlusProductTag, productKind, readPolarOrderChargedPeriod } from './polarProductFacts';
 import { isPolarDisputeWonAfterLoss, polarDisputeEntryId, polarOrderEntryId, readPolarReferralOrderCorrectionsInTx } from './polarOrderCorrections';
 
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
@@ -63,18 +63,8 @@ function verifiedOrderAccountId(order: PolarOrder, customer?: PolarCustomerProof
 
 function readVerifiedAnnualPeriod(order: PolarOrder) {
     if (!order.subscription_id || !hasYearlyPlusProductTag(order)) return undefined;
-    let period: { recognitionStartsAt: Date; recognitionEndsAt: Date } | undefined;
-    for (const item of order.items ?? []) {
-        // A prorated credit can share the order but does not define the new paid term.
-        if (item.amount <= 0) continue;
-        const startsAt = item.start_timestamp && verifiedDate(item.start_timestamp);
-        const endsAt = item.end_timestamp && verifiedDate(item.end_timestamp);
-        if (!startsAt || !endsAt || startsAt >= endsAt) return undefined;
-        if (period && (period.recognitionStartsAt.getTime() !== startsAt.getTime()
-            || period.recognitionEndsAt.getTime() !== endsAt.getTime())) return undefined;
-        period = { recognitionStartsAt: startsAt, recognitionEndsAt: endsAt };
-    }
-    return period;
+    const period = readPolarOrderChargedPeriod(order);
+    return period && { recognitionStartsAt: period.startsAt, recognitionEndsAt: period.endsAt };
 }
 
 function polarRevenueProductKey(order: PolarOrder): string | null {
