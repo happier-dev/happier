@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElevenLabsByoCredentials } from '../../../../test/voiceByoCredentials.js';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+vi.mock('expo-device', () => ({ isDevice: true }));
 
 const network = vi.hoisted(() => ({ terminateDuringStart: false, unavailableDuringStart: false, rooms: [] as Array<{
   name: string;
@@ -48,18 +49,10 @@ import { createElevenLabsConversationHandle } from './conversationHandle.js';
 import { createElevenLabsSdkConnection } from './sdkConnection.js';
 import { createElevenLabsVoiceProviderRuntime } from '../runtime.js';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../protocol/voice/index.js';
-import type { CreateVoiceConversationController } from '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.js';
-import type { createRealtimeToolBarrier as CreateRealtimeToolBarrier } from '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.js';
 
-const { createVoiceConversationController } = await import(/* @vite-ignore */ new URL(
-  '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.ts', import.meta.url,
-).href) as { createVoiceConversationController: CreateVoiceConversationController };
-const { createSdkHandleConnection } = await import(/* @vite-ignore */ new URL(
-  '../../../../../../../apps/ui/sources/voice/runtime/connection/VoiceRealtimeConnection.ts', import.meta.url,
-).href) as { createSdkHandleConnection: Parameters<typeof createElevenLabsSdkConnection>[0]['createSdkHandleConnection'] };
-const { createRealtimeToolBarrier } = await import(/* @vite-ignore */ new URL(
-  '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.ts', import.meta.url,
-).href) as { createRealtimeToolBarrier: typeof CreateRealtimeToolBarrier };
+import { createSdkHandleConnection } from '../../../../../../../apps/ui/sources/voice/runtime/connection/VoiceRealtimeConnection.js';
+import { createVoiceConversationController } from '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.js';
+import { createRealtimeToolBarrier } from '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.js';
 
 describe('ElevenLabs SDK terminal session callbacks', () => {
   it.each(['agent', 'room', 'end_call', 'transport', 'server', 'early', 'reconnect',
@@ -67,7 +60,7 @@ describe('ElevenLabs SDK terminal session callbacks', () => {
     'surfaces %s termination before any turn without automatically starting another conversation', async (termination) => {
       const { RoomEvent, ConnectionState, DisconnectReason } = await import('livekit-client');
       const runtime = createElevenLabsVoiceProviderRuntime({ loadConversationSdk: () => import('@elevenlabs/client') });
-      type Failure = Parameters<Parameters<CreateVoiceConversationController>[0]['machine']['failed']>[0];
+      type Failure = Parameters<Parameters<typeof createVoiceConversationController>[0]['machine']['failed']>[0];
       const failures: Failure[] = [];
       const inputs: string[] = [];
       const connections: Array<ReturnType<typeof createElevenLabsSdkConnection>> = [];

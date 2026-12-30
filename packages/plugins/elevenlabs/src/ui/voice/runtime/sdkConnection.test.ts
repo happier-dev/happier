@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElevenLabsByoCredentials } from '../../../../test/voiceByoCredentials.js';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+vi.mock('expo-device', () => ({ isDevice: true }));
 import type { Callbacks } from '@elevenlabs/client';
 import type { ElevenLabsConversationHandleEvent } from './conversationHandle.js';
 
@@ -9,28 +10,13 @@ import { createElevenLabsSdkConnection } from './sdkConnection.js';
 import { createElevenLabsConversationHandle } from './conversationHandle.js';
 import { createElevenLabsSessionPreparationService } from './sessionPreparation.js';
 import { createElevenLabsVoiceProviderRuntime } from '../runtime.js';
-import type { CreateVoiceConversationController } from '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.js';
-import type { createRealtimeToolBarrier as CreateRealtimeToolBarrier } from '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.js';
 import {
   ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
   ElevenLabsVoiceProviderSettingsSchema,
 } from '../../../protocol/voice/index.js';
-// Exercise the same host connection lifecycle injected into the plugin in production.
-// Dynamic import keeps the plugin's TypeScript build rooted at its public SDK seam.
-const hostConnectionUrl = new URL(
-  '../../../../../../../apps/ui/sources/voice/runtime/connection/VoiceRealtimeConnection.ts',
-  import.meta.url,
-);
-const { createSdkHandleConnection } = await import(/* @vite-ignore */ hostConnectionUrl.href) as Readonly<{
-  createSdkHandleConnection: Parameters<typeof createElevenLabsSdkConnection>[0]['createSdkHandleConnection'];
-}>;
-
-const { createVoiceConversationController } = await import(/* @vite-ignore */ new URL(
-  '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.ts', import.meta.url,
-).href) as Readonly<{ createVoiceConversationController: CreateVoiceConversationController }>;
-const { createRealtimeToolBarrier } = await import(/* @vite-ignore */ new URL(
-  '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.ts', import.meta.url,
-).href) as Readonly<{ createRealtimeToolBarrier: typeof CreateRealtimeToolBarrier }>;
+import { createSdkHandleConnection } from '../../../../../../../apps/ui/sources/voice/runtime/connection/VoiceRealtimeConnection.js';
+import { createVoiceConversationController } from '../../../../../../../apps/ui/sources/voice/runtime/controller/VoiceConversationController.js';
+import { createRealtimeToolBarrier } from '../../../../../../../apps/ui/sources/voice/tools/realtimeToolBarrier.js';
 
 const liveKit = vi.hoisted(() => ({
   rooms: [] as Array<{
