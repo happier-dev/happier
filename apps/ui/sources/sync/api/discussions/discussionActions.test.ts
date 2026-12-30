@@ -196,9 +196,9 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
     };
     expect(await send('warm', true)).toMatchObject({ message: { content, seq: 2 } });
     expect(transport.posts[0]).toMatchObject({ content: { t: 'encrypted' } });
-    expect(calls.splice(0)).toEqual([`POST /v1/discussions/${createdId}/messages`]);
+    expect(calls.splice(0)).toEqual([`POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
     expect(await send('cold', false)).toMatchObject({ message: { content, seq: 3 } });
-    expect(calls).toEqual([`GET /v1/discussions/${createdId}`, `POST /v1/discussions/${createdId}/messages`]);
+    expect(calls).toEqual([`GET /v1/discussions/${createdId}`, `POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
 });
 
 describe('Discussion key-opening demand', () => {
@@ -560,7 +560,7 @@ describe('Discussion attachment byte transport', () => {
         const content = buildDiscussionContent('Review both selected files', [], undefined, prepared.attachments);
         const uploads: Uint8Array[] = [];
         const network = async (path: string, init?: RequestInit): Promise<Response> => {
-                if (path !== '/v1/discussions/upload') return transport.request(path, init);
+                if (path.split('?')[0] !== '/v1/discussions/upload') return transport.request(path, init);
                 expect(init?.body).toBeInstanceOf(Blob);
                 expect(new Headers(init?.headers).get('content-type')).toBe('application/vnd.happier.discussion-upload-v1');
                 const frame = new Uint8Array(await new Response(init?.body).arrayBuffer());
@@ -700,7 +700,7 @@ describe('Discussion attachment byte transport', () => {
                     return json({ blobId: reference.blobId, content: mode === 'plain'
                         ? { t: 'plain', v: encodeBase64(body) } : { t: 'encrypted', c: encodeBase64(body) } });
                 }
-                if (path !== '/v1/discussions/upload') return transport.request(path, init);
+                if (path.split('?')[0] !== '/v1/discussions/upload') return transport.request(path, init);
                 const frame = new Uint8Array(await new Response(init?.body).arrayBuffer());
                 const newline = frame.indexOf(10);
                 const metadata = JSON.parse(new TextDecoder().decode(frame.subarray(0, newline)));
@@ -1450,7 +1450,7 @@ describe('Discussion UI Action adapter', () => {
             request: async (path, init) => {
                 if (path === `/v1/discussions/${createdId}`) return plainTransport.request(path, init);
                 if (path.endsWith('/leave')) return json({ discussionId: createdId, access: null, changed: true });
-                if (init?.method === 'GET') return json(path.endsWith('/participants') ? { ...roster, participants: [] } : roster);
+                if (init?.method === 'GET') return json(path.split('?')[0]!.endsWith('/participants') ? { ...roster, participants: [] } : roster);
                 return json({ ...roster, access: revoked ? null : roster.access, changed: true });
             } });
         expect(await execute({ actionId: 'discussion.participants.list', input: { discussionId: createdId }, context })).toEqual({ ...roster, participants: [] });
