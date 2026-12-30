@@ -4,6 +4,8 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeBindings, normalizeCredentialScopeServerId, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readPendingNavigationDetailsBySessionId, type PendingNavigationDetailsResult } from '@/sync/ops/sessionPendingNavigationDetails';
 import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type PendingRequestDetailTarget = readonly [serverId: string, sessionId: string, revision: string];
@@ -28,7 +30,22 @@ export function usePendingRequestDetails(key: string, admittedBindings?: Readonl
     // its revision and leave the other visible, settled rows in place.
     const currentReads = React.useRef(NO_READS);
     const [reads, setReads] = React.useState(NO_READS);
+    const [retry, readAgain] = React.useReducer((count: number) => count + 1, 0);
+    // A read that failed while its Home was away keeps its row's revision, so only the Home's return repeats it.
     React.useEffect(() => {
+        const targets: readonly PendingRequestDetailTarget[] = JSON.parse(key);
+        if (targets.length === 0) return;
+        const unanswered = (homeId: string) => targets.some(([serverId, sessionId]) =>
+            areServerProfileIdentifiersEquivalent(serverId, homeId)
+            && currentReads.current.get(sessionAddressKey({ serverId, sessionId }))?.result.kind !== 'available');
+        return subscribeHomeAccountChange(event => {
+            if (event.source === 'connected' && unanswered(event.serverId)) readAgain();
+        }, { reconnect: { readNotCurrent: event => unanswered(event.serverId) } });
+    }, [key]);
+    const lastRetry = React.useRef(retry);
+    React.useEffect(() => {
+        const retrying = lastRetry.current !== retry;
+        lastRetry.current = retry;
         const groups = new Map<ServerCredentialAccountScopeBinding, PendingRequestDetailTarget[]>();
         const retained = new Map<string, PresentedRequestRead>();
         const identities: readonly PendingRequestDetailTarget[] = JSON.parse(key);
@@ -37,7 +54,8 @@ export function usePendingRequestDetails(key: string, admittedBindings?: Readonl
             if (!binding?.isCurrent()) continue;
             const addressKey = sessionAddressKey({ serverId, sessionId });
             const existing = currentReads.current.get(addressKey);
-            if (existing?.binding === binding && existing.revision === revision) {
+            if (existing?.binding === binding && existing.revision === revision
+                && !(retrying && existing.result.kind !== 'available')) {
                 retained.set(addressKey, existing);
                 continue;
             }
@@ -66,7 +84,7 @@ export function usePendingRequestDetails(key: string, admittedBindings?: Readonl
             return () => { controller.abort(); retirement.dispose(); };
         });
         return () => { for (const dispose of stop) dispose(); };
-    }, [key, bindings]);
+    }, [key, bindings, retry]);
 
     return reads;
 }

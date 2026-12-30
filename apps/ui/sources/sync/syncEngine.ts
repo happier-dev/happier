@@ -1824,6 +1824,10 @@ class Sync {
 	      private lastSocketDisconnectedAtMs: number | null = null;
       /** When the socket was lost, until one changes catch-up of the new connection has read what changed meanwhile. */
       private liveRevisionsMissedSinceMs: number | null = null;
+      /** What the Session rows showed when the socket was lost: a request that waits only since then was never announced. */
+      private sessionRowsAtOutage: Readonly<{
+          serverId: string; sinceMs: number; rows: Readonly<Record<string, SessionListRenderableSession>>;
+      }> | null = null;
       private lastSocketOfflineDurationMs: number | null = null;
       private socketOfflineCatchUpConsumedTranscriptKeys = new Set<string>();
       private socketStatus: ApiSocketStatus = 'disconnected';
@@ -4176,6 +4180,7 @@ class Sync {
 
         this.lastSocketDisconnectedAtMs = null;
         this.liveRevisionsMissedSinceMs = null;
+        this.sessionRowsAtOutage = null;
         this.lastSocketOfflineDurationMs = null;
         this.socketOfflineCatchUpConsumedTranscriptKeys.clear();
         this.safeCursorLagState = null;
@@ -15604,6 +15609,7 @@ class Sync {
         apiSocket.onMessage('session', () => {});
 
 		          apiSocket.onStatusChange((status) => {
+	              if (this.socketStatus === 'connected' && status !== 'connected') this.keepSessionRowsAtOutage();
 	              this.socketStatus = status;
 	              if (status === 'connected') {
 	                  const shouldClosePostSubscriptionGap = this.postSubscriptionChangesCatchUpPending;
@@ -16061,6 +16067,29 @@ class Sync {
             }
         }, debounceMs);
     }
+
+      /** Phones get the Home's push for a new request; browsers and the desktop App have only the live frame. */
+      private keepSessionRowsAtOutage(): void {
+          if (Platform.OS !== 'web' || this.embedSessionScope) return;
+          const serverId = this.getAppliedTransportTarget()?.serverId;
+          const rows = serverId ? storage.getState().sessionListRowsByServerId[serverId] : undefined;
+          // A second loss before a catch-up finished still belongs to the first one.
+          if (serverId && rows && this.sessionRowsAtOutage?.serverId !== serverId) {
+              this.sessionRowsAtOutage = { serverId, sinceMs: Date.now(), rows };
+          }
+      }
+
+      private announceRequestsMissedInOutage(scope: ServerAccountScope | null): void {
+          const outage = this.sessionRowsAtOutage;
+          this.sessionRowsAtOutage = null;
+          if (!outage || !scope || scope.serverId !== outage.serverId) return;
+          const after = storage.getState().sessionListRowsByServerId[scope.serverId];
+          if (!after || after === outage.rows) return;
+          fireAndForget(import('@/activity/notifications/runtime/announceRequestsMissedInOutage')
+              .then(({ announceRequestsMissedInOutage }) => announceRequestsMissedInOutage({
+                  scope, sinceMs: outage.sinceMs, before: outage.rows, after,
+              })), { tag: 'Sync.announceRequestsMissedInOutage' });
+      }
 
       private async resumeViaChanges(opts: {
           accountId: string;
@@ -16822,6 +16851,7 @@ class Sync {
           // Revised rows are read or marked now; from here on live frames carry every revision.
           if (coveredOutageSinceMs !== null && this.liveRevisionsMissedSinceMs === coveredOutageSinceMs) {
               this.liveRevisionsMissedSinceMs = null;
+              this.announceRequestsMissedInOutage(sessionRecordChangeScope);
           }
 
           if (catchUp.shouldPersistCursor) {
