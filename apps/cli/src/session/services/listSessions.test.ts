@@ -395,6 +395,37 @@ describe('listSessions', () => {
     expect(result).toMatchObject({ project, projectFilterUnavailableCount: 1, hasNext: true, nextCursor: 'next' });
   });
 
+  it('discovers a Project across Machines and checkout paths with work and lifecycle awareness', async () => {
+    const now = Date.now();
+    const project = { serverId: 'home-a', projectKey: 'anchor' };
+    fetchSessionsPage.mockResolvedValue({ sessions: [
+      createSessionRecordFixture({
+        id: 'implementer', projectKey: 'anchor', active: true, activeAt: now, updatedAt: now,
+        latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+        metadata: encryptedMetadata({ path: '/developer/repo', machineId: 'machine-a',
+          work: { statusReason: 'Implement API', statusReasonSetAt: now } }),
+      }),
+      createSessionRecordFixture({
+        id: 'reviewer', active: false, activeAt: now, updatedAt: now,
+        metadata: encryptedMetadata({ path: '/review/worktree', machineId: 'machine-b',
+          workspaceId: 'checkout-b', lifecycleState: 'stopped',
+          work: { statusReason: 'Review API', statusReasonSetAt: now } }),
+      }),
+      createSessionRecordFixture({ id: 'unrelated', projectKey: 'other',
+        metadata: encryptedMetadata({ path: '/developer/repo', machineId: 'machine-a' }) }),
+    ], nextCursor: null, hasNext: false });
+    const { listSessions } = await import('./listSessions');
+    const result = await listSessions({ credentials, project, view: 'awareness', includeSystem: true, resumableOnly: false,
+      workspaceRefs: [{ id: 'checkout-b', serverId: 'home-a', projectKey: 'anchor',
+        machineId: 'machine-b', rootPath: '/review/worktree', createdAtMs: 1 }] });
+    expect(result.sessions).toMatchObject([
+      { sessionId: 'implementer', workspace: { machineId: 'machine-a', path: '/developer/repo' },
+        nowLine: 'Implement API', nowLineKind: 'note', operational: { primary: 'working' } },
+      { sessionId: 'reviewer', workspace: { machineId: 'machine-b', path: '/review/worktree' },
+        nowLine: 'Review API', nowLineKind: 'note', processTerminalState: 'stopped' },
+    ]);
+  });
+
   it.each([
     { strict: false, match: true, attention: false }, { strict: false, match: false, attention: false },
     { strict: true, match: true, attention: false }, { strict: true, match: false, attention: false },
