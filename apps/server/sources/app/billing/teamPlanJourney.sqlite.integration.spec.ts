@@ -1527,6 +1527,27 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         ]);
     });
 
+    it("keeps a seat request with the owner when approval is refused after the Team plan ends", async () => {
+        const [owner, joining] = await Promise.all([createAccount(), createAccount()]);
+        const teamId = await createTeam("Approval after the Team plan ends", owner, []);
+        await buy(teamId, owner);
+        const request = await requestSeat(teamId, owner, joining);
+        const lapsed = polar.live(teamId);
+        lapsed.status = "canceled";
+        lapsed.endedAt = Date.now() - 1000;
+        await deliver(teamId, "subscription.revoked");
+
+        const waiting = { paidSeats: 0, pendingRequests: [{ id: request, status: "pending_approval" }] };
+        expect(await readSeats(teamId, owner)).toMatchObject(waiting);
+        const charges = polar.charges(teamId).slice();
+        const refused = await approve(teamId, owner, request, {});
+        expect(refused.statusCode, refused.body).toBe(409);
+        expect(refused.json()).toMatchObject({ error: "team_seat_request_conflict" });
+        expect(await readPlan(joining)).toBeNull();
+        expect(polar.charges(teamId)).toEqual(charges);
+        expect(await readSeats(teamId, owner)).toMatchObject(waiting);
+    });
+
     it("asks again for a seat that was approved on the Team's previous subscription", async () => {
         const owner = await createAccount({}, "earlier-yes-owner@example.test");
         const first = await createAccount({}, "earlier-yes-first@example.test");

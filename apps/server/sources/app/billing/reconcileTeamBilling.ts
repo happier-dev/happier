@@ -165,7 +165,7 @@ async function readChangedTeamSeatConfirmation(
 /** The person did not join, so the owner is asked again instead of the seat staying half added. */
 async function returnTeamSeatRequestToApproval(
     request: Readonly<{ id: string; teamId: string; updatedAt: Date; purchaseAgreed: boolean; purchaseShown: string | null }>,
-    reason: "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "member_limit_reached" | "admission_unavailable",
+    reason: "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "billing_unavailable" | "member_limit_reached" | "admission_unavailable",
     /** The Team was set to end before this seat, and ends again. */
     ending?: Readonly<{ paidSeats: number; env: NodeJS.ProcessEnv }>,
 ): Promise<TeamSeatConfirmationResult> {
@@ -179,7 +179,8 @@ async function returnTeamSeatRequestToApproval(
         if (updated.count === 0) return false;
         await publishTeamChangedInTx(tx, { teamId: request.teamId, discussions: "unchanged" });
         // Nothing changed at Polar before these answers. When the Home had no place, Polar may already hold the seat.
-        if (reason === "payment_failed" || reason === "purchase_not_agreed" || reason === "renewal_not_agreed" || reason === "approved_for_earlier_plan") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
+        if (reason === "payment_failed" || reason === "purchase_not_agreed" || reason === "renewal_not_agreed"
+            || reason === "approved_for_earlier_plan" || reason === "billing_unavailable") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
         else if (!ending) await scheduleReleasedTeamSeatInTx(tx, request.teamId);
         return true;
     });
@@ -263,9 +264,9 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
         if (waitsForPrior) await waitForPrior();
         return { ok: false, reason: "subscription_lookup_unavailable" };
     }
-    const subscription = selectTeamPlanSubscription(
-        readMonthlyTeamPlanSubscriptions(subscriptions, input.teamId, offer.polarProductId), team.planSubscriptionId,
-    );
+    const monthlySubscriptions = readMonthlyTeamPlanSubscriptions(subscriptions, input.teamId, offer.polarProductId);
+    if (monthlySubscriptions.length === 0) return await returnTeamSeatRequestToApproval(request, "billing_unavailable");
+    const subscription = selectTeamPlanSubscription(monthlySubscriptions, team.planSubscriptionId);
     if (subscription && isPolarSubscriptionPastDue(subscription)) return await returnTeamSeatRequestToApproval(request, "payment_failed");
     if (!subscription || !["active", "trialing"].includes(subscription.status) || !subscription.units) {
         return { ok: false, reason: "billing_unavailable" };
