@@ -83,7 +83,7 @@ export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title:
         <View style={styles.madeWords}>
             <Text variant="meta" style={styles.eyebrowText}>{props.fromMessages
                 ? t('session.collaboration.discussion.work.youMadeFrom', { count: props.fromMessages }) : t('session.collaboration.discussion.work.youMade')}</Text>
-            <TextLinkButton testID={`session-discussion-made-task-${props.taskKey}-open`} size="meta" label={props.title} onPress={props.onOpen} />
+            <TextLinkButton testID={`session-discussion-made-task-${props.taskKey}-open`} size="meta" presentation="inline" emphasis="semiBold" label={props.title} onPress={props.onOpen} />
         </View>
     </View>;
 }
@@ -94,7 +94,7 @@ const styles = StyleSheet.create((theme) => ({
     eyebrow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     eyebrowText: { flexShrink: 1, color: theme.colors.text.secondary },
     actions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: theme.space.s8 },
-    made: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6 },
+    made: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, marginTop: theme.space.s8 },
     // A title that needs its own line starts under the words, not under the glyph.
     madeWords: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },
 }));

@@ -442,6 +442,8 @@ export function resolveDiscussionOutwardReply(
 export type DiscussionMessageSpeakerLabelResolvers = Readonly<{
   account?: (accountId: string) => string | null;
   session: (sessionId: string) => string | null;
+  /** Which Agent speaks for a Session the reader can see. */
+  agent?: (sessionId: string) => string | null;
   workflowRun: (runId: string) => string | null;
 }>;
 
@@ -460,11 +462,11 @@ export function resolveDiscussionMessageSpeakerLabel(
 ): string {
   const producer = message.producerV1;
   if (producer?.kind === 'agent') {
-    const session = labels.session(producer.sessionId);
-    // A Task's result was posted by a person: who can't see the Session behind it reads that person's name.
-    if (session !== null || !readDiscussionReturnedTask(message)) {
-      return session ?? t('session.collaboration.discussion.heldParticipant');
-    }
+    const returned = readDiscussionReturnedTask(message) !== null;
+    // A Task's result is its agent's word: the card names the Task, so the Session's title would only repeat it.
+    const speaker = (returned ? labels.agent?.(producer.sessionId) : null) ?? labels.session(producer.sessionId);
+    // It was posted by a person: who can't see the Session behind it reads that person's name.
+    if (speaker !== null || !returned) return speaker ?? t('session.collaboration.discussion.heldParticipant');
   }
   if (producer?.kind === 'workflow') {
     return labels.workflowRun(producer.runId) ?? t('workflows.run.untitled');
@@ -1023,7 +1025,8 @@ export function buildDiscussionTimelineItems<
   const previousParticipants = new Map<string, Extract<DiscussionTimelineItem<TMessage>, { kind: 'participant_reply' }>>();
   const participantKey = (messageId: string, sessionId: string) => `${messageId.length}:${messageId}:${sessionId}`;
   for (const item of previous) {
-    if (item.kind === 'human_message') previousMessages.set(item.message.id, item);
+    if (item.kind === 'agent_activity_reference') previousReferences.set(item.entry.runId ?? item.subagent.id, item);
+    else if (item.kind === 'human_message') previousMessages.set(item.message.id, item);
     else if (item.kind === 'workflow_run') previousRuns.set(item.run.id, item);
     else if (item.kind === 'workflow_run_end') previousRunEnds.set(item.run.id, item);
     else if (item.kind === 'participant_reply') previousParticipants.set(participantKey(item.message.id, item.sessionId), item);
@@ -1031,7 +1034,6 @@ export function buildDiscussionTimelineItems<
       for (const row of item.rows) previousMessages.set(row.message.id, row);
       previousRounds.set(roundKey(item.round.runId, item.round.index, item.rows[0]!.message.id), item);
     }
-    else if (item.kind === 'agent_activity_reference') previousReferences.set(item.entry.runId ?? item.subagent.id, item);
   }
   const messageById = new Map(
     params.messages.map((message) => [message.id, message]),

@@ -87,6 +87,7 @@ export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
 }>) {
     const { agent, testID } = props;
     return <View testID={props.cardTestID} style={[styles.frame, { marginLeft: -props.outset }]}>
+        <View pointerEvents="none" style={styles.ground} />
         <View style={styles.head}>
             <ParticipantAgentMark agentId={agent.id} machineId={agent.machineId} serverId={props.serverId} size={ICON_SIZE.md} />
             <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.name}>{agent.name}</Text>
@@ -139,7 +140,10 @@ const styles = StyleSheet.create((theme) => ({
     review: { gap: theme.space.s8 },
     facts: { gap: theme.space.s4, flexShrink: 1 },
     frame: { gap: theme.space.s10, marginTop: theme.space.s12, padding: theme.space.s12, borderRadius: SURFACE_CARD_RADIUS_PX + theme.space.s4,
-        borderWidth: 1.5, borderStyle: 'dashed', borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.inset },
+        borderWidth: 1.5, borderStyle: 'dashed', borderColor: theme.colors.border.default },
+    // Half in the page: lighter than an inset, so the result's own card leads.
+    ground: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: SURFACE_CARD_RADIUS_PX + theme.space.s2,
+        backgroundColor: theme.colors.surface.inset, opacity: 0.6 },
     head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     name: { flexShrink: 1 },
     result: { gap: theme.space.s8 },

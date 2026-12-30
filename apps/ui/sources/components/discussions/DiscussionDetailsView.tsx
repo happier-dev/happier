@@ -1093,6 +1093,14 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const resolveSessionLabel = React.useCallback((sessionId: string) =>
         rosterPresentations.get(sessionId)?.label ?? sessionLabels.get(sessionId) ?? null, [rosterPresentations, sessionLabels]);
     const sessionAgentIds = React.useMemo(() => new Map(mentionedSessionAddresses.map((address, index) => [address.sessionId, mentionedSessionAgentIds[index] ?? null])), [mentionedSessionAddresses, mentionedSessionAgentIds]);
+    const resolveSessionAgentId = React.useCallback((sessionId: string) => {
+        const presentation = rosterPresentations.get(sessionId);
+        return presentation ? presentation.agentId : sessionAgentIds.get(sessionId) ?? null;
+    }, [rosterPresentations, sessionAgentIds]);
+    const resolveSessionAgentLabel = React.useCallback((sessionId: string) => {
+        const agentId = resolveSessionAgentId(sessionId);
+        return agentId ? resolveAgentCatalogTitle(agentId) : null;
+    }, [resolveSessionAgentId]);
     const orderedSelectableMessages = React.useMemo(() => messages
         .filter(isSelectableDiscussionMessage)
         .sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id))
@@ -1291,6 +1299,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             authorLabel: threadRoot?.content ? resolveDiscussionMessageSpeakerLabel(threadRoot, {
                 account: resolveAccountLabel,
                 session: resolveSessionLabel,
+                agent: resolveSessionAgentLabel,
                 workflowRun: () => null,
             }, viewer) : null,
             text: threadRoot?.content ? textOf(threadRoot, resolveAccountLabel, resolveSessionLabel) : null,
@@ -1303,7 +1312,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             onRemove: () => setDraftPassage(null),
         }));
         return items;
-    }, [clearReplyTarget, draftPassage, openQuotedMessage, postable, replyMessageId, resolveAccountLabel, resolveSessionLabel,
+    }, [clearReplyTarget, draftPassage, openQuotedMessage, postable, replyMessageId, resolveAccountLabel, resolveSessionAgentLabel, resolveSessionLabel,
         router, setDraftPassage, sourceRefused, threadRoot, viewer]);
     const { onMessagePosted } = props;
     const onPosted = React.useCallback(() => { setNobodyFor(null); onMessagePosted?.(); }, [onMessagePosted]);
@@ -1334,10 +1343,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             const author = resolveDiscussionMessageSpeakerLabel(message, {
                 account: resolveAccountLabel,
                 session: resolveSessionLabel,
+                agent: resolveSessionAgentLabel,
                 workflowRun: () => null,
             }, viewer);
             return { id: message.id, author, text };
-        }) : null, [patternCaptureOpen, orderedSelectableMessages, resolveAccountLabel, resolveSessionLabel, viewer]);
+        }) : null, [patternCaptureOpen, orderedSelectableMessages, resolveAccountLabel, resolveSessionAgentLabel, resolveSessionLabel, viewer]);
     const lifecycle = React.useCallback(async (kind: 'rename' | 'archive' | 'restore') => {
         if (!discussion) return; setLifecycleFailure(null);
         const result = kind === 'rename' ? await repository.rename(discussion.id, rename?.trim() ?? '') : kind === 'archive' ? await repository.archive(discussion.id) : await repository.restore(discussion.id);
@@ -1477,7 +1487,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         previousTimelineItems.current = { dataKey, items: next };
         return next;
     }, [dataKey, displayMessages, managedRuns.runs, workflowRounds, messageLabels, props.target.address.serverId, discussionId, publishedByRun, readSourceExecutionRunEntry, sourceSubagents]);
-    const items = React.useMemo(() => placeDiscussionMadeTasks(threadItems, linkedTasks.filter(task => task.mine)), [linkedTasks, threadItems]);
+    const items = React.useMemo(() => placeDiscussionMadeTasks<DiscussionDisplayMessage>(threadItems, linkedTasks.filter(task => task.mine)), [linkedTasks, threadItems]);
     // Reveal a linked message once. The newest one is already where the thread opens.
     // Messages arrive before their Workflow rounds, so a reply is revealed again when its round takes it in.
     const revealedMessage = React.useRef<Readonly<{ id: string; inRound: boolean }> | null>(null);
@@ -1956,6 +1966,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             parentAuthorLabel={parentQuote && !parentQuote.remark ? quotedSpeaker : parentMessage ? resolveDiscussionMessageSpeakerLabel(parentMessage, {
                 account: labels.account,
                 session: resolveSessionLabel,
+                agent: resolveSessionAgentLabel,
                 workflowRun: workflowRunLabel,
             }, viewer) : null}
             onOpenMessage={openQuotedMessage}
@@ -1971,9 +1982,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             speakerLabel={resolveDiscussionMessageSpeakerLabel(item.message, {
                 account: labels.account,
                 session: resolveSessionLabel,
+                agent: resolveSessionAgentLabel,
                 workflowRun: workflowRunLabel,
             }, viewer)}
-            agentId={agentPresentation ? agentPresentation.agentId : agentSessionId === null ? null : sessionAgentIds.get(agentSessionId) ?? null}
+            agentId={agentSessionId === null ? null : resolveSessionAgentId(agentSessionId)}
             agentMachineId={agentPresentation?.machineId ?? null}
             workflowRunNamed={workflowLabel !== null}
             startsGroup={messageGroupStarts.has(item.message.id)}
@@ -2466,8 +2478,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const returnedTask = React.useMemo(() => readDiscussionReturnedTask(message), [message]);
     // Which Agent speaks for that Session; an untitled Session already reads as its Agent.
     const agentName = props.agentId ? resolveAgentCatalogTitle(props.agentId) : t('session.collaboration.discussion.viaAgent');
-    // A Task's result is its agent's word: the card names the Task, so the Session's title would only repeat it.
-    const speaker = returnedTask && props.agentId ? agentName : props.speakerLabel;
+    const speaker = props.speakerLabel;
     const producerLabel = message.producerV1?.kind === 'agent' ? agentName === speaker ? null : agentName
         : message.producerV1 && props.workflowRunNamed ? t('workflows.start.workflow') : null;
     const quotedAnswer = readDiscussionQuotedAnswer(props.anchor, message);

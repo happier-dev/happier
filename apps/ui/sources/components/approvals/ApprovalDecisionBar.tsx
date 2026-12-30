@@ -88,7 +88,9 @@ export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, de
     approve={approve ? { ...approve, label: approve.label ?? t('approvals.approve') } : undefined}
     reject={reject ? { ...reject, label: reject.label ?? t('common.decline') } : undefined}
     dismiss={dismiss ? { ...dismiss, label: dismiss.label ?? t('approvals.dismiss') } : undefined} />;
-  const bar = hitReach === undefined ? decisionBar : <RoundButtonSizeScope size={props.size ?? 'normal'} hitReach={hitReach}>{decisionBar}</RoundButtonSizeScope>;
+  // On a phone's own line the pair stands at the touch height, as in a phone's footer.
+  const bar = compact && props.primaryFills ? <RoundButtonSizeScope size="sheet">{decisionBar}</RoundButtonSizeScope>
+    : hitReach === undefined ? decisionBar : <RoundButtonSizeScope size={props.size ?? 'normal'} hitReach={hitReach}>{decisionBar}</RoundButtonSizeScope>;
   const resolvedNote = note ?? (irreversible && approve && !hideIrreversibleNote ? t('approvals.irreversibleNote') : null);
   const resolvedNoteTestID = note ? (noteTestID ?? 'approvals.decision-note') : 'approvals.irreversible-note';
   if (!resolvedNote) return bar;

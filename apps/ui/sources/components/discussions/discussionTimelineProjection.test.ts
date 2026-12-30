@@ -230,6 +230,10 @@ describe('resolveDiscussionMessageSpeakerLabel', () => {
         const labels = { session: () => null, workflowRun: () => null };
         expect(resolveDiscussionMessageSpeakerLabel(message, labels)).toBe('QA owner');
         expect(resolveDiscussionMessageSpeakerLabel(message, { ...labels, session: () => 'Sales check' })).toBe('Sales check');
+        // Its head and every reply to it name the same speaker: the agent, not the Session named like the Task.
+        const seen = { ...labels, session: () => 'Sales check', agent: () => 'Claude' };
+        expect(resolveDiscussionMessageSpeakerLabel(message, seen)).toBe('Claude');
+        expect(resolveDiscussionMessageSpeakerLabel({ ...message, content: { v: 1, parts: [{ t: 'text', text: 'Yes.' }] } }, seen)).toBe('Sales check');
         expect(resolveDiscussionMessageSpeakerLabel({ ...message, content: { v: 1, parts: [{ t: 'text', text: 'Yes.' }] } }, labels))
             .toBe('Session participant');
     });
