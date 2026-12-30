@@ -19,6 +19,7 @@ import { t } from '@/text';
 
 const noop = () => {};
 const QUESTIONS = ['Which one goes on the cover?', 'Do we send parcels to Norway now?', 'Which day should the April letter go out?', 'How much for Google Ads in April?'];
+const SOURCES = ['Cover', 'Norway parcels', 'April letter', 'Google Ads'];
 const SAID = 'Tuesday 7 April. Easter Monday is a day off, and the last three letters were opened most on a Tuesday.';
 const HELP: readonly QuestionHelp[] = [
     { id: '1', name: 'Codex', person: false, state: 'asking' },
@@ -49,13 +50,21 @@ function SpecimenWindow({ scene, setChrome, onClose }: Readonly<{ scene: Scene }
     const [value, setValue] = React.useState<AskSomebodyValue>({ pick: scene.pick, mayAnswer: scene.mayAnswer === true, line: '', picked: scene.picked ?? [], share: false });
     const mark = (name: 'sparkle' | 'user-circle' | 'robot') => <Icon name={name} size={ICON_SIZE.md} color={theme.colors.text.secondary} />;
     const picks: AskPick[] = [
-        { id: 'codex', name: 'Codex', kind: 'agent', mark: mark('sparkle'), line: t('askSomebody.reads.agent', { count, folder: 'shop' }) },
-        ...(count === 1 ? [{ id: 'asker', name: 'Claude', kind: 'asker' as const, mark: mark('sparkle'), line: t('askSomebody.reads.asker', { count }) }] : []),
-        { id: 'feb', name: 'February numbers', kind: 'session', mark: mark('sparkle'), line: t('askSomebody.reads.session', { count }) },
-        { id: 'bot', name: 'Customer help', kind: 'bot', mark: mark('robot'), line: t('askSomebody.reads.bot', { count }) },
+        { id: 'codex', name: 'Codex', kind: 'agent', tag: t('askSomebody.kinds.agent'), mark: mark('sparkle'),
+            line: t('askSomebody.reads.agent', { count, folder: 'shop' }) },
+        ...(count === 1 ? [{ id: 'asker', name: 'Claude', kind: 'asker', tag: t('askSomebody.kinds.asker'), mark: mark('sparkle'),
+            line: t('askSomebody.reads.asker', { count }) }] satisfies AskPick[] : []),
+        { id: 'feb', name: 'February numbers', kind: 'session', tag: t('askSomebody.kinds.yourSession'), mark: mark('sparkle'),
+            line: t('askSomebody.reads.session', { count }) },
+        { id: 'bot', name: 'Customer help', kind: 'bot', tag: t('askSomebody.kinds.yourBot'), mark: mark('robot'),
+            line: t('askSomebody.reads.bot', { count }) },
         { id: 'sam', name: 'Sam', kind: 'person', tag: '@sam', mark: mark('user-circle'), line: t('askSomebody.reads.person', { count }) },
     ];
     const pick = picks.find(entry => entry.id === value.pick)!;
+    const sources = SOURCES.slice(0, count);
+    const shareFirst = scene.later && scene.closed && pick.kind === 'person'
+        ? { count: sources.length, line: t('askSomebody.shareFirstLine', { name: pick.name }), onShare: noop }
+        : null;
     const failure = scene.shared === undefined ? null
         : consultationFailureWithSharing('You’re offline.', pick.name, { shared: scene.shared, total: count }, true);
     const cards: AskCard[] = QUESTIONS.slice(0, count).map((question, index) => ({ key: String(index), question, ...(index === 3 ? { stays: 'Money stays with you' } : {}) }));
@@ -66,8 +75,9 @@ function SpecimenWindow({ scene, setChrome, onClose }: Readonly<{ scene: Scene }
             </ModalCardFooterActions> });
     }, [count, failure, onClose, pick.kind, pick.name, setChrome]);
     return <View style={{ paddingHorizontal: gutter }}>
-        <AskSomebodyForm picks={picks} loading={false} cards={cards} sources={count} value={value} canGive={scene.later === true} canShare={scene.closed === true} onAddPassage={noop}
-            onChange={change => setValue(current => ({ ...current, ...change }))} onSomebodyElse={noop} />
+        <AskSomebodyForm picks={picks} loading={false} cards={cards} sources={sources} value={value}
+            give={scene.later ? { closed: null } : null} shareFirst={shareFirst} access={scene.closed ? 'offer' : null}
+            onAddPassage={noop} onChange={change => setValue(current => ({ ...current, ...change }))} onSomebodyElse={noop} />
     </View>;
 }
 
