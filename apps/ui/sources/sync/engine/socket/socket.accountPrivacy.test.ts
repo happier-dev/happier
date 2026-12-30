@@ -35,7 +35,7 @@ it('honors the next telemetry events after a contiguous Account settings push', 
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const active = { serverId: getActiveServerSnapshot().serverId, accountId: 'privacy-account' };
     const inactive = { ...active, serverId: 'other-home' };
-    saveAccountSettings(active, settingsParse({}), 10);
+    saveAccountSettings(active, settingsParse({}), 9);
     saveActiveAccountSettingsScope(active);
 
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -85,7 +85,8 @@ it('honors the next telemetry events after a contiguous Account settings push', 
     }
 
     try {
-        await report('before push');
+        await push(10, 10, false);
+        await report('after the first Home settings push');
         expect(events).toEqual(['app_opened', '$screen', 'message_sent']);
         await vi.waitFor(() => expect(sentry.captureException).toHaveBeenCalledTimes(1));
         events.length = 0;

@@ -279,9 +279,8 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         const projected = buildSettingsProjectionState(state, incoming, nextVersion, nextScope, remoteAlertPolicyStatus);
         if (projected.settingsScope && projected.settingsVersion !== null) {
             const previousChoiceKnown = state.settingsScope === projected.settingsScope && state.settingsVersion !== null;
-            if (!previousChoiceKnown || state.settings.analyticsOptOut !== projected.settings.analyticsOptOut) {
-                if (projected.settings.analyticsOptOut) tracking?.optOut();
-                else tracking?.optIn();
+            if (projected.settings.analyticsOptOut && (!previousChoiceKnown || !state.settings.analyticsOptOut)) {
+                tracking?.optOut();
             }
             if (!previousChoiceKnown || state.settings.crashReportsOptOut !== projected.settings.crashReportsOptOut) {
                 applyCrashReportsOptOut(projected.settings.crashReportsOptOut);
@@ -319,6 +318,10 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         if (!isActiveScope) return { state, stored };
         const projected = projectSettings(state, resolved.settings, resolved.version, scope,
             resolved.tookIncoming ? remoteAlertPolicyStatus : undefined);
+        if (resolved.version !== null && !resolved.settings.analyticsOptOut
+            && (event.incoming || resolved.version !== state.settingsVersion || event.local?.analyticsOptOut === false)) {
+            tracking?.optIn();
+        }
         acceptedBelow.set(projected.settings, resolved.accepted);
         return { state: projected, stored };
     }

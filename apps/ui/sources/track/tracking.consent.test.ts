@@ -160,11 +160,13 @@ describe('tracking consent', () => {
   it('does not identify again on a later launch when PostHog already has this person', async () => {
     await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
     const first = await importTracking();
+    first.optIn();
     first.identify('anon-1');
 
     vi.resetModules();
     posthog.calls.length = 0;
     const second = await importTracking();
+    second.optIn();
     second.identify('anon-1');
     second.identify('anon-1', { acct_setting__sessionListDensity: 'cozy' });
 
@@ -219,11 +221,13 @@ describe('tracking consent', () => {
     expect(sentEvents()).toEqual([]);
   });
 
-  it('sends immediately when the active Account settings on this device are already known and allowed', async () => {
+  it('releases held events when the Home confirms the Account allows analytics', async () => {
     await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
     const tracking = await importTracking();
 
     tracking.capture('message_sent');
+    expect(sentEvents()).toEqual([]);
+    tracking.optIn();
 
     expect(sentEvents().map(([, name]) => name)).toEqual([
       'app_opened',
@@ -341,6 +345,7 @@ describe('tracking consent', () => {
     await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
     const tracking = await importTracking();
 
+    tracking.optIn();
     tracking.reset();
     tracking.capture('account_restored');
 
@@ -352,6 +357,7 @@ describe('tracking consent', () => {
   it('asks for no feature flags when the App changes from a Home that allows analytics to one that refuses', async () => {
     await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
     const tracking = await importTracking();
+    tracking.optIn();
     tracking.identify('anon-1');
 
     tracking.reset();

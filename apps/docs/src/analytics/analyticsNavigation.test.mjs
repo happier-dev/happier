@@ -98,6 +98,25 @@ test('captures only the destination when navigating during analytics startup', a
     await act(async () => root.render(createElement(Analytics)));
     assert.equal(started, 1);
     assert.deepEqual(captures, [['$pageview', '/destination'], ['$pageview', '/destination'], ['$pageview', '/next']]);
+
+    const iframe = window.document.createElement('iframe');
+    window.document.body.append(iframe);
+    const sibling = iframe.contentWindow;
+    const changeFromSibling = async change => {
+      const delivered = new Promise(resolve => window.addEventListener('storage', resolve, { once: true }));
+      change();
+      await delivered;
+    };
+    captures.length = 0;
+    await changeFromSibling(() => sibling.localStorage.setItem('happier:analytics', 'off'));
+    window.history.pushState(null, '', '/neighbor-off');
+    await act(async () => root.render(createElement(Analytics)));
+    await show(true);
+    await changeFromSibling(() => sibling.localStorage.removeItem('happier:analytics'));
+    window.history.pushState(null, '', '/neighbor-allowed');
+    await act(async () => root.render(createElement(Analytics)));
+    assert.deepEqual(captures.filter(([, path]) => path === '/neighbor-off'), []);
+    assert.deepEqual(captures.at(-1), ['$pageview', '/neighbor-allowed']);
   } finally {
     await act(async () => root.unmount());
   }

@@ -129,13 +129,11 @@ function createTrackingClient(): TrackingClient | null {
     const postHogKey = config.postHogKey?.trim();
     if (!happierConfig && !postHogKey) return null;
 
-    const startupChoices = loadStartupAccountPrivacyChoices();
-    let consent: TrackingConsent = startupChoices === null
-        ? 'pending'
-        : startupChoices.analyticsOptOut ? 'denied' : 'allowed';
+    // A cached refusal is safe to honor. Only this Account's current settings can start sending.
+    let consent: TrackingConsent = loadStartupAccountPrivacyChoices()?.analyticsOptOut ? 'denied' : 'pending';
     const postHog = !happierConfig && postHogKey ? new PostHog(postHogKey, {
         host: (config.postHogHost ?? POSTHOG_DEFAULT_HOST).trim() || POSTHOG_DEFAULT_HOST,
-        defaultOptIn: consent === 'allowed',
+        defaultOptIn: false,
         // The app uses no PostHog flags, surveys or remote config; these fetches would carry
         // the distinct id even for an opted-out Account.
         disableRemoteConfig: true,
@@ -179,6 +177,7 @@ function createTrackingClient(): TrackingClient | null {
     }
 
     function decide(next: 'allowed' | 'denied'): void {
+        if (consent === next) return;
         const previousConsent = consent;
         consent = next;
         const calls = held.splice(0);
@@ -191,8 +190,7 @@ function createTrackingClient(): TrackingClient | null {
         publishConsentChange(previousConsent);
     }
 
-    if (consent === 'allowed') void client.optIn();
-    else void client.optOut();
+    void client.optOut();
 
     const tracking: TrackingClient = {
         client: postHog,

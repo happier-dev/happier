@@ -86,12 +86,12 @@ function browserRefuses(): boolean {
     return nav.globalPrivacyControl === true;
 }
 
-/** Reads the visitor's stored refusal. Storage failures mean "not opted out". */
+/** Reads the visitor's stored refusal, keeping a refusal in this tab when storage fails. */
 export function readOptOut(): boolean {
     try {
         return window.localStorage.getItem(OPT_OUT_STORAGE_KEY) === 'off';
     } catch {
-        return false;
+        return status === 'opted-out';
     }
 }
 
@@ -121,29 +121,48 @@ export function optOut(): void {
     setAnalyticsStatus('opted-out');
 }
 
+function reconcileCaptureChoice(): void {
+    const blocked = captureBlockStatus();
+    if (blocked) {
+        if (status !== blocked) {
+            client?.set_config({ before_send: () => null });
+            setAnalyticsStatus(blocked);
+        }
+    } else if (client && started) {
+        if (status !== 'active') {
+            client.set_config({ before_send: undefined });
+            setAnalyticsStatus('active');
+        }
+    } else {
+        void start();
+    }
+}
+
+function onStoredChoiceChanged(event: StorageEvent): void {
+    if (event.key === OPT_OUT_STORAGE_KEY || event.key === null) reconcileCaptureChoice();
+}
+
+function onPageRestored(event: PageTransitionEvent): void {
+    if (event.persisted) reconcileCaptureChoice();
+}
+
 export function optIn(): void {
     try {
         window.localStorage.removeItem(OPT_OUT_STORAGE_KEY);
     } catch {
         /* ignore */
     }
-    if (browserRefuses()) {
-        setAnalyticsStatus('browser-refused');
-        return;
-    }
-    if (client && started) {
-        client.set_config({ before_send: undefined });
-        setAnalyticsStatus('active');
-        return;
-    }
-    setAnalyticsStatus('loading');
-    void start();
+    // An explicit choice can replace the in-memory refusal if storage is unavailable.
+    if (status === 'opted-out') setAnalyticsStatus('loading');
+    reconcileCaptureChoice();
 }
 
 /** Boots PostHog once, lazily. Safe to call on every navigation. */
 export function start(): Promise<void> {
     if (pendingStart) return pendingStart;
     if (started || typeof window === 'undefined') return Promise.resolve();
+    window.addEventListener('storage', onStoredChoiceChanged);
+    window.addEventListener('pageshow', onPageRestored);
     const blocked = captureBlockStatus();
     if (blocked) {
         setAnalyticsStatus(blocked);

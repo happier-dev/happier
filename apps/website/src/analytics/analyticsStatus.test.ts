@@ -14,6 +14,7 @@ function installBrowser({ gpc = false, optedOut = false, search = '', refusesSto
 
     vi.stubGlobal('window', {
         location: { pathname: '/', search },
+        addEventListener: () => {},
         get localStorage() {
             if (refusesStorage) throw new DOMException('The operation is insecure.', 'SecurityError');
             return {
@@ -51,6 +52,37 @@ describe('analytics status', () => {
         expect(analytics.getAnalyticsStatus()).toBe('active');
         expect(statuses).toEqual(['active', 'opted-out', 'active']);
         unsubscribe();
+    });
+
+    it('applies Off and renewed consent from a neighboring tab before attempting capture', async () => {
+        const { JSDOM } = await import('jsdom');
+        const { window } = new JSDOM('<iframe></iframe>', { url: 'https://website.example.test' });
+        try {
+            vi.stubGlobal('window', window);
+            const sibling = window.document.querySelector('iframe')!.contentWindow!;
+            const analytics = await import('./analytics');
+            analytics.initAnalytics();
+            await vi.waitFor(() => expect(analytics.getAnalyticsStatus()).toBe('active'));
+            // This page's earlier local Allow must not hide a later shared refusal.
+            analytics.optIn();
+
+            const changeFromSibling = async (change: () => void) => {
+                const delivered = new Promise<void>(resolve => window.addEventListener('storage', () => resolve(), { once: true }));
+                change();
+                await delivered;
+                window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+            };
+
+            analytics.track('before_off');
+            await changeFromSibling(() => sibling.localStorage.setItem('happier:analytics', 'off'));
+            analytics.track('after_off');
+            await changeFromSibling(() => sibling.localStorage.removeItem('happier:analytics'));
+            analytics.track('after_allow');
+
+            expect(posthog.capture.mock.calls.map(([event]) => event)).toEqual(['before_off', 'after_allow']);
+        } finally {
+            window.close();
+        }
     });
 
     it('reports Global Privacy Control as the reason analytics did not start', async () => {

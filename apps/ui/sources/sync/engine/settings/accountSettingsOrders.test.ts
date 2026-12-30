@@ -145,6 +145,7 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         else if (event === 'reload') {
             storage.getState().clearSettingsScope();
             await storage.getState().activateSettingsScope(scope);
+            await push(home.version, home.doc);
         } else if (event === 'an opt-out waits in another tab') {
             keepWaiting({ ...waiting(), ...off });
             expectedWaiting = { ...expectedWaiting, ...off };
