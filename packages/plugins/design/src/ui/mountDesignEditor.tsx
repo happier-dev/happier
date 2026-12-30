@@ -118,7 +118,7 @@ import {
 } from './editor/designLinkReviewHistory.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
-import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
+import { assertCheckoutDraftRemovals, CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
@@ -4042,6 +4042,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!pendingDraft || !committed) return false;
     const recovered = mergeCheckoutDraft(pendingDraft.previous, draft, committed, edit?.frameId);
     const applied = edit && editLinkedDesignLayers(recovered, repoTokenModes, edit.frameId, edit.operations, edit.revision);
+    if (edit && applied) assertCheckoutDraftRemovals(pendingDraft.previous, draft, committed, edit.frameId, applied);
     const merged = applied?.work ?? recovered;
     const existing = new Set(committed.assets);
     const used = new Set(merged.assets);

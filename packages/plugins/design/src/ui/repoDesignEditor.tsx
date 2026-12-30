@@ -9,7 +9,7 @@ import {
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1, type DesignLayerV1 } from '../artifacts/designMarkup.js';
-import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
 import { designCheckoutOfflineMessage, isDesignCheckoutOffline, readableDesignMessage } from './designMessages.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
@@ -159,6 +159,27 @@ export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, 
   const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));
   if (!merged.success) checkoutDraftOverlap();
   return merged.data;
+}
+
+/** The edit's inverse tells us which layers it removed from the recovered draft. */
+export function assertCheckoutDraftRemovals(
+  previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1, frameId: string,
+  edited: Readonly<{ work: DesignWorkV1; inverse: readonly DesignLayerEditV1[] }>,
+) {
+  const checkout = refreshed.frames[frameId]?.layerTree.nodes;
+  if (!checkout) return;
+  const before = previous.frames[frameId]?.layerTree.nodes;
+  const visible = draft.frames[frameId]?.layerTree.nodes;
+  const after = edited.work.frames[frameId]!.layerTree.nodes;
+  for (const step of edited.inverse) {
+    if (step.op !== 'insert_layers') continue;
+    for (const id of Object.keys(step.layerTree.nodes)) {
+      const current = checkout[id];
+      // The removal may take a layer the draft saw, or one the checkout has not changed since.
+      if (current && !Object.hasOwn(after, id)
+        && !sameDesignLayer(current, before?.[id]) && !sameDesignLayer(current, visible?.[id])) checkoutDraftOverlap();
+    }
+  }
 }
 
 export type DesignRepoEditorFailure = Readonly<{

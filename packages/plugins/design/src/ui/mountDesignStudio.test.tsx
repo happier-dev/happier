@@ -1192,7 +1192,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 });
 
 it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling of a draft under a new full lock',
-  'save text under a new style lock', 'save a draft after an ordinary unlock', 'type twice while saving the restored draft', 'delete after Undo', 'undo and redo after Refresh on touch',
+  'save text under a new style lock', 'save a draft after an ordinary unlock', 'type twice while saving the restored draft', 'delete after Undo', 'delete a group with an unseen child edit after Undo', 'undo and redo after Refresh on touch',
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'a late agent receipt after another frame changes', 'a pending frame edit in the agent context', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
@@ -1237,7 +1237,9 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
   const peerAsset = createDesignPackageAssetV1('image/png', decodeBase64(replacementPhoto));
   const unusedAsset = createDesignPackageAssetV1('image/gif', decodeBase64('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'));
-  const initialWork = repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer);
+  const unseenChildEdit = recovery === 'delete a group with an unseen child edit after Undo';
+  const subtitleMarkup = unseenChildEdit ? '<strong data-node-id="caption">In the checkout</strong>' : 'In the checkout';
+  const initialWork = repoWork('From Git', 58, `<span data-node-id="subtitle">${subtitleMarkup}</span>` + extraLayer);
   const unlockRecovery = recovery === 'save a draft after an ordinary unlock';
   if (unlockRecovery) {
     const headline = initialWork.frames[FRAME]!.layerTree.nodes.headline;
@@ -1362,6 +1364,9 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     presentActionFailure: async cause => {
       presentations.push(cause);
       if (!cause.ok && cause.errorCode === 'source_unavailable') return offlinePresentation;
+      if (unseenChildEdit && !cause.ok && cause.errorCode === 'design_invalid_edit' && cause.message) {
+        return { reason: cause.message, nextStep: null, technicalDetails: [] };
+      }
       return presentations.filter(result => !result.ok && result.errorCode === 'version_mismatch').length === 1
         ? hostNotice.promise : lateNotice.promise;
     }, workAction: (id, value) => {
@@ -2048,8 +2053,8 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   }
   let external = (await readFile(framePath, 'utf8'))
     .replace('Second edit', 'External edit')
-    .replace('In the checkout', 'Kept from the checkout');
-  if (recovery === 'delete after Undo') {
+    .replace('In the checkout', recovery === 'delete after Undo' ? 'In the checkout' : 'Kept from the checkout');
+  if (recovery === 'delete after Undo' || unseenChildEdit) {
     external = external.replace(/(\n<\/div>\s*)$/, '\n  <span data-node-id="checkout-added">Added outside Studio</span>$1');
     expect(external).toContain('Added outside Studio');
   }
@@ -2280,7 +2285,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     expect(studio.root.querySelector('[role="alert"]')).toBeNull();
     return;
   }
-  if (recovery === 'delete after Undo') {
+  if (recovery === 'delete after Undo' || unseenChildEdit) {
     const subtitle = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
       ?.querySelector<HTMLElement>('[data-sc-layer="subtitle"]');
     expect(subtitle?.textContent?.trim()).toBe('In the checkout');
@@ -2294,13 +2299,30 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
       studio.root.querySelector('.dce')!.dispatchEvent(deletion);
       expect(deletion.defaultPrevented).toBe(true);
     });
+    if (unseenChildEdit) {
+      await act(async () => { await pending; });
+      const saved = await readCheckout();
+      const { nodes } = saved.work.frames[FRAME]!.layerTree;
+      expect(nodes.subtitle).toMatchObject({ children: ['caption'] });
+      expect(nodes.caption).toMatchObject({ children: [expect.any(String)] });
+      const caption = nodes.caption!;
+      if (caption.kind !== 'element') throw new Error('Expected the caption layer.');
+      expect(nodes[caption.children[0]!]).toMatchObject({ text: 'Kept from the checkout' });
+      expect(studio.root.querySelector('#work [role="alert"]')?.textContent)
+        .toContain('The draft overlaps changes in the checkout.');
+      await refreshCheckout('Refresh');
+      const reopenedGroup = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
+        ?.querySelector('[data-sc-layer="subtitle"]');
+      expect(reopenedGroup?.textContent?.trim()).toBe('Kept from the checkout');
+      return;
+    }
     expect(pending, 'THE_NEXT_EDIT_AFTER_UNDO_REACHES_CHECKOUT_RESTORE').not.toBe(afterRefresh);
     await act(async () => { await expect(pending).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
     const manifestAfterRestore = decodeDesignRepoManifest(await readFile(manifestPath)).value;
     const restoredFrame = await readFile(join(dirname(manifestPath), manifestAfterRestore.frames[FRAME]!.file), 'utf8');
     expect(restoredFrame).toContain('Unsaved draft');
     expect(restoredFrame).toContain('Added outside Studio');
-    expect(restoredFrame).not.toContain('Kept from the checkout');
+    expect(restoredFrame).not.toContain('In the checkout');
     await studio.unmount();
     studio = await openStudio();
     await act(async () => { await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' }); });
