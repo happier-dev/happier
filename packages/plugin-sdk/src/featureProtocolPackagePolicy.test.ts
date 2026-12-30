@@ -317,6 +317,7 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'internalTaskLocalRefV1',
     'internalTaskOwnerAccountIdV1',
     'isInternalTaskReferenceV1',
+    'PluginUiResourceIntentV1',
     ...Object.entries(FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE)
         .flatMap(([symbol, audience]) => (
             audience === 'feature-protocol'
@@ -502,6 +503,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'DatabaseTargetsConnectScopeV1Schema',
         'DatabaseValueRangeV1Schema',
         'DatabaseWorktreeTargetV1Schema',
+        'PluginWorktreeDatabaseMemberV1',
         'DATABASE_ACCESS_READ_ACTION_ID_V1',
         'DATABASE_ACCESS_SET_ACTION_ID_V1',
         'DATABASE_ACTION_IDS_V1',
@@ -654,6 +656,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
     [`${SDK_PACKAGE_NAME}/events`]: new Set([
         'AutomationDatabaseFindingSubjectV1',
         'AutomationDatabaseFindingSubjectV1ProtocolSchema',
+        'automationSubjectKeyV1',
     ]),
     [`${SDK_PACKAGE_NAME}/resources`]: new Set([
         'ANALYTICS_VIEWS_PLUGIN_ID',

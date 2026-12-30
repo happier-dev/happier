@@ -1,4 +1,3 @@
-import type { PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
 import {
     DATABASE_CAPTURE_RESOURCE_REF_V1,
     DatabaseFindingSourceScopeV1ProtocolSchema,
@@ -6,6 +5,7 @@ import {
     readProductionCaptureFindingGroupKeyV1,
     type DatabaseCaptureFindingDetailV1,
     type DatabaseFindingObservationV1,
+    type PluginWorktreeDatabaseMemberV1,
 } from '@happier-dev/plugin-sdk/database';
 import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV1, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';

@@ -96,6 +96,7 @@ export type { DatabaseValueRangeV1 } from './projections.js';
 export type { DatabaseValueV1 } from './projections.js';
 export type { DatabaseWorktreeSourceV1 } from './projections.js';
 export type { DatabaseWorktreeTargetV1 } from './projections.js';
+export type { PluginWorktreeDatabaseMemberV1 } from './schemaTypes.js';
 export type { DatabaseWriteStatementInputV1 } from './projections.js';
 export type { DatabaseWriteValueV1 } from './projections.js';
 export { DATABASE_INSIGHT_SOURCES_POINT_ID_V1 } from './projections.js';

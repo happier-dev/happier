@@ -1,15 +1,11 @@
 import type { PluginServiceLaunchEnvironmentContributionV1 } from '@happier-dev/protocol/plugins/contributions/serviceLaunchEnvironments';
-import type { DatabaseWorktreeSourceV1, DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import type { WorktreePortsResultV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import type { AutomationDatabaseFindingSubjectV1 } from './events/databaseSubjects.js';
-import type { DatabaseFindingObservationV1 } from './database/schemaTypes.js';
+import type { DatabaseFindingObservationV1, PluginWorktreeDatabaseMemberV1 } from './database/schemaTypes.js';
 import type { AccountKvService } from './storage.js';
 
-export type { PluginServiceLaunchEnvironmentContributionV1 };
-export type PluginWorktreeDatabaseMemberV1 = Omit<DatabaseWorktreeTargetV1, 'source'> & Readonly<{
-    source: Extract<DatabaseWorktreeSourceV1, { kind: 'service' }>;
-}>;
+export type { PluginServiceLaunchEnvironmentContributionV1, PluginWorktreeDatabaseMemberV1 };
 
 export type PluginServiceLaunchEnvironmentProjectionV1 = Readonly<{
     projectedEnvironment: Readonly<Record<string, string>>;
