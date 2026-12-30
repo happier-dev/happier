@@ -5828,6 +5828,7 @@ export const pl: TranslationStructure = {
   session: {
     inputPlaceholder: "Wpisz wiadomość...",
     transcriptNavigation: {
+        loadEarlierTurns: 'Wczytaj wcześniejsze tury',
       title: "Nawiguj",
       modeAll: "Wszystkie",
       modePinned: "Przypięte",

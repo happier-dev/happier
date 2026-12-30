@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installNavigationCommonModuleMocks } from '@/components/ui/navigation/navigationTestHelpers';
 import type { Message } from '@/sync/domains/messages/messageTypes';
 
@@ -36,6 +36,11 @@ vi.mock('react-native-mmkv', () => {
     return { MMKV };
 });
 
+const paging = vi.hoisted(() => ({
+    hasEarlier: false,
+    loadOlder: vi.fn(),
+}));
+
 const transcriptState = vi.hoisted(() => ({
     ids: [] as string[],
     messagesById: {} as Record<string, unknown>,
@@ -52,7 +57,7 @@ installNavigationCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
-            FlatList: ({ data, renderItem, keyExtractor, ...rest }: any) => React.createElement(
+            FlatList: ({ data, renderItem, keyExtractor, ListFooterComponent, ...rest }: any) => React.createElement(
                 'FlatList',
                 rest,
                 (data ?? []).map((item: any, index: number) => React.createElement(
@@ -60,12 +65,14 @@ installNavigationCommonModuleMocks({
                     { key: keyExtractor ? keyExtractor(item, index) : String(index) },
                     renderItem?.({ item, index }),
                 )),
+                ListFooterComponent,
             ),
         });
     },
     storage: async () => {
         const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleStub({
+            useSession: () => null,
             useForkedTranscriptSnapshot: () => null,
             useSessionTranscriptIds: () => ({ ids: transcriptState.ids, isLoaded: transcriptState.isLoaded }),
             useSessionMessagesById: () => transcriptState.messagesById,
@@ -75,16 +82,24 @@ installNavigationCommonModuleMocks({
 });
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('@/sync/store/hooks', () => ({ useActiveServerAccountScope: () => null }));
-vi.mock('@/sync/sync', () => ({ sync: { prefetchForkedTranscriptContext: async () => undefined } }));
+vi.mock('@/sync/store/hooks', () => ({
+    useActiveServerAccountScope: () => null,
+    useLocalSetting: () => undefined,
+}));
+vi.mock('@/sync/sync', () => ({ sync: {
+    getSessionTranscriptHasOlder: () => paging.hasEarlier,
+    loadOlderMessagesForkAware: paging.loadOlder,
+    prefetchForkedTranscriptContext: async () => undefined,
+} }));
 vi.mock('@/hooks/session/useUserMessageHistory', () => ({
     useUserMessageHistoryRemoteEntries: () => ({
         rows: [],
+        available: false,
         hasMore: false,
         nextBeforeSeq: null,
         pagesLoaded: 0,
         pendingEncryption: false,
-        requestNextPage: () => {},
+        requestNextPage: async () => {},
     }),
 }));
 
@@ -123,6 +138,8 @@ describe('SessionTranscriptNavigationPane', () => {
         standardCleanup();
         persistedStorage.clear();
         seedTranscript();
+        paging.hasEarlier = false;
+        paging.loadOlder.mockReset();
         const { transcriptNavigationPaneStore } = await import('@/components/sessions/transcript/navigation/transcriptNavigationPaneStore');
         transcriptNavigationPaneStore.set('session-1', null);
         const { clearTranscriptNavigationVisibilityStore } = await import('@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore');
@@ -139,6 +156,38 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.findByTestId(ENTRY_TEST_ID)).toBeTruthy();
         expect(screen.getTextContent()).toContain('Set up the project');
         expect(screen.getTextContent()).toContain('Run the tests');
+    });
+
+    it('loads earlier turns in successive pages and stops at the start of history', async () => {
+        const recent = Array.from({ length: 60 }, (_, index) => userMessage(`recent-${index}`, index + 10, `Recent turn ${index}`));
+        transcriptState.ids = recent.map((message) => message.id);
+        transcriptState.messagesById = Object.fromEntries(recent.map((message) => [message.id, message]));
+        paging.hasEarlier = true;
+        const pages = [createDeferred<void>(), createDeferred<void>()];
+        for (const [index, seq] of [5, 1].entries()) {
+            paging.loadOlder.mockImplementationOnce(async () => {
+                await pages[index].promise;
+                const hasMore = index === 0;
+                const message = userMessage(`older-${seq}`, seq, `Earlier turn ${seq}`);
+                transcriptState.ids = [message.id, ...transcriptState.ids];
+                transcriptState.messagesById = { ...transcriptState.messagesById, [message.id]: message };
+                paging.hasEarlier = hasMore;
+                return { loaded: 1, hasMore, status: hasMore ? 'loaded' : 'no_more' };
+            });
+        }
+        const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
+        const screen = await renderScreen(<SessionTranscriptNavigationPane sessionId="session-1" testIDPrefix="nav" />);
+
+        expect(screen.findByTestId('nav-entry:session-1:user-turn:1')).toBeNull();
+        expect(screen.findByTestId('nav-load-earlier')).toBeTruthy();
+        await screen.pressByTestIdAsync('nav-load-earlier');
+        await act(async () => pages[0].resolve());
+        expect(screen.findByTestId('nav-entry:session-1:user-turn:5')).toBeTruthy();
+        await screen.pressByTestIdAsync('nav-load-earlier');
+        await act(async () => pages[1].resolve());
+        expect(screen.findByTestId('nav-entry:session-1:user-turn:1')).toBeTruthy();
+        expect(screen.findByTestId('nav-entry:session-1:user-turn:69')).toBeTruthy();
+        expect(screen.findByTestId('nav-load-earlier')).toBeNull();
     });
 
     it('marks the reader position from the session visibility store rather than a host payload', async () => {

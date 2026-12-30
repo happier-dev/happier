@@ -5483,6 +5483,7 @@ export const en = {
     session: {
         inputPlaceholder: 'What would you like to work on?',
         transcriptNavigation: {
+            loadEarlierTurns: 'Load earlier turns',
             title: 'Navigate',
             modeAll: 'All',
             modePinned: 'Pinned',

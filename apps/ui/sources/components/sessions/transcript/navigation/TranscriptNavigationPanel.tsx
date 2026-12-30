@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -21,6 +22,8 @@ export type TranscriptNavigationPanelProps = Readonly<{
     activeEntryId: string | null;
     onEntryPress: TranscriptNavigationEntryPressHandler;
     onRequestClose?: () => void;
+    onLoadEarlier?: () => void;
+    loadingEarlier?: boolean;
     /** True while the session transcript has not produced its first page yet. */
     isLoading?: boolean;
     testIDPrefix?: string;
@@ -65,6 +68,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
         minWidth: 0,
+    },
+    footer: {
+        paddingHorizontal: 18,
+        paddingVertical: 12,
     },
     empty: {
         paddingHorizontal: 18,
@@ -123,6 +130,18 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
         { id: 'pinned', label: t('session.transcriptNavigation.modePinned') },
     ];
     const showLoading = props.isLoading === true && props.entries.length === 0;
+    const footer = mode === 'all' && props.onLoadEarlier ? (
+        <View style={styles.footer}>
+            <RoundButton
+                testID={`${testIDPrefix}-load-earlier`}
+                title={t('session.transcriptNavigation.loadEarlierTurns')}
+                size="small"
+                display="outline"
+                loading={props.loadingEarlier}
+                onPress={props.onLoadEarlier}
+            />
+        </View>
+    ) : null;
 
     return (
         <View
@@ -166,6 +185,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                         onEntryPress={props.onEntryPress}
                         onRequestClose={props.onRequestClose}
                         testIDPrefix={testIDPrefix}
+                        footer={footer}
                     />
                 ) : (
                     <View
@@ -182,6 +202,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                                 ? t('session.transcriptNavigation.emptyPinnedBody')
                                 : t('session.transcriptNavigation.emptyAllBody')}
                         </Text>
+                        {footer}
                         {mode === 'pinned' ? (
                             <>
                                 <Text style={styles.emptyBody}>

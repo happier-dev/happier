@@ -5627,6 +5627,7 @@ export const zhHans: TranslationStructure = {
   session: {
     inputPlaceholder: "输入消息...",
     transcriptNavigation: {
+        loadEarlierTurns: '加载更早的轮次',
       title: "导航",
       modeAll: "全部",
       modePinned: "已固定",

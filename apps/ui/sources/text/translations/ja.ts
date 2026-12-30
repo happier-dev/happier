@@ -6085,6 +6085,7 @@ localTailscale: {
   session: {
     inputPlaceholder: "メッセージを入力...",
     transcriptNavigation: {
+        loadEarlierTurns: '以前のターンを読み込む',
       title: "ナビゲート",
       modeAll: "すべて",
       modePinned: "ピン留め",

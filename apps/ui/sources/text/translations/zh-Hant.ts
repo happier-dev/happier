@@ -5176,6 +5176,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           },
           inputPlaceholder: '輸入訊息...',
           transcriptNavigation: {
+              loadEarlierTurns: '載入更早的輪次',
               title: '導覽',
               modeAll: '全部',
               modePinned: '已固定',

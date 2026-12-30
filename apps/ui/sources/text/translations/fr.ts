@@ -5461,6 +5461,7 @@ export const fr: TranslationStructure = {
     session: {
         inputPlaceholder: 'Sur quoi veux-tu travailler ?',
         transcriptNavigation: {
+            loadEarlierTurns: 'Charger les tours précédents',
             title: 'Naviguer',
             modeAll: 'Tout',
             modePinned: 'Épinglés',

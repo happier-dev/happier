@@ -52,6 +52,7 @@ export type TranscriptNavigationEntryListProps = Readonly<{
     onEntryPress: TranscriptNavigationEntryPressHandler;
     onRequestClose?: () => void;
     testIDPrefix: string;
+    footer?: React.ReactElement | null;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -642,6 +643,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 contentContainerStyle={styles.content}
                 keyboardShouldPersistTaps="handled"
                 maintainVisibleContentPosition={KEEP_READER_POSITION}
+                ListFooterComponent={props.footer}
                 initialNumToRender={16}
                 windowSize={7}
                 removeClippedSubviews={false}

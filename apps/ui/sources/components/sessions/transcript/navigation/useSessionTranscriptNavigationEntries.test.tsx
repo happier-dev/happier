@@ -161,6 +161,26 @@ describe('useSessionTranscriptNavigationEntries', () => {
         expect(entries[0]?.responsePreview).toBe('Project is ready');
     });
 
+    it('extends the outline from its existing cursor after the automatic turn budget', async () => {
+        seedTranscript(Array.from({ length: 60 }, (_, index) => userMessage(`m${index + 10}`, index + 10, `Recent ${index}`)));
+        fetchUserMessageHistoryPageMock
+            .mockResolvedValueOnce(loadedPage([remoteRow(8, 'user', 'Earlier turn')], 8))
+            .mockResolvedValueOnce(loadedPage([remoteRow(1, 'user', 'First turn')], null));
+        const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
+        const rendered = await renderHook(() => useSessionTranscriptNavigationEntries('session-1'));
+        expect(rendered.getCurrent().transcriptNavigationEntries.some(({ promptPreview }) => promptPreview === 'Earlier turn')).toBe(false);
+
+        await act(async () => rendered.getCurrent().remoteHistory.requestNextPage());
+        expect(rendered.getCurrent().transcriptNavigationEntries.some(({ promptPreview }) => promptPreview === 'Earlier turn')).toBe(true);
+        expect(rendered.getCurrent().remoteHistory.hasMore).toBe(true);
+
+        await act(async () => rendered.getCurrent().remoteHistory.requestNextPage());
+        expect(rendered.getCurrent().transcriptNavigationEntries.some(({ promptPreview }) => promptPreview === 'First turn')).toBe(true);
+        expect(rendered.getCurrent().remoteHistory.hasMore).toBe(false);
+        expect(rendered.getCurrent().remoteHistory.available).toBe(true);
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenLastCalledWith('session-1', expect.objectContaining({ beforeSeq: 8 }));
+    });
+
     it('refreshes entries when a pin is written through a writer that is not the navigation toggle', async () => {
         const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
         const { savePersistedSessionMessagePins } = await import('@/sync/domains/state/sessionMessagePinsPersistence');

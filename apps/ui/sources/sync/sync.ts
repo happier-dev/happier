@@ -6871,16 +6871,13 @@ class Sync {
                       };
                   }
 
-                  const knownHasMore = this.directSessionHasMoreOlderBySessionId.get(params.sessionId);
-                  const recordedGap = this.sessionMessagesTailDiscontinuityBySessionId.get(params.sessionId);
-                  const opaqueGap = recordedGap?.kind === 'opaque' ? recordedGap : null;
-                  if (opaqueGap ? opaqueGap.walkCursor === null : knownHasMore === false) {
+                  const { opaqueGap, hasMore, cursor, knownHasMore } = this.readDirectSessionOlderPaging(params.sessionId);
+                  if (hasMore === false) {
                       return { loaded: 0, hasMore: false, status: 'no_more' };
                   }
 
-                  const cursor = opaqueGap?.walkCursor ?? this.directSessionOlderCursorBySessionId.get(params.sessionId) ?? null;
                   if (!cursor) {
-                      return { loaded: 0, hasMore: knownHasMore ?? false, status: 'not_ready' };
+                      return { loaded: 0, hasMore: hasMore ?? false, status: 'not_ready' };
                   }
 
                   this.sessionMessagesLoadingOlderByKey.add(loadingKey);
@@ -6998,18 +6995,7 @@ class Sync {
               ? this.sessionMessagesTailDiscontinuityBySessionId.get(params.sessionId) ?? null
               : null;
           const tailDiscontinuity = recordedDiscontinuity?.kind === 'seq' ? recordedDiscontinuity : null;
-          if (
-              knownHasMore === false
-              && (
-                  normalizedBeforeSeqOverride === null
-                  || (typeof recordedBeforeSeq === 'number' && recordedBeforeSeq <= normalizedBeforeSeqOverride)
-              )
-          ) {
-              return { loaded: 0, hasMore: false, status: 'no_more' };
-          }
-
-          const supported = this.sessionMessagesPaginationSupportedByKey.get(pagingKey);
-          if (supported === false) {
+          if (!this.canLoadOlderHostedPage(pagingKey, normalizedBeforeSeqOverride, recordedBeforeSeq)) {
               return { loaded: 0, hasMore: false, status: 'no_more' };
           }
 
@@ -7369,15 +7355,8 @@ class Sync {
           });
       }
 
-        public async loadOlderMessagesForkAware(childSessionId: string, options?: LoadOlderMessagesOptions): Promise<{
-            loaded: number;
-            hasMore: boolean;
-            status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-        }> {
-            const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
-            if (!fork) return this.loadOlderMessages(childSessionId, options);
-
-            const request = resolveNextForkedTranscriptLoadOlderRequest({
+        private resolveNextForkedTranscriptOlderPage(fork: NonNullable<ReturnType<typeof getForkedTranscriptSnapshotCached>>) {
+            return resolveNextForkedTranscriptLoadOlderRequest({
                 fork,
                 getHasMoreOlder: (id) => {
                     const key = this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' });
@@ -7388,6 +7367,46 @@ class Sync {
                     return this.sessionMessagesBeforeSeqByKey.get(key);
                 },
             });
+        }
+
+        private readDirectSessionOlderPaging(sessionId: string) {
+            const gap = this.sessionMessagesTailDiscontinuityBySessionId.get(sessionId);
+            const opaqueGap = gap?.kind === 'opaque' ? gap : null;
+            const knownHasMore = this.directSessionHasMoreOlderBySessionId.get(sessionId);
+            return {
+                opaqueGap,
+                knownHasMore,
+                cursor: opaqueGap ? opaqueGap.walkCursor : this.directSessionOlderCursorBySessionId.get(sessionId),
+                hasMore: opaqueGap ? opaqueGap.walkCursor !== null : knownHasMore,
+            };
+        }
+
+        private canLoadOlderHostedPage(pagingKey: string, beforeSeqOverride: number | null, recordedBeforeSeq: number | null): boolean {
+            if (this.sessionMessagesPaginationSupportedByKey.get(pagingKey) === false) return false;
+            return this.sessionMessagesHasMoreOlderByKey.get(pagingKey) !== false
+                || (beforeSeqOverride !== null && (recordedBeforeSeq === null || recordedBeforeSeq > beforeSeqOverride));
+        }
+
+        public getSessionTranscriptHasOlder(sessionId: string): boolean {
+            const state = storage.getState();
+            const fork = getForkedTranscriptSnapshotCached(state, sessionId);
+            if (fork) return this.resolveNextForkedTranscriptOlderPage(fork) !== null;
+            if (readDirectSessionLink(state.sessions[sessionId]?.metadata)) {
+                return this.readDirectSessionOlderPaging(sessionId).hasMore !== false;
+            }
+            const key = this.buildSessionMessagesPaginationKey({ sessionId, scope: 'main' });
+            return this.canLoadOlderHostedPage(key, null, null);
+        }
+
+        public async loadOlderMessagesForkAware(childSessionId: string, options?: LoadOlderMessagesOptions): Promise<{
+            loaded: number;
+            hasMore: boolean;
+            status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
+        }> {
+            const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
+            if (!fork) return this.loadOlderMessages(childSessionId, options);
+
+            const request = this.resolveNextForkedTranscriptOlderPage(fork);
             if (!request) {
                 return { loaded: 0, hasMore: false, status: 'no_more' };
             }

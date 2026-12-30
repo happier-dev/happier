@@ -13,6 +13,10 @@ import type {
 } from '@/components/sessions/transcript/navigation/transcriptNavigationTypes';
 import { useSessionTranscriptNavigationEntries } from '@/components/sessions/transcript/navigation/useSessionTranscriptNavigationEntries';
 import { useTranscriptNavigationCurrentAnchorId } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
+import { readDirectSessionLink } from '@/sync/domains/session/directSessions/readDirectSessionLink';
+import { useSession } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type SessionTranscriptNavigationPaneProps = Readonly<{
     sessionId: string;
@@ -53,8 +57,22 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
     const testIDPrefix = defaultTestIDPrefix(props.testIDPrefix);
     const sessionId = props.sessionId;
     const onRevealTranscript = props.onRevealTranscript;
-    const { isLoaded, transcriptNavigationEntries } = useSessionTranscriptNavigationEntries(sessionId);
+    const { forkedTranscriptEnabled, isLoaded, remoteHistory, transcriptNavigationEntries } = useSessionTranscriptNavigationEntries(sessionId);
     const activeEntryId = useTranscriptNavigationCurrentAnchorId(sessionId);
+    const session = useSession(sessionId);
+    const useProjectedHistory = remoteHistory.available && !forkedTranscriptEnabled && !readDirectSessionLink(session?.metadata);
+    const requestEarlierProjectedHistory = remoteHistory.requestNextPage;
+    const canLoadEarlier = isLoaded && sync.getSessionTranscriptHasOlder(sessionId)
+        && (!useProjectedHistory || remoteHistory.hasMore);
+    const [loadingEarlier, setLoadingEarlier] = React.useState(false);
+    const loadEarlier = React.useCallback(() => {
+        setLoadingEarlier(true);
+        const request: Promise<unknown> = useProjectedHistory ? requestEarlierProjectedHistory() : sync.loadOlderMessagesForkAware(sessionId);
+        fireAndForget(
+            request.finally(() => setLoadingEarlier(false)),
+            { tag: 'SessionTranscriptNavigationPane.loadEarlier' },
+        );
+    }, [requestEarlierProjectedHistory, sessionId, useProjectedHistory]);
 
     const handleEntryPress = React.useCallback((entry: TranscriptNavigationEntry): TranscriptNavigationEntryPressResult => {
         if (!onRevealTranscript) {
@@ -80,6 +98,8 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
                 onEntryPress={handleEntryPress}
                 onRequestClose={props.onRequestClose}
                 isLoading={!isLoaded}
+                onLoadEarlier={canLoadEarlier ? loadEarlier : undefined}
+                loadingEarlier={loadingEarlier}
                 testIDPrefix={testIDPrefix}
             />
         </View>

@@ -5477,6 +5477,7 @@ deps: {
     session: {
         inputPlaceholder: 'Escriu un missatge...',
         transcriptNavigation: {
+            loadEarlierTurns: 'Carrega torns anteriors',
             title: 'Navega',
             modeAll: 'Tot',
             modePinned: 'Fixats',

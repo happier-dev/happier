@@ -6370,6 +6370,7 @@ export const ru: TranslationStructure = {
   session: {
     inputPlaceholder: "Введите сообщение...",
     transcriptNavigation: {
+        loadEarlierTurns: 'Загрузить предыдущие ходы',
       title: "Навигация",
       modeAll: "Все",
       modePinned: "Закрепленные",

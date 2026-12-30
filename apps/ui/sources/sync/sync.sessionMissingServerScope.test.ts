@@ -2271,6 +2271,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             expect(machineDirectSessionTranscriptPageMock).toHaveBeenCalledTimes(requests);
             expect(storage.getState().getSessionTailContiguousBoundary(sessionId)).toEqual(boundary);
             expect(sync.getSessionTailDiscontinuityOlderAvailability(sessionId)).toBe(false);
+            expect(sync.getSessionTranscriptHasOlder(sessionId)).toBe(false);
             return;
         }
         if (continuation === 'stalled') {
