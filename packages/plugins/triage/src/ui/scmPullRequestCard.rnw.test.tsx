@@ -170,7 +170,7 @@ async function linkFromBranchHint(defaultMode: string, options: Readonly<{
   expect(calls.filter(call => call.action === 'plugins.settings.list')).toHaveLength(0);
   await act(async () => {
     await fixture.press(
-      await fixture.findByRole('button', { name: 'Link this PR' }),
+      await fixture.findByRole('button', { name: 'Show status here' }),
     );
   });
   await act(async () => {
@@ -239,7 +239,7 @@ describe('Git pane PR card', () => {
     await expect(fixture.getByText(kind === 'transport'
       ? 'plugin_action_generation_retired' : 'sessionUnavailable')).resolves.toBeDefined();
     if (kind === 'transport') await expect(fixture.getByText('pr-read-request-r110')).resolves.toBeDefined();
-    expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Link this PR');
+    expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Show status here');
     expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Try again');
   });
 
@@ -261,15 +261,15 @@ describe('Git pane PR card', () => {
     });
     mounted.push(fixture);
     if (origin === 'manual') {
-      await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Link this PR' })); });
+      await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Show status here' })); });
     } else {
       await act(async () => { await Promise.resolve(); });
     }
-    await expect(fixture.getByText('Couldn’t link this PR. The branch and the session are unchanged.')).resolves.toBeDefined();
+    await expect(fixture.getByText('Couldn’t add this PR’s status. The branch and the session are unchanged.')).resolves.toBeDefined();
     await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Details' })); });
     await expect(fixture.getByText('unavailable plugin_action_generation_retired')).resolves.toBeDefined();
     await expect(fixture.getByText('autolink-request-60')).resolves.toBeDefined();
-    if (origin === 'manual') await expect(fixture.getByText('Branch hint')).resolves.toBeDefined();
+    if (origin === 'manual') await expect(fixture.getByText('Found on fix-settings. This session doesn’t show its reviews and merge status yet.')).resolves.toBeDefined();
     await expect(fixture.queryByText('Watch this PR?')).resolves.toBeUndefined();
   });
 
@@ -391,9 +391,9 @@ describe('Git pane PR card', () => {
     await act(async () => { fixture.invalidateResource(TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, digest()); });
     expect(reads).toBeGreaterThan(readsBeforeRefresh);
     expect(attaches).toEqual([url]);
-    await expect(fixture.getByText('Branch hint')).resolves.toBeDefined();
-    await expect(fixture.queryByText('Created from this session. Linking it here…')).resolves.toBeUndefined();
-    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Link this PR' })); });
+    await expect(fixture.getByText('Found on fix-settings. This session doesn’t show its reviews and merge status yet.')).resolves.toBeDefined();
+    await expect(fixture.queryByText('Created from this session. Adding its status here…')).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Show status here' })); });
     expect(attaches).toEqual([url, url]);
     shown = anotherPullRequest;
     await act(async () => { await fixture.updateSurface({ ...context }); });

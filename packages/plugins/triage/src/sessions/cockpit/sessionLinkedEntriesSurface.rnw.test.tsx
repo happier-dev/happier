@@ -543,16 +543,16 @@ describe('expanded PR status from the exact linked source observation', () => {
             expect(scenario.calls).toEqual([{ action: { pluginId: 'happier.channels', localId: 'session-pull-request-binding-v1' },
                 input: { kind: 'attach', sessionId: SESSION_ID, pullRequestUrl: scenario.url } }]);
             // A PR created here is an intent to link, never presented as an unwatched branch hint.
-            await expect(first.getByText('Created from this session. Linking it here…')).resolves.toBeDefined();
-            await expect(first.queryByText('Branch hint')).resolves.toBeUndefined();
+            await expect(first.getByText('Created from this session. Adding its status here…')).resolves.toBeDefined();
+            await expect(first.queryByText('Found on topic. This session doesn’t show its reviews and merge status yet.')).resolves.toBeUndefined();
             await act(async () => { settleRead(); settleAttach(); });
             expect(scenario.calls).toHaveLength(1);
-            await expect(first.queryByRole('button', { name: 'Link this PR' })).resolves.toBeUndefined();
+            await expect(first.queryByRole('button', { name: 'Show status here' })).resolves.toBeUndefined();
             await act(async () => { await first.dispose(); });
             mounted.splice(mounted.indexOf(first), 1);
             const remounted = await scenario.mount();
             await expect(remounted.getByText('Not watching')).resolves.toBeDefined();
-            await expect(remounted.queryByRole('button', { name: 'Link this PR' })).resolves.toBeUndefined();
+            await expect(remounted.queryByRole('button', { name: 'Show status here' })).resolves.toBeUndefined();
             // A cold createdHere mount repeats the intent before its read can
             // reveal the link. Channels rejoins the retained binding-42.
             expect(scenario.calls).toEqual(Array.from({ length: 2 }, () => ({
@@ -564,17 +564,17 @@ describe('expanded PR status from the exact linked source observation', () => {
         it('renders a failed automatic attach and retries only when Link is pressed', async () => {
             const scenario = createdPullRequestFixture({ failFirst: true });
             const fixture = await scenario.mount();
-            await expect(fixture.getByText('Couldn’t link this PR. The branch and the session are unchanged.')).resolves.toBeDefined();
+            await expect(fixture.getByText('Couldn’t add this PR’s status. The branch and the session are unchanged.')).resolves.toBeDefined();
             expect(scenario.calls).toHaveLength(1);
-            await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Link this PR' })); });
+            await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Show status here' })); });
             expect(scenario.calls).toHaveLength(2);
-            await expect(fixture.queryByRole('button', { name: 'Link this PR' })).resolves.toBeUndefined();
+            await expect(fixture.queryByRole('button', { name: 'Show status here' })).resolves.toBeUndefined();
         });
 
         it('keeps a createdHere Project hint manual without an exact Session', async () => {
             const scenario = createdPullRequestFixture({ project: true });
             const fixture = await scenario.mount();
-            await expect(fixture.findByRole('button', { name: 'Link to a session…' })).resolves.toBeDefined();
+            await expect(fixture.findByRole('button', { name: 'Show in a session…' })).resolves.toBeDefined();
             expect(scenario.calls).toEqual([]);
             expect(scenario.reads()).toBe(0);
         });
@@ -599,7 +599,7 @@ describe('expanded PR status from the exact linked source observation', () => {
             },
         });
         mounted.push(fixture);
-        const link = await fixture.findByRole('button', { name: 'Link this PR' });
+        const link = await fixture.findByRole('button', { name: 'Show status here' });
         expect(calls).toEqual([]);
         await act(async () => { await fixture.press(link); });
         expect(calls).toEqual([{ action: { pluginId: 'happier.channels', localId: 'session-pull-request-binding-v1' },
@@ -671,7 +671,7 @@ describe('expanded PR status from the exact linked source observation', () => {
         await expect(fixture.getByText('Detected PR')).resolves.toBeDefined();
         expect(calls).toEqual([]);
         expect(reads).toBe(0);
-        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Link to a session…' })); });
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Show in a session…' })); });
         expect(calls).toEqual([
             { hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' } },
             { action: { pluginId: 'happier.channels', localId: 'session-pull-request-binding-v1' },

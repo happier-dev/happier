@@ -8,7 +8,6 @@ import type {
   SessionPullRequestWatchPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
-  Badge,
   Button,
   Icon,
   Row,
@@ -59,8 +58,9 @@ type LinkState =
 /**
  * The Git pane's and Project source control's pull request card (c7). A PR linked to this Session shows the
  * shared status (the Companion glance's own family, same read); a PR found only on the checkout's branch is a
- * hint — labelled, never watched, never silently linked — with Link this PR through the existing attach.
- * A PR created here uses that same Link path automatically once the Session Resource settles.
+ * hint, never watched and never silently attached. PRs & Issues may already link this Session to it: that is the
+ * entry's own link, so the hint only says that this Session doesn't show the PR's status, and Show status here
+ * attaches it. A PR created here uses that same path automatically once the Session Resource settles.
  */
 export function TriageScmPullRequestCard(
   props: Readonly<{ launchInput: JsonValue | undefined; signal: AbortSignal }>,
@@ -160,9 +160,6 @@ function ScmPullRequestCardBody(props: Readonly<{
         mark={<Icon name="change-open" size="small" tone="secondary" />}
         title={text('plugins.triage.prCard.title', 'Pull request')}
         source={source}
-        {...(creationLink ? {} : {
-          meta: <Badge variant="tinted" value={text('plugins.triage.prCard.branchHint', 'Branch hint')} />,
-        })}
       >
         <Stack gap="small">
           <Text variant="label" value={pullRequest.title} numberOfLines={2} />
@@ -172,16 +169,16 @@ function ScmPullRequestCardBody(props: Readonly<{
             value={
               // A PR created from this pane is linked automatically: say so instead of calling it an unwatched hint.
               creationLink
-                ? text('plugins.triage.prCard.createdHere', 'Created from this session. Linking it here…')
+                ? text('plugins.triage.prCard.createdHere', 'Created from this session. Adding its status here…')
                 : sessionId === null
                 ? text(
                     'plugins.triage.prCard.hintNoSession',
-                    'Found on {branch}. Not linked to a session, so not watched.',
+                    'Found on {branch}. Choose a session to show its reviews and merge status there.',
                     { branch: pullRequest.headBranch },
                   )
                 : text(
                     'plugins.triage.prCard.hint',
-                    'Found on {branch}. Not linked to this session, so not watched.',
+                    'Found on {branch}. This session doesn’t show its reviews and merge status yet.',
                     { branch: pullRequest.headBranch },
                   )
             }
@@ -203,7 +200,7 @@ function ScmPullRequestCardBody(props: Readonly<{
                 tone="danger"
                 value={text(
                   'plugins.triage.prCard.linkFailed',
-                  'Couldn’t link this PR. The branch and the session are unchanged.',
+                  'Couldn’t add this PR’s status. The branch and the session are unchanged.',
                 )}
               />
               <PullRequestFailureDetails codes={link.codes} requestId={link.requestId} />
@@ -218,9 +215,9 @@ function ScmPullRequestCardBody(props: Readonly<{
                 sessionId === null
                   ? text(
                       'plugins.triage.prCard.linkToSession',
-                      'Link to a session…',
+                      'Show in a session…',
                     )
-                  : text('plugins.triage.prCard.link', 'Link this PR')
+                  : text('plugins.triage.prCard.link', 'Show status here')
               }
               onPress={() => { controller.claimCreationLink(); void onLink(); }}
               testID="pr-card.link"

@@ -93,11 +93,11 @@ export function TriageSessionPullRequestWidget(props: Readonly<{
         testID="pr-widget.empty"
         title={text(
           'plugins.triage.prGlance.empty',
-          'No pull request is linked to this session',
+          'No pull request is shown here yet',
         )}
         description={text(
           'plugins.triage.prGlance.emptyDetail',
-          'Link one from the Git pane or PRs & Issues; it shows here with its checks and review.',
+          'Press “Show status here” on a pull request in the Git pane; its checks and reviews then show here too.',
         )}
       />
     );

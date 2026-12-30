@@ -745,7 +745,7 @@ function createTriagePlugin(): TriagePlugin {
         id: 'scm-pull-request-card',
         kind: 'reactNative',
         artifact: 'triage-scm-pull-request-native',
-        // Link this PR selects a Session (Project) or attaches through Channels' binding Action.
+        // The hint's button selects a Session (Project) or attaches through Channels' binding Action.
         requiredHostMethods: ['executeAction', 'openResource'],
       }, {
         // Its links are read through the Data-owned Collection pager, which
