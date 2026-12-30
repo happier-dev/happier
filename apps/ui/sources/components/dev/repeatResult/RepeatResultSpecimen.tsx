@@ -2,7 +2,9 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ArtifactResultFactsLine } from '@/components/artifacts/ArtifactView';
 import { ArtifactPictureFill } from '@/components/artifacts/useArtifactPicture';
+import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { RepeatResultCard } from '@/components/workflows/repeat/RepeatDeck';
 import { RepeatResultEntry } from '@/components/workflows/repeat/RepeatResultButton';
@@ -14,6 +16,9 @@ import type { RepeatResultForm } from '@/components/workflows/repeat/repeatResul
 import { RepeatCardMark } from '@/components/workflows/repeat/repeatResultCard';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import type { ArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 const ZONE = 'Europe/Berlin';
 const noop = () => {};
@@ -57,6 +62,29 @@ const SCENES: Readonly<Record<string, Scene>> = {
     monthUnknown: { month: 'unknown' },
 };
 
+const MADE = (id: string, title: string): WhatCameBackItem => ({ key: id, testID: `specimen-result:${id}`, onOpen: () => true,
+    reference: { kind: 'artifact', artifactId: id, bodyVersion: 1, title, mime: 'text/html' } });
+const EARLIER = [MADE('january', 'Marketing in January')], NEWEST = [MADE('february', 'Marketing in February')];
+const OPENED = { id: 'february', title: 'Marketing in February', isDecrypted: true, header: { kind: 'html', mime: 'text/html', title: 'Marketing in February' }, headerVersion: 1, bodyVersion: 1, seq: 1,
+    createdAt: Date.now(), updatedAt: Date.now() } satisfies DecryptedArtifact;
+const ONLY_ME: ArtifactAudience = { shared: false, team: null, grants: [], publicLink: false };
+
+/** The chat with two results, and the newer one opened: its page, and under it what it is and who can see it. */
+function ChatScene() {
+    const wide = useDeviceType() !== 'phone';
+    const [width, setWidth] = React.useState(0);
+    return <View style={wide ? styles.beside : styles.below}>
+        <View style={styles.chat}>
+            <WhatCameBack items={EARLIER} serverId={null} />
+            <WhatCameBack items={NEWEST} serverId={null} footer={<RepeatResultEntry on={null} onPress={noop} />} />
+        </View>
+        <View style={styles.opened} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+            <View style={[styles.picture, { height: width * 0.56 }]}>{width > 0 ? KINDS.page!.picture({ width, height: width * 0.56 }) : null}</View>
+            <ArtifactResultFactsLine artifact={OPENED} collaboration={null} earlier={false} openThreadList={noop} audience={ONLY_ME} />
+        </View>
+    </View>;
+}
+
 function useFacts() {
     const { theme } = useUnistyles();
     return React.useMemo(() => describeRepeatResultFacts({ machineName: 'Nora’s laptop', machineWaits: true, agent: 'Claude', agentId: 'claude', color: theme.colors.text.secondary }), [theme]);
@@ -80,6 +108,7 @@ export function RepeatResultSpecimen({ scene, kind }: Readonly<{ scene?: string;
     const open = React.useCallback((next: Scene, result: RepeatResultCard) => Modal.show({ component: SpecimenWindow, webPlacement: 'top', props: { scene: next, result },
         chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'repeat-result' } }), []);
     React.useEffect(() => { if (scene && SCENES[scene]) open(SCENES[scene], KINDS[kind ?? 'page'] ?? KINDS.page!); }, [kind, open, scene]);
+    if (scene === 'chat') return <ScrollView contentContainerStyle={styles.page}><ChatScene /></ScrollView>;
     return <ScrollView contentContainerStyle={styles.page}>
         <View style={styles.row}>
             {Object.entries(SCENES).map(([id, entry]) => <RoundButton key={id} size="small" display="secondary" title={id} onPress={() => open(entry, KINDS[kind ?? 'page'] ?? KINDS.page!)} />)}
@@ -95,4 +124,8 @@ const styles = StyleSheet.create((theme) => ({
     page: { padding: theme.space.s24, gap: theme.space.s24 },
     row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     chat: { width: '100%', maxWidth: 580, gap: theme.space.s16 },
+    beside: { flexDirection: 'row', gap: theme.space.s32 },
+    below: { gap: theme.space.s32 },
+    opened: { flex: 1, minWidth: 0, maxWidth: 520, gap: theme.space.s16 },
+    picture: { overflow: 'hidden', borderRadius: theme.borderRadius.lg, borderWidth: 1, borderColor: theme.colors.border.default },
 }));

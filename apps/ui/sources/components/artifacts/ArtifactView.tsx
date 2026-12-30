@@ -24,6 +24,8 @@ import { formatRelativeTime, formatRelativeTimeShort, formatShortRelativeTime } 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Text } from '@/components/ui/text/Text';
+import type { ArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
+import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
 import { t } from '@/text';
@@ -48,6 +50,7 @@ import {
 import { artifactKindFact, artifactKindLabel } from './artifactKindPresentation';
 import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactFileProvenance, ArtifactProvenanceLabel, readArtifactProvenanceFallback, type ArtifactFileProvenanceAddress } from './ArtifactProvenance';
+import { useArtifactAudience } from './useArtifactAudience';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
 import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
@@ -428,9 +431,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
 }
 
 function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, result: boolean,
-    openThreadList?: () => void, fileFacts?: string): readonly PageHeaderMetaFact[] {
+    openThreadList?: () => void, fileFacts?: string, audience: ArtifactAudience | null = collaboration?.audience ?? null): readonly PageHeaderMetaFact[] {
     const kind = artifactKindFact(classifyArtifactViewKind(artifact), readArtifactCodeLanguage(artifact));
-    const audience = collaboration?.audience ?? null;
     // A Doc with collaboration leads with the version being read and ends with who it reaches (K1-R);
     // a fact that is not known yet is left out rather than guessed.
     // An opened result's version stands in its head.
@@ -457,7 +459,7 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
             ? { key: 'audience', icon: 'users' as const, text: audience.team
                 ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team })
                 : t('artifacts.browser.facts.shared') }
-            : { key: 'audience', icon: 'lock' as const, text: t('artifacts.browser.facts.onlyYou') }]),
+            : { key: 'audience', icon: 'lock' as const, text: t(result ? 'memoryContext.memory.accessPrivate' : 'artifacts.browser.facts.onlyYou') }]),
     ];
 }
 
@@ -513,13 +515,33 @@ function ArtifactFacts(props: ArtifactFactsProps) {
 }
 
 /** Under an opened result and its actions: what it is, or that a newer one exists (lab agents-at-work, story 2 "Look at one"). */
-function ArtifactResultFacts(props: ArtifactFactsProps & Readonly<{ earlier: boolean; openThreadList: () => void }>) {
-    return <Text style={[stylesheet.factLine, stylesheet.resultFacts]} testID={props.earlier ? 'artifact:earlierVersion' : 'artifact:facts'}>
-        {props.earlier ? t('sessionWork.allResults.earlierVersion') : readFacts(props.artifact, props.collaboration, true, props.openThreadList, props.fileFacts).map((fact, index) => <React.Fragment key={fact.key}>
+function ArtifactResultFacts(props: Omit<React.ComponentProps<typeof ArtifactResultFactsLine>, 'audience'> & Pick<ArtifactFactsProps, 'provenanceAddress'>) {
+    const { artifact } = props;
+    // A Doc's own page already reads who has it; any other result asks once, here, where it is said.
+    const audience = useArtifactAudience(props.earlier || props.collaboration ? null : {
+        artifactId: artifact.id, header: artifact.rawHeader ?? {}, ...projectArtifactOwnerFacts(artifact),
+        access: artifact.access, publicAudience: artifact.publicAudience,
+    }, props.provenanceAddress.serverId ?? undefined);
+    return <ArtifactResultFactsLine {...props} audience={props.collaboration?.audience ?? audience} />;
+}
+
+export function ArtifactResultFactsLine(props: Pick<ArtifactFactsProps, 'artifact' | 'collaboration' | 'fileFacts'>
+    & Readonly<{ earlier: boolean; openThreadList: () => void; audience: ArtifactAudience | null }>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    if (props.earlier) return <Text style={[styles.factLine, styles.resultFacts]} testID="artifact:earlierVersion">{t('sessionWork.allResults.earlierVersion')}</Text>;
+    const facts = readFacts(props.artifact, props.collaboration, true, props.openThreadList, props.fileFacts, props.audience);
+    const audience = facts.find(fact => fact.key === 'audience');
+    return <View style={styles.resultFactRow} testID="artifact:facts">
+        <Text style={[styles.factLine, styles.resultFacts]}>{facts.filter(fact => fact !== audience).map((fact, index) => <React.Fragment key={fact.key}>
             {index > 0 ? ' · ' : null}
-            {fact.onPress ? <Text testID={fact.testID} accessibilityRole="button" accessibilityLabel={fact.accessibilityLabel} style={stylesheet.factPress} onPress={fact.onPress}>{fact.text}</Text> : fact.text}
-        </React.Fragment>)}
-    </Text>;
+            {fact.onPress ? <Text testID={fact.testID} accessibilityRole="button" accessibilityLabel={fact.accessibilityLabel} style={styles.factPress} onPress={fact.onPress}>{fact.text}</Text> : fact.text}
+        </React.Fragment>)}</Text>
+        {audience ? <View style={styles.resultAudience}>
+            <Icon name={audience.icon ?? 'lock'} size={14} color={theme.colors.text.secondary} />
+            <Text style={[styles.factLine, styles.resultFacts]}>{audience.text}</Text>
+        </View> : null}
+    </View>;
 }
 
 /** Who made an opened result, and when: the last thing on it (lab agents-at-work, story 2 "Look at one"). */
@@ -901,6 +923,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     resultActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s8, paddingVertical: theme.space.s12 },
     // Straight under the work. Of a long letter they stay in reach at the pane's bottom edge until its end is on screen.
     resultFoot: { position: 'sticky' as ViewStyle['position'], bottom: 0, zIndex: 1, backgroundColor: theme.colors.surface.base },
+    resultFactRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s4 },
+    resultAudience: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1 },
     resultFacts: { color: theme.colors.text.secondary },
     factPress: { textDecorationLine: 'underline' },
     // The lab's closing line: a hairline, then the maker on one row.

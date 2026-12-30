@@ -320,6 +320,13 @@ describe('What can be done with an opened result', () => {
         }
     });
 
+    it('says who can see a page, and asks for that once', async () => {
+        const { screen, paths } = await openVersion({ v2: '<p>Old</p>', v3: '<p>New</p>', page: true, bodyVersion: 3 });
+        await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId('artifact:facts')!)).toContain(t('memoryContext.memory.accessPrivate')));
+        expect(paths.filter(path => path.endsWith('/access/grants'))).toHaveLength(1);
+        await screen.unmount();
+    });
+
     it('opens a page on the whole screen, and the page of an earlier version beside the way to the newest', async () => {
         const { screen } = await openVersion({ v2: '<h1>Summer</h1>', v3: '<h1>Autumn</h1>', page: true });
         await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:openPage')?.props.disabled).toBeFalsy());
