@@ -23,7 +23,7 @@ import { deriveManagedRestrictedMachineIdV1, ManagedBrokerRentalEnrollmentAction
     openManagedSealedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcquireInputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 const config = vi.hoisted(() => ({ pin: undefined as AppConfig['happierCloudBrokerPin'] }));
 vi.mock('@/sync/runtime/appConfig', async original => {
@@ -163,10 +163,10 @@ describe('person-pressed Broker rental', () => {
         onTestFinished(() => connection.dispose());
         const account = await captureLazyActionAccountContext(connection.serverId);
         onTestFinished(() => account.dispose());
-        const input = {
-            selection: { kind: 'preset' as const, homeId, id: preset.id, revision: preset.revision },
+        const input = ManagedAcquireInputV1Schema.parse({
+            selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision },
             homeFunding: body.funding, brokerRental: job,
-        };
+        });
         const outcome = await executeUiManagedAccountAcquire({ account, requestId: operationId, presetSnapshot: preset, input,
             context: { surface: 'ui', authority: 'present_user' },
         }).catch((error: unknown) => error);

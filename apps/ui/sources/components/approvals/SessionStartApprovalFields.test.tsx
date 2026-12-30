@@ -62,7 +62,7 @@ it('has the person read their command line’s start in full and lets them decli
         actionRequestId: 'request', requesterReviewRequired: true, externalActionTarget: { kind: 'machine', machineId: 'machine' } } as const;
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
         actionId, actionArgs, summary: 'Start', approval: { flow: 'deferred', result: 'optional' }, deciderRequirement: 'person',
-        executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input: actionArgs, context }) });
+        executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input: actionArgs, context, targetSessionId: null }) });
     expect(readActionApprovalReview(request).simple).toBe(false);
     expect(readApprovalRequestViewerDecision('me', 'me', isSessionStartForOwnAnswer(request)).decision).toBe('reject');
     const { deciderRequirement: _person, ...ordinary } = request;

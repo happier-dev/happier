@@ -630,7 +630,7 @@ describe('canonical Run page occurrence target', () => {
             }
             vi.mocked(Modal.prompt).mockResolvedValueOnce(JSON.stringify(enrollment));
             const screen = await open(row);
-            let reenabled: Promise<boolean> | undefined;
+            let reenabled: Promise<unknown> | undefined;
             if (paused) {
                 const { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
                 reenabled = renewHostedDataViewAutomation({ automationId: 'a1', artifactId, triggerId },

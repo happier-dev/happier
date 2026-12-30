@@ -1814,7 +1814,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             const notices = (accountId = account.id) => db.artifact.findMany({ where: { accountId, kind: noticeKind } });
             const readNoticeSource = (notice: Awaited<ReturnType<typeof notices>>[number]) => AccountNoticeArtifactHeaderV1Schema.parse(
                 decodePlainArtifactStoredContent(openArtifactStoredContentBytes({
-                    accountId: notice.accountId, artifactId: notice.id, field: 'header',
+                    accountId: notice.accountId!, artifactId: notice.id, field: 'header',
                     mode: 'plain', content: notice.header, dataEncryptionKey: notice.dataEncryptionKey,
                 })!),
             ).source;

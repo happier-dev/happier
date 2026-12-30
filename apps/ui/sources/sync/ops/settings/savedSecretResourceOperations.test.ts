@@ -660,7 +660,7 @@ async function openFirstSecretAccount(mode: 'plain' | 'e2ee', freshHome: ReturnT
     } });
     // The browser omits request-origin telemetry on cross-origin Homes unless the exact test origin is enabled.
     vi.stubGlobal('__HAPPIER_PERF_REQUEST_ORIGIN__', new URL(account.serverUrl).origin);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const createPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
     const createWrites = () => account.writes.filter(write => write.path === createPath);
     account.setEffect((path, body) => {
@@ -3826,7 +3826,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         if (mode === 'plain') {
             vi.stubGlobal('location', new URL('http://tauri.localhost/'));
             vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
-            onTestFinished(() => vi.unstubAllGlobals());
+            onTestFinished(() => { vi.unstubAllGlobals(); });
         }
         const resourceId = 'retained-broker-secret';
         const expectedRevision = 3;
