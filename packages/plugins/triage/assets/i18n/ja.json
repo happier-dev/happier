@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "このタスクではこの変更を利用できません。",
   "plugins.triage.failure.unsupportedTransition": "このタスクではこの変更を利用できません。",
   "plugins.triage.failure.linear/transitionUnavailable": "このタスクではこの変更を利用できません。",
-  "plugins.triage.failure.jira/transitionUnavailable": "このタスクではこの変更を利用できません。"
+  "plugins.triage.failure.jira/transitionUnavailable": "このタスクではこの変更を利用できません。",
+  "plugins.triage.surface.actions.linkTask": "タスクにリンク…",
+  "plugins.triage.surface.detail.linkedTasks.many": "タスク",
+  "plugins.triage.surface.detail.linkedTasks.choose": "タスクを選択",
+  "plugins.triage.surface.detail.linkedTasks.none": "リンクできるタスクがありません",
+  "plugins.triage.surface.detail.linkedTasks.linking": "{task}をリンク中…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "{task}をリンクできませんでした。もう一度お試しください。",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "{task}のリンクを解除できませんでした。もう一度お試しください。"
 }

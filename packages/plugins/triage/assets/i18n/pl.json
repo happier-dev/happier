@@ -1394,5 +1394,12 @@
   "plugins.triage.failure.unsupportedKind": "Ta zmiana jest niedostępna dla tego zadania.",
   "plugins.triage.failure.unsupportedTransition": "Ta zmiana jest niedostępna dla tego zadania.",
   "plugins.triage.failure.linear/transitionUnavailable": "Ta zmiana jest niedostępna dla tego zadania.",
-  "plugins.triage.failure.jira/transitionUnavailable": "Ta zmiana jest niedostępna dla tego zadania."
+  "plugins.triage.failure.jira/transitionUnavailable": "Ta zmiana jest niedostępna dla tego zadania.",
+  "plugins.triage.surface.actions.linkTask": "Połącz z zadaniem…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Zadania",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Wybierz zadanie",
+  "plugins.triage.surface.detail.linkedTasks.none": "Brak zadań do połączenia",
+  "plugins.triage.surface.detail.linkedTasks.linking": "Łączenie: {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "Nie udało się połączyć: {task}. Spróbuj ponownie.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Nie udało się odłączyć: {task}. Spróbuj ponownie."
 }

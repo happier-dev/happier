@@ -1394,5 +1394,12 @@
   "plugins.triage.failure.unsupportedKind": "Это изменение недоступно для задачи.",
   "plugins.triage.failure.unsupportedTransition": "Это изменение недоступно для задачи.",
   "plugins.triage.failure.linear/transitionUnavailable": "Это изменение недоступно для задачи.",
-  "plugins.triage.failure.jira/transitionUnavailable": "Это изменение недоступно для задачи."
+  "plugins.triage.failure.jira/transitionUnavailable": "Это изменение недоступно для задачи.",
+  "plugins.triage.surface.actions.linkTask": "Связать с задачей…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Задачи",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Выберите задачу",
+  "plugins.triage.surface.detail.linkedTasks.none": "Нет задач для связывания",
+  "plugins.triage.surface.detail.linkedTasks.linking": "Связывание: {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "Не удалось связать: {task}. Попробуйте ещё раз.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Не удалось отвязать: {task}. Попробуйте ещё раз."
 }

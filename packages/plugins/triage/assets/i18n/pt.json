@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "Esta alteração não está disponível para esta tarefa.",
   "plugins.triage.failure.unsupportedTransition": "Esta alteração não está disponível para esta tarefa.",
   "plugins.triage.failure.linear/transitionUnavailable": "Esta alteração não está disponível para esta tarefa.",
-  "plugins.triage.failure.jira/transitionUnavailable": "Esta alteração não está disponível para esta tarefa."
+  "plugins.triage.failure.jira/transitionUnavailable": "Esta alteração não está disponível para esta tarefa.",
+  "plugins.triage.surface.actions.linkTask": "Associar a uma tarefa…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Tarefas",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Escolher uma tarefa",
+  "plugins.triage.surface.detail.linkedTasks.none": "Nenhuma tarefa para associar",
+  "plugins.triage.surface.detail.linkedTasks.linking": "A associar {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "Não foi possível associar {task}. Tente novamente.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Não foi possível desassociar {task}. Tente novamente."
 }

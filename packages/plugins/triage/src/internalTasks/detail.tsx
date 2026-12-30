@@ -8,6 +8,9 @@ import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, internalTaskOwnerAc
 import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { presentInternalTaskReadFailure } from './readFailure.js';
 import { presentTriageMountedUiActionFailure } from '../ui/mountedActions.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionResultV1Schema } from '../actions/resolveResourceProtocol.js';
+import { isHostCancellation } from '../hostCancellation.js';
+import { openTriageLinkedEntry } from '../ui/navigation/openLinkedEntry.js';
 
 type Task = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>['todos'][number];
 
@@ -70,6 +73,25 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   if (!detail) return <Text variant="reading" tone="muted" value={text('plugins.triage.internal.loading', 'Reading task…')} />;
   const access = detail.access;
   const failed = admittedDetail === null && currentRead?.failed === true;
+  const openLink = async (url: string) => {
+    const { signal } = context;
+    try {
+      const resolved = TriageResolveResourceActionResultV1Schema.parse(await host.executeAction(
+        TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, kind: 'conversationAmongLinks', links: [{ url }] }, { signal },
+      ));
+      if (signal.aborted) return;
+      if (resolved.kind === 'unavailable') {
+        await host.openExternalLink(url, { signal });
+        return;
+      }
+      const outcome = await openTriageLinkedEntry(host, resolved.entryRef, signal);
+      if (outcome.kind === 'refused') {
+        await presentTriageMountedUiActionFailure(host, outcome.reason === 'unavailable' ? outcome.error : outcome, text);
+      }
+    } catch (error) {
+      if (!isHostCancellation(error, signal)) await presentTriageMountedUiActionFailure(host, error, text);
+    }
+  };
   return <Stack gap="medium">
     {/* A recipient learns it is someone else's task and whether their edits land; the owner sees nothing extra. */}
     {access === 'view' ? <Text variant="meta" value={text('plugins.triage.internal.sharedViewOnly', 'Shared with you · View only')} />
@@ -85,7 +107,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
         : <Text variant="reading" tone="muted" value={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes…')} />}
     {/* Labels are a typed property: the aggregate's PropertyList draws them once, above the notes. */}
     {detail.links?.map(link => <Button key={link.url} title={link.title || link.url} variant="plain"
-      onPress={() => host.openExternalLink(link.url)} />)}
+      onPress={() => openLink(link.url)} />)}
   </Stack>;
 }
 

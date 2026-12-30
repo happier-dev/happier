@@ -169,6 +169,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   }>;
   /** Links the entry to a Session the person picks, and nothing else: no message, no start, no Task. */
   onLinkOnly?: () => void;
+  /** Opens the choice of an existing Happier Task to link. Absent where there is none to choose. */
+  onLinkTask?: () => void;
   /** Opens the one actions editor on this action (the chevron's "Edit action…"); absent where no editor is mounted. */
   onEditAction?: (actionId: string) => void;
   /**
@@ -237,6 +239,7 @@ const NO_SELECTION_COPY = 'Select an entry to start a session from it.';
 const ACTION_ITEM_PREFIX = 'triage-action:';
 const EXISTING_SESSION_ITEM_ID = 'triage-start:existing-session';
 const LINK_ONLY_ITEM_ID = 'triage-start:link-only';
+const LINK_TASK_ITEM_ID = 'triage-start:link-task';
 const EXTRA_ITEM_PREFIX = 'triage-more:';
 const NO_PREPARATION_COPY =
   'This source cannot prepare a review workspace, so actions that need one cannot start here.';
@@ -534,7 +537,7 @@ export function TriageEntryActionControls(
         return outcome.status === 'outcomeUnknown' || isPluginActionConfirmationDeclined(outcome) ? true : settled;
       },
     };
-  const startGroups = sendControl === undefined && props.onLinkOnly === undefined ? [] : [{
+  const startGroups = [...(sendControl === undefined && props.onLinkOnly === undefined ? [] : [{
     id: 'triage-start:send',
     accessibilityLabel: text('plugins.triage.surface.actions.sendToSessionGroup', 'Send to a Session'),
     items: [
@@ -543,7 +546,11 @@ export function TriageEntryActionControls(
       ...(props.onLinkOnly === undefined ? [] : [{ id: LINK_ONLY_ITEM_ID,
         label: text('plugins.triage.surface.actions.linkOnly', 'Only link it…') }]),
     ],
-  }];
+  }]), ...(props.onLinkTask === undefined ? [] : [{
+    id: 'triage-start:task',
+    accessibilityLabel: text('plugins.triage.tasks.column.task', 'Task'),
+    items: [{ id: LINK_TASK_ITEM_ID, label: text('plugins.triage.surface.actions.linkTask', 'Link to a Task…') }],
+  }])];
   const launchPrimary = (launchMode: TriageActionLaunchModeV1) => {
     if (primary !== null) press({ action: primary, entryRef, sourceInstanceId, launchMode });
   };
@@ -637,7 +644,10 @@ export function TriageEntryActionControls(
           pending={startPending || startingActionId === primary.actionId}
           groups={startGroups}
           onLaunch={launchPrimary}
-          onSelectDestination={(id) => { if (id === LINK_ONLY_ITEM_ID) props.onLinkOnly?.(); }}
+          onSelectDestination={(id) => {
+            if (id === LINK_ONLY_ITEM_ID) props.onLinkOnly?.();
+            if (id === LINK_TASK_ITEM_ID) props.onLinkTask?.();
+          }}
           {...(props.onEditAction === undefined ? {} : { onEdit: () => { props.onEditAction?.(primary.actionId); } })}
         />
       )}

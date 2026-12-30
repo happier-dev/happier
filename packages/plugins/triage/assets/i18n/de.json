@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
   "plugins.triage.failure.unsupportedTransition": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
   "plugins.triage.failure.linear/transitionUnavailable": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
-  "plugins.triage.failure.jira/transitionUnavailable": "Diese Änderung ist für diese Aufgabe nicht verfügbar."
+  "plugins.triage.failure.jira/transitionUnavailable": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
+  "plugins.triage.surface.actions.linkTask": "Mit einer Aufgabe verknüpfen…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Aufgaben",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Aufgabe auswählen",
+  "plugins.triage.surface.detail.linkedTasks.none": "Keine Aufgabe zum Verknüpfen",
+  "plugins.triage.surface.detail.linkedTasks.linking": "{task} wird verknüpft…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "{task} konnte nicht verknüpft werden. Versuche es noch einmal.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Die Verknüpfung mit {task} konnte nicht gelöst werden. Versuche es noch einmal."
 }

@@ -17,6 +17,9 @@ import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { INTERNAL_TASK_DRAFT_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './source.js';
 import { renderSurface as renderDetail } from './detail.js';
 import { renderSurface as renderSettings } from './settings.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
+import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
+import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -164,14 +167,41 @@ it('retires personal-source state on Account replacement and ignores the retired
   expect(calls).toEqual([]);
 });
 
-it('opens a linked Document directly from the Task detail', async () => {
+it('opens an unrelated Document and a disconnected issue externally from the Task detail', async () => {
   const document = { title: 'Release checklist', url: 'https://home.example/artifacts/doc-123' };
+  const issue = { title: 'acme/work#23', url: 'https://github.com/acme/work/issues/23' };
   const opened: string[] = [];
   const result = taskRead();
-  const { fixture } = await mountSurface(renderDetail, () => ({ ...result, todo: { ...result.todo, links: [document] } }),
+  const { fixture } = await mountSurface(renderDetail, ({ action }) => action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1
+    ? { kind: 'unavailable', code: 'sourceUnavailable', remedy: 'Connect the source' }
+    : { ...result, todo: { ...result.todo, links: [document, issue] } },
     detailInput(), null, { openExternalLink: ({ url }) => { opened.push(url); } });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: document.title })); });
-  expect(opened).toEqual([document.url]);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: issue.title })); });
+  expect(opened).toEqual([document.url, issue.url]);
+});
+
+it('resolves a connected issue on press and opens its App detail from the Task', async () => {
+  const { observation, instance } = createTriageSourceV1Fixture().detailInput;
+  const link = { title: observation.locator.displayPath, url: 'https://github.com/acme/work/issues/42' };
+  const opens: unknown[] = [];
+  const calls: unknown[] = [];
+  const result = taskRead();
+  const { fixture } = await mountSurface(renderDetail, ({ action, input }) => {
+    if (action !== TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) {
+      return { ...result, todo: { ...result.todo, links: [link] } };
+    }
+    calls.push(input);
+    return { kind: 'resolved', entryRef: observation.entryRef, sourceInstance: instance.instance, configured: instance,
+      locator: { ...observation.locator, webUrl: link.url } };
+  }, detailInput(), null, {
+    openSurface: ({ view, subPath }) => { opens.push([view, parseTriageRouteSubPathV1(subPath).selection]); },
+    openExternalLink: ({ url }) => { opens.push(url); },
+  });
+  expect(calls).toEqual([]);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: link.title })); });
+  expect(opens).toEqual([[TRIAGE_ENTRY_DETAIL_DESTINATION_V1, observation.entryRef]]);
+  expect(calls).toEqual([{ v: 1, kind: 'conversationAmongLinks', links: [{ url: link.url }] }]);
 });
 
 it('keeps last good notes visible through a failed re-observation, then reflects a confirmed deletion', async () => {

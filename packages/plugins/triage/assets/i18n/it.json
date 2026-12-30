@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "Questa modifica non è disponibile per questa attività.",
   "plugins.triage.failure.unsupportedTransition": "Questa modifica non è disponibile per questa attività.",
   "plugins.triage.failure.linear/transitionUnavailable": "Questa modifica non è disponibile per questa attività.",
-  "plugins.triage.failure.jira/transitionUnavailable": "Questa modifica non è disponibile per questa attività."
+  "plugins.triage.failure.jira/transitionUnavailable": "Questa modifica non è disponibile per questa attività.",
+  "plugins.triage.surface.actions.linkTask": "Collega a un’attività…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Attività",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Scegli un’attività",
+  "plugins.triage.surface.detail.linkedTasks.none": "Nessuna attività da collegare",
+  "plugins.triage.surface.detail.linkedTasks.linking": "Collegamento di {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "Impossibile collegare {task}. Riprova.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Impossibile scollegare {task}. Riprova."
 }

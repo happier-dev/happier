@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "Este cambio no está disponible para esta tarea.",
   "plugins.triage.failure.unsupportedTransition": "Este cambio no está disponible para esta tarea.",
   "plugins.triage.failure.linear/transitionUnavailable": "Este cambio no está disponible para esta tarea.",
-  "plugins.triage.failure.jira/transitionUnavailable": "Este cambio no está disponible para esta tarea."
+  "plugins.triage.failure.jira/transitionUnavailable": "Este cambio no está disponible para esta tarea.",
+  "plugins.triage.surface.actions.linkTask": "Vincular a una tarea…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Tareas",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Elegir una tarea",
+  "plugins.triage.surface.detail.linkedTasks.none": "No hay ninguna tarea para vincular",
+  "plugins.triage.surface.detail.linkedTasks.linking": "Vinculando {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "No se pudo vincular {task}. Inténtalo de nuevo.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "No se pudo desvincular {task}. Inténtalo de nuevo."
 }

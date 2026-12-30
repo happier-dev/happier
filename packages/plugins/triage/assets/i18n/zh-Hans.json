@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "此任务不支持这项更改。",
   "plugins.triage.failure.unsupportedTransition": "此任务不支持这项更改。",
   "plugins.triage.failure.linear/transitionUnavailable": "此任务不支持这项更改。",
-  "plugins.triage.failure.jira/transitionUnavailable": "此任务不支持这项更改。"
+  "plugins.triage.failure.jira/transitionUnavailable": "此任务不支持这项更改。",
+  "plugins.triage.surface.actions.linkTask": "关联到任务…",
+  "plugins.triage.surface.detail.linkedTasks.many": "任务",
+  "plugins.triage.surface.detail.linkedTasks.choose": "选择任务",
+  "plugins.triage.surface.detail.linkedTasks.none": "没有可关联的任务",
+  "plugins.triage.surface.detail.linkedTasks.linking": "正在关联 {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "无法关联 {task}。请重试。",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "无法取消关联 {task}。请重试。"
 }

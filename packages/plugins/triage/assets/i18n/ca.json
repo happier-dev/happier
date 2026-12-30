@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "Aquest canvi no està disponible per a aquesta tasca.",
   "plugins.triage.failure.unsupportedTransition": "Aquest canvi no està disponible per a aquesta tasca.",
   "plugins.triage.failure.linear/transitionUnavailable": "Aquest canvi no està disponible per a aquesta tasca.",
-  "plugins.triage.failure.jira/transitionUnavailable": "Aquest canvi no està disponible per a aquesta tasca."
+  "plugins.triage.failure.jira/transitionUnavailable": "Aquest canvi no està disponible per a aquesta tasca.",
+  "plugins.triage.surface.actions.linkTask": "Enllaça amb una tasca…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Tasques",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Tria una tasca",
+  "plugins.triage.surface.detail.linkedTasks.none": "No hi ha cap tasca per enllaçar",
+  "plugins.triage.surface.detail.linkedTasks.linking": "S’està enllaçant {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "No s’ha pogut enllaçar {task}. Torna-ho a provar.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "No s’ha pogut desenllaçar {task}. Torna-ho a provar."
 }

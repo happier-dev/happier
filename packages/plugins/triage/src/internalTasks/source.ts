@@ -8,7 +8,7 @@ import {
   projectTriageDisplayTextV1,
   type TriageGetPresentV1,
   type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageEntryStateV1,
-  type TriageGetInputV1, type TriageGetResultV1, type TriageScanInputV1, type TriageScanResultV1,
+  type TriageDetailSurfaceInputV1, type TriageGetInputV1, type TriageGetResultV1, type TriageScanInputV1, type TriageScanResultV1,
   type TriageSourceEntryLocalRefV1, type TriageTaskFieldsV1,
   type TriageTaskCreateInputV1, type TriageTaskEditInputV1, type TriageTaskTransitionInputV1,
   type TriageTaskWriteResultV1, type TriageSourceLinkSessionInputV1, type TriageSourceLinkSessionResultV1,
@@ -27,6 +27,16 @@ type TaskRead = Exclude<PluginActionResultById['tasks.internal.read'], { status:
 type Task = TaskList['todos'][number];
 type TaskFields = PluginActionInputById['tasks.internal.edit']['fields'];
 type TaskReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
+type TaskListReadContext = Readonly<{
+  signal: AbortSignal;
+  services: { actions: {
+    execute(
+      action: 'tasks.internal.list',
+      input: PluginActionInputById['tasks.internal.list'],
+      options: { signal: AbortSignal },
+    ): Promise<PluginActionResultById['tasks.internal.list'] | ActionApprovalRequestCreatedResult>;
+  } };
+}>;
 const UNAVAILABLE = INTERNAL_TASK_DATA_UNAVAILABLE_V1;
 const INVALID_ADDRESS = { class: 'unsupportedContract', code: 'invalidTaskAddress' } as const;
 
@@ -55,6 +65,33 @@ function taskKey(id: string, ownerAccountId: string): string { return JSON.strin
 function taskRef(id: string, ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {
   return { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, ownerAccountId === viewerAccountId ? undefined : ownerAccountId) };
 }
+export type TaskLinkEntry = Pick<TriageDetailSurfaceInputV1['observation'], 'entryRef' | 'locator'>;
+export type IssueLinkedTask = Readonly<{ address: TriageEntryRefV1; title: string; state: Task['state'] }>;
+
+export type IssueTaskChoice = IssueLinkedTask & Readonly<{ linked: boolean }>;
+
+/** Project the issue's links and editable choices from the same authorized inventory. */
+export function projectIssueTaskLinks(pass: TaskList, webUrl: string) {
+  const seen = new Set<string>();
+  const tasks: IssueLinkedTask[] = [];
+  const openChoices: IssueTaskChoice[] = [];
+  const closedChoices: IssueTaskChoice[] = [];
+  for (const task of pass.todos) {
+    const owner = ownerOf(task, pass);
+    const key = taskKey(task.id, owner);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const linked = task.links?.some(link => link.url === webUrl) ?? false;
+    if (!linked && task.access === 'view') continue;
+    const projected = { address: taskRef(task.id, owner, pass.scope.accountId), title: task.title, state: task.state };
+    if (linked) tasks.push(projected);
+    if (task.access === 'view') continue;
+    const choices = internalTaskStateV1(task.state).presentation === 'active' ? openChoices : closedChoices;
+    choices.push({ ...projected, linked });
+  }
+  return { tasks, choices: [...openChoices, ...closedChoices] };
+}
+
 function blockerRef(blocker: NonNullable<Task['blockedBy']>[number], ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {
   if (typeof blocker === 'string') return taskRef(blocker, ownerAccountId, viewerAccountId);
   // Stored personal references, like bare ids, were authored in the task owner's Account.
@@ -70,14 +107,14 @@ function taskDueDate(task: Task): string | null {
 const inFlightTaskListReads = new WeakMap<object, Promise<TaskList | null>>();
 const passTaskListReads = new WeakMap<object, Promise<TaskList | null>>();
 
-async function executeTaskList(context: TaskReadContext, input: PluginActionInputById['tasks.internal.list']): Promise<TaskList | null> {
+async function executeTaskList(context: TaskListReadContext, input: PluginActionInputById['tasks.internal.list']): Promise<TaskList | null> {
   try {
     const result = await context.services.actions.execute('tasks.internal.list', input, { signal: context.signal });
     return !isPluginActionApprovalRequestCreated(result) && result.status === 'ok' ? result : null;
   } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
 }
 
-async function readTasks(context: TaskReadContext, input: PluginActionInputById['tasks.internal.list'] = {}): Promise<TaskList | null> {
+async function readTasks(context: TaskListReadContext, input: PluginActionInputById['tasks.internal.list'] = {}): Promise<TaskList | null> {
   if (Object.keys(input).length > 0) return executeTaskList(context, input);
   const passRead = passTaskListReads.get(context);
   if (passRead !== undefined) return passRead;
@@ -96,7 +133,7 @@ export { readTasks as readInternalTaskList };
  * participating in the same pass `context` (e.g. `listEntries`, `sourceSessionRelations`,
  * and `workItems/runtime`), without any TTL cache or cross-pass retention.
  */
-export function readPassInternalTaskList(context: TaskReadContext): Promise<TaskList | null> {
+export function readPassInternalTaskList(context: TaskListReadContext): Promise<TaskList | null> {
   let read = passTaskListReads.get(context);
   if (read === undefined) {
     read = readTasks(context);

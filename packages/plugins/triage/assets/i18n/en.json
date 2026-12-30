@@ -1392,5 +1392,12 @@
   "plugins.triage.failure.unsupportedKind": "This change is not available for this task.",
   "plugins.triage.failure.unsupportedTransition": "This change is not available for this task.",
   "plugins.triage.failure.linear/transitionUnavailable": "This change is not available for this task.",
-  "plugins.triage.failure.jira/transitionUnavailable": "This change is not available for this task."
+  "plugins.triage.failure.jira/transitionUnavailable": "This change is not available for this task.",
+  "plugins.triage.surface.actions.linkTask": "Link to a Task…",
+  "plugins.triage.surface.detail.linkedTasks.many": "Tasks",
+  "plugins.triage.surface.detail.linkedTasks.choose": "Choose a Task",
+  "plugins.triage.surface.detail.linkedTasks.none": "No Task to link",
+  "plugins.triage.surface.detail.linkedTasks.linking": "Linking {task}…",
+  "plugins.triage.surface.detail.linkedTasks.linkFailed": "{task} could not be linked. Try again.",
+  "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "{task} could not be unlinked. Try again."
 }

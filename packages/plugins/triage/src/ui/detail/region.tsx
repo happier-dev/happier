@@ -53,6 +53,8 @@ import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.j
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
 import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
+import { useIssueTaskLinks } from './useIssueTaskLinks.js';
+import { TriageLinkedTasks } from './linkedTasks.js';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
@@ -75,6 +77,7 @@ import {
 } from '@happier-dev/triage-sources/ui';
 
 import {
+  triageEntryRowKey,
   type TriageListLaneV1,
   type TriageListRowV1,
 } from '../../projection/listWindow.js';
@@ -432,6 +435,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   onReviewEntry?: (entry: Readonly<{ start(): void }> | null) => void;
   /** A press here linked a Session the page has not read yet. */
   onSessionLinked: () => void;
+  /** Starts choosing a Happier Task to link; absent where the entry takes none. */
+  onLinkTask?: () => void;
   /** Opens the page's actions editor on one action (the start chevron's "Edit action…"). */
   onEditAction?: (actionId: string) => void;
   /** Place the controls without moving the selected entry's pending action owner. */
@@ -725,6 +730,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         starting={starting || reviewBusy}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.workflowSubject === 'issue' ? { onLinkOnly: linkOnly.link } : {})}
+        {...(props.onLinkTask === undefined ? {} : { onLinkTask: props.onLinkTask })}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
         {...(props.leading === undefined ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
@@ -1255,6 +1261,16 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // (r0.42). The link is owned by `useTriageFixPullRequests`; an issue or error
   // group retains the linked PR's declared tabs even while its mount is unavailable.
   const declaredKind = sourceDescriptor?.kinds.find((kind) => kind.id === row.entryRef.kindId);
+  // The Happier Tasks a tracker's issue belongs to; a Task itself has its own relations.
+  const taskLinks = useIssueTaskLinks({ entry: observation === null || isInternalTaskReferenceV1(row.entryRef) ? null
+    : { entryRef: row.entryRef, locator: observation.locator, workflowSubject } });
+  const linkSubjectKey = triageEntryRowKey(row.entryRef);
+  const [choosingTaskKey, setChoosingTaskKey] = React.useState<string | null>(null);
+  const canLinkTask = workflowSubject === 'issue' && observation?.locator.webUrl !== undefined && !isInternalTaskReferenceV1(row.entryRef);
+  const linkedTasksStep = !canLinkTask ? null : (
+    <TriageLinkedTasks key={linkSubjectKey} links={taskLinks} choosing={choosingTaskKey === linkSubjectKey}
+      onChoosingChange={(choosing) => setChoosingTaskKey(choosing ? linkSubjectKey : null)} />
+  );
   const fixDisplay = React.useMemo(() => (
     snapshot === undefined ? null : { title: snapshot.title, scopeLabel: snapshot.scopeLabel }
   ), [snapshot]);
@@ -1617,6 +1633,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                       onLoadMore: sessionSelection.onLoadMore,
                     } : {})}
                   />
+                  {linkedTasksStep}
                   {subjectRuns}
                 </>
               )}
@@ -1808,6 +1825,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           presentation={actionPresentation}
           linkedSessionIds={linkedSessionIds}
           onSessionLinked={rereadLinkedSessions}
+          {...(canLinkTask && composition.kind === 'tabs' ? { onLinkTask: () => {
+            // The choice stands in the story, so a press from another tab goes there first.
+            tabSelection.onChange('overview');
+            setChoosingTaskKey(linkSubjectKey);
+          } } : {})}
           linkedSessions={header.linkedSessions}
           {...(snapshot?.pullRequestAutomation === undefined ? {} : { pullRequestAutomation: snapshot.pullRequestAutomation })}
           {...(selectedSessionId === null ? {} : { taskSessionId: selectedSessionId })}

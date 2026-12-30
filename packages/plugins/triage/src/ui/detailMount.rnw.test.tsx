@@ -7,11 +7,12 @@ import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginClientTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './detail/taskActionControl.test-support.js';
 import { invokeSourcePanelFixtureAction } from './sourcePanelActions.test-support.js';
-import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput, PluginUiTestkitHostHandlers, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
@@ -102,9 +103,11 @@ import {
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
 import { buildTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
+import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
 import {
     TRIAGE_ROUTE_DEFAULT_LENS_V1,
     buildTriageRouteSubPathV1,
+    parseTriageRouteSubPathV1,
 } from './navigation/location.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1, TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1 } from './shell/root.js';
 import { TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1 } from './detail/taskFields.js';
@@ -986,6 +989,10 @@ async function mountShell(
         secondInstanceFails?: boolean;
         /** Read configured sources from the harness's Account Collections, as a live Account-backed mount does. */
         accountData?: boolean;
+        watchAccountData?: PluginUiDataClient['watchAccountData'];
+        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession'> & {
+            executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
+        };
         pinnedEntryIds?: readonly string[];
         noScannedEntries?: boolean;
         noActiveSource?: boolean;
@@ -1105,7 +1112,7 @@ async function mountShell(
                         activity: { active: options.activeSurface ?? true } });
                 return options.accountData === true
                     ? React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
-                        { dataClient: harnessDataClient(harness) })
+                        { dataClient: harnessDataClient(harness, options.watchAccountData) })
                     : entry;
             },
             surfaceContext: options.hostTarget?.ready === false
@@ -1138,6 +1145,8 @@ async function mountShell(
                 },
             }),
             handlers: {
+                ...(options.detailHost?.openSurface === undefined ? {} : { openSurface: options.detailHost.openSurface }),
+                ...(options.detailHost?.openNewSession === undefined ? {} : { openNewSession: options.detailHost.openNewSession }),
                 ...(options.localNavigation ? {} : { setPageNavigation: async ({ navigation }: { navigation: PluginUiPageNavigationV1 | null }) => {
                     pageNavigation = navigation;
                     lastPageNavigation = navigation;
@@ -1162,6 +1171,8 @@ async function mountShell(
                         bytes: new TextEncoder().encode(JSON.stringify({ v: 1, originError: options.taskOrigin ?? null, originReview: null })) };
                 },
                 executeAction: async (request): Promise<JsonValue> => {
+                    const handled = await options.detailHost?.executeAction?.(request);
+                    if (handled !== undefined) return handled;
                     const { action, input } = request;
                     if (action === 'tasks/open-create-v1' && options.onTaskDraft !== undefined) {
                         options.onTaskDraft(input);
@@ -1310,7 +1321,8 @@ async function openTheRow(shell: PluginUiTestkit): Promise<void> {
  * page, joining the same Account-shared window and Action seam, told only what the opening page holds.
  */
 /** The Account Collections a host-cloned surface entry reads its configured sources and links through. */
-function harnessDataClient(harness: NonNullable<typeof currentHarness>): PluginUiDataClient {
+function harnessDataClient(harness: NonNullable<typeof currentHarness>,
+    watchAccountData: PluginUiDataClient['watchAccountData'] = async () => ({ dispose() {} })): PluginUiDataClient {
     return {
         collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
             const collection = definition.id === 'source-instances' ? harness.collections.sourceInstances
@@ -1319,7 +1331,7 @@ function harnessDataClient(harness: NonNullable<typeof currentHarness>): PluginU
             if (collection === null) throw new Error(`Undeclared test Collection: ${definition.id}`);
             return collection as unknown as PluginUiAccountCollectionForDefinition<TDefinition>;
         },
-        async watchAccountData() { return { dispose() {} }; },
+        watchAccountData,
         accountKv: harness.accountKv.kv,
         openCollectionQuery: async () => { throw new Error('This mount opens no UI query'); },
     };
@@ -4123,6 +4135,107 @@ describe('opening a row into the source detail', () => {
         await vi.waitFor(expectPopulatedList);
         expect(currentHarness?.initialScanInstanceIds).toEqual([INSTANCE]);
     });
+
+    it('links an existing Task from the issue Fix menu and can open and unlink it', async () => {
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const title = 'Review onboarding checklist';
+        const taskRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) };
+        const taskKey = `todo.${id}`;
+        const scope = { serverId: 'fixture-server', accountId: 'fixture-account' };
+        let row: { version: number; value: unknown } = {
+            version: 1, value: { id, title, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, links: [] },
+        };
+        let attempts = 0;
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return key === taskKey ? structuredClone(row) : { value: null, version: -1 }; },
+            async list() { return [{ key: taskKey, ...structuredClone(row) }]; },
+            async mutate(mutations) {
+                const errors = mutations.filter(mutation => mutation.key !== taskKey || mutation.version !== row.version)
+                    .map(mutation => ({ key: mutation.key, ...row }));
+                if (errors.length > 0) return { success: false, errors };
+                const mutation = mutations[0];
+                row = { version: row.version + 1, value: mutation.value };
+                return { success: true, results: [{ key: taskKey, version: row.version }] };
+            },
+        };
+        const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const calls: string[] = [];
+        const openNewSession = vi.fn();
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected', accountData: true,
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') listeners.add(listener);
+                return { dispose() { listeners.delete(listener); } };
+            },
+            detailHost: {
+                openNewSession,
+                openSurface: request => { opens.push(request); },
+                async executeAction({ action, input }) {
+                    calls.push(typeof action === 'string' ? action : action.localId);
+                    if (action !== 'tasks.internal.list' && action !== 'tasks.internal.read' && action !== 'tasks.internal.edit') return;
+                    // A concurrent version change at the storage boundary refuses the first real edit.
+                    if (action === 'tasks.internal.edit' && ++attempts === 1) row = { ...row, version: row.version + 1 };
+                    const result = await executeInternalTaskAction({
+                        actionId: action, input, scope, port, requireCurrent() {},
+                        createId() { throw new Error('Linking must use an existing Task'); },
+                    });
+                    if (action === 'tasks.internal.edit' && result.status === 'applied') {
+                        for (const listener of listeners) listener({ kind: 'internalTasks', accountId: scope.accountId,
+                            tasks: [{ taskId: id, ownerAccountId: scope.accountId }] });
+                    }
+                    return result;
+                },
+            },
+        });
+        await openTheRow(shell);
+        const linkLabel = 'Link to a Task…';
+        const press = async (kit: PluginUiTestkit, role: 'button' | 'menuitem' | 'tab', name: string | RegExp) => {
+            const target = await vi.waitFor(async () => {
+                const match = (await kit.queryAllByRole(role)).find(candidate => candidate.state?.disabled !== true &&
+                    (typeof name === 'string' ? candidate.name === name : name.test(candidate.name ?? '')));
+                if (match === undefined) throw new Error(`No available ${role} named ${name}`);
+                return match;
+            });
+            await act(async () => { await kit.press(target); });
+        };
+        const chooseTask = async () => {
+            await press(shell, 'button', /fix options/i);
+            await press(shell, 'menuitem', linkLabel);
+            await press(shell, 'menuitem', new RegExp(`^${title}`));
+        };
+        await press(shell, 'tab', 'Activity');
+        await chooseTask();
+        await expect(shell.getByText(`${title} could not be linked. Try again.`)).resolves.toBeDefined();
+        await chooseTask();
+        await press(shell, 'button', title);
+        expect(opens).toHaveLength(1);
+        expect(opens[0].view).toEqual(TRIAGE_TASK_DETAIL_DESTINATION_V1);
+        expect(parseTriageRouteSubPathV1(opens[0].subPath).selection).toEqual(taskRef);
+        const task = await mountShell({
+            subPath: opens[0].subPath, accountData: true, sharedTask: true, noScannedEntries: true, automaticDemandOnly: true,
+        });
+        await expect(task.getByRole('heading', { name: title })).resolves.toBeDefined();
+        await press(task, 'button', /options$/i);
+        await expect(task.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
+        await expect(task.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
+        await task.dispose();
+        mounted.splice(mounted.indexOf(task), 1);
+
+        await press(shell, 'button', `Unlink ${title}`);
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-linked-tasks"]')).toBeNull());
+        expect(attempts).toBe(3);
+        expect(row.value).toMatchObject({ links: [] });
+        expect(calls.filter(action => ['session.message.send', 'session.spawn_new', 'sessions/link-entry-v1',
+            'tasks.internal.create', 'tasks/open-create-v1'].includes(action))).toEqual([]);
+        expect(openNewSession).not.toHaveBeenCalled();
+
+        const pr = await mountShell({ tabbedDetail: true });
+        await openTheRow(pr);
+        await press(pr, 'button', /options$/i);
+        await expect(pr.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
+        await expect(pr.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
+    }, 60_000);
 
     it.each(['readable', 'locked'] as const)('names an owner-qualified shared Task opened by link (%s)', async (access) => {
         const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
