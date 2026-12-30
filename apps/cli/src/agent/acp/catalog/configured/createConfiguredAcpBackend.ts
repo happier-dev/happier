@@ -12,6 +12,7 @@ export type ConfiguredAcpBackendOptions = AgentFactoryOptions & Readonly<{
   happierSessionId?: string;
   mcpServers?: Record<string, McpServerConfig>;
   permissionHandler?: AcpPermissionHandler;
+  formElicitation?: boolean;
 }>;
 
 export function createConfiguredAcpBackend(options: ConfiguredAcpBackendOptions): AcpBackend {
@@ -28,6 +29,7 @@ export function createConfiguredAcpBackend(options: ConfiguredAcpBackendOptions)
     unsetEnv: options.happierSessionId !== undefined ? [HAPPIER_SESSION_ID_ENV_KEY] : undefined,
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
+    formElicitation: options.formElicitation,
     transportHandler: resolveAcpCatalogTransportHandler(options.backend.transportProfile, options.backend.backendId),
     declaredSessionLoadSupport: options.backend.capabilities.supportsLoadSession,
   });

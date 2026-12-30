@@ -282,6 +282,8 @@ In development source, the custom ACP backend editor exposes **Supports session 
 
 In development source, the editor also exposes **Supports messages during a turn**, which writes the optional boolean `capabilities.supportsInFlightSteer`. Absent or `false` keeps in-flight steering off, as for settings saved before the field existed. When it is `true`, `createConfiguredAcpRuntime` enables `inFlightSteer`, and `AcpBackend` sends a steered message as a second `session/prompt` in the running turn. ACP has no capability to negotiate this, so the declaration is the only gate. The earlier prompt's response can leave the turn open while the steer runs. Delivery settles from the steer’s own response. JSON-RPC request validation can return it to Pending for retry. A refusal, cancellation, or other unconfirmed response keeps delivery uncertain without ending a still-running primary prompt.
 
+Interactive Custom ACP sessions enable ACP form elicitation through the same `AcpBackend` and `AskUserQuestion` path as built-in ACP sessions. The configured runtime and the catalog runtime for `happier customAcp` both opt in when launching an interactive session. For Custom ACP, execution runs, probes, and history replay keep the capability disabled.
+
 Kimi Code discovery is a development exception for executable identity: current Kimi Code and legacy Python `kimi-cli` share the command name and cannot be distinguished by version ordering. Its provider-owned discovery uses a no-auth `initialize` fingerprint (including close/delete/fork and SSE), honors explicit executable overrides, and refuses unknown or legacy launches. This does not create a second resume policy. Probe cache identity includes the effective process environment, hashed in memory to avoid retaining credentials in cache keys.
 
 In development source, the shared ACP catalog maps Happier’s **Default**, **Safe YOLO**, and **YOLO** to Kimi’s native `default`, `yolo` (Ask When Needed), and `auto` (Never Ask). New, loaded, forked, and reopened sessions apply the selected approval mode before accepting prompts. Automatic approval modes require the live ACP advertisement. Kimi Code 2.8.1 and 2.9.0 both advertise them.
@@ -390,6 +392,12 @@ the same machine probe, so discovering choices does not require sending the firs
 When an agent provides a raw preflight models hook, that hook owns discovery and its fallbacks;
 failure retains the last good result instead of starting another generic backend probe. Cursor's
 CLI fallback lives inside its raw adapter. Agents without a raw hook retain generic discovery.
+
+In development source, Codex app-server preflight reads the working directory's effective
+`model_reasoning_effort` via `config/read`. The applicable model's **Thinking** control uses
+that value when the model advertises it. During a session, **Default** collaboration carries
+the effort Codex reports when opening the thread. An explicit Happier selection takes
+precedence.
 
 ACP publication distinguishes a complete catalog (including `[]`) from a current-model-only
 update. Complete observations replace membership in both metadata aliases; partial current-model
