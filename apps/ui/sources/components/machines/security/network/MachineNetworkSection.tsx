@@ -18,12 +18,14 @@ import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprov
 import { TailnetConnectionWarning } from '@/components/machines/TailnetConnectionWarning';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useWorkflowCardModal } from '@/components/workflows/run/useWorkflowCardModal';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -31,8 +33,15 @@ import { MachinePagePinned, MachinePagePinnedBarContext } from '@/components/mac
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
 import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { InlineCode } from '@/components/ui/text/InlineCode';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { joinList } from '@/utils/text/joinList';
@@ -1025,6 +1034,10 @@ function NetworkValues(props: Readonly<{ values: readonly string[]; testID: stri
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The card's chrome pads only its head and footer; the body stands on the title's edge.
+  sheetBody: {
+    paddingHorizontal: theme.space.s16,
+  },
   values: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1040,17 +1053,104 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
+type NetworkReviewProps = Readonly<{
+  network: MachineNetworkViewModel;
+  providerTitle: MachineNetworkProviderTitle;
+  machineName: string;
+  controls: ReviewControls;
+  onOpenSecurity: () => void;
+  onOpenSetup?: () => void;
+}>;
+
+/**
+ * Where a review stands: at the page's foot, or on a phone in a sheet with its decision in the sheet's footer (lab
+ * `reachability/closep`), so its warning and its button are always read together. The row that asked for it is far up
+ * the page, so each step at the foot is brought into view.
+ */
+function NetworkReviewFoot(props: NetworkReviewProps) {
+  const { review, onCancel } = props.controls;
+  const phone = React.useContext(MachinePagePinnedBarContext) !== null;
+  const waitsForApproval = 'approval' in review && review.approval !== null;
+  // The approval opens on its own screen and answers later: from then on this review stays on the page, so it never
+  // rises over whatever the person is looking at by then.
+  const staysOnPage = React.useRef(false);
+  if (waitsForApproval) staysOnPage.current = true;
+  else if (review.kind === 'idle' || review.kind === 'settled') staysOnPage.current = false;
+  const onSheet = phone && review.kind !== 'idle' && review.kind !== 'settled' && !staysOnPage.current;
+  useWorkflowCardModal({
+    open: onSheet,
+    component: NetworkReviewSheet,
+    props: onSheet ? props : null,
+    title: t('machineDetailPage.network.reviewTitle', { machine: props.machineName }),
+    testID: 'machine-network-review-sheet',
+    phonePresentation: 'sheet',
+    scrollHost: 'bounded',
+    onRequestClose: onCancel,
+    // A tap outside while the change is being made would lose its result; the footer's Cancel still ends the wait.
+    onDismissRequest: () => review.kind !== 'applying',
+  });
+  const hostRef = React.useRef<View>(null);
+  const scrollSource = usePopoverScrollSourceRef();
+  const reducedMotion = useReducedMotionPreference();
+  // Applying changes nothing to read; every other step does.
+  const step = onSheet || review.kind === 'idle' ? null
+    : waitsForApproval ? 'approval' : review.kind === 'applying' ? 'review' : review.kind;
+  React.useEffect(() => {
+    if (step) revealInScrollSource(hostRef.current, scrollSource, { reducedMotion });
+  }, [reducedMotion, scrollSource, step]);
+  return (
+    <View ref={hostRef} testID="machine-network-review-foot" collapsable={false}>
+      {onSheet ? null : <NetworkReviewBody {...props} />}
+    </View>
+  );
+}
+
+function NetworkReviewSheet(props: NetworkReviewProps & CustomModalInjectedProps) {
+  const { onOpenSetup, controls } = props;
+  return (
+    <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
+      <View style={styles.sheetBody}>
+        <NetworkReviewBody
+          {...props}
+          // Setup is another page: the review ends before it opens.
+          onOpenSetup={onOpenSetup ? () => { controls.onCancel(); onOpenSetup(); } : undefined}
+        />
+      </View>
+    </ListPresentationProvider>
+  );
+}
+
+/** The sheet's head and footer while there is something to decide; a refusal brings its own actions instead. */
+function NetworkReviewSheetChrome(props: Readonly<{
+  setChrome: CustomModalInjectedProps['setChrome'];
+  title: string;
+  subtitle: string | null;
+  primary: string;
+  disabled: boolean;
+  loading: boolean;
+  onApply: () => void;
+  onCancel: () => void;
+}>) {
+  const { setChrome, title, subtitle, primary, disabled, loading } = props;
+  const onApply = useEventCallback(props.onApply);
+  const onCancel = useEventCallback(props.onCancel);
+  const chrome = React.useMemo(() => ({
+    kind: 'card' as const,
+    title,
+    subtitle,
+    footer: (
+      <ModalCardFooterActions phoneCancel cancel={{ onPress: onCancel, testID: 'machine-network-cancel' }}>
+        <RoundButton testID="machine-network-apply" title={primary} disabled={disabled} loading={loading} onPress={onApply} />
+      </ModalCardFooterActions>
+    ),
+  }), [disabled, loading, onApply, onCancel, primary, subtitle, title]);
+  useModalCardChrome(setChrome, chrome);
+  React.useEffect(() => () => setChrome?.(null), [setChrome]);
+  return null;
+}
+
 /** Choices changed → Review changes → the host's plan → Apply, or the shared approval. */
-function NetworkReviewFoot(
-  props: Readonly<{
-    network: MachineNetworkViewModel;
-    providerTitle: MachineNetworkProviderTitle;
-    machineName: string;
-    controls: ReviewControls;
-    onOpenSecurity: () => void;
-    onOpenSetup?: () => void;
-  }>,
-) {
+function NetworkReviewBody(props: NetworkReviewProps & Readonly<{ setChrome?: CustomModalInjectedProps['setChrome'] }>) {
   const { review, draft } = props.controls;
   const machine = props.machineName;
   if (review.kind === 'idle') {
@@ -1091,6 +1191,7 @@ function NetworkReviewFoot(
           }
           layout="inline"
           size="line"
+          accessibilitySemantics="status"
           title={t(SETTLED_KEYS[review.result.status], { machine })}
           reason={review.result.nextStep === 'apply_firewall_recipe' ? t('machineDetailPage.network.applyFirewallRecipe') : warning ?? undefined}
           action={review.result.nextStep === 'apply_firewall_recipe' && props.onOpenSetup
@@ -1121,6 +1222,7 @@ function NetworkReviewFoot(
           testID="machine-network-review-failed"
           kind="error"
           layout="inline"
+          accessibilitySemantics="alert"
           title={t(
             review.plan
               ? 'machineDetailPage.network.applyFailed'
@@ -1217,14 +1319,27 @@ function NetworkReviewFoot(
     : change?.kind === 'privateNetwork'
       ? t(change.intent === 'leave' ? 'machineDetailPage.network.leaveNetwork' : 'machineDetailPage.network.joinNetwork')
       : t('machineDetailPage.network.apply');
+  const title = t(closingSsh ? 'machineDetailPage.network.reviewTitleCloseSsh' : 'machineDetailPage.network.reviewTitle', { machine });
+  const description = isUnchangedFirstSave ? undefined : t('machineDetailPage.network.reviewDescription', { machine });
+  const applyDisabled = review.kind !== 'review';
+  const applyLoading = review.kind === 'applying' && approval === null;
   return (
     <>
+    {props.setChrome ? (
+      <NetworkReviewSheetChrome
+        setChrome={props.setChrome}
+        title={title}
+        subtitle={description ?? null}
+        primary={primaryTitle}
+        disabled={applyDisabled}
+        loading={applyLoading}
+        onApply={props.controls.onApply}
+        onCancel={props.controls.onCancel}
+      />
+    ) : null}
     <ItemGroup
       testID="machine-network-review-card"
-      title={closingSsh
-        ? t('machineDetailPage.network.reviewTitleCloseSsh', { machine })
-        : t('machineDetailPage.network.reviewTitle', { machine })}
-      description={isUnchangedFirstSave ? undefined : t('machineDetailPage.network.reviewDescription', { machine })}
+      {...(props.setChrome ? { header: 'none' as const } : { title, description })}
     >
       {closingSsh && observation ? (
         <>
@@ -1323,15 +1438,15 @@ function NetworkReviewFoot(
       && accessProviderRefsEqualV1(change.selection.provider, builtinTailscaleMembershipSelection.provider) ? (
       <TailnetConnectionWarning intent={change.intent} testID="machine-network-tailnet-warning" />
     ) : null}
-    {/* The decision sits after the review's sheet (SectionButtonRow contract), not inside it; a phone pins it. */}
-    <NetworkDecision>
+    {/* The decision sits after the review's sheet (SectionButtonRow contract), not inside it. */}
+    {props.setChrome ? null : <NetworkDecision>
       <SectionButtonRow>
         <RoundButton
           testID="machine-network-apply"
           size="small"
           title={primaryTitle}
-          disabled={review.kind !== 'review'}
-          loading={review.kind === 'applying' && approval === null}
+          disabled={applyDisabled}
+          loading={applyLoading}
           onPress={props.controls.onApply}
         />
         <RoundButton
@@ -1342,12 +1457,12 @@ function NetworkReviewFoot(
           onPress={props.controls.onCancel}
         />
       </SectionButtonRow>
-    </NetworkDecision>
+    </NetworkDecision>}
     </>
   );
 }
 
-/** A Network decision row: in flow on a wide page, in the Machine page's pinned bar on a phone. */
+/** A Network decision row: in flow on a wide page, in the Machine page's pinned bar on a phone (a review's own is in its sheet). */
 function NetworkDecision(props: Readonly<{ children: React.ReactNode }>) {
   const pinned = React.useContext(MachinePagePinnedBarContext) !== null;
   return (
