@@ -98,7 +98,8 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
     /** The composer owns discovery for the selected Home catalog. */
     allowAutomaticModel?: boolean;
     modelDiscovery?: Pick<ReturnType<typeof useNewSessionPreflightModelsState>,
-        'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'>;
+        'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'> &
+        Partial<Pick<ReturnType<typeof useNewSessionPreflightModelsState>, 'connectedServicesForProviderProjection'>>;
     /** No computer is chosen or known: list the models the Account knows, as a choice to save. */
     accountCatalog?: boolean;
     connectedServices?: SessionModelPickerProps['connectedServices'];
@@ -193,9 +194,10 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         probeContext: capabilityProbeContext,
         includeConfiguredDefaultModel: props.includeConfiguredDefaultModel,
         selectedTeamCredentialModel: props.teamModels?.selectedTeamCredentialModel,
+        includeBorrowedPoolModels: !props.modelDiscovery,
         enabled: !props.modelDiscovery,
     });
-    const { usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelProbe } =
+    const { usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelProbe, connectedServicesForProviderProjection } =
         props.modelDiscovery ?? localModelDiscovery;
     const { configOptions: offeredConfigOptions, modelConfigOptionId, unavailable: configOptionsUnavailable, probe: configProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
@@ -457,7 +459,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     // source-only read while there are no selected connected accounts.
     const readsAccountCatalog = props.accountCatalog === true;
     // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
-    const combinedPickerConnectedServices = readsAccountCatalog ? undefined : pickerConnectedServices
+    const combinedPickerConnectedServices = readsAccountCatalog ? undefined : connectedServicesForProviderProjection ?? pickerConnectedServices
         ?? (props.includeProviderConnectedAccounts ? EMPTY_CONNECTED_SERVICES : undefined);
     const connectedFavoriteModels = React.useMemo(() => getConnectedAccountFavoriteModels(props.favoriteModelSelections ?? [], agentTargetKey),
         [props.favoriteModelSelections, agentTargetKey]);

@@ -90,3 +90,10 @@ it('keeps the general sentence for a target refusal without a named choice', () 
   expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, 'details'))
     .toBe(t('newSession.failedToStart'));
 });
+
+it('asks for a model when the active shared Pool account requires a choice', () => {
+  const errorCode = 'team_credential_model_selection_required';
+  const failure = { ok: false, errorCode, error: errorCode, effectAttempted: false } as const;
+  expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details'))
+    .toBe(t('session.startFailure.cause.team_credential_model_selection_required'));
+});

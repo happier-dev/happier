@@ -25,6 +25,9 @@ import { AgentModelsProbeObservationSchema, CLOUD_MODEL_CATALOG_NOT_PUBLISHED, r
 import { findModelOptionForEffectiveModelId } from '@happier-dev/agents';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { selectActivePoolTeamModelV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
+import { captureLazyActionAccountContext } from './actions/actionAccountContext';
+import { readBorrowedPoolTeamCatalog, type BorrowedPoolTeamCredential } from './connectedAccounts/prepareForeignStartPools';
 
 /** Shared discovery lifecycle for model pickers and voice catalog requests. */
 type MachineModelDiscoveryParams = Readonly<{
@@ -86,6 +89,30 @@ export async function discoverHomeCloudModels(params: Readonly<{
                 ? action.result.probeObservation : undefined,
         );
         return { supported: true, response: { ok: true, result: observation.success ? { ...observation.data, cacheable: false } : null } };
+    });
+}
+
+export async function discoverBorrowedPoolModels(params: Readonly<{
+    cacheKey: string;
+    scope: ServerAccountScope;
+    credential: BorrowedPoolTeamCredential;
+    agentTargetKey: string;
+    machineId: string;
+    signal: AbortSignal;
+}>): Promise<DynamicModelProbeCacheEntry | null> {
+    return await discoverModelsWithTransport({ ...params, revalidate: true, capabilityParams: {} }, async signal => {
+        const account = await captureLazyActionAccountContext(params.scope.serverId, signal, undefined, params.scope);
+        try {
+            const resource = await readBorrowedPoolTeamCatalog(account, params.credential, params, signal);
+            const availableModels = [...new Set(resource.providerModels.map(model => model.selection.modelId))].flatMap(modelId => {
+                const { selection } = selectActivePoolTeamModelV1({ resource, agentTargetKey: params.agentTargetKey, modelId, allowDirect: true });
+                const model = selection && resource.providerModels.find(row => row.selection === selection);
+                return model ? [{ ...model.descriptor, id: modelId }] : [];
+            });
+            return { supported: true, response: { ok: true, result: {
+                source: 'dynamic', availableModels, supportsFreeform: false, cacheable: false,
+            } } };
+        } finally { account.dispose(); }
     });
 }
 

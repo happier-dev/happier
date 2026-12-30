@@ -2661,21 +2661,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (cloudAccountPickerKey) requestAccountPicker(cloudAccountPickerKey);
     }, [cloudAccountPickerKey, requestAccountPicker]);
     const modelCatalogConnectedServices = connectedServicesBindingsPayload ?? EMPTY_CATALOG_CONNECTED_SERVICES;
-    const providerModelProjection = useProviderModelProjection({
-        mode: 'picker',
-        enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded,
-        // Selected-model readiness is handled by the exact source while the picker is closed.
-        open: readsAccountModelCatalog ? modelSurfacePresented && useEnhancedSessionWizard && wizardModelPickerOpen : modelPickerDemanded,
-        machineId: modelMachineId,
-        serverId: capabilityServerId,
-        agentTargetKey: selectedBackendTargetKey,
-        // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
-        ...(readsAccountModelCatalog ? { observeSavedCatalogs: true as const }
-            : { connectedServices: modelCatalogConnectedServices, includeSavedConnections: true as const }),
-        favoriteSelections: favoriteSelectionRefs,
-        favoriteConnectedAccountModels: connectedFavoriteModels,
-        ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
-    });
     const applyDraftConnectedAccountBinding = (ref: SessionModelSelection['ref'] | null, binding: QualifiedConnectedAccountPurposeBindingV1 | undefined) => {
         if (!binding) return true;
         if (!ref) return false;
@@ -2773,7 +2758,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         unavailableConfiguredDefaultModel,
         modelOptions: offeredModelOptions,
         modelOptionsProbeState,
-        homeModelDiscovery,
+        selectedModelDiscovery,
+        connectedServicesForProviderProjection,
         acpSessionModeOptions,
         acpSessionModeProbeState,
         acpConfigOptions,
@@ -2805,6 +2791,22 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 return value === null ? [] : [[id, value]];
             }))
             : null,
+    });
+
+    const providerModelProjection = useProviderModelProjection({
+        mode: 'picker',
+        enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded,
+        // Selected-model readiness is handled by the exact source while the picker is closed.
+        open: readsAccountModelCatalog ? modelSurfacePresented && useEnhancedSessionWizard && wizardModelPickerOpen : modelPickerDemanded,
+        machineId: modelMachineId,
+        serverId: capabilityServerId,
+        agentTargetKey: selectedBackendTargetKey,
+        // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
+        ...(readsAccountModelCatalog ? { observeSavedCatalogs: true as const }
+            : { connectedServices: connectedServicesForProviderProjection ?? modelCatalogConnectedServices, includeSavedConnections: true as const }),
+        favoriteSelections: favoriteSelectionRefs,
+        favoriteConnectedAccountModels: connectedFavoriteModels,
+        ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
 
     const modelOptions = React.useMemo(() => allowAutomaticModel
@@ -4029,7 +4031,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamModels,
         selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
         selectedRuntimeDescriptor: cloudModelDescriptor,
-        selectedModelDiscovery: homeModelDiscovery,
+        selectedModelDiscovery,
         allowSelectedAutomaticModel: allowAutomaticModel,
     });
 

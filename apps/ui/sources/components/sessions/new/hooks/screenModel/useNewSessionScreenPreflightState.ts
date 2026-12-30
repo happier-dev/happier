@@ -64,8 +64,8 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     preflightModelsTargetKey: ReturnType<typeof useNewSessionPreflightModelsState>['preflightModelsTargetKey'];
     unavailableConfiguredDefaultModel: ReturnType<typeof useNewSessionPreflightModelsState>['unavailableConfiguredDefaultModel'];
     modelOptions: ReturnType<typeof useNewSessionPreflightModelsState>['modelOptions'];
-    homeModelDiscovery: Pick<ReturnType<typeof useNewSessionPreflightModelsState>,
-        'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'> | undefined;
+    selectedModelDiscovery: ReturnType<typeof useNewSessionPreflightModelsState> | undefined;
+    connectedServicesForProviderProjection: ConnectedServiceBindingsV2 | undefined;
     modelOptionsProbeState: ModelOptionsProbeState;
     preflightSessionModes: ReturnType<typeof useNewSessionPreflightSessionModesState>['preflightModes'];
     acpSessionModeOptions: ReturnType<typeof useNewSessionPreflightSessionModesState>['modeOptions'];
@@ -130,10 +130,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         [capabilityProbeContext, params.configOptionOverrides],
     );
 
-    const {
-        usesNativeCatalog, connectedAccountSelected, preflightModels, preflightModelsTargetKey,
-        unavailableConfiguredDefaultModel, modelOptions, probe: modelOptionsProbe,
-    } = useNewSessionPreflightModelsState({
+    const modelDiscovery = useNewSessionPreflightModelsState({
         backendTarget: operationalBackendTarget,
         runtimeCarrierAgentId: params.runtimeCarrierAgentId,
         selectedMachineId: params.selectedMachineId,
@@ -143,11 +140,13 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         includeConfiguredDefaultModel: !params.runtimeDescriptorV1 && params.includeConfiguredDefaultModel,
         probeContext: modelProbeContext,
         selectedTeamCredentialModel: params.selectedTeamCredentialModel,
+        includeBorrowedPoolModels: true,
         enabled: machineProbesEnabled,
     });
-    const homeModelDiscovery = React.useMemo(() => params.homeCloudModels ? {
-        usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelOptionsProbe,
-    } : undefined, [params.homeCloudModels, usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, modelOptionsProbe]);
+    const {
+        usesNativeCatalog, usesBorrowedPoolCatalog, connectedAccountSelected, preflightModels, preflightModelsTargetKey,
+        unavailableConfiguredDefaultModel, modelOptions, probe: modelOptionsProbe, connectedServicesForProviderProjection,
+    } = modelDiscovery;
     // Modes and options come from the same computer and account as the models.
     const controlsProbeContext = usesNativeCatalog ? modelProbeContext : sharedCapabilityProbeContext;
     const { preflightModes: preflightSessionModes, modeOptions: acpSessionModeOptions, probe: acpSessionModeProbe } =
@@ -158,8 +157,8 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             capabilityServerId: params.capabilityServerId,
             cwd: params.cwd,
             probeContext: controlsProbeContext,
-            enabled: machineProbesEnabled && !params.cloudSession && !params.runtimeDescriptorV1,
-            canProbeWhenOpened: probesEnabled && !params.cloudSession && !params.runtimeDescriptorV1,
+            enabled: machineProbesEnabled && !params.cloudSession && !params.runtimeDescriptorV1 && !usesBorrowedPoolCatalog,
+            canProbeWhenOpened: probesEnabled && !params.cloudSession && !params.runtimeDescriptorV1 && !usesBorrowedPoolCatalog,
         });
     const { configOptions: acpConfigOptions, unavailable: acpConfigOptionsUnavailable, modelConfigOptionId: acpModelConfigOptionId, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
@@ -186,7 +185,8 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         unavailableConfiguredDefaultModel,
         modelOptions,
         modelOptionsProbeState: modelOptionsProbe,
-        homeModelDiscovery,
+        selectedModelDiscovery: params.homeCloudModels || usesBorrowedPoolCatalog ? modelDiscovery : undefined,
+        connectedServicesForProviderProjection,
         preflightSessionModes,
         acpSessionModeOptions: params.cloudSession?.modeOptions ?? acpSessionModeOptions,
         acpSessionModeProbeState: params.cloudSession ? { phase: 'idle', onRefresh: undefined } : acpSessionModeProbeState,

@@ -1,9 +1,12 @@
+import * as React from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
-import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { installNewSessionPreflightHarness, type PreflightCapabilityResponder } from '@/dev/testkit/harness/newSessionPreflightHarness';
@@ -12,6 +15,8 @@ const capabilityRpc = vi.fn<PreflightCapabilityResponder>();
 const preflight = await installNewSessionPreflightHarness((...args) => capabilityRpc(...args));
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { useNewSessionScreenPreflightState } = await import('./useNewSessionScreenPreflightState');
+const { NewSessionEngineOptionDetail } = await import('../../components/NewSessionEngineOptionDetail');
+const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
 const { buildSessionModelPickerSections } = await import('@/components/sessions/modelPicker/buildSessionModelPickerSections');
 const { resetDynamicModelProbeCacheForTests } = await import('@/sync/domains/models/dynamicModelProbeCache');
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -108,6 +113,79 @@ describe('new Session model source authority', () => {
             await hook.rerender({ hosted: true });
             expect(hook.getCurrent().modelOptions.map(option => option.value)).not.toContain('native-model');
         } finally { await hook.unmount(); }
+    });
+
+    it('offers both models from the active shared account in a Pool and names the picked model for Start', async () => {
+        const machineId = 'foreign-pool-machine';
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const teamId = 'team-1';
+        const resourceId = 'pooled-team-account';
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const groupId = 'requester-pool';
+        const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId }, incarnation: 'pool-incarnation', displayName: 'Pool',
+            policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'borrowed-member',
+            generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+            members: [{ v: 1, enabled: true, memberKey: 'borrowed-member', teamCredential: { teamId, resourceId },
+                state: { v: 1 }, createdAt: 1, updatedAt: 1 }],
+        });
+        const shared = createMachineFixture({ id: machineId, activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } });
+        act(() => {
+            storage.setState({ machines: {}, profileScope: { serverId: preflight.serverId, accountId: 'preflight-account' } });
+            storage.setState(state => ({ profile: { ...state.profile, id: 'preflight-account', connectedAccountGroupsV4: [group] } }));
+            storage.getState().applyMachines([shared], true);
+        });
+        capabilityRpc.mockImplementation(async (_machineId, request) => request.method === 'probeModels'
+            ? { ok: false, error: { code: 'connected_service_auth_group_authority_resolution_failed', message: 'A native probe cannot use this Pool member' } }
+            : { ok: true, result: {} });
+        const modelNames = ['Studio fast', 'Studio deep'];
+        const modelIds = ['studio-fast', 'studio-deep'];
+        preflight.network.setHttpResponder(async (input, init, ...rest) => {
+            const url = new URL(String(input));
+            if (url.pathname === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+                const demand = TeamCredentialResourceDiscoverInputV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(demand).toMatchObject({ teamIds: [teamId], resourceIds: [resourceId], executionMachineId: machineId });
+                const application = demand.applications?.find(candidate => 'implementationIdentity' in candidate);
+                if (!application) throw new Error('Expected the Agent’s Team model application');
+                const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+                    id: resourceId, teamId, displayName: null, resourceRevision: 3,
+                    sourceOwnerDisplayName: null, sourcePresentation: { kind: 'connected_service', service }, poolMemberEligible: true,
+                    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+                    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+                    providerModels: modelIds.map((modelId, index) => ({
+                        selection: { kind: 'team_credential_provider_model', resourceId, teamId, expectedResourceRevision: 3,
+                            deliveryMode: 'brokered', agentTargetKey, modelId },
+                        descriptor: { id: modelId, name: modelNames[index] }, application,
+                        sourceRevision: 'source-1', availability: 'available',
+                    })),
+                });
+                return Response.json({ resources: [resource], nextCursor: null, failures: [] });
+            }
+            return preflight.respondHttp(input, init, ...rest);
+        });
+        const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId },
+        } });
+        const onSelectionChange = vi.fn();
+        const screen = await renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={{ kind: 'backend', backendId: 'codex' }} runtimeCarrierAgentId="codex"
+            selectedMachineId={machineId} capabilityServerId={preflight.serverId} cwd="/repo"
+            connectedServices={connectedServices} capabilityProbeContext={{ capabilityParams: { connectedServices } }}
+            selectedModelId="default" onSelectionChange={onSelectionChange}
+        />);
+        const nativeRef = (modelId: string) => ({ agentTargetKey, providerConnectionId: null, modelId });
+        const modelOption = (modelId: string) => screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(nativeRef(modelId))}`);
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                for (const modelId of modelIds) expect(modelOption(modelId)).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(nativeRef(modelIds[1]!))}`);
+            expect(onSelectionChange).toHaveBeenLastCalledWith(expect.objectContaining({ modelId: modelIds[1],
+                modelSelection: expect.objectContaining({ ref: nativeRef(modelIds[1]!) }),
+            }));
+            expect(capabilityRpc.mock.calls.some(([, request]) => request.method === 'probeModels')).toBe(false);
+        } finally { await screen.unmount(); }
     });
 
     it.each(['brokered', 'direct', 'provider-model'] as const)(

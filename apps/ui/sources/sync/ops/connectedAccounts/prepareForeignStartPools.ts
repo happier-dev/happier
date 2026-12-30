@@ -19,6 +19,38 @@ function refuse(errorCode: string): never {
     throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false });
 }
 
+export type BorrowedPoolTeamCredential = Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>['teamCredential'];
+
+/** Use the recipient's Team credential catalog for both discovery and Start. */
+export async function readBorrowedPoolTeamCatalog(
+    account: LazyActionAccountContext,
+    { teamId, resourceId }: BorrowedPoolTeamCredential,
+    { agentTargetKey, machineId }: Readonly<{ agentTargetKey: string; machineId: string }>,
+    signal?: AbortSignal,
+    context: ActionExecutorContext = {},
+) {
+    const projection = await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId,
+        accountLifetime: account.accountLifetime, signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
+    signal?.throwIfAborted();
+    account.assertCurrent();
+    const declaration = providerDeclarationContext(projection?.pluginProjectionV2 ? machineId : null, projection?.pluginProjectionV2);
+    const { applications } = resolveAccountAgentTeamCredentialDemand(agentTargetKey, declaration);
+    if (!applications.length) refuse('provider_incompatible_with_agent');
+    const home = createHomeDomainActionExecutorForScope(account.accountLifetime.scope, undefined, undefined, account);
+    const response = await home({ actionId: 'teams.credentials.entitled.list',
+        input: { teamIds: [teamId], resourceIds: [resourceId], applications, executionMachineId: machineId }, context, signal });
+    signal?.throwIfAborted();
+    account.assertCurrent();
+    const failure = parseActionExecuteFailure(response);
+    if (failure) throw createActionExecuteFailureError(failure);
+    const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(response);
+    const resource = mergeTeamCredentialCatalogResourcesV1(
+        (page.applicationPages ?? [page]).map(result => result.resources), null,
+    ).get(`${teamId}:${resourceId}`) ?? page.resources.find(row => row.teamId === teamId && row.id === resourceId);
+    if (!resource) refuse(teamCredentialRefusalCodeV1('access_removed'));
+    return resource;
+}
+
 /** Read the requester's Pool once per start, then hand a borrowed member to the ordinary brokered Team model path. */
 export function createStartPoolReads(
     account: LazyActionAccountContext,
@@ -47,29 +79,10 @@ export function createStartPoolReads(
         return readActiveConnectedAccountPoolMemberV4(await read(group));
     }
     async function selectBorrowedPoolModel(
-        { teamId, resourceId }: Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>['teamCredential'],
+        credential: BorrowedPoolTeamCredential,
         input: Readonly<{ agentTargetKey: string; machineId: string; modelId?: string; allowDirect: boolean }>,
     ) {
-        const { agentTargetKey, machineId } = input;
-        const projection = await loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId,
-            accountLifetime: account.accountLifetime, signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
-        signal?.throwIfAborted();
-        account.assertCurrent();
-        const declaration = providerDeclarationContext(projection?.pluginProjectionV2 ? machineId : null, projection?.pluginProjectionV2);
-        const { applications } = resolveAccountAgentTeamCredentialDemand(agentTargetKey, declaration);
-        if (!applications.length) refuse('provider_incompatible_with_agent');
-        const home = createHomeDomainActionExecutorForScope(account.accountLifetime.scope, undefined, undefined, account);
-        const response = await home({ actionId: 'teams.credentials.entitled.list',
-            input: { teamIds: [teamId], resourceIds: [resourceId], applications, executionMachineId: machineId }, context, signal });
-        signal?.throwIfAborted();
-        account.assertCurrent();
-        const failure = parseActionExecuteFailure(response);
-        if (failure) throw createActionExecuteFailureError(failure);
-        const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(response);
-        const resource = mergeTeamCredentialCatalogResourcesV1(
-            (page.applicationPages ?? [page]).map(result => result.resources), null,
-        ).get(`${teamId}:${resourceId}`) ?? page.resources.find(row => row.teamId === teamId && row.id === resourceId);
-        if (!resource) refuse(teamCredentialRefusalCodeV1('access_removed'));
+        const resource = await readBorrowedPoolTeamCatalog(account, credential, input, signal, context);
         const selected = selectActivePoolTeamModelV1({ ...input, resource,
             modelId: input.modelId === 'default' ? undefined : input.modelId });
         if (!selected.selection) refuse(selected.errorCode);

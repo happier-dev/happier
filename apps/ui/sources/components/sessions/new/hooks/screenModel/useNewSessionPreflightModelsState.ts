@@ -1,13 +1,16 @@
 import * as React from 'react';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { readActiveConnectedAccountPoolMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { CLOUD_MODEL_CATALOG_NOT_PUBLISHED } from '@happier-dev/protocol/capabilities';
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { discoverHomeCloudModels, discoverMachineModels } from '@/sync/ops/modelDiscovery';
+import { discoverBorrowedPoolModels, discoverHomeCloudModels, discoverMachineModels } from '@/sync/ops/modelDiscovery';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -42,6 +45,9 @@ import { presentSessionStartupFailureCause, readSessionAgentAvailabilityFailure 
 import { resolvePickedAccountModelsMachineId } from '@/providers/actions/pickedAccountModelsMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
+import { useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { t } from '@/text';
 
@@ -71,11 +77,15 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     includeConfiguredDefaultModel?: boolean;
     probeContext?: NewSessionCapabilityProbeContext | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
+    includeBorrowedPoolModels?: boolean;
     enabled?: boolean;
 }>): Readonly<{
     /** Configuration discovery must use the same source as model discovery. */
     usesNativeCatalog: boolean;
     usesHostedCatalog: boolean;
+    /** A borrowed Pool belongs to the requester and cannot use private machine discovery. */
+    connectedServicesForProviderProjection: ConnectedServiceBindingsV2 | undefined;
+    usesBorrowedPoolCatalog: boolean;
     connectedAccountSelected: boolean;
     preflightModels: PreflightModelList | null;
     preflightModelsTargetKey: string | null;
@@ -136,7 +146,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     // Team catalog rows are already provided by the recipient-safe catalog.
     // Native operation probes have no Session authority for either Team delivery
     // mode, and a previous native observation must not become the Team's list.
-    const bindingsByServiceId = params.probeContext?.capabilityParams?.connectedServices?.bindingsByServiceId;
+    const connectedServices = params.probeContext?.capabilityParams?.connectedServices;
+    const bindingsByServiceId = connectedServices?.bindingsByServiceId;
     const { hasTeamResourceBinding, connectedAccountSelected } = React.useMemo(() => {
         let teamResource = false;
         let connected = false;
@@ -151,6 +162,32 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         return { hasTeamResourceBinding: teamResource, connectedAccountSelected: connected };
     }, [bindingsByServiceId]);
     const teamCatalogSelected = params.selectedTeamCredentialModel?.agentTargetKey === backendTargetKey || hasTeamResourceBinding;
+    const hasPool = params.includeBorrowedPoolModels && !teamCatalogSelected
+        && Object.values(bindingsByServiceId ?? {}).some(binding => binding.source === 'connected' && binding.selection === 'group');
+    const foreignPool = useProviderPickerMachineIsShared(params.capabilityServerId, hasPool ? params.selectedMachineId : null);
+    const { binding: poolAccount } = useServerCredentialAccountScopeBinding(foreignPool ? params.capabilityServerId : null);
+    const poolProfile = useQualifiedConnectedAccountTargetPresentations({
+        binding: poolAccount, targets: [], readAccounts: foreignPool, allowProfileFetch: enabled,
+    });
+    const borrowedPool = React.useMemo(() => {
+        if (!foreignPool || !poolAccount || !bindingsByServiceId) return null;
+        for (const group of poolProfile.groups) {
+            const serviceKey = buildQualifiedPluginContributionKey(group.ref.service);
+            const selected = bindingsByServiceId[serviceKey];
+            if (selected?.source !== 'connected' || selected.selection !== 'group' || selected.groupId !== group.ref.groupId) continue;
+            const member = readActiveConnectedAccountPoolMemberV4(group);
+            if (member?.kind === 'shared') return { serviceKey, groupId: group.ref.groupId, scope: poolAccount.scope, credential: member.teamCredential };
+        }
+        return null;
+    }, [bindingsByServiceId, foreignPool, poolAccount, poolProfile.groups]);
+    const poolProfilePending = foreignPool && !poolProfile.resolved && !poolProfile.error;
+    const usesBorrowedPoolCatalog = poolProfilePending || borrowedPool !== null;
+    const connectedServicesForProviderProjection = React.useMemo(() => {
+        if (!connectedServices || !usesBorrowedPoolCatalog) return connectedServices;
+        const bindings = Object.entries(connectedServices.bindingsByServiceId).filter(([serviceKey, binding]) =>
+            poolProfilePending ? binding.source !== 'connected' || binding.selection !== 'group' : serviceKey !== borrowedPool?.serviceKey);
+        return { ...connectedServices, bindingsByServiceId: Object.fromEntries(bindings) };
+    }, [borrowedPool, connectedServices, poolProfilePending, usesBorrowedPoolCatalog]);
 
     const backendTargetForProbe = React.useMemo(() => {
         if (!backendTarget) return null;
@@ -159,7 +196,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     }, [backendTargetKey, backendTarget?.backendId, backendTarget?.configuredBackendId, backendTarget?.sourceKind]);
 
     const agentType = React.useMemo<string | null>(() => {
-        if (!backendTarget || teamCatalogSelected) return null;
+        if (!backendTarget || teamCatalogSelected || poolProfilePending) return null;
         if (backendTarget.configuredBackendId) {
             return params.runtimeCarrierAgentId ?? null;
         }
@@ -169,7 +206,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         // For built-in backends the backend id is already a canonical agent id.
         // For plugin-contributed backends the provider may still override it.
         return resolveCatalogAgentIdForBackendTarget(backendTarget) ?? backendTarget.backendId;
-    }, [backendTarget, params.runtimeCarrierAgentId, teamCatalogSelected]);
+    }, [backendTarget, params.runtimeCarrierAgentId, poolProfilePending, teamCatalogSelected]);
 
     const dynamicProbeEnabled = React.useMemo(() => {
         if (!agentType) return false;
@@ -192,6 +229,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     const usesHostedCatalog = params.retainedCloudSession === true
         || probeContextCapabilityParams?.runtimeDescriptorV1?.agent.source === 'cloud';
     const { homeCloudModels } = params;
+    const readHomeCatalog = Boolean(homeCloudModels || borrowedPool);
     const hostedCatalogUnlisted = usesHostedCatalog && !params.selectedMachineId && !homeCloudModels;
     const modelSuccessCacheMaxAgeMs = modelListContext?.modelSuccessCacheMaxAgeMs ?? undefined;
 
@@ -210,13 +248,15 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             providerConnectionId: params.providerConnectionId ?? null,
             serverId: catalogServerId,
             cwd: homeCatalogKey ? null : params.cwd ?? null,
-            extraKeySuffixParts: homeCatalogKey ? undefined : probeContextCacheKeySuffixParts,
+            extraKeySuffixParts: homeCatalogKey ? undefined : borrowedPool
+                ? [borrowedPool.scope.accountId, borrowedPool.serviceKey, borrowedPool.groupId, borrowedPool.credential.teamId, borrowedPool.credential.resourceId]
+                : probeContextCacheKeySuffixParts,
         });
-    }, [agentType, backendTargetKey, catalogServerId, homeCatalogKey, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
+    }, [agentType, backendTargetKey, borrowedPool, catalogServerId, homeCatalogKey, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
 
     // The identity of the rows this hook holds. A config-only re-key reads again but keeps showing them.
     const catalogScopeKey = React.useMemo(() => {
-        if (homeCatalogKey) return preflightModelsKey;
+        if (readHomeCatalog) return preflightModelsKey;
         if (!backendTargetKey || !agentType) return null;
         return buildDynamicModelProbeCacheKey({
             machineId: params.selectedMachineId,
@@ -226,11 +266,11 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             cwd: params.cwd ?? null,
             extraKeySuffixParts: withoutNewSessionConfigOptionKeyParts(probeContextCacheKeySuffixParts),
         });
-    }, [agentType, backendTargetKey, homeCatalogKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, preflightModelsKey, probeContextCacheKeySuffixParts]);
+    }, [agentType, backendTargetKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, preflightModelsKey, probeContextCacheKeySuffixParts, readHomeCatalog]);
 
     React.useEffect(() => {
         const core = agentType ? getAgentCore(agentType) : null;
-        if (!preflightModelsKey || !agentType || core?.model?.dynamicProbe === 'static-only' || core?.model?.supportsSelection === false) {
+        if (!preflightModelsKey || !agentType || (!borrowedPool && (core?.model?.dynamicProbe === 'static-only' || core?.model?.supportsSelection === false))) {
             setPreflightModels(null);
             preflightModelsRef.current = null;
             setPreflightModelsTargetKey(null);
@@ -260,12 +300,12 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             const accessRefused = credentialMissing || entry?.errorCode === 'credential_scope_denied'
                 || entry?.errorCode === 'credential_unavailable' || entry?.errorCode === 'action_account_scope_changed'
                 || entry?.failureCause?.actionCause?.httpStatus === 401 || entry?.failureCause?.actionCause?.httpStatus === 403;
-            if (homeCloudModels && (accessRefused || ((!entry || failed) && !params.retainedCloudSession))) {
+            if (readHomeCatalog && (accessRefused || ((!entry || failed) && !params.retainedCloudSession))) {
                 setPreflightModels(null);
                 preflightModelsRef.current = null;
                 setPreflightModelsTargetKey(null);
                 setRefreshedAt(null);
-            } else if (entry?.kind === 'success' && (!homeCloudModels || !failed)) {
+            } else if (entry?.kind === 'success' && (!readHomeCatalog || !failed)) {
                 setPreflightModels(entry.value);
                 preflightModelsRef.current = entry.value;
                 setPreflightModelsTargetKey(backendTargetKey);
@@ -278,7 +318,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             setFailure({ reason: entry?.reason, errorCode: entry?.errorCode, retryable: entry?.retryable,
                 requestDisposition: entry?.requestDisposition, failureCause: entry?.failureCause, diagnosticDetail: entry?.diagnosticDetail });
         };
-        if (!homeCloudModels && cacheEntry?.kind === 'success') {
+        if (!readHomeCatalog && cacheEntry?.kind === 'success') {
             applyEntry(cacheEntry);
         } else {
             if (!scopeStable) {
@@ -288,13 +328,13 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
                 setRefreshedAt(null);
             }
             // A new opening awaits the Home. An in-place refresh keeps rows already shown.
-            applyEntry(homeCloudModels ? null : cacheEntry);
+            applyEntry(readHomeCatalog ? null : cacheEntry);
         }
         setProbePhase('idle');
         const scheduleRetry = (entry: DynamicModelProbeCacheEntry | null) => {
             if (retryTimeout) clearTimeout(retryTimeout);
             retryTimeout = null;
-            if (homeCloudModels || !enabled || !presentation.get()) return;
+            if (readHomeCatalog || !enabled || !presentation.get()) return;
             const retryAt = dynamicModelProbeRetryAt(entry);
             if (retryAt === null) return;
             // The cache owns the fast-retry budget for every consumer of this catalog;
@@ -310,7 +350,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             let cancelled = false;
             const controller = new AbortController();
             let firstObserver = false;
-            const unsubscribe = homeCloudModels ? undefined : subscribeDynamicModelProbeCache(preflightModelsKey, () => {
+            const unsubscribe = readHomeCatalog ? undefined : subscribeDynamicModelProbeCache(preflightModelsKey, () => {
                 const entry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
                 applyEntry(entry);
                 scheduleRetry(entry);
@@ -322,8 +362,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             // unavailable/unknown outcomes keep their existing retry/Action policy.
             const cacheEntry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
             // A catalog that changed while hidden is shown as soon as the surface is presented again.
-            if (!homeCloudModels && cacheEntry !== appliedEntry) applyEntry(cacheEntry);
-            const revalidate = Boolean(homeCloudModels) || cacheEntry?.kind === 'success' && dynamicModelProbeRetryAt(cacheEntry) === null
+            if (!readHomeCatalog && cacheEntry !== appliedEntry) applyEntry(cacheEntry);
+            const revalidate = readHomeCatalog || cacheEntry?.kind === 'success' && dynamicModelProbeRetryAt(cacheEntry) === null
                 && cacheEntry.reason !== 'outcomeUnknown' && cacheEntry.retryable !== false
                 && (firstObserver || isDynamicModelProbePending(preflightModelsKey));
             if (!force && !revalidate && isDynamicModelProbeCacheFresh(cacheEntry)) {
@@ -334,6 +374,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
                 const discovery = homeCloudModels ? discoverHomeCloudModels({
                     cacheKey: preflightModelsKey, scope: homeCloudModels.scope,
                     selection: homeCloudModels.selection, signal: controller.signal,
+                }) : borrowedPool && backendTargetKey && params.selectedMachineId ? discoverBorrowedPoolModels({
+                    cacheKey: preflightModelsKey, scope: borrowedPool.scope, credential: borrowedPool.credential,
+                    agentTargetKey: backendTargetKey, machineId: params.selectedMachineId, signal: controller.signal,
                 }) : discoverMachineModels({
                     cacheKey: preflightModelsKey,
                     agentType,
@@ -368,12 +411,12 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
                 if (retryTimeout) clearTimeout(retryTimeout);
             };
         });
-    }, [agentType, backendTargetForProbe, backendTargetKey, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, homeCloudModels, hostedCatalogUnlisted, presentation, params.capabilityServerId, params.cwd, params.selectedMachineId, params.retainedCloudSession, refreshNonce, retryNonce, probeContextCapabilityParams]);
+    }, [agentType, backendTargetForProbe, backendTargetKey, borrowedPool, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, homeCloudModels, hostedCatalogUnlisted, presentation, params.capabilityServerId, params.cwd, params.selectedMachineId, params.retainedCloudSession, readHomeCatalog, refreshNonce, retryNonce, probeContextCapabilityParams]);
 
     const hasCurrentIdentity = lastCacheKeyRef.current === catalogScopeKey;
     // A remounted picker renders before its effect can adopt the retained
     // snapshot. Read that exact current key so the first frame keeps its rows.
-    const retainedEntry = !homeCloudModels && dynamicProbeEnabled && !hasCurrentIdentity && preflightModelsKey
+    const retainedEntry = !readHomeCatalog && dynamicProbeEnabled && !hasCurrentIdentity && preflightModelsKey
         ? readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs) : null;
     const observedModels = hasCurrentIdentity ? preflightModels
         : retainedEntry?.kind === 'success' ? retainedEntry.value : null;
@@ -418,7 +461,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             : null;
         const refreshErrorMessage = ordinaryProgramMissing && listedOn && listed !== params.selectedMachineId
             ? t('settingsAgents.detailPage.notInstalledOnMachine', { machine: getMachineDisplayName(listedOn) ?? listedOn.id })
-            : connectedAccountSelected && listedOn?.isShared && hasCurrentIdentity && failure.errorCode
+            : !usesBorrowedPoolCatalog && connectedAccountSelected && listedOn?.isShared && hasCurrentIdentity && failure.errorCode
             ? t('settingsProviders.errors.ownComputerNeededDescription')
             : ordinaryProgramMissing && agentType
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
@@ -438,10 +481,11 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
             ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted && canRefresh ? { onRefresh } : {}),
         };
-    }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, probeUsesPreset, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId]);
+    }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, probeUsesPreset, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId, usesBorrowedPoolCatalog]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
-    return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog, usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,
+    return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog && !usesBorrowedPoolCatalog, usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,
+        connectedServicesForProviderProjection, usesBorrowedPoolCatalog,
         preflightModelsTargetKey: currentModels ? currentModelsTargetKey : null,
         unavailableConfiguredDefaultModel, modelOptions, probe };
 

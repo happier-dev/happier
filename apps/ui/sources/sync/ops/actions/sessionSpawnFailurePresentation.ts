@@ -374,6 +374,7 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
         case 'account_mode_downgrade_unverified':
         case 'connected_account_own_machine_required':
         case 'connected_account_not_lendable':
+        case 'team_credential_model_selection_required':
         case 'access_only_expired':
         case 'access_only_expiry_unavailable':
         case 'github_account_access_required':
