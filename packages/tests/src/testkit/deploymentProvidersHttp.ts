@@ -31,6 +31,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
   ] as const;
   const supabase = { organizationSlug: 'journey-organization', projectRef: 'journey-supabase' };
   let rejectNextManagedQuery = false;
+  let rejectNextSupabasePooler = false;
   let vercelDeleted = false;
   let cloudflareWorkerExists = false;
   let cloudflareTriggerExists = false;
@@ -41,6 +42,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
   let cloudflareDomainAttached = false;
   let rejectNextVercelDeployment = false;
   let rejectNextCloudflareDeployment = false;
+  const unexpectedRequests: string[] = [];
   const proxy = await startConnectedAccountTlsRecordingProxy({
     additionalDnsNames: [...providerHosts],
     async responseForRequest(request) {
@@ -215,6 +217,15 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
           name: branch.name, persistent: branch.name === 'production', preview_project_status: 'ACTIVE_HEALTHY' })));
         for (const branch of managedBranches) {
           if (method === 'GET' && path === `/v1/projects/${branch.supabaseRef}`) return ok(project(branch.supabaseRef, branch.name));
+          if (method === 'GET' && path === `/v1/projects/${branch.supabaseRef}/config/database/pooler` && managedAddress) {
+            if (rejectNextSupabasePooler) {
+              rejectNextSupabasePooler = false;
+              return ok({ message: 'Fixture pooler unavailable' }, 503);
+            }
+            const { hostname, port } = managedAddress();
+            return ok([{ db_host: hostname, db_port: Number(port), db_user: `postgres.${branch.supabaseRef}`,
+              db_name: 'postgres', pool_mode: 'session' }]);
+          }
           if (method === 'GET' && path === `/v1/branches/${branch.supabaseRef}` && managedAddress) {
             const { hostname, port } = managedAddress();
             return ok({ ref: branch.supabaseRef, db_host: hostname, db_port: Number(port) });
@@ -240,7 +251,9 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
           }
         }
       }
-      throw new Error(`Unexpected provider HTTP: ${method} ${url.hostname}${path}`);
+      const message = `Unexpected provider HTTP: ${method} ${url.hostname}${path}`;
+      unexpectedRequests.push(message);
+      return ok({ message }, 501);
     },
   });
   let routing: Awaited<ReturnType<typeof routeDeploymentProviderHttp>>;
@@ -266,8 +279,10 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
     rejectNextCloudflareDeployment() { rejectNextCloudflareDeployment = true; },
     /** Supabase answers the next read with 429. */
     rejectNextManagedQuery() { rejectNextManagedQuery = true; },
+    rejectNextSupabasePooler() { rejectNextSupabasePooler = true; },
     async stop() {
       try { await routing.stop(); } finally { await proxy.stop(); }
+      if (unexpectedRequests.length > 0) throw new Error(unexpectedRequests.join('\n'));
     },
   };
 }

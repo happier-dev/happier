@@ -53,3 +53,17 @@ it.each(['in-process', 'daemon preload'] as const)('records provider HTTPS after
     await boundary?.stop();
   }
 });
+
+it('answers an unexpected provider request and reports it when the fixture stops', async () => {
+  const { startDeploymentProvidersHttp } = await import('./deploymentProvidersHttp');
+  const boundary = await startDeploymentProvidersHttp();
+  const path = '/v1/projects/journey-preview/unexpected';
+  const message = `Unexpected provider HTTP: GET api.supabase.com${path}`;
+  try {
+    const response = await boundary.fetch(`https://api.supabase.com${path}`);
+    expect(response.status).toBe(501);
+    expect(await response.json()).toMatchObject({ message });
+  } finally {
+    await expect(boundary.stop()).rejects.toThrow(message);
+  }
+});
