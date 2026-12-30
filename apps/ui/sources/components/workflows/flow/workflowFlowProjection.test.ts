@@ -55,7 +55,7 @@ describe('definition flow projection', () => {
     expect(projectWorkflowFlow(definition([{ ...unnamed, name: 'Inspect' }]), {}, {}, { presentation: 'run' })
       .nodesById.get(unnamed.id)?.label).toBe('Inspect');
   });
-  it('names an unnamed step on the editor map by its first prompt line, on one line, as its List card does', () => {
+  it('uses the bounded first prompt line as the name of an unnamed step on the editor map', () => {
     const asks = 'Read every issue on the board and write one short triage note for each of them';
     const { nodesById } = projectWorkflowFlow(definition([
       step('asks', `\n  ${asks}  \nthen report`),
@@ -63,8 +63,10 @@ describe('definition flow projection', () => {
       step('empty', ''),
       { kind: 'wait', id: 'check', document: { text: 'Approve the notes', references: [], attachments: [] } },
     ]), {}, {}, { cardNames: true });
-    // The whole line is the name; only its drawing is cut.
-    expect(nodesById.get('asks')).toMatchObject({ label: asks, labelLines: 1 });
+    expect(nodesById.get('asks')).toMatchObject({
+      label: 'Read every issue on the board and write one short triage not…',
+      labelLines: 1,
+    });
     expect(nodesById.get('check')).toMatchObject({ label: 'Approve the notes', labelLines: 1 });
     expect(nodesById.get('named')?.label).toBe('Sort the issues');
     expect(nodesById.get('named')).not.toHaveProperty('labelLines');
