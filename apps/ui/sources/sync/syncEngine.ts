@@ -2635,16 +2635,16 @@ class Sync {
     private getAppliedTransportTarget(): SyncServerTarget | null {
         const target = this.appliedServerTarget;
         if (!target || !target.serverId.trim() || !target.serverUrl.trim()) return null;
-        const homeCarrier = getActiveServerHomeCarrier();
-        if ((target.homeCarrier ?? null) === homeCarrier) return target;
         const published = getActiveServerSnapshot();
-        // Fresh work may capture a new browser lease only within the applied
-        // Home. Previously prepared work still requires its exact ApiSocket target.
-        if (target.serverId === published.serverId && target.serverUrl === published.serverUrl
-            && target.generation === published.generation) {
-            return { ...target, carrier: published.carrier, runtimeOrigin: published.runtimeOrigin, homeCarrier };
-        }
-        return target;
+        // Fresh work borrows the applied Home's current transport publication.
+        // Previously prepared work still requires its exact ApiSocket target.
+        if (target.serverId !== published.serverId || target.serverUrl !== published.serverUrl
+            || target.generation !== published.generation) return target;
+        const homeCarrier = getActiveServerHomeCarrier();
+        const certificateEndpoint = getActiveServerCertificateEndpoint() ?? undefined;
+        if (target.carrier === published.carrier && target.runtimeOrigin === published.runtimeOrigin
+            && (target.homeCarrier ?? null) === homeCarrier && target.certificateEndpoint === certificateEndpoint) return target;
+        return { ...target, carrier: published.carrier, runtimeOrigin: published.runtimeOrigin, homeCarrier, certificateEndpoint };
     }
 
     /**
@@ -15663,6 +15663,9 @@ class Sync {
                       publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
                   }
               }
+              // A read already in flight may have started before this subscription.
+              // Its resume slot can be joined, but it cannot consume this wake.
+              if (this.resumeInFlight) this.requestChangesCatchUp();
               fireAndForget(this.resumeSync('socket-reconnect'), { tag: 'Sync.resumeSync.socket-reconnect' });
           });
       }

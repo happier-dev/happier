@@ -2221,6 +2221,11 @@ class ApiSocket {
         for (const detach of this.detachSocketTransportListeners.splice(0)) detach();
         this.accountEncryptionObservation?.dispose('transport-withdrawal', { retainAdmitted: candidate !== undefined });
         if (!candidate) {
+            // Installing a different route detaches the old disconnect listener.
+            // Carry that subscription gap to the replacement's connected event.
+            if (this.socketTransport && this.socketTransportKey !== target.key) {
+                this.pendingReconnectNotification = true;
+            }
             void this.socketTransport?.disconnect({ intentional: true });
             void this.socketTransport?.destroy();
         }
