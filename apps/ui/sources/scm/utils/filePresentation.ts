@@ -15,7 +15,7 @@ export type FileViewerClass = Readonly<{
     labelKey: string;
 }>;
 
-type FileKindRow = Readonly<{ extensions: readonly string[]; mimeType: string; kind: FileViewerKind; labelKey?: string; alphaCapable?: boolean }>;
+type FileKindRow = Readonly<{ extensions: readonly string[]; mimeType: string; kind: FileViewerKind; labelKey?: string; alphaCapable?: boolean; zipContainer?: true }>;
 const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['png'], mimeType: 'image/png', kind: 'image', labelKey: 'files.kind.png' },
     { extensions: ['jpg', 'jpeg'], mimeType: 'image/jpeg', kind: 'image', labelKey: 'files.kind.jpeg' },
@@ -42,7 +42,7 @@ const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['ogg', 'oga'], mimeType: 'audio/ogg', kind: 'audio', labelKey: 'files.kind.ogg' },
     { extensions: ['m4a'], mimeType: 'audio/mp4', kind: 'audio', labelKey: 'files.kind.aac' },
     { extensions: ['zip'], mimeType: 'application/zip', kind: 'binary', labelKey: 'files.kind.zip' },
-    { extensions: ['epub'], mimeType: 'application/epub+zip', kind: 'binary' },
+    { extensions: ['epub'], mimeType: 'application/epub+zip', kind: 'binary', zipContainer: true },
     { extensions: ['tar'], mimeType: 'application/x-tar', kind: 'binary', labelKey: 'files.kind.tar' },
     { extensions: ['gz'], mimeType: 'application/gzip', kind: 'binary', labelKey: 'files.kind.gzip' },
     { extensions: ['rar'], mimeType: 'application/vnd.rar', kind: 'binary', labelKey: 'files.kind.rar' },
@@ -52,11 +52,11 @@ const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['elf', 'so'], mimeType: 'application/x-elf', kind: 'binary', labelKey: 'files.kind.elf' },
     { extensions: ['dylib', 'macho'], mimeType: 'application/x-mach-binary', kind: 'binary', labelKey: 'files.kind.machO' },
     { extensions: ['doc'], mimeType: 'application/msword', kind: 'binary', labelKey: 'files.kind.office' },
-    { extensions: ['docx'], mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'binary', labelKey: 'files.kind.office' },
+    { extensions: ['docx'], mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'binary', labelKey: 'files.kind.office', zipContainer: true },
     { extensions: ['xls'], mimeType: 'application/vnd.ms-excel', kind: 'binary', labelKey: 'files.kind.office' },
-    { extensions: ['xlsx'], mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', kind: 'binary', labelKey: 'files.kind.office' },
+    { extensions: ['xlsx'], mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', kind: 'binary', labelKey: 'files.kind.office', zipContainer: true },
     { extensions: ['ppt'], mimeType: 'application/vnd.ms-powerpoint', kind: 'binary', labelKey: 'files.kind.office' },
-    { extensions: ['pptx'], mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', kind: 'binary', labelKey: 'files.kind.office' },
+    { extensions: ['pptx'], mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', kind: 'binary', labelKey: 'files.kind.office', zipContainer: true },
     { extensions: ['woff'], mimeType: 'font/woff', kind: 'binary', labelKey: 'files.kind.font' },
     { extensions: ['woff2'], mimeType: 'font/woff2', kind: 'binary', labelKey: 'files.kind.font' },
     { extensions: ['ttf'], mimeType: 'font/ttf', kind: 'binary', labelKey: 'files.kind.font' },
@@ -117,7 +117,9 @@ export function resolveFileViewerKind(input: Readonly<{
     if (!specificMime) row = FILE_KINDS.find((entry) => entry.extensions.includes(extension ?? ''));
     if (input.head && (!extension || !specificMime)) {
         const magic = magicMimeType(input.head);
-        if (magic) row = FILE_KINDS.find((entry) => entry.mimeType === magic)
+        // The bytes of these formats only say ZIP; the file's own name is more precise.
+        const namedContainer = magic === 'application/zip' && row?.zipContainer === true;
+        if (magic && !namedContainer) row = FILE_KINDS.find((entry) => entry.mimeType === magic)
             ?? { extensions: [], mimeType: magic, kind: 'code' };
     }
     let kind: FileViewerKind = row?.kind ?? (specificMime

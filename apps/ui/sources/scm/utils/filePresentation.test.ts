@@ -118,6 +118,21 @@ describe('resolveFileViewerKind', () => {
         expect(resolveFileViewerKind({ path: 'upload', head })).toMatchObject({ kind: 'code', mimeType: 'text/plain' });
     });
 
+    it('keeps the type of a format stored in a ZIP container', () => {
+        const head = new Uint8Array([80, 75, 3, 4]);
+        for (const [path, mimeType] of [
+            ['Letter.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+            ['Prices.XLSX', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+            ['Deck.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+            ['book.epub', 'application/epub+zip'],
+            ['archive.zip', 'application/zip'],
+            ['upload', 'application/zip'],
+            ['photo.png', 'application/zip'],
+        ] as const) {
+            expect(resolveFileViewerKind({ path, head })).toMatchObject({ kind: 'binary', mimeType });
+        }
+    });
+
     it('refines supplied generic bytes without reading anything itself', () => {
         const bytes = (text: string) => new TextEncoder().encode(text);
         expect(resolveFileViewerKind({ path: 'upload', head: bytes('%PDF-1.7') }).kind).toBe('pdf');
