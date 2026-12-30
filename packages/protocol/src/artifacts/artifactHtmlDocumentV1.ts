@@ -501,7 +501,7 @@ function sanitizeSnapshotChildren(parent: ParentNode, saved: boolean): void {
       }
       if (name === 'src') return (tag === 'img' || tag === 'input') && isInlineImage(value);
       if (name === 'poster' || name === 'background') return isInlineImage(value);
-      if (password && name === 'value') return /^[•]*$/u.test(value);
+      if (password && name === 'value') return /^\u2022*$/u.test(value);
       return true;
     });
     if (href) child.attrs.push({ name: SNAPSHOT_LINK, value: href });
