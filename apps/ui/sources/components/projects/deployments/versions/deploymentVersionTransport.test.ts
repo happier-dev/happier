@@ -384,7 +384,10 @@ describe('the Deployment Changes Home read', () => {
                     : DeploymentVersionSaveInputV1Schema.parse(input).content;
                 if (!replacement) throw new Error('Expected the rewritten private draft');
                 content = replacement;
-                return { body: { environmentId, key, revision: ++rowRevision } };
+                const write = { environmentId, key, revision: ++rowRevision };
+                return { body: operation === 'start'
+                    ? { ...write, testId: 'offer-test', round: 1, allocationRevision: write.revision }
+                    : write };
             },
         });
         await homes.setActionPolicy(serverId, [action, 'projects.sources.read'], 'ui', 'allowed');
@@ -491,7 +494,8 @@ describe('the Deployment Changes Home read', () => {
                 expect(input).not.toHaveProperty('counted');
                 test = { id: 'experiment', ruleId: 'rollout', shares, allocationRevision: 2, round: 1,
                     startedAtMs: 2, newVisitorsUntilMs: null, resultOnMs: null, state: 'running', endedAtMs: null, keptVersionId: null };
-                return success();
+                const { body } = success();
+                return { body: { ...body, testId: test.id, round: test.round, allocationRevision: test.allocationRevision } };
             },
         });
         homes.answer(serverId, stopPath, {

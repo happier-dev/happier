@@ -53,7 +53,8 @@ describe('counted Start and its frozen reading at the App front door', () => {
             also: [], limits: [], participation: 100, groupId: null, smallest: 0, startsAtMs: null, weeks: 2, decides: 'person',
         }, shares, null, now)!;
         const startPath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1).replace(':environmentId', environmentId);
-        homes.answer(serverId, startPath, { body: { environmentId, key, revision: 2 } });
+        const split = { testId: 't', round: 2, allocationRevision: 2 };
+        homes.answer(serverId, startPath, { body: { environmentId, key, revision: 2, ...split } });
 
         const actions = createDeploymentVersionActions(lifetime, projectSourceId);
         const started = await actions.start({ environmentId, key, expectedRevision: 1, shares,
@@ -73,7 +74,7 @@ describe('counted Start and its frozen reading at the App front door', () => {
         expect(write).toMatchObject({ counted: { decision: 'manual', comparison: prepared.comparison } });
         const content = DeploymentVersionStartInputV1Schema.parse(write).counted?.content;
         expect(content).toBeDefined();
-        const result = AnalyticsVersionComparisonResultV1Schema.parse({ testId: 't', round: 2, allocationRevision: 2,
+        const result = AnalyticsVersionComparisonResultV1Schema.parse({ ...split,
             readAt: prepared.dates.resultOnMs, case: 'too-few', keepVersion: null, qualifyingVersions: [], gaps: [], versions: [],
             arrival: [], display: [], goals: [], limits: [], cohorts: [],
         });
@@ -81,7 +82,7 @@ describe('counted Start and its frozen reading at the App front door', () => {
             { id: 'original', value: { kind: 'text', text: 'first' } },
             { id: 'challenger', value: { kind: 'text', text: 'second' } },
         ], rules: [{ id: 'rollout', versionId: 'original', kind: 'everyone', off: false }], allowedOrigins: [],
-        test: { id: 't', ruleId: 'rollout', shares, allocationRevision: 2, round: 2, startedAtMs: now,
+        test: { id: split.testId, ruleId: 'rollout', shares, allocationRevision: split.allocationRevision, round: split.round, startedAtMs: now,
             newVisitorsUntilMs: prepared.dates.newVisitorsUntilMs, resultOnMs: prepared.dates.resultOnMs, state: 'finished',
             keptVersionId: null, endedAtMs: prepared.dates.resultOnMs } };
         const saved = DeploymentVersionListResultV1Schema.parse({ items: [
@@ -106,7 +107,8 @@ describe('counted Start and its frozen reading at the App front door', () => {
             const restartedAt = prepared.dates.resultOnMs + 100;
             const restartedEnrollmentEnd = restartedAt + 86_400_000;
             const restartedResultOn = restartedEnrollmentEnd + 86_400_000;
-            homes.answer(serverId, startPath, { body: { environmentId, key, revision: 4 } });
+            const nextSplit = { testId: split.testId, round: 3, allocationRevision: 4 };
+            homes.answer(serverId, startPath, { body: { environmentId, key, revision: 4, ...nextSplit } });
             const ordinary = await actions.start({
                 environmentId, key, expectedRevision: 3, shares,
                 newVisitorsUntilMs: restartedEnrollmentEnd,
@@ -117,7 +119,7 @@ describe('counted Start and its frozen reading at the App front door', () => {
             if (!previous?.mayChange || !serving.test) throw new Error('Expected the version saved by counted Start');
             homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { body: DeploymentVersionListResultV1Schema.parse({ items: [{
                 ...previous, revision: 4, serving: { ...serving, test: {
-                    ...serving.test, allocationRevision: 4, round: 3, state: 'running', endedAtMs: null,
+                    ...serving.test, allocationRevision: nextSplit.allocationRevision, round: nextSplit.round, state: 'running', endedAtMs: null,
                     startedAtMs: restartedAt,
                     newVisitorsUntilMs: restartedEnrollmentEnd,
                     resultOnMs: restartedResultOn,

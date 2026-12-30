@@ -71,7 +71,7 @@ export const VersionsChoiceContent = React.memo(function VersionsChoiceContent({
                 <SegmentedTabBar tabs={COUNT_TABS} activeTabId={String(versions)} role="radiogroup" testIDPrefix="new-change.versions" onSelectTab={(count) => onVersions(Number(count))} />
             </View>
             {step ? <SelectionList rootStep={step} selectedOptionId={drawWith?.agentId ?? agent?.agentId} onSelect={() => {}} onRequestClose={() => {}} optionPresentation="menu" /> : null}
-            {onReach ? <SelectionList rootStep={reachStep} selectedOptionId={reach} onSelect={() => {}} onRequestClose={() => {}} optionPresentation="menu" /> : null}
+            <SelectionList rootStep={reachStep} selectedOptionId={reach} onSelect={() => {}} onRequestClose={() => {}} optionPresentation="menu" />
         </View>
     );
 });
