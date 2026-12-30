@@ -30,6 +30,7 @@ import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-de
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { accountSettingsParse, SessionMetadataTuplePatchV1Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -704,6 +705,75 @@ it('a Run\'s later turns act for the person each one came from, on every road th
     await vi.waitFor(() => { expect([failures, turns]).toEqual([[], ['owner', 'guest']]); }, { timeout: 60_000 });
   } });
 }, 240_000);
+
+it('pauses the attached Run’s quiet reports while its Happier question is open', async () => {
+  const interval = 60_000;
+  const defaults = { settings: { coordinationHelperQuietReport: { afterMinutes: 1 } } };
+  await withAdmittedSessionRun({ resume: true, tools: accountTools, parentPermissionMode: 'yolo',
+    parentMetadata: { machineId: 'admitted-machine' },
+    parentProject: { projectKey: 'quiet-question-project', defaults, readByLead: { projectDefaults: defaults } },
+    registerHomeRoutes: homeRoutes(true), async run(fixture) {
+    const { session, rpc } = fixture;
+    // The test Home supports the existing wait-mode Session protocol.
+    const features = vi.spyOn(session, 'getServerFeaturesSnapshot').mockReturnValue({ status: 'ready',
+      features: FeaturesResponseSchema.parse({ features: {}, capabilities: {
+        accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 4,
+          declarationTransport: 'http-header-and-socket-auth-v1' },
+      } }),
+    });
+    const child = createNativeSessionBoundary();
+    fixture.nativeOpen.mockImplementationOnce(child.open);
+    const signal = new AbortController().signal;
+    const takeQuietReport = () => session.takeExecutionRunWorkerUpdate(signal);
+    const lead = await openSessionAgent(fixture, null, 'start-quiet-helper', 'yolo', createTurnRequester(session));
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    try {
+      const started = await call(lead.client, 'execution.run.start', {
+        intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Inspect the workspace.',
+        permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        modelSelection: null, connectedServices: null,
+      });
+      expect(started, started.text).toMatchObject({ isError: false });
+      const { runId } = ExecutionRunStartResponseSchema.parse(JSON.parse(started.text));
+      await vi.waitFor(() => expect(child.inputs).toHaveLength(1));
+      expect((await readRetainedExecutionRunRecord(runId))?.state.launch?.tellLeadWhenQuietAfterMs).toBe(interval);
+      const mcp = child.opens[0]?.mcpServers?.happier;
+      if (!mcp || !('command' in mcp)) throw new Error('Expected the MCP bridge given to the Run');
+      const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(mcp.env ?? {}),
+        bearerToken: mcp.env?.[SESSION_MCP_BEARER_ENV] });
+      try {
+        await vi.advanceTimersByTimeAsync(interval);
+        await vi.waitFor(async () => {
+          const report = await takeQuietReport();
+          expect(report?.update).toMatchObject({ workerId: runId, wake: 'quiet' });
+          report!.acknowledgeAccepted();
+        });
+        child.emit({ kind: 'message-delta', text: 'I need one decision.' });
+        const reply = await call(tools.client, 'session.needs_you.raise', {
+          mode: 'wait', type: 'decision', questions: [{ id: 'format', prompt: 'Which format?', type: 'singleChoice', choices: [{ id: 'text', label: 'Plain text' }] }],
+        });
+        expect(reply, reply.text).toMatchObject({ isError: false });
+        const entry = Object.entries(session.getAgentStateSnapshot()?.requests ?? {})
+          .find(([, request]) => request.questionV1?.mode === 'wait');
+        expect(entry?.[1]).toMatchObject({ kind: 'user_action' });
+        const requestId = entry![0];
+        await vi.advanceTimersByTimeAsync(interval * 2);
+        // Stop settles the retained writes made by the quiet deadline.
+        await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, { verifiedPeerAuthority: 'present_user' });
+        expect.soft((await session.prepareExecutionRunWorkerUpdates({ signal })).map(item => item.update))
+          .not.toContainEqual(expect.objectContaining({ workerId: runId, wake: 'quiet' }));
+        await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId])
+          .toMatchObject({ status: 'canceled' }));
+      } finally {
+        await tools.close();
+      }
+    } finally {
+      vi.useRealTimers();
+      features.mockRestore();
+      await lead.close();
+    }
+  } });
+}, 30_000);
 
 it('a Run that goes on asks before a command, as its first turn did, and never may more than who goes on with it', async () => {
   await withAdmittedSessionRun({ resume: true, tools: accountTools, parentPermissionMode: 'yolo', parentMetadata: { machineId: 'admitted-machine' },

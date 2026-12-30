@@ -30,6 +30,7 @@ import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type ActionExecutorResult = ActionExecuteResult;
+type RuntimeRunContext = Pick<ActionExecutorContext, 'runtimeRunId' | 'runtimeRunOccurrenceId'>;
 
 type ActionExecutorLike = Readonly<{
   execute: (
@@ -48,6 +49,7 @@ type ActionExecutorLike = Readonly<{
       sessionInputSource?: unknown;
       sessionAgentSpawnPolicyV1?: unknown;
       runtimeRunId?: string;
+      runtimeRunOccurrenceId?: string;
       actionsSettings?: ActionsSettingsV1 | null;
       actionRequestId?: string | null;
       signal?: AbortSignal;
@@ -148,7 +150,7 @@ async function buildActionExecutorContext(params: Readonly<{
   sessionInputVia?: 'action' | 'mcp';
   sessionAgentSpawnPolicyV1?: unknown;
   getSessionAgentSpawnPolicyV1?: ((signal?: AbortSignal) => unknown) | null;
-  resolveRuntimeRunId?: () => string | undefined;
+  resolveRuntimeRunContext?: () => RuntimeRunContext | undefined;
   actionsSettings?: ActionsSettingsV1 | null;
   expectedContributorOccurrenceId?: string;
   sessionListAccess?: 'current_session' | 'led_subtree';
@@ -169,6 +171,7 @@ async function buildActionExecutorContext(params: Readonly<{
   sessionAgentSpawnPolicyV1?: unknown;
   actionsSettings?: ActionsSettingsV1 | null;
   runtimeRunId?: string;
+  runtimeRunOccurrenceId?: string;
   actionRequestId?: string | null;
   expectedContributorOccurrenceId?: string;
   sessionListAccess?: 'current_session' | 'led_subtree';
@@ -233,7 +236,9 @@ async function buildActionExecutorContext(params: Readonly<{
       ? await params.getSessionAgentSpawnPolicyV1(signal)
       : params.sessionAgentSpawnPolicyV1;
   const origin = params.options?.approvalOrigin;
-  const runtimeRunId = (params.surface === 'agent' || params.surface === 'voice') ? params.resolveRuntimeRunId?.() : undefined;
+  const runtimeRunContext = (params.surface === 'agent' || params.surface === 'voice')
+    ? params.resolveRuntimeRunContext?.()
+    : undefined;
   const explicitActionRequestId = params.options?.actionRequestId;
   const actionRequestId = typeof explicitActionRequestId === 'string'
     && explicitActionRequestId.trim().length > 0
@@ -245,7 +250,7 @@ async function buildActionExecutorContext(params: Readonly<{
       : null;
   return {
     defaultSessionId: params.defaultSessionId,
-    ...(runtimeRunId ? { runtimeRunId } : {}),
+    ...runtimeRunContext,
     ...(params.defaultSessionMachineId ? { defaultSessionMachineId: params.defaultSessionMachineId } : {}),
     ...(params.defaultSessionProjectIds ? { defaultSessionProjectIds: params.defaultSessionProjectIds } : {}),
     surface: params.surface,
@@ -393,7 +398,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
   sessionInputVia?: 'action' | 'mcp';
   sessionAgentSpawnPolicyV1?: unknown;
   getSessionAgentSpawnPolicyV1?: ((signal?: AbortSignal) => unknown) | null;
-  resolveRuntimeRunId?: () => string | undefined;
+  resolveRuntimeRunContext?: () => RuntimeRunContext | undefined;
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
   requiredDirectActionIds?: readonly ActionId[];
@@ -476,7 +481,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionInputVia: params.sessionInputVia,
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
-          resolveRuntimeRunId: params.resolveRuntimeRunId,
+          resolveRuntimeRunContext: params.resolveRuntimeRunContext,
           actionsSettings: currentActionsSettings,
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId: resolveExpectedContributorOccurrenceId({ actionId, pluginToolCatalog: params.pluginToolCatalog }),
@@ -590,7 +595,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionInputVia: params.sessionInputVia,
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
-          resolveRuntimeRunId: params.resolveRuntimeRunId,
+          resolveRuntimeRunContext: params.resolveRuntimeRunContext,
           actionsSettings: currentActionsSettings,
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId:

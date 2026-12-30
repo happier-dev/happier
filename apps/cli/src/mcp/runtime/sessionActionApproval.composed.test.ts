@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import type { AgentState } from '@/api/types';
@@ -13,7 +16,8 @@ import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSwapAwareRpcHandlerRegistrar } from '@/agent/runtime/session/loop/createSwapAwareRpcHandlerRegistrar';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
+import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionDaemonAuthorityFixture } from './sessionDaemonAuthority.testkit';
 
 // Daemon IPC is outside the Session process; the MCP/executor/approval owners stay real.
@@ -100,6 +104,124 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
     }
   },
 );
+
+it('returns MCP questions to the Run occurrence that asked, alongside the lead’s question', async () => {
+  const sessionId = 'lead-session';
+  const credentials = { token: 'question-token', encryption: null };
+  const lifetime = new AbortController();
+  // Only the Home and daemon transport are substituted. The original request
+  // goes through the real response handler and returned-input admission.
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    } };
+    if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'question-machine' }),
+    }) } };
+    return { status: 404, data: {} };
+  });
+  const admitReturn = vi.fn<NonNullable<Parameters<typeof registerSessionQuestionAnswerDelivery>[0]['machineAdmissionTransport']>>(
+    async request => ({ status: 'accepted', localId: request.localId }),
+  );
+  const runChanges = vi.fn();
+  const foregroundChanges = vi.fn();
+  const session = createMutableApiSessionClientFixture({ sessionId, metadata: {},
+    agentState: { requests: {}, completedRequests: {} },
+    serverBinding: { serverId: 'question-home', serverUrl: 'https://question-home.test' },
+    overrides: {
+      bindAgentStateRequestStore: store => {
+        store.subscribeToRunRequestChanges(runChanges);
+        store.subscribeToForegroundRequestChanges(foregroundChanges);
+        registerSessionQuestionAnswerDelivery({ store, sessionId, serverUrl: 'https://question-home.test',
+          readCredentials: async () => credentials, readAdmittedCause: async () => undefined,
+          machineAdmissionTransport: admitReturn, signal: lifetime.signal });
+      },
+      getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: {}, capabilities: { accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2,
+          currentProtocolVersion: 4, declarationTransport: 'http-header-and-socket-auth-v1' } },
+      }) }),
+      prepareQuestionTurnYield: () => async () => true,
+    },
+  });
+  new WorkerQuestionHandler(session);
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+    execute: async () => { throw new Error('Own questions use the Session request store'); } });
+  const ask = async (turnId: string, mode: 'wait' | 'continue', run?: { runId: string; occurrenceId: string }) => {
+    const runtime = createHappierMcpServer({ ...session,
+      getWorkDepth: () => run ? 1 : 0, getHostTurnWorkDepth: () => 0,
+      getActiveTurnPermissionWitness: () => ({ turnId, inputId: `input-${turnId}`,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } }),
+      ...(run ? {
+        getAgentStartRunCaller: () => ({ hostSessionId: sessionId, callingRunId: run.runId, callingRunDepth: 1 }),
+        getSessionActionConfirmationBinding: () => ({ turnId, lifetimeSignal: lifetime.signal,
+          isCurrent: () => true, run: { ...run, sidechainId: `side-${run.runId}` } }),
+      } : {}),
+    }, { authorityScope: 'session', sessionCredentials: credentials,
+      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({ v: 1 })) });
+    const client = new Client({ name: turnId, version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await runtime.mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const input = {
+        ...(mode === 'continue' ? { assumption: 'Use plain text' } : {}),
+        mode, type: 'decision', questions: [{ id: 'format', prompt: 'Which format?', type: 'singleChoice',
+          choices: [{ id: 'text', label: 'Plain text' }] }],
+      };
+      const response = CallToolResultSchema.parse(await client.callTool(mode === 'wait'
+        ? { name: 'session_needs_you_raise', arguments: input }
+        : { name: 'action_execute', arguments: { actionId: 'session.needs_you.raise', input } }));
+      expect(response, JSON.stringify(response)).not.toHaveProperty('isError', true);
+      const entry = Object.entries(session.getAgentStateSnapshot()?.requests ?? {}).find(([, row]) => row.turnId === turnId);
+      expect(entry?.[1].questionV1).toMatchObject({ mode });
+      return entry![0];
+    } finally {
+      await client.close();
+      await runtime.mcp.close();
+    }
+  };
+  try {
+    const lead = await ask('lead-turn', 'wait');
+    const first = await ask('first-run-turn', 'wait', { runId: 'first-run', occurrenceId: 'first-occurrence' });
+    const second = await ask('second-run-turn', 'continue', { runId: 'second-run', occurrenceId: 'second-occurrence' });
+    expect(readRunScopedExecutionPermissionRequestIdentity(lead)).toBeNull();
+    expect.soft(readRunScopedExecutionPermissionRequestIdentity(first)).toMatchObject({
+      runId: 'first-run', controllerOccurrenceId: 'first-occurrence',
+    });
+    expect.soft(readRunScopedExecutionPermissionRequestIdentity(second)).toMatchObject({
+      runId: 'second-run', controllerOccurrenceId: 'second-occurrence',
+    });
+    expect.soft(runChanges.mock.calls).toEqual([
+      [expect.objectContaining({ runId: 'first-run', controllerOccurrenceId: 'first-occurrence' })],
+      [expect.objectContaining({ runId: 'second-run', controllerOccurrenceId: 'second-occurrence' })],
+    ]);
+    expect.soft(foregroundChanges).toHaveBeenCalledTimes(1);
+
+    const question = session.getAgentStateSnapshot()?.requests?.[first];
+    if (!question) throw new Error('Expected the original question occurrence');
+    await session.rpcHandlerManager.handleRequest({
+      method: `${sessionId}:session.user_action.answer`, requestId: 'person-answers-run',
+      params: { id: first, turnId: 'first-run-turn', requestCreatedAt: question.createdAt,
+        approved: true, answers: { format: ['text'] } },
+      callerAuthority: 'present_user',
+      authorization: { kind: 'session.permission.respond', sessionId,
+        actor: { kind: 'accountUser', accountId: 'account-owner', relationship: 'owner' } },
+    });
+    expect(session.getAgentStateSnapshot()?.completedRequests?.[first]).toMatchObject({ status: 'approved' });
+    expect(Object.keys(session.getAgentStateSnapshot()?.requests ?? {}).sort()).toEqual([lead, second].sort());
+    await vi.waitFor(() => expect(admitReturn).toHaveBeenCalledTimes(1));
+    expect(admitReturn.mock.calls[0]?.[0]).toMatchObject({ v: 2, recipient: { kind: 'execution_run', runId: 'first-run' },
+      content: { t: 'plain', v: { meta: { happierInputRequestV1: { returnedAnswer: {
+        requestLocalId: first, outcome: 'answer',
+      } } } } },
+    });
+  } finally {
+    lifetime.abort();
+    await daemon.close();
+  }
+});
 
 it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny', 'dialog_open', 'unsupported', 'precise_failure'] as const)('settles MCP terminal controls through the bound Session approval and transport: %s', async decision => {
   const sessionId = 'actionwait-session';

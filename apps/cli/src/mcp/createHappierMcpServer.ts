@@ -1148,9 +1148,11 @@ function createHappierMcpToolRuntime(
       return target ? resolveReviewCommentAgentActor(target, client.sessionId) : null;
     },
     sessionInputVia: opts?.sessionInputVia ?? 'mcp',
-    resolveRuntimeRunId: () => {
+    resolveRuntimeRunContext: () => {
+      const run = client.getSessionActionConfirmationBinding?.()?.run;
+      if (run) return { runtimeRunId: run.runId, runtimeRunOccurrenceId: run.occurrenceId };
       const caller = client.getAgentStartRunCaller?.();
-      return caller && 'callingRunId' in caller ? caller.callingRunId : client.getSessionActionConfirmationBinding?.()?.run?.runId;
+      return caller && 'callingRunId' in caller ? { runtimeRunId: caller.callingRunId } : undefined;
     },
     pluginToolCatalog: opts?.pluginToolCatalog,
     requiredDirectActionIds: initialRequiredDirectActionIds,
