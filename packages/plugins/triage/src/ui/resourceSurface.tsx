@@ -83,8 +83,9 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
   const text = usePluginTranslation();
   const selection = React.useMemo(() => launch === null ? null : ({ sectionId: null, entryRef: launch.entryRef,
     sourceInstanceId: launch.sourceInstance.sourceInstanceId }), [launch]);
+  const [refreshGeneration, setRefreshGeneration] = React.useState(0);
   const { row, completePostMutation, readFailed, exactRead, taskInventory, failure: exactFailure } = useTriagePostMutationRow(
-    null, EMPTY_LANES, selection, null, undefined, { observeTaskInventory: true },
+    null, EMPTY_LANES, selection, null, undefined, { observeTaskInventory: true, onTaskReadWake: () => setRefreshGeneration(generation => generation + 1) },
   );
   const actions = useTriageActions();
   const pins = useTriagePinnedEntries();
@@ -101,7 +102,6 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
   }, []);
   const [fixRetry, setFixRetry] = React.useState<(() => void) | null>(null);
   const reportFixRetry = React.useCallback((retry: (() => void) | null) => { setFixRetry(() => retry); }, []);
-  const [refreshGeneration, setRefreshGeneration] = React.useState(0);
   // Where the list page stops splitting, the entry opened on its own page is the pushed detail, as from the list.
   const paneMinimumWidths = useTriagePaneMinimumWidthsV1();
   // The mounted detail owns its available tabs; page chrome is an optional consumer.

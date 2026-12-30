@@ -1283,6 +1283,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const observedDetail = useTriageEntryDetail(
     props.lastKnown === true || selection === null || observation === null ? null
       : { selection, observation, ...(props.exactRead?.detailData === undefined ? {} : { detailData: props.exactRead.detailData }) },
+    props.refreshGeneration,
   );
   const detail = props.exactReadFailure !== undefined
     ? { kind: 'unreachable' as const, ...props.exactReadFailure, retry: props.completePostMutation }

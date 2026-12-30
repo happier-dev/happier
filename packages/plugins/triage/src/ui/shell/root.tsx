@@ -1427,6 +1427,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     );
     return summary ?? null;
   }, [effectiveConfiguredSources, surface.selection]);
+  const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
   // Explicit opens and restored locations share configured-source admission
   // and the same exact read when their entry is outside the list window.
   const { row: selectedRow, completePostMutation, readFailed, failure: selectedReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
@@ -1435,7 +1436,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     surface.selection,
     window.readOwner,
     selectedSourceSummary?.configurationRowId,
-    { observeTaskInventory: true },
+    { observeTaskInventory: true, onTaskReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
   );
   // On direct detail open (before get-entry settles into selectedRow), overlap
   // entries/read-detail-v1 (session links) with get-entry so they do not serialize.
@@ -1451,10 +1452,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       : null,
     [selectedRow, selectedSourceSummary?.configurationRowId, surface.selection],
   );
-  useTriageEntryDetailPrefetch(detailPrefetchSelection);
+  useTriageEntryDetailPrefetch(detailPrefetchSelection, detailRefreshGeneration);
   // The page's one refresh (lab: "Updated · ⟳"): a press re-reads the list and, once, the open entry through its
   // existing exact read; the generation tells the mounted detail's Activity to re-read its source as well.
-  const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
   const refreshPage = React.useCallback(() => {
     refresh();
     if (surface.selection === null) return;

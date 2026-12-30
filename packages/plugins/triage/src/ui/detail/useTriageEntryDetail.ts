@@ -159,19 +159,22 @@ const prefetchedByHost = new WeakMap<TriageDetailHostV1, Map<string, PrefetchedD
 
 function detailPrefetchKey(
   selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId'>,
+  refreshGeneration: number,
 ): string {
   return JSON.stringify([
     triageEntryRowKey(selection.entryRef),
     selection.sourceInstanceId,
+    refreshGeneration,
   ]);
 }
 
 function adoptPrefetchedDetailRead(
   host: TriageDetailHostV1,
   selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'>,
+  refreshGeneration: number,
 ): PrefetchedDetailRead | null {
   const byKey = prefetchedByHost.get(host);
-  const key = detailPrefetchKey(selection);
+  const key = detailPrefetchKey(selection, refreshGeneration);
   const existing = byKey?.get(key);
   if (existing === undefined || existing.controller.signal.aborted) return null;
   byKey?.delete(key);
@@ -185,6 +188,7 @@ function adoptPrefetchedDetailRead(
  */
 export function useTriageEntryDetailPrefetch(
   selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'> | null,
+  refreshGeneration = 0,
 ): void {
   const hostApi = usePluginHostApi();
   const { active } = usePluginSurfaceActivity();
@@ -194,7 +198,7 @@ export function useTriageEntryDetailPrefetch(
   const sourceInstanceRowId = selection?.sourceInstanceRowId;
   const key = entryRef === undefined || sourceInstanceId === undefined
     ? null
-    : detailPrefetchKey({ entryRef, sourceInstanceId, ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }) });
+    : detailPrefetchKey({ entryRef, sourceInstanceId }, refreshGeneration);
 
   useEffect(() => {
     if (!active || readiness.pending || readiness.ready === false || key === null || entryRef === undefined || sourceInstanceId === undefined) {
@@ -311,6 +315,7 @@ async function readTriageEntryDetailStateThrough(
  */
 export function useTriageEntryDetail(
   source: TriageEntryDetailInputSourceV1 | null,
+  refreshGeneration = 0,
 ): TriageMountedEntryDetailStateV1 | null {
   const hostApi = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
@@ -489,7 +494,7 @@ export function useTriageEntryDetail(
     const current = generation.current;
     const rowId = currentSourceInstanceRowId.current;
     const selection = { entryRef, sourceInstanceId, ...(rowId === undefined ? {} : { sourceInstanceRowId: rowId }) };
-    const adopted = retryGeneration === 0 ? adoptPrefetchedDetailRead(hostApi, selection) : null;
+    const adopted = retryGeneration === 0 ? adoptPrefetchedDetailRead(hostApi, selection, refreshGeneration) : null;
     const controller = adopted?.controller ?? new AbortController();
     const retained = stateOwner.current === owner ? stateRef.current : null;
     const admission = currentReadiness.current;
@@ -557,7 +562,7 @@ export function useTriageEntryDetail(
       readPending.current = false;
       linkedSessionsController.current?.abort();
     };
-  }, [entryRef, hostApi, owner, publish, retryGeneration, sourceInstanceId, transport]);
+  }, [entryRef, hostApi, owner, publish, refreshGeneration, retryGeneration, sourceInstanceId, transport]);
 
   useEffect(() => {
     if (!active) return;

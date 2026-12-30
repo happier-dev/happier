@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { usePluginHostApi, usePluginSurfaceVisible, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 import type { TaskList } from '../../../internalTasks/source.js';
 
 /** The open Task's one authorized list and Account change subscription. */
-export function useTriageTaskInventory(key: string | null, presented = true) {
+export function useTriageTaskInventory(key: string | null, presented = true, onBroadChange?: () => void) {
   const host = usePluginHostApi();
   const data = usePluginUiDataClientOrNull();
   const visible = usePluginSurfaceVisible() && presented;
@@ -19,6 +19,7 @@ export function useTriageTaskInventory(key: string | null, presented = true) {
   const active = key !== null && visible;
   const refreshCurrent = useRef<() => Promise<void>>(undefined);
   const retry = useCallback(() => { void refreshCurrent.current?.(); }, []);
+  const refreshUnansweredEntry = useEffectEvent(() => onBroadChange?.());
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -47,7 +48,11 @@ export function useTriageTaskInventory(key: string | null, presented = true) {
       if (refreshRequested) { refreshRequested = false; void refresh(); }
     };
 
-    if (data !== null) void data.watchAccountData({ kind: 'internalTasks' }, () => { void refresh(); }, { signal })
+    if (data !== null) void data.watchAccountData({ kind: 'internalTasks' }, change => {
+      if (signal.aborted) return;
+      if (change === undefined) refreshUnansweredEntry();
+      void refresh();
+    }, { signal })
       .then(watch => {
         if (signal.aborted) watch.dispose();
         else subscription = watch;

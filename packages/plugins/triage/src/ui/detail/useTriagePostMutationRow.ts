@@ -36,8 +36,8 @@ export function useTriagePostMutationRow(
   selection?: TriageSurfaceSelectionV1 | null,
   publication?: TriageListWindowStoreV1 | null,
   sourceInstanceRowId?: string,
-  { includeTaskFieldChoices = true, observeTaskInventory = false }: Readonly<{
-    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean;
+  { includeTaskFieldChoices = true, observeTaskInventory = false, onTaskReadWake }: Readonly<{
+    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean; onTaskReadWake?: () => void;
   }> = {},
 ) {
   const hostApi = usePluginHostApi();
@@ -56,9 +56,6 @@ export function useTriagePostMutationRow(
   const ownerKey = entryRef === undefined || sourceInstanceId === undefined
     ? null
     : deriveTriageDetailMountInstanceKey(entryRef, sourceInstanceId);
-  const taskInventory = useTriageTaskInventory(observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? ownerKey : null);
-  const inventoryRevision = React.useMemo(() => readInventoryRevision(taskInventory.list, entryRef), [taskInventory.list, entryRef]);
-  const previousInventory = React.useRef<{ authority: typeof taskInventory.authority; revision: TaskRevision }>(undefined);
   const [state, setState] = React.useState<Readonly<{
     ownerKey: string | null;
     generation: number;
@@ -165,14 +162,27 @@ export function useTriagePostMutationRow(
   }, [ownerKey]);
   // A rebuilt page ends the read its predecessor carried. Only an unanswered opening is asked again.
   const readHost = React.useRef(hostApi);
-  const reobserveUnanswered = React.useEffectEvent(() => {
-    if (reobservation.current !== null || state.readFailed) void reobserveSelection(true);
-  });
+  const reobserveUnanswered = (shareOpeningRead: boolean) => {
+    if (reobservation.current !== null || state.readFailed) void reobserveRow(windowRow, true, shareOpeningRead);
+  };
+  const reobserveOnHostChange = React.useEffectEvent(() => reobserveUnanswered(true));
   React.useEffect(() => {
     if (readHost.current === hostApi) return;
     readHost.current = hostApi;
-    reobserveUnanswered();
+    reobserveOnHostChange();
   }, [hostApi]);
+  const taskInventory = useTriageTaskInventory(
+    observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? ownerKey : null,
+    true,
+    () => {
+      // A Home wake has invalidated read joins. Bypass the old opening lease,
+      // and wake the page's parallel detail read through its refresh generation.
+      reobserveUnanswered(false);
+      onTaskReadWake?.();
+    },
+  );
+  const inventoryRevision = React.useMemo(() => readInventoryRevision(taskInventory.list, entryRef), [taskInventory.list, entryRef]);
+  const previousInventory = React.useRef<{ authority: typeof taskInventory.authority; revision: TaskRevision }>(undefined);
   // An open entry that leaves the list (deleted elsewhere, closed, filtered out) is asked for once more by itself: its
   // last listed facts stay until that read says whether it changed or is gone, as a reload would.
   const lastListed = React.useRef<Readonly<{ ownerKey: string | null; row: TriageListRowV1 }> | null>(null);
