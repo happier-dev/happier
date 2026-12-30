@@ -16,6 +16,7 @@ export type ResolvedWorkspaceFileReference = Readonly<{
 }>;
 
 const LOOPBACK_HTTP_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1']);
+const SANDBOX_ARTIFACT_ROOT = '/mnt/data/';
 
 function normalizeRelativePath(value: string): string {
     return value.trim().replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/{2,}/g, '/');
@@ -82,67 +83,50 @@ function withOptionalAnchor(
     };
 }
 
-function readUrlPath(rawUrl: string): string | null {
+function readPathLocation(encodedPath: string, strict: boolean): ReturnType<typeof splitLineSuffix> | null {
+    // Escaped punctuation belongs to the filename. Only authored suffixes are anchors.
+    const location = splitLineSuffix(encodedPath);
+    try {
+        return { ...location, path: decodeURIComponent(location.path) };
+    } catch {
+        return strict ? null : location;
+    }
+}
+
+function readUrlLocation(rawUrl: string): ReturnType<typeof splitLineSuffix> | null {
     const trimmed = String(rawUrl ?? '').trim();
     if (!trimmed) return null;
 
-    if (/^file:\/\//i.test(trimmed)) {
+    const sandbox = /^sandbox:\/{1,3}mnt\/data\/([^?#]+(?:#[^?]*)?)$/.exec(trimmed);
+    if (sandbox) {
+        const location = readPathLocation(sandbox[1], true);
+        if (!location || !isSafeWorkspaceRelativePath(location.path)) return null;
+        return { ...location, path: SANDBOX_ARTIFACT_ROOT + location.path };
+    }
+
+    if (/^(?:file|https?):\/\//i.test(trimmed)) {
         try {
             const parsed = new URL(trimmed);
-            const pathname = decodeURIComponent(parsed.pathname);
-            const hash = parsed.hash ? decodeURIComponent(parsed.hash) : '';
-            if (parsed.host) {
-                return `//${parsed.host}${pathname}${hash}`;
+            if (parsed.protocol !== 'file:') {
+                const hostname = parsed.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+                if (!LOOPBACK_HTTP_HOSTS.has(hostname)) return null;
             }
-            return `${pathname}${hash}`;
+            const host = parsed.protocol === 'file:' && parsed.host ? `//${parsed.host}` : '';
+            return readPathLocation(`${host}${parsed.pathname}${parsed.hash}`, true);
         } catch {
             return null;
         }
     }
 
-    if (/^https?:\/\//i.test(trimmed)) {
-        try {
-            const parsed = new URL(trimmed);
-            const hostname = parsed.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
-            if (!LOOPBACK_HTTP_HOSTS.has(hostname)) {
-                return null;
-            }
-            return `${decodeURIComponent(parsed.pathname)}${parsed.hash ? decodeURIComponent(parsed.hash) : ''}`;
-        } catch {
-            return null;
-        }
-    }
-
-    try {
-        return decodeURIComponent(trimmed);
-    } catch {
-        return trimmed;
-    }
+    return readPathLocation(trimmed, false);
 }
 
 export function resolveWorkspaceFileReference(params: Readonly<{
     url: string;
     workspacePath: string | null | undefined;
 }>): ResolvedWorkspaceFileReference | null {
-    // Codex links generated files on the session host as sandbox:/mnt/data/...
-    const sandbox = /^sandbox:\/{1,3}mnt\/data\/([^?]+)$/.exec(params.url.trim());
-    let rawPath: string | null;
-    if (sandbox?.[1]) {
-        try {
-            rawPath = decodeURIComponent(sandbox[1]);
-        } catch {
-            return null;
-        }
-    } else {
-        rawPath = readUrlPath(params.url);
-    }
-    if (!rawPath) return null;
-
-    const parsed = splitLineSuffix(rawPath);
-    if (sandbox) {
-        if (!isSafeWorkspaceRelativePath(parsed.path)) return null;
-        parsed.path = '/mnt/data/' + parsed.path;
-    }
+    const parsed = readUrlLocation(params.url);
+    if (!parsed) return null;
     if (/^[a-z][a-z0-9+.-]*:/i.test(parsed.path) && !/^[a-z]:[\\/]/i.test(parsed.path)) return null;
     const normalizedCandidate = normalizeLocalPathForComparison(parsed.path);
     if (!normalizedCandidate || /[\u0000-\u001f\u007f]/.test(normalizedCandidate)) return null;

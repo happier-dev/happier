@@ -21,10 +21,26 @@ describe('resolveTranscriptMarkdownFileLink', () => {
         });
     });
 
+    it.each(['sandbox:', '', 'file://', 'http://localhost:18829'])('preserves encoded filename punctuation in %s links', (prefix) => {
+        const resolve = (target: string) => resolveTranscriptMarkdownFileLink({
+            url: `${prefix}/mnt/data/${target}`,
+            workspacePath: '/mnt/data',
+        });
+
+        expect(resolve('report%23L3')).toEqual({ filePath: 'report#L3' });
+        expect(resolve('notes%3A4')).toEqual({ filePath: 'notes:4' });
+        expect(resolve('notes%3A4#L8')).toEqual({
+            filePath: 'notes:4',
+            line: 8,
+            anchor: { kind: 'line', filePath: 'notes:4', line: 8 },
+        });
+    });
+
     it.each([
         'sandbox://host/mnt/data/file',
         'sandbox:/mnt/database/file',
         'sandbox:/mnt/data/',
+        'sandbox:/mnt/data/#L3',
         'sandbox:/mnt/data/../file',
         'sandbox:/mnt/data/..#L3',
         'sandbox:/mnt/data/%2e%2e:4',
