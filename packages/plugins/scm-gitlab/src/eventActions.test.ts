@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { gitlabRepositoryEventSourceInstanceId } from '@happier-dev/plugin-sdk/scm';
-import { receiveGitlabWebhook, setupGitlabRepositoryEvent } from './eventActions.js';
+import { readGitlabWebhookVersion, receiveGitlabWebhook, setupGitlabRepositoryEvent } from './eventActions.js';
 import { GITLAB_EVENT_LOCAL_IDS, GITLAB_WEBHOOK_CONTRIBUTION_ID, GitlabEventSourceConfigSchema } from './events.js';
 import { GITLAB_PLUGIN_ID } from './triage/contribution.js';
+import { GITLAB_EVENT_ACTION_IDS } from './eventActionIds.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { createStubGitlabTransport, GITLAB_TEST_ACCOUNT } from './triage/testkit/gitlabTriage.test-support.js';
 
@@ -34,7 +35,15 @@ function webhookContext(execute: (id: string, input: unknown) => Promise<unknown
   // The host Action transport is the system boundary; the SDK admission bridge stays real.
   return { ...transport.context, surface: 'plugin', caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
     contribution: { id: GITLAB_WEBHOOK_CONTRIBUTION_ID, qualifiedId: `${GITLAB_PLUGIN_ID}/${GITLAB_WEBHOOK_CONTRIBUTION_ID}` } },
-    services: { ...transport.context.services, actions: { execute } } } as unknown as PluginInvocationContext;
+    services: { ...transport.context.services, actions: { execute: async (
+      id: string | { pluginId: string; localId: string }, input: unknown,
+    ) => {
+      if (typeof id === 'string') return execute(id, input);
+      if (id.pluginId === GITLAB_PLUGIN_ID && id.localId === GITLAB_EVENT_ACTION_IDS.webhookVersionRead) {
+        return readGitlabWebhookVersion(input, transport.context);
+      }
+      throw new Error(`Unexpected Action ${id.pluginId}/${id.localId}`);
+    } } } } as unknown as PluginInvocationContext;
 }
 
 describe('GitLab repository Event Actions', () => {

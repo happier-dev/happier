@@ -22,8 +22,9 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PluginEventAutomationHistoryGapResetActionInputV1Schema, PluginEventAutomationHistoryGapResetActionInputV1JsonSchema, PluginEventAutomationHistoryGapResetActionResultV1JsonSchema, createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import { BITBUCKET_EVENT_ACTION_IDS } from './eventActionIds.js';
-import { BITBUCKET_EVENT_CATALOG, BITBUCKET_WEBHOOK_CONTRIBUTION_ID, BitbucketEventSetupInputSchema, BitbucketEventSourceConfigSchema } from './events.js';
-import { setupBitbucketRepositoryEvent, receiveBitbucketWebhook } from './eventActions.js';
+import { BITBUCKET_EVENT_CATALOG, BITBUCKET_WEBHOOK_CONTRIBUTION_ID, BitbucketEventSetupInputSchema, BitbucketEventSourceConfigSchema,
+  BitbucketWebhookRevisionLookupInputSchema, BitbucketWebhookRevisionLookupResultSchema } from './events.js';
+import { setupBitbucketRepositoryEvent, receiveBitbucketWebhook, resolveBitbucketWebhookRevisions } from './eventActions.js';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 
@@ -218,8 +219,17 @@ export const BITBUCKET_PLUGIN = definePlugin({
     [BITBUCKET_EVENT_ACTION_IDS.receive]: {
       title: 'Receive Bitbucket webhook', description: 'Admits one host-authenticated Bitbucket delivery.',
       surfaces: ['plugin'], dangerLevel: 'safe', inputSchema: PluginWebhookActionInputSchema.jsonSchema,
-      hostAccess: READ_HOST_ACCESS,
       resultSchema: PluginWebhookActionResultSchema.jsonSchema, run: receiveBitbucketWebhook,
+    },
+    [BITBUCKET_EVENT_ACTION_IDS.resolveWebhookRevisions]: {
+      title: 'Resolve Bitbucket webhook revisions',
+      description: 'Expands one webhook delivery through an exact source-owned Connected Account.',
+      surfaces: ['plugin'], dangerLevel: 'safe',
+      inputSchema: BitbucketWebhookRevisionLookupInputSchema.jsonSchema,
+      resultSchema: BitbucketWebhookRevisionLookupResultSchema.jsonSchema,
+      hostAccess: READ_HOST_ACCESS,
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE }],
+      run: resolveBitbucketWebhookRevisions,
     },
     [BITBUCKET_EVENT_ACTION_IDS.resetHistoryGap]: {
       title: 'Check Bitbucket Event baseline', description: 'Durable webhook recovery belongs to webhook delivery administration.',

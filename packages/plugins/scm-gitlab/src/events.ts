@@ -21,6 +21,15 @@ export const GitlabEventSourceConfigSchema = defineProtocolObject({ v: definePro
 export const GitlabEventSetupInputSchema = defineProtocolObject({ credentialRef: QualifiedConnectedAccountRefSchema,
   baseUrl: defineProtocolString({ minLength: 1 }), repository: defineProtocolString({ minLength: 3 }),
 }, { policy: 'closed' });
+export const GitlabWebhookVersionReadInputSchema = defineProtocolObject({
+  credentialRef: QualifiedConnectedAccountRefSchema,
+  repository: GitlabEventRepositorySchema,
+  number: defineProtocolNumber({ integer: true, minimum: 1 }),
+  headSha: Sha,
+}, { policy: 'closed' });
+export const GitlabWebhookVersionReadResultSchema = defineProtocolObject({
+  baseOid: Sha.nullable(),
+}, { policy: 'closed' });
 const GitlabPushPayloadSchema = defineProtocolObject({ repository: GitlabEventRepositorySchema,
   ref: defineProtocolString({ minLength: 1 }), before: Sha, after: Sha,
 }, { policy: 'closed' });

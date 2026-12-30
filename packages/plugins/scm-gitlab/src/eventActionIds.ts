@@ -7,4 +7,5 @@ export const GITLAB_EVENT_LOCAL_IDS = {
 export const GITLAB_EVENT_ACTION_IDS = {
   setup: 'gitlab/setup-repository-event',
   webhook: 'gitlab/accept-webhook',
+  webhookVersionRead: 'gitlab/read-webhook-version',
 } as const;

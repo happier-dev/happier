@@ -1,12 +1,14 @@
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { admitDurablePushPluginEventObservationForSourcesV1, PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
-import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema,
+import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema, PluginWebhookActionResultSchema,
   type PluginWebhookActionResult } from '@happier-dev/plugin-sdk/webhooks';
 import { GitlabEventRepositorySchema, GitlabEventSetupInputSchema, GitlabEventSourceConfigSchema, GITLAB_WEBHOOK_CONTRIBUTION_ID,
-  normalizeGitlabWebhookDelivery, withGitlabEventVersion } from './events.js';
+  GitlabWebhookVersionReadInputSchema, GitlabWebhookVersionReadResultSchema, normalizeGitlabWebhookDelivery, withGitlabEventVersion } from './events.js';
+import { GITLAB_EVENT_ACTION_IDS } from './eventActionIds.js';
 import { GITLAB_CONNECTED_ACCOUNT_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_PLUGIN_ID } from './triage/contribution.js';
-import { normalizeGitlabConfiguredBaseUrl } from './triage/origin.js';
+import { admitGitlabV1Deployment, normalizeGitlabConfiguredBaseUrl } from './triage/origin.js';
 import { buildGitlabProjectCollisionScope } from './triage/identity.js';
 import { authorizeGitlabBoundAccount } from './triage/configuredInstance.js';
 import { listGitlabDiffVersions } from './triage/detail/diffVersions.js';
@@ -49,34 +51,70 @@ export async function setupGitlabRepositoryEvent(input: unknown, context: Plugin
 }
 
 type GitlabWebhookPayload = NonNullable<ReturnType<typeof normalizeGitlabWebhookDelivery>>['payload'];
-type GitlabLifecyclePayload = Parameters<typeof withGitlabEventVersion>[0];
+type GitlabLifecyclePayload = Parameters<typeof withGitlabEventVersion>[0] & { pullRequest: { headSha: string } };
 // A merged request names its item too, but has no version left to review.
 const isLifecyclePayload = (payload: GitlabWebhookPayload): payload is GitlabLifecyclePayload =>
-  'pullRequest' in payload && 'headSha' in payload.pullRequest;
+  'pullRequest' in payload && 'headSha' in payload.pullRequest && typeof payload.pullRequest.headSha === 'string';
 
-/**
- * A Review can start after a newer push, so its event keeps the version it was sent for: GitLab's webhook names
- * the head but not the base. Before GitLab lists that version, the event keeps the head alone, which can be
- * reviewed while it is current.
- */
+/** GitLab gives the webhook a head but no base for that merge request version. */
+export async function readGitlabWebhookVersion(input: unknown, context: PluginInvocationContext) {
+  const { credentialRef, repository, number, headSha } = GitlabWebhookVersionReadInputSchema.parse(input);
+  const deployment = admitGitlabV1Deployment(repository.baseUrl);
+  if (deployment.kind === 'rejected') throw new PluginError({ code: deployment.failure.code });
+  const { origin } = deployment;
+  const authorized = await authorizeGitlabBoundAccount({
+    instance: { binding: { purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE, account: credentialRef } },
+    origin, connectedAccounts: readGitlabConnectedAccounts(context), signal: context.signal,
+    ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
+  });
+  context.signal.throwIfAborted();
+  if (authorized.kind === 'failed') throw new PluginError({ code: authorized.failure.code });
+  const versions = await listGitlabDiffVersions(
+    { origin, repositoryKey: repository.nameWithOwner, iid: String(number), kindId: 'merge-request' },
+    { invocation: authorized.resolved.invocation, fetcher: createGitlabHttpFetcher(context), signal: context.signal, nowMs: Date.now() },
+  );
+  context.signal.throwIfAborted();
+  if (!versions.ok) throw new PluginError({ code: versions.failure.code });
+  const version = versions.value.find(candidate => candidate.headOid === headSha);
+  return { baseOid: version?.baseOid ?? null };
+}
+
+/** A single version of the announced head can serve all definitions adopted for this delivery. */
 async function withQueuedVersion(
   payload: GitlabWebhookPayload,
   definitions: readonly Readonly<{ sourceConfig: unknown }>[],
   context: PluginInvocationContext,
 ) {
   if (!isLifecyclePayload(payload)) return payload;
-  const config = definitions.map(definition => GitlabEventSourceConfigSchema.safeParse(definition.sourceConfig)).find(parsed => parsed.success);
-  const origin = config?.success ? normalizeGitlabConfiguredBaseUrl(config.data.repository.baseUrl) : null;
-  if (!config?.success || !origin) return payload;
-  const authorized = await authorizeGitlabBoundAccount({ instance: { binding: { purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
-    account: config.data.credentialRef } }, origin, connectedAccounts: readGitlabConnectedAccounts(context), signal: context.signal,
-    ...(context.requestId === undefined ? {} : { requestId: context.requestId }) });
-  const versions = authorized.kind === 'failed' ? null : await listGitlabDiffVersions(
-    { origin, repositoryKey: payload.repository.nameWithOwner, iid: String(payload.pullRequest.number), kindId: 'merge-request' },
-    { invocation: authorized.resolved.invocation, fetcher: createGitlabHttpFetcher(context), signal: context.signal, nowMs: Date.now() });
-  if (!versions?.ok) throw new PluginError({ code: 'gitlab_event_version_unavailable' });
-  const version = versions.value.find(candidate => candidate.headOid === payload.pullRequest.headSha);
-  return version === undefined ? payload : withGitlabEventVersion(payload, version);
+  const tried: QualifiedConnectedAccountRef[] = [];
+  let firstCause: string | undefined;
+  for (const definition of definitions) {
+    const config = GitlabEventSourceConfigSchema.safeParse(definition.sourceConfig);
+    if (!config.success) continue;
+    const { credentialRef, repository: { baseUrl } } = config.data;
+    if (tried.some(account => sameQualifiedConnectedAccountRef(account, credentialRef))) continue;
+    tried.push(credentialRef);
+    try {
+      const version = GitlabWebhookVersionReadResultSchema.parse(await context.services.actions.execute({
+        pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_EVENT_ACTION_IDS.webhookVersionRead,
+      }, {
+        credentialRef,
+        repository: { ...payload.repository, baseUrl },
+        number: payload.pullRequest.number,
+        headSha: payload.pullRequest.headSha,
+      }, { signal: context.signal }));
+      // GitLab can list the version later. Keep the announced head for a Review while it is current.
+      return version.baseOid === null ? payload
+        : withGitlabEventVersion(payload, { baseOid: version.baseOid, headOid: payload.pullRequest.headSha });
+    } catch (error) {
+      context.signal.throwIfAborted();
+      if (firstCause === undefined && isPluginError(error)) firstCause = error.code;
+    }
+  }
+  if (tried.length === 0) return payload;
+  throw new PluginError({ code: 'gitlab_event_version_unavailable',
+    ...(firstCause === undefined ? {} : { details: { cause: firstCause } }),
+  });
 }
 
 /** Host-authenticated bytes enter the existing Automation admission bridge exactly once. */
@@ -123,7 +161,10 @@ export async function receiveGitlabWebhook(rawInput: unknown, context: PluginInv
   } catch (error) {
     context.signal.throwIfAborted();
     if (error instanceof PluginError && error.code === 'gitlab_event_version_unavailable') {
-      return { kind: 'retry', code: 'gitlab.version-unavailable' };
+      const cause = typeof error.details === 'object' && error.details !== null && 'cause' in error.details
+        ? error.details.cause : undefined;
+      const retry = PluginWebhookActionResultSchema.safeParse({ kind: 'retry', code: cause });
+      return retry.success ? retry.data : { kind: 'retry', code: 'gitlab.version-unavailable' };
     }
     throw error;
   }

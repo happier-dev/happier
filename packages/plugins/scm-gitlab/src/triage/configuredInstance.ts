@@ -13,6 +13,7 @@ import {
   type TriageConfiguredSourceConnectedAccountInstanceV1,
   type TriageConfiguredSourceInstanceV1,
 } from '@happier-dev/triage-protocol/v1';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readTriageSourceAccountListingV1 } from '@happier-dev/triage-sources/runtime';
 
 import { decodeGitlabConfiguration, type GitlabConfigurationRecord } from './configuration.js';
@@ -122,7 +123,7 @@ async function confirmGitlabConfiguredBaseIsCurrent(input: Readonly<{
         ? 'deadline-exceeded'
         : outcome.reason === 'cancelled'
           ? 'cancelled'
-          : 'account-listing-failed',
+          : isPluginError(outcome.error) ? outcome.error.code : 'account-listing-failed',
       detail: 'The configured GitLab account could not be reconfirmed.',
     };
   }

@@ -29,8 +29,9 @@ import {
 import { GITLAB_CONNECTED_ACCOUNT_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID, GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID, GITLAB_TRIAGE_ACTION_IDS, GITLAB_REVIEW_WORKSPACE_EXECUTION, GITLAB_TRIAGE_CONTRIBUTION_DECLARATION, GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID, GITLAB_TRIAGE_DETAIL_ARTIFACT_ID, GITLAB_TRIAGE_DETAIL_RENDERER_ID, GITLAB_PLUGIN_ID, GITLAB_TRIAGE_SETTINGS_ARTIFACT_ID, GITLAB_TRIAGE_SETTINGS_GROUP_ID, GITLAB_TRIAGE_SETTINGS_PAGE_ID, GITLAB_TRIAGE_SETTINGS_RENDERER_ID } from './triage/contribution.js';
 import { GITLAB_PUBLIC_ORIGIN } from './triage/origin.js';
 import { GITLAB_EVENT_ACTION_IDS } from './eventActionIds.js';
-import { receiveGitlabWebhook, setupGitlabRepositoryEvent } from './eventActions.js';
-import { GITLAB_EVENT_CATALOG, GITLAB_WEBHOOK_CONTRIBUTION_ID, GitlabEventSetupInputSchema, GitlabEventSourceConfigSchema } from './events.js';
+import { readGitlabWebhookVersion, receiveGitlabWebhook, setupGitlabRepositoryEvent } from './eventActions.js';
+import { GITLAB_EVENT_CATALOG, GITLAB_WEBHOOK_CONTRIBUTION_ID, GitlabEventSetupInputSchema, GitlabEventSourceConfigSchema,
+  GitlabWebhookVersionReadInputSchema, GitlabWebhookVersionReadResultSchema } from './events.js';
 import { PluginEventAutomationHistoryGapResetActionInputV1Schema, PluginEventAutomationHistoryGapResetActionInputV1JsonSchema, PluginEventAutomationHistoryGapResetActionResultV1JsonSchema, createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
@@ -240,10 +241,18 @@ export const GITLAB_PLUGIN = definePlugin({
         return { kind: 'noHistoryGap' as const };
       },
     },
+    [GITLAB_EVENT_ACTION_IDS.webhookVersionRead]: {
+      title: 'Read GitLab webhook merge request version',
+      surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+      inputSchema: GitlabWebhookVersionReadInputSchema.jsonSchema,
+      resultSchema: GitlabWebhookVersionReadResultSchema.jsonSchema,
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE }],
+      hostAccess: [GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID, GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
+      run: readGitlabWebhookVersion,
+    },
     [GITLAB_EVENT_ACTION_IDS.webhook]: {
       title: 'Receive GitLab webhook', description: 'Processes one authenticated GitLab webhook delivery.',
       surfaces: ['plugin'], dangerLevel: 'safe',
-      hostAccess: [GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID, GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
       inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       run: receiveGitlabWebhook,
     },

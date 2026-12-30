@@ -19,6 +19,19 @@ export const BitbucketEventSourceConfigSchema = defineProtocolObject({ v: define
 export const BitbucketEventSetupInputSchema = defineProtocolObject({ credentialRef: QualifiedConnectedAccountRefSchema,
   repository: defineProtocolString({ minLength: 3 }),
 }, { policy: 'closed' });
+export const BitbucketWebhookRevisionLookupInputSchema = defineProtocolObject({
+  credentialRef: QualifiedConnectedAccountRefSchema,
+  headRepository: defineProtocolString({ minLength: 3 }).nullable(),
+  headRevision: defineProtocolString({ minLength: 1 }),
+  baseRepository: defineProtocolString({ minLength: 3 }),
+  baseRevision: defineProtocolString({ minLength: 1 }).nullable(),
+  mergeRevision: defineProtocolString({ minLength: 1 }).nullable(),
+}, { policy: 'closed' });
+export const BitbucketWebhookRevisionLookupResultSchema = defineProtocolObject({
+  headOid: defineProtocolString({ pattern: '^[0-9a-f]{40}$' }),
+  baseOid: defineProtocolString({ pattern: '^[0-9a-f]{40}$' }).nullable(),
+  mergeOid: defineProtocolString({ pattern: '^[0-9a-f]{40}$' }).nullable(),
+}, { policy: 'closed' });
 const BitbucketLifecyclePayloadSchema = defineProtocolObject({ repository: BitbucketEventRepositorySchema,
   pullRequest: ScmHostingPullRequestLifecycleV1ProtocolSchema,
   reviewTarget: TriagePullRequestReviewTargetV1Schema,

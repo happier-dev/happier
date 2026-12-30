@@ -16,7 +16,7 @@ import {
   TESTKIT_SELECTED_WORKSPACE,
 } from '../../triage/src/sessions/testkit/entrySessionTestkit.test-support.js';
 
-import { receiveGitlabWebhook } from './eventActions.js';
+import { readGitlabWebhookVersion, receiveGitlabWebhook } from './eventActions.js';
 import { GITLAB_EVENT_LOCAL_IDS, GITLAB_WEBHOOK_CONTRIBUTION_ID } from './events.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { GITLAB_EVENT_ACTION_IDS } from './eventActionIds.js';
@@ -77,7 +77,12 @@ async function deliver(transport: ReturnType<typeof createStubGitlabTransport>) 
   // The authenticated ingress and the host Action transport are the system boundaries.
   const context = { ...transport.context, surface: 'plugin', caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
     contribution: { id: GITLAB_WEBHOOK_CONTRIBUTION_ID, qualifiedId: `${GITLAB_PLUGIN_ID}/${GITLAB_WEBHOOK_CONTRIBUTION_ID}` } },
-    services: { ...transport.context.services, actions: { execute: async (id: string, input: { payload: { reviewTarget: unknown } }) => {
+    services: { ...transport.context.services, actions: { execute: async (
+      id: string | { pluginId: string; localId: string }, input: { payload: { reviewTarget: unknown } },
+    ) => {
+      if (typeof id !== 'string' && id.pluginId === GITLAB_PLUGIN_ID && id.localId === GITLAB_EVENT_ACTION_IDS.webhookVersionRead) {
+        return readGitlabWebhookVersion(input, transport.context);
+      }
       if (id === 'automation.event.sources.list') return { kind: 'page', revision: '1', nextCursor: null, definitions: [{
         automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 1, sourceSelectorId: '00000000-0000-4000-8000-000000000001',
         eventRef: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_EVENT_LOCAL_IDS.pullRequestLifecycle }, sourceInstanceId, sourceContractVersion: 1,
@@ -238,10 +243,12 @@ describe('GitLab Review queued before a newer push', () => {
     expect(paged.requests.some(request => request.url === secondVersionPage)).toBe(true);
   });
 
-  it('lets the webhook use the connected account it reads the version with', () => {
+  it('grants version lookup access only to the plugin child Action', () => {
     const actions = PLUGIN_MANIFEST.contributes.actions;
     const webhook = actions.find(action => action.id === GITLAB_EVENT_ACTION_IDS.webhook);
+    const readVersion = actions.find(action => action.id === GITLAB_EVENT_ACTION_IDS.webhookVersionRead);
     const setup = actions.find(action => action.id === GITLAB_EVENT_ACTION_IDS.setup);
-    expect(webhook?.hostAccess).toEqual(setup?.hostAccess);
+    expect(webhook?.hostAccess).toBeUndefined();
+    expect(readVersion).toMatchObject({ surfaces: ['plugin'], hostAccess: setup?.hostAccess });
   });
 });

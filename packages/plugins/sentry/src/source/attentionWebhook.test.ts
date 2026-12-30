@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import { definePluginWebhookTestFixture } from '@happier-dev/plugin-sdk/webhooks';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import issueDetail from '../fixtures/issueDetail.json' with { type: 'json' };
 import { encodeSentryInstanceConfiguration } from '../instances/sentryInstanceConfiguration.js';
-import { SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_SCOPE_SEPARATOR } from '../sentryContracts.js';
+import { SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_FAILURE_CODES, SENTRY_SCOPE_SEPARATOR } from '../sentryContracts.js';
 
 describe('registered Sentry verified assignment ingress', () => {
   it('updates and resolves one exact assignment item through current source reads, and rejects a forged caller', async () => {
@@ -26,8 +26,38 @@ describe('registered Sentry verified assignment ingress', () => {
     let materializations = 0;
     let resolved = false;
     let assignedTo: typeof issueDetail.body.assignedTo | null = issueDetail.body.assignedTo;
+    let issueStatus = 200;
     let viewerStatus = 200;
     let viewer: unknown = { id: '9001', user: { id: issueDetail.body.assignedTo.id } };
+    let active = true;
+    let bindingRefusal = false;
+    let reconnectRequired = false;
+    const otherInstance = { ...instance, instance: { ...instance.instance, sourceInstanceId: '4c4a4b11-2770-47c0-9c04-188eee672f78' },
+      binding: { ...instance.binding, account: { ...instance.binding.account, accountId: 'different-account' } } };
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    const providerServices = {
+      connectedAccounts: {
+        listAccounts: async () => ({ status: 'complete', accounts: [{ account: instance.binding.account, state: 'connected',
+          connectedAccountOrigins: ['https://us.sentry.io'], connectedAccountBases: ['https://us.sentry.io'] }] }),
+        materializeListedAccount: async (request: unknown) => {
+          expect(request).toMatchObject({ account: instance.binding.account });
+          if (reconnectRequired) throw new PluginError({ code: 'connected_service_credential_reconnect_required' });
+          materializations += 1;
+          return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token' } };
+        },
+      },
+      http: createPluginHttpFixture({ request: async input => {
+        if (new URL(input.url).pathname.endsWith('/members/me/')) {
+          expect(input.url).toBe('https://us.sentry.io/api/0/organizations/7701/members/me/');
+          viewerReads += 1;
+          return { status: viewerStatus, finalUrl: input.url, headers: {},
+            body: new TextEncoder().encode(JSON.stringify(viewer)) };
+        }
+        issueReads += 1;
+        return { status: issueStatus, finalUrl: input.url, headers: {},
+          body: new TextEncoder().encode(JSON.stringify({ ...issueDetail.body, assignedTo, ...(resolved ? { status: 'resolved' } : {}) })) };
+      } }),
+    };
     const context = {
       signal: new AbortController().signal, surface: 'plugin', invokedAtMs: 1,
       plugin: { id: 'happier.sentry', version: '0.0.0' },
@@ -35,38 +65,32 @@ describe('registered Sentry verified assignment ingress', () => {
       caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
         contribution: { id: 'issue-attention', qualifiedId: 'happier.sentry/issue-attention' } },
       services: {
-        actions: { execute: async (ref: { localId?: string }, input: unknown) => {
+        actions: { execute: async (ref: { pluginId?: string; localId?: string }, input: unknown) => {
           if (ref.localId === 'attention/publish-v1') {
             publications.push({ ref, input });
             return { v: 1, kind: 'published', itemId: 'target-owned-notice' };
           }
-          return { kind: 'read', status: 'complete', instances: [{ v: 1, lifecycle: 'active', configured: instance }] };
-        } },
-        connectedAccounts: {
-          listAccounts: async () => ({ status: 'complete', accounts: [{ account: instance.binding.account, state: 'connected',
-            connectedAccountOrigins: ['https://us.sentry.io'], connectedAccountBases: ['https://us.sentry.io'] }] }),
-          materializeListedAccount: async () => {
-            materializations += 1;
-            return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token' } };
-          },
-        },
-        http: createPluginHttpFixture({ request: async input => {
-          if (new URL(input.url).pathname.endsWith('/members/me/')) {
-            expect(input.url).toBe('https://us.sentry.io/api/0/organizations/7701/members/me/');
-            viewerReads += 1;
-            return { status: viewerStatus, finalUrl: input.url, headers: {},
-              body: new TextEncoder().encode(JSON.stringify(viewer)) };
+          if (ref.pluginId === 'happier.sentry' && ref.localId) {
+            expect(input).toEqual({ instance, issueId: issueDetail.body.id });
+            if (bindingRefusal) throw new PluginError({ code: 'plugin_action_form_connected_account_options_unavailable' });
+            const child = kit.registration('actions', ref.localId);
+            if (!child) throw new Error('The saved source read requires a registered Sentry Action');
+            return child(input, { ...context,
+              contribution: { id: ref.localId, qualifiedId: `happier.sentry/actions/${ref.localId}` },
+              caller: { kind: 'plugin', pluginId: 'happier.sentry', contribution: context.contribution },
+              services: { ...context.services, ...providerServices },
+            } as unknown as PluginInvocationContext);
           }
-          issueReads += 1;
-          return { status: 200, finalUrl: input.url, headers: {},
-            body: new TextEncoder().encode(JSON.stringify({ ...issueDetail.body, assignedTo, ...(resolved ? { status: 'resolved' } : {}) })) };
-        } }),
+          return { kind: 'read', status: 'complete', instances: [
+            { v: 1, lifecycle: 'active', configured: otherInstance },
+            ...(active ? [{ v: 1, lifecycle: 'active', configured: instance }] : []),
+          ] };
+        } },
         notifications: { send: async () => { throw new Error('Attention must be published by the target, whose page owns the destination'); } },
       },
     } as unknown as PluginInvocationContext;
-    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const inputFor = (action: 'assigned' | 'resolved', deliveryId: string) => {
-      const body = Buffer.from(JSON.stringify({ action, data: { issue: issueDetail.body } }));
+      const body = Buffer.from(JSON.stringify({ action, data: { issue: issueDetail.body, account: otherInstance.binding.account } }));
       return definePluginWebhookTestFixture({ webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
         input: { v: 1, endpoint: { webhookContribution: { pluginId: 'happier.sentry', localId: 'issue-attention' }, sourceInstanceId },
           delivery: { deliveryId, providerDeliveryId: deliveryId, attempt: 1, replay: 0, receivedAtMs: 1 },
@@ -101,15 +125,37 @@ describe('registered Sentry verified assignment ingress', () => {
       expect(isValidPluginJsonSchemaValue(validateResult, { kind: 'retry', code: 'invalid code' })).toBe(false);
       expect(await handler(assignment, { ...context, caller: undefined })).toMatchObject({ kind: 'deadLetter' });
       expect(issueReads).toBe(0); expect(viewerReads).toBe(0); expect(publications).toHaveLength(0);
+      active = false;
+      expect(await handler(assignment, context)).toEqual({ kind: 'settled', disposition: 'ignored' });
+      active = true;
+      bindingRefusal = true;
+      expect(await handler(assignment, context)).toEqual({
+        kind: 'retry', code: 'plugin_action_form_connected_account_options_unavailable',
+      });
+      expect(issueReads).toBe(0); expect(viewerReads).toBe(0); expect(publications).toHaveLength(0);
+      bindingRefusal = false;
+      reconnectRequired = true;
+      expect(await handler(assignment, context)).toEqual({
+        kind: 'deadLetter', code: 'connected_service_credential_reconnect_required',
+      });
+      expect(issueReads).toBe(0); expect(viewerReads).toBe(0); expect(publications).toHaveLength(0);
+      reconnectRequired = false;
       assignedTo = { ...issueDetail.body.assignedTo, id: '999' };
       expect(await handler(assignment, context)).toEqual({ kind: 'settled', disposition: 'ignored' });
       assignedTo = { ...issueDetail.body.assignedTo, type: 'team' };
       expect(await handler(assignment, context)).toEqual({ kind: 'settled', disposition: 'ignored' });
       assignedTo = issueDetail.body.assignedTo;
+      issueStatus = 401;
+      expect(await handler(assignment, context)).toEqual({ kind: 'deadLetter', code: SENTRY_FAILURE_CODES.tokenInvalid });
+      issueStatus = 503;
+      expect(await handler(assignment, context)).toEqual({ kind: 'retry', code: SENTRY_FAILURE_CODES.upstreamUnavailable });
+      issueStatus = 200;
       viewerStatus = 403;
-      expect(await handler(assignment, context)).toMatchObject({ kind: 'deadLetter', code: 'sentry-insufficient-permission' });
+      expect(await handler(assignment, context)).toEqual({ kind: 'deadLetter', code: SENTRY_FAILURE_CODES.insufficientPermission });
+      viewerStatus = 429;
+      expect(await handler(assignment, context)).toEqual({ kind: 'retry', code: SENTRY_FAILURE_CODES.rateLimitedUnhinted });
       viewerStatus = 200; viewer = { user: null };
-      expect(await handler(assignment, context)).toMatchObject({ kind: 'deadLetter', code: 'sentry_attention_viewer_unavailable' });
+      expect(await handler(assignment, context)).toEqual({ kind: 'deadLetter', code: 'sentry_attention_viewer_unavailable' });
       expect(publications).toHaveLength(0);
       viewer = { id: '9001', user: { id: issueDetail.body.assignedTo.id } };
       expect(await handler(assignment, context)).toEqual({ kind: 'settled', disposition: 'accepted' });
@@ -121,9 +167,9 @@ describe('registered Sentry verified assignment ingress', () => {
       expect(await handler(inputFor('resolved', 'delivery-2'), context)).toEqual({ kind: 'settled', disposition: 'accepted' });
       expect(publications[1]).toMatchObject({ ref: publications[0]?.ref,
         input: { entryRef: { source: instance.instance.source, entryId: issueDetail.body.id }, resolved: true } });
-      expect(issueReads).toBe(6);
-      expect(viewerReads).toBe(4);
-      expect(materializations).toBe(6);
+      expect(issueReads).toBe(9);
+      expect(viewerReads).toBe(5);
+      expect(materializations).toBe(9);
     } finally { await kit.dispose(); }
   });
 });

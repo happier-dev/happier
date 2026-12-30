@@ -5,6 +5,11 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin
 import { createPluginEventAutomationSetupResultV1JsonSchema, PluginEventAutomationHistoryGapResetActionInputV1JsonSchema, PluginEventAutomationHistoryGapResetActionResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 import { createTriageIssueEventSourceSetupV1, TriageIssueEventSetupInputV1Schema, TriageIssueEventSourceConfigV1Schema, TriageIssueTransitionV1Schema, createTriageIssueEventSetupInputHintsV1, createTriageIssueWatchOptionsV1, TRIAGE_ISSUE_CHECKPOINT_COLLECTION_V1 } from '@happier-dev/triage-sources/runtime';
 import { runSentryIssueObserver, resetSentryIssueHistoryGap } from './source/issueObserver.js';
+import {
+  acceptSentryAttentionWebhook, readSentryWebhookAttention, SENTRY_ATTENTION_WEBHOOK_ACTION_ID,
+  SENTRY_READ_WEBHOOK_ATTENTION_ACTION_ID, SentryReadWebhookAttentionInputSchema, SentryReadWebhookAttentionResultSchema,
+} from './source/attentionWebhook.js';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -218,7 +223,7 @@ export const SENTRY_PLUGIN = definePlugin({
   webhooks: { 'issue-attention': {
     title: 'Sentry assignment attention', description: 'Receives verified issue assignment and resolution deliveries.',
     verifier: { kind: 'sentry_hmac_sha256_v1', routing: 'accountEndpoint' },
-    handlerAction: { localId: 'sentry/accept-attention-webhook' },
+    handlerAction: { localId: SENTRY_ATTENTION_WEBHOOK_ACTION_ID },
   } },
   hostAccess: {
     required: [{
@@ -333,11 +338,21 @@ export const SENTRY_PLUGIN = definePlugin({
   },
   actions: {
     ...SENTRY_ACCOUNT_ACTIONS,
-    'sentry/accept-attention-webhook': {
+    [SENTRY_ATTENTION_WEBHOOK_ACTION_ID]: {
       title: 'Accept verified Sentry attention', description: 'Projects a verified assignment delivery into Triage attention.',
       surfaces: ['plugin'], dangerLevel: 'writesRemote',
       inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
-      hostAccess: READ_HOST_ACCESS, run: acceptSentryAttentionWebhook,
+      run: acceptSentryAttentionWebhook,
+    },
+    [SENTRY_READ_WEBHOOK_ATTENTION_ACTION_ID]: {
+      title: 'Read Sentry webhook attention',
+      execution: { target: 'daemon' },
+      surfaces: ['plugin'],
+      inputSchema: SentryReadWebhookAttentionInputSchema.jsonSchema,
+      resultSchema: SentryReadWebhookAttentionResultSchema.jsonSchema,
+      hostAccess: READ_HOST_ACCESS,
+      connectedAccountPurposeBindings: [{ path: 'instance.binding.account', purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE }],
+      run: readSentryWebhookAttention,
     },
     [SENTRY_ACTION_IDS.resetIssueEvent]: {
       title: 'Check Sentry issue baseline', surfaces: ['plugin'], dangerLevel: 'safe',
@@ -448,5 +463,3 @@ export const SENTRY_PLUGIN = definePlugin({
 /** The sole Sentry plugin manifest. */
 export const PLUGIN_MANIFEST = SENTRY_PLUGIN.manifest;
 export const collectionMigrations = SENTRY_PLUGIN.collectionMigrations;
-import { acceptSentryAttentionWebhook } from './source/attentionWebhook.js';
-import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
