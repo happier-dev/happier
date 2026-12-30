@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_1a7e48b8481ad653, ActionDtoShape_3069979700970161, ActionDtoShape_4a0f6a03c6741524, ActionDtoShape_4f4788bc15023014, ActionDtoShape_6bdfadf21b71b529, ActionDtoShape_6caf43cf185b0df2, ActionDtoShape_75b9b39f80d10b56, ActionDtoShape_7c24fa65fe26df24, ActionDtoShape_7e04190be4c7ac98, ActionDtoShape_7f544489d0937a4d, ActionDtoShape_81ea8407be0c3fc5, ActionDtoShape_8aadb5a2cdb73352, ActionDtoShape_90e67e12559ca35c, ActionDtoShape_9c66c4da17f16a28, ActionDtoShape_9f077b6f91b1d855, ActionDtoShape_a5ff57f9fa5b927b, ActionDtoShape_ae1ae2236409683b, ActionDtoShape_c2cabc44ec5401a3, ActionDtoShape_c49ef9f8aa42bbec, ActionDtoShape_cd4d422748fd8438, ActionDtoShape_d8709d44a6186b07, ActionDtoShape_e1576f4e1949e584, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_eddbfcc02f778c6a, ActionDtoShape_ee3747c7b4744189, ActionDtoShape_f457a8f14d6ae5ee, ActionDtoShape_fbc5174c32ec6a21, ActionDtoShape_fbe16b118364cfc4, ActionDtoShape_fc564cfa93bd46c6 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_10cbee4d84f6c9e5, ActionDtoShape_1a7e48b8481ad653, ActionDtoShape_3069979700970161, ActionDtoShape_4a0f6a03c6741524, ActionDtoShape_4f4788bc15023014, ActionDtoShape_6bdfadf21b71b529, ActionDtoShape_6caf43cf185b0df2, ActionDtoShape_75b9b39f80d10b56, ActionDtoShape_7c24fa65fe26df24, ActionDtoShape_7e04190be4c7ac98, ActionDtoShape_7f544489d0937a4d, ActionDtoShape_81ea8407be0c3fc5, ActionDtoShape_90e67e12559ca35c, ActionDtoShape_9c66c4da17f16a28, ActionDtoShape_9f077b6f91b1d855, ActionDtoShape_a5ff57f9fa5b927b, ActionDtoShape_ae1ae2236409683b, ActionDtoShape_c2cabc44ec5401a3, ActionDtoShape_c49ef9f8aa42bbec, ActionDtoShape_cd4d422748fd8438, ActionDtoShape_d8709d44a6186b07, ActionDtoShape_e1576f4e1949e584, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_eddbfcc02f778c6a, ActionDtoShape_ee3747c7b4744189, ActionDtoShape_f457a8f14d6ae5ee, ActionDtoShape_fbc5174c32ec6a21, ActionDtoShape_fbe16b118364cfc4, ActionDtoShape_fc564cfa93bd46c6 } from './pluginActionDtoShapes.generated.js';
 
 export type ProjectDefinitionsActionInputById = {
     readonly "projects.inspect": {
@@ -104,7 +104,7 @@ export type ProjectDefinitionsActionResultById = {
         sharedSetupChange?: undefined | {
             before: ActionDtoShape_1a7e48b8481ad653;
             after: ActionDtoShape_1a7e48b8481ad653;
-            setupReadiness: ActionDtoShape_a5ff57f9fa5b927b | ActionDtoShape_8aadb5a2cdb73352 | ActionDtoShape_4f4788bc15023014 | ActionDtoShape_9c66c4da17f16a28 | ActionDtoShape_ae1ae2236409683b;
+            setupReadiness: ActionDtoShape_a5ff57f9fa5b927b | ActionDtoShape_10cbee4d84f6c9e5 | ActionDtoShape_4f4788bc15023014 | ActionDtoShape_9c66c4da17f16a28 | ActionDtoShape_ae1ae2236409683b;
             kind: 'changed';
             selection: ActionDtoShape_9f077b6f91b1d855;
             sourceAudienceTeams?: ActionDtoShape_7c24fa65fe26df24;
@@ -171,7 +171,7 @@ export type ProjectDefinitionsActionResultById = {
             requestedVersion?: string | undefined;
             version?: string | undefined;
         }[];
-        setupReadiness?: undefined | ActionDtoShape_a5ff57f9fa5b927b | ActionDtoShape_8aadb5a2cdb73352 | ActionDtoShape_4f4788bc15023014 | ActionDtoShape_9c66c4da17f16a28 | ActionDtoShape_ae1ae2236409683b;
+        setupReadiness?: undefined | ActionDtoShape_a5ff57f9fa5b927b | ActionDtoShape_10cbee4d84f6c9e5 | ActionDtoShape_4f4788bc15023014 | ActionDtoShape_9c66c4da17f16a28 | ActionDtoShape_ae1ae2236409683b;
         setupReview?: ActionDtoShape_75b9b39f80d10b56;
         setupConsent?: undefined | {
             kind: 'admitted';

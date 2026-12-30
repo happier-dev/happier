@@ -5295,6 +5295,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.yourFoldersChangedReviewThe'
     | 'plugins.design.ui.yourFoldersCouldNotBe'
     | 'plugins.design.ui.yourLibrariesCouldNotBe'
+    | 'plugins.design.ui.yourMessageAlreadyHasText'
     | 'plugins.design.ui.yourNoteIsKept'
     | 'plugins.design.ui.yourRefinement'
     | 'plugins.design.ui.yourRefinementRevision'
@@ -11622,9 +11623,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.completed'
     | 'plugins.triage.tasks.create'
     | 'plugins.triage.tasks.description'
+    | 'plugins.triage.tasks.draft.fromDiscussion'
     | 'plugins.triage.tasks.draft.fromSession'
+    | 'plugins.triage.tasks.draft.leaveOutQuote'
+    | 'plugins.triage.tasks.draft.leftOut.few'
+    | 'plugins.triage.tasks.draft.leftOut.many'
+    | 'plugins.triage.tasks.draft.leftOut.one'
+    | 'plugins.triage.tasks.draft.leftOut.other'
     | 'plugins.triage.tasks.draft.linkSession'
     | 'plugins.triage.tasks.draft.notesPlaceholder'
+    | 'plugins.triage.tasks.draft.putBack'
     | 'plugins.triage.tasks.draft.repository'
     | 'plugins.triage.tasks.draft.suggestedPlace'
     | 'plugins.triage.tasks.draft.titlePlaceholder'
@@ -11663,6 +11671,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.firstRun.trackers.description'
     | 'plugins.triage.tasks.firstRun.trackers.title'
     | 'plugins.triage.tasks.firstRun.trustLive'
+    | 'plugins.triage.tasks.fromADiscussion'
     | 'plugins.triage.tasks.hideDone'
     | 'plugins.triage.tasks.initialStatus.default'
     | 'plugins.triage.tasks.invalidField'
@@ -17343,6 +17352,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.yourFoldersChangedReviewThe",
   "plugins.design.ui.yourFoldersCouldNotBe",
   "plugins.design.ui.yourLibrariesCouldNotBe",
+  "plugins.design.ui.yourMessageAlreadyHasText",
   "plugins.design.ui.yourNoteIsKept",
   "plugins.design.ui.yourRefinement",
   "plugins.design.ui.yourRefinementRevision",
@@ -23670,9 +23680,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.completed",
   "plugins.triage.tasks.create",
   "plugins.triage.tasks.description",
+  "plugins.triage.tasks.draft.fromDiscussion",
   "plugins.triage.tasks.draft.fromSession",
+  "plugins.triage.tasks.draft.leaveOutQuote",
+  "plugins.triage.tasks.draft.leftOut.few",
+  "plugins.triage.tasks.draft.leftOut.many",
+  "plugins.triage.tasks.draft.leftOut.one",
+  "plugins.triage.tasks.draft.leftOut.other",
   "plugins.triage.tasks.draft.linkSession",
   "plugins.triage.tasks.draft.notesPlaceholder",
+  "plugins.triage.tasks.draft.putBack",
   "plugins.triage.tasks.draft.repository",
   "plugins.triage.tasks.draft.suggestedPlace",
   "plugins.triage.tasks.draft.titlePlaceholder",
@@ -23711,6 +23728,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.firstRun.trackers.description",
   "plugins.triage.tasks.firstRun.trackers.title",
   "plugins.triage.tasks.firstRun.trustLive",
+  "plugins.triage.tasks.fromADiscussion",
   "plugins.triage.tasks.hideDone",
   "plugins.triage.tasks.initialStatus.default",
   "plugins.triage.tasks.invalidField",

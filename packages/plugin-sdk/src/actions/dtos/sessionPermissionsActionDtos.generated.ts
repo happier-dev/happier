@@ -11,6 +11,7 @@ export type SessionPermissionsActionInputById = {
         decision?: 'abort' | 'allow' | 'approved' | 'approved_execpolicy_amendment' | 'approved_for_session' | 'denied' | 'deny' | undefined;
         requestId?: string | undefined;
         turnId?: string | undefined;
+        requestCreatedAt?: number | undefined;
         reason?: string | undefined;
         mode?: 'acceptEdits' | 'bypassPermissions' | 'default' | 'plan' | 'read-only' | undefined;
         allowedTools?: string[] | undefined;
