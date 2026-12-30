@@ -375,11 +375,16 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       { request },
       180_000,
     );
-    const replay = unwrapDataKeyRpcResult(duplicateStart, 'replayed Codex takeover start');
-    expect(replay, JSON.stringify(replay)).toMatchObject({
-      ok: false,
-      error: { code: 'invalid_state' },
-    });
+    const replay = requireRecord(
+      unwrapDataKeyRpcResult(duplicateStart, 'replayed Codex takeover start'),
+      'replayed Codex takeover start',
+    );
+    // The completed progress can reach Home before the recovery record is compacted.
+    if (replay.ok === true) {
+      expect(replay.progress).toEqual(completedProgress);
+    } else {
+      expect(replay).toMatchObject({ ok: false, error: { code: 'invalid_state' } });
+    }
     await assertResumedOnce();
 
     const appServerRequests = await readFakeCodexAppServerRequestLog(appServerRequestLogPath);
