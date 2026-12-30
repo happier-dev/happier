@@ -415,7 +415,9 @@ describe('Saved plan through the Home', () => {
             const read = async () => {
                 const result = InternalTaskReadOutputSchema.parse(await author.run('tasks.internal.read', address));
                 if (result.status !== 'applied') throw new Error(JSON.stringify(result));
-                return result.todo;
+                const { todo } = result;
+                if (todo.version === undefined) throw new Error('Stored Task omitted its version');
+                return { ...todo, version: todo.version };
             };
             const take = (actor: typeof editor, attempt: typeof peerWorker, expectedVersion: number) =>
                 actor.run('tasks.internal.transition', { ...address, expectedVersion, state: 'started', claim: { kind: 'take' } }, attempt);
