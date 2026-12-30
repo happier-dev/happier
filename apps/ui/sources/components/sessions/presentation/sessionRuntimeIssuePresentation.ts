@@ -842,8 +842,8 @@ export function presentSessionActivationFailure(
         message: t('session.pendingMessages.admissionRejected.takeoverRequired'), recovery: null };
     const modelTransition = readSessionModelTransitionFailureStatus(reason);
     if (modelTransition) {
-        const refusedByAgent = presentModelChangeRefusedByAgent(modelTransition, runtimeIssue?.failureCause);
-        if (refusedByAgent) return { message: refusedByAgent, recovery: 'choose_model' };
+        const cause = presentModelChangeFailureCause(modelTransition, runtimeIssue?.failureCause);
+        if (cause) return cause;
         return { message: t(`session.modelTransitionFailure.cause.${modelTransition}`),
             recovery: MODEL_TRANSITIONS_SETTLED_BY_RESTART.has(modelTransition) ? 'restart' : null };
     }
@@ -912,22 +912,34 @@ const MODEL_TRANSITION_FAILURE_WITHOUT_RESTART = {
 const MODEL_TRANSITIONS_SETTLED_BY_RESTART: ReadonlySet<SessionModelTransitionFailureStatusV1> =
     new Set(['restart_required', 'reconciliation_required']);
 
-/** The Agent refuses this change again after a restart, so its cause names the way on instead. */
-export function presentModelChangeRefusedByAgent(
+/** The change never reached the Session's machine: the connection was refused before anything was sent. */
+function isModelChangeMachineUnreachable(status: SessionModelTransitionFailureStatusV1 | null, failureCause: Parameters<typeof presentModelChangeFailureCause>[1]): boolean {
+    return status === 'apply_failed' && failureCause?.code === 'native_agent_privileged_effect_authority_unavailable'
+        && failureCause.actionCause?.phase === 'agent_runtime.daemon_connect';
+}
+
+export function presentModelChangeFailureCause(
     status: SessionModelTransitionFailureStatusV1 | null,
     failureCause: SessionRuntimeIssueV1['failureCause'],
     modelId?: string,
-): string | null {
+): SessionActivationFailurePresentation | null {
     const code = failureCause?.code;
+    if (isModelChangeMachineUnreachable(status, failureCause)) {
+        return { message: t('session.modelTransitionFailure.cause.owner_unavailable'), recovery: null };
+    }
     if (status === 'apply_failed' && code === 'session_team_credential_binding_rejected') {
-        return resolveSessionStartupFailureCause(code, undefined, failureCause);
+        const message = resolveSessionStartupFailureCause(code, undefined, failureCause);
+        return message ? { message, recovery: 'choose_model' } : null;
     }
     if (status === 'apply_failed' && (code === 'provider_model_not_found' || failureCause?.failureReason === 'model_selection_invalid')) {
-        return modelId ? t('session.startFailure.namedModelUnavailable', { modelId }) : t('session.startFailure.modelUnavailable');
+        return {
+            message: modelId ? t('session.startFailure.namedModelUnavailable', { modelId }) : t('session.startFailure.modelUnavailable'),
+            recovery: 'choose_model',
+        };
     }
     return (status === 'apply_failed' && code === 'agent_own_model_unavailable')
         || (status === 'unsupported' && code === 'agent_conversation_stays_with_provider')
-        ? t(`session.startFailure.cause.${code}`) : null;
+        ? { message: t(`session.startFailure.cause.${code}`), recovery: 'choose_model' } : null;
 }
 
 // The daemon retains its diagnostic preview for the CLI and Technical details. Session history
@@ -1111,9 +1123,12 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const resetNowMs = resetAtMs === null ? null : context?.nowMs ?? nowServerMs();
     // A refused model change happens in a running Session, so it is never a start failure: its title, then the
     // cause with its next step. The Agent's own words stay in Details.
-    const refusedByAgent = presentModelChangeRefusedByAgent(modelTransition, issue?.failureCause);
+    const modelChangeCause = presentModelChangeFailureCause(modelTransition, issue?.failureCause)?.message;
     const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
-        ? refusedByAgent ?? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
+        ? isModelChangeMachineUnreachable(modelTransition, issue?.failureCause)
+            ? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART.owner_unavailable)
+            : modelChangeCause ?? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition])
+        : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
     // OpenCode answers this for its free models, which it uses when it has no key: the way on is a sign-in or a key.
     const freeModelsLimit = issue?.agentId && isUsageLimitedRuntimeIssue(issue) && issue.failureCause?.providerErrorCode === 'FreeUsageLimitError'
@@ -1135,7 +1150,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     ]) : null;
     const mcpStartupFailure = presentMcpStartupFailure(issue?.failureCause, issue?.agentId);
     const managedStartupExit = readManagedStartupExit(issue?.failureCause);
-    const localized = attachmentFailure ?? mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = attachmentFailure ?? mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? modelChangeCause ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })

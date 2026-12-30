@@ -7,6 +7,7 @@ import { createGitTurnFile, gitTurnIdentityFile } from '@/scm/gitTurnIdentity';
 import { createSessionTargetGitTurn, readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { logger } from '@/ui/logger';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { repositoryCheckpointPhaseUnavailable, type RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhase';
@@ -152,6 +153,17 @@ function createRunnerSourceUnavailableError(message: string): Error {
     const error = new Error(message) as Error & { code: string };
     error.code = 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING';
     return error;
+}
+
+function readRunnerRetirementConnectionCause(error: unknown): ReturnType<typeof readSessionRuntimeFailureCause> {
+    if (error instanceof AggregateError) {
+        for (const nested of error.errors) {
+            const cause = readRunnerRetirementConnectionCause(nested);
+            if (cause) return cause;
+        }
+    }
+    const cause = readSessionRuntimeFailureCause(error, 'client_start');
+    return cause?.actionCause?.phase === 'agent_runtime.daemon_connect' ? cause : undefined;
 }
 
 function reportRunnerSourceCleanupFailure(error: unknown): void {
@@ -1211,7 +1223,13 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 createRequest: token => ({ v: 1, context: { token, sessionId: expectedAuthority.sessionId },
                     operation: { kind: 'mcp.request_auth.close', requestId: randomUUID(), materializationId: input.materializationId } }),
             });
-            if (!response.ok || response.result.kind !== 'mcp.request_auth.closed') throw new Error('mcp_request_auth_retirement_failed');
+            if (!response.ok) {
+                throw Object.assign(new Error('mcp_request_auth_retirement_failed'), {
+                    code: response.error.code,
+                    failureCause: response.error.failureCause,
+                });
+            }
+            if (response.result.kind !== 'mcp.request_auth.closed') throw new Error('mcp_request_auth_retirement_failed');
             mcpMaterializations.delete(input.materializationId);
         },
     };
@@ -1234,10 +1252,12 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     ? [result.reason]
                     : []);
             if (failures.length > 0) {
-                throw new AggregateError(
+                const error = new AggregateError(
                     failures,
                     'Failed to retire runner Agent session runtime source',
                 );
+                const failureCause = readRunnerRetirementConnectionCause(error);
+                throw failureCause ? Object.assign(error, { failureCause }) : error;
             }
         })();
         let trackedAttempt!: Promise<void>;

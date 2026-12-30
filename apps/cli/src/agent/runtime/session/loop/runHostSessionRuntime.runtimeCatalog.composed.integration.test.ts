@@ -13641,10 +13641,11 @@ describe('runHostSessionRuntime', () => {
     expect(answered).toEqual(names(reason === 'Agent process exit' ? [chosen] : [chosen, next]));
   });
 
-  it.each(['brokered', 'direct', 'deleted', 'deleted, own model next', 'next model did not open'] as const)('sends through the accepted Team route after a direct model change (%s)', async scenario => {
+  it.each(['brokered', 'direct', 'deleted', 'deleted, own model next', 'next model did not open', 'retry the same message'] as const)('sends through the accepted Team route after a direct model change (%s)', async scenario => {
     const picksOwnModel = scenario === 'deleted, own model next';
     const deleted = scenario === 'deleted' || picksOwnModel;
-    const replacementFails = scenario === 'next model did not open';
+    const retries = scenario === 'retry the same message';
+    let replacementFails = retries || scenario === 'next model did not open';
     const deliveryMode = scenario === 'brokered' ? 'brokered' : 'direct';
     const harness = createHarness('team-model-switchback');
     const stop = new AbortController();
@@ -13695,7 +13696,7 @@ describe('runHostSessionRuntime', () => {
     let priorModelDeleted = false;
     let runsOwnModel = false;
     const settlements: Array<{ localId: string; reason?: string }> = [];
-    if (deleted) {
+    if (deleted || retries) {
       harness.session.observeProviderInputSettlement = async settlement => {
         settlements.push(settlement);
         return true;
@@ -13779,7 +13780,11 @@ describe('runHostSessionRuntime', () => {
       let index = 0;
       let promptFailure: unknown;
       const journey = picksOwnModel ? [first, null, own] : deleted ? [first, null, second]
-        : replacementFails ? [first, second, third] : [first, second, first];
+        : retries ? [first, second] : replacementFails ? [first, second, third] : [first, second, first];
+      const enqueueMessage = (ownModel?: typeof own | null) => params.messageQueue.push(
+        { text: 'Use the selected Team route.', localId: `team-model-turn-${index}` },
+        { permissionMode: 'default', ...(ownModel ? { modelSelection: ownModel } : {}) },
+      );
       const enqueue = () => {
         const ref = journey[index];
         // The Home snapshot carries a shared choice. Only the Agent's own model comes with the message.
@@ -13788,8 +13793,7 @@ describe('runHostSessionRuntime', () => {
           ? sessionModelSelectionV2TeamBindingIntent({ v: 2, ref, updatedAt: index + 1 })
           : { v: 1, slot: { kind: 'provider_model' }, resourceId: null });
         if (ref === null) priorModelDeleted = true;
-        params.messageQueue.push({ text: 'Use the selected Team route.', localId: `team-model-turn-${index}` },
-          { permissionMode: 'default', ...(ownModel ? { modelSelection: ownModel } : {}) });
+        enqueueMessage(ownModel);
       };
       enqueue();
       await runPermissionModePromptLoop({ ...params,
@@ -13800,6 +13804,15 @@ describe('runHostSessionRuntime', () => {
             && settlement.reason === 'team_access_removed')) {
             index++;
             enqueue();
+            return;
+          }
+          if (retries && replacementFails && index === 1) {
+            expect(settlements).toContainEqual(expect.objectContaining({
+              localId: 'team-model-turn-1', reason: 'session_model_transition_apply_failed',
+            }));
+            expect(client.getAcceptedTeamCredentialBinding()).toMatchObject({ resourceId: second.resourceId });
+            replacementFails = false;
+            enqueueMessage();
             return;
           }
           if (replacementFails && index === 1) {
@@ -13823,7 +13836,7 @@ describe('runHostSessionRuntime', () => {
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(delivered).toEqual(picksOwnModel ? [sources.get(first.resourceId), { url: 'own sign-in', key: undefined }]
-      : deleted ? [sources.get(first.resourceId), sources.get(second.resourceId)]
+      : deleted || retries ? [sources.get(first.resourceId), sources.get(second.resourceId)]
       : replacementFails ? [sources.get(first.resourceId), sources.get(third.resourceId)]
       : [sources.get(first.resourceId), sources.get(second.resourceId), sources.get(first.resourceId)]);
   });

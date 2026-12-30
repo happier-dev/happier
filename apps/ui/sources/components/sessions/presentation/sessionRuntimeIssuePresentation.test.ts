@@ -768,6 +768,34 @@ describe('closed startup-failure recovery copy', () => {
         });
     });
 
+    it('says to retry when the Session machine returns after a model-change failure', async () => {
+        await useLanguage('en');
+        const status = 'apply_failed';
+        const code = formatSessionModelTransitionFailureCode(status);
+        const failureCause = { code: KNOWN_CODE, phase: 'turn_start', failureReason: 'unknown',
+            actionCause: { phase: 'agent_runtime.daemon_connect', errorCode: 'ECONNREFUSED',
+                errorClass: 'Error', httpStatus: null } } as const;
+        const refused = issue({ code, source: 'agent_session_error', failureCause });
+        const message = t('session.modelTransitionFailure.cause.owner_unavailable');
+
+        expect(presentSessionRuntimeIssue(refused).message).toContain(message);
+        expect(presentSessionRuntimeIssue(refused, { sessionRestart: 'unavailable' }).message)
+            .toBe(t('session.modelTransitionFailure.withoutRestart.machineUnreachable'));
+        expect(presentSessionActivationFailure(undefined, refused)).toEqual({ message, recovery: null });
+        const activeSelection = { agentTargetKey: 'agent:happier.agent.fixture/fixture', providerConnectionId: null, modelId: 'own-model' };
+        expect(resolveActionExecutionErrorMessage({
+            code: status,
+            details: { ok: false, status, activeSelection, requestedSelection: { ...activeSelection, modelId: 'requested-model' }, failureCause },
+        }, 'Unknown failure')).toBe(message);
+
+        const unproven = issue({ code, source: 'agent_session_error', failureCause: {
+            ...failureCause, actionCause: { ...failureCause.actionCause, phase: 'agent_runtime.daemon_response' },
+        } });
+        expect(presentSessionActivationFailure(undefined, unproven)).toEqual({
+            message: t('session.modelTransitionFailure.cause.apply_failed'), recovery: null,
+        });
+    });
+
     it('does not offer a restart for an unexplained model change failure', () => {
         const refused = issue({ code: formatSessionModelTransitionFailureCode('apply_failed') });
         const activation = presentSessionActivationFailure(undefined, refused);

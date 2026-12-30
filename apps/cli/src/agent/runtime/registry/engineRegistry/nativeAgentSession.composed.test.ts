@@ -1,3 +1,4 @@
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
@@ -982,7 +983,7 @@ describe('native Agent session host adapter', () => {
         });
     });
 
-    it.each(['fresh', 'resume', 'respawn', 'runtime-recovery', 'runtime-recovery-authority-missing', 'prompt-failure', 'claim-rejected', 'mcp-before-open', 'cancel-before-open'] as const)(
+    it.each(['fresh', 'resume', 'respawn', 'runtime-recovery', 'runtime-recovery-authority-missing', 'prompt-failure', 'claim-rejected', 'mcp-before-open', 'cancel-before-open', 'daemon offline during plugin MCP retirement', 'daemon offline during request auth retirement'] as const)(
         'claims the real runner bootstrap before startup contributions (%s)', async (scenario) => {
         await withTempDir('native-runner-startup-authority-', async (temporaryDirectory) => {
             const directory = await realpath(temporaryDirectory);
@@ -1035,15 +1036,27 @@ describe('native Agent session host adapter', () => {
                 pid: process.pid, processStartTimeMs: 1, command,
             });
             const events: string[] = [];
+            let daemonOnline = true;
+            const closeAttempts: string[] = [];
             const daemonHttp = vi.spyOn(daemonControlHttp, 'readDaemonControlHttpResponse').mockImplementation(async input => {
                 const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(input.body);
                 expect(request.context.sessionId).toBe(sessionId);
+                if (request.operation.kind === 'mcp.plugin.prepare') {
+                    return { ok: true, status: 200, body: JSON.stringify({ ok: true, result: { kind: 'mcp.plugin.prepared', items: [] } }) };
+                }
+                if (request.operation.kind === 'mcp.plugin.close') {
+                    closeAttempts.push(request.operation.preparationId);
+                    if (!daemonOnline) throw Object.assign(new Error('Daemon connection refused'), { code: 'ECONNREFUSED' });
+                    return { ok: true, status: 200, body: JSON.stringify({ ok: true, result: { kind: 'mcp.plugin.closed' } }) };
+                }
                 if (request.operation.kind === 'mcp.request_auth.open') {
                     events.push('daemon-mcp');
                     return { ok: true, status: 200, body: JSON.stringify({ ok: true, result: { kind: 'mcp.request_auth',
                         capabilityFile: join(directory, 'mcp-capability.json'), resource: request.operation.resource } }) };
                 }
                 if (request.operation.kind === 'mcp.request_auth.close') {
+                    closeAttempts.push(request.operation.materializationId);
+                    if (!daemonOnline) throw Object.assign(new Error('Daemon connection refused'), { code: 'ECONNREFUSED' });
                     return { ok: true, status: 200, body: JSON.stringify({ ok: true, result: { kind: 'mcp.request_auth.closed' } }) };
                 }
                 expect(request.operation.kind).toBe('turn_contributions.resolve');
@@ -1136,6 +1149,33 @@ describe('native Agent session host adapter', () => {
                     expect(created.operations.readSessionStartupInstructions?.()?.instructions).toBe('Use the claimed startup instructions.');
                     expect(events).toEqual(scenario === 'mcp-before-open'
                         ? ['late-environment', 'claim', 'daemon-mcp', 'daemon-prompt'] : ['claim', 'daemon-prompt']);
+                    if (scenario === 'daemon offline during plugin MCP retirement' || scenario === 'daemon offline during request auth retirement') {
+                        const bridge = bootstrap.daemonTurnContributionsBridge!;
+                        let retirementId: string;
+                        if (scenario === 'daemon offline during plugin MCP retirement') {
+                            const preparation = await bridge.pluginMcp!.prepare({
+                                catalog: { v: 1, servers: [], bindings: [] }, directory,
+                            });
+                            retirementId = preparation.preparationId;
+                        } else {
+                            retirementId = 'turn-mcp';
+                            await bridge.mcpRequestAuth!.open({
+                                serverId: 'oauth-server', resource: 'https://mcp.fixture.test/mcp', materializationId: retirementId,
+                            });
+                        }
+                        daemonOnline = false;
+                        const failure = await bootstrap.retire!()
+                            .then(() => null, (error: unknown) => error)
+                            .finally(() => { daemonOnline = true; });
+                        expect(projectSessionRuntimeFailureCause(failure, 'turn_start')).toMatchObject({
+                            code: 'native_agent_privileged_effect_authority_unavailable',
+                            actionCause: { phase: 'agent_runtime.daemon_connect', errorCode: 'ECONNREFUSED' },
+                        });
+                        await expect(bootstrap.retire!()).resolves.toBeUndefined();
+                        expect(closeAttempts).toEqual([retirementId, retirementId]);
+                        await created.operations.resetOrDisposeRuntime('session_closed');
+                        return;
+                    }
                     await created.operations.resetOrDisposeRuntime();
                     if (scenario === 'runtime-recovery' || scenario === 'runtime-recovery-authority-missing') {
                         expect(bootstrap.identity.isCurrent()).toBe(false);
