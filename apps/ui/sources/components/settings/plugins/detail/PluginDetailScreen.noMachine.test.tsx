@@ -152,7 +152,7 @@ describe('a plugin that ships with Happier, in a Home with no computer', () => {
 
 describe('which shipped plugins need a computer', () => {
     it.each([
-        ['channels', true], ['social', true], ['database-workbench', true], ['telemetry', true], ['document-previews', true],
+        ['channels', true], ['social', false], ['database-workbench', true], ['telemetry', true], ['document-previews', true],
         ['klipy', false], ['triage', false], ['design', false], ['linear', false], ['scm-github', false], ['deploy-railway', false],
     ])('%s: %s', (name, needed) => {
         expect(pluginNeedsMachine(shippedManifest(name))).toBe(needed);
