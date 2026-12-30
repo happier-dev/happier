@@ -40,28 +40,6 @@ async function openHostedPage(launchInput?: RenderContext['launchInput'], fail =
         close: () => act(async () => { controller.abort(); }) };
 }
 
-it('starts the hosted page with a secure UUID generator when the browser omits randomUUID', async () => {
-    const browserCrypto = {
-        getRandomValues(bytes: Uint8Array) {
-            return bytes.fill(0xff);
-        },
-    };
-    vi.stubGlobal('crypto', browserCrypto);
-    const page = await openHostedPage();
-    try {
-        expect(globalThis.crypto.randomUUID?.()).toBe('ffffffff-ffff-4fff-bfff-ffffffffffff');
-    } finally { await page.close(); }
-});
-
-it('keeps the existing browser UUID generator on hosted page startup', async () => {
-    const browserCrypto = globalThis.crypto;
-    const nativeRandomUUID = browserCrypto.randomUUID;
-    const page = await openHostedPage();
-    try {
-        expect(browserCrypto.randomUUID).toBe(nativeRandomUUID);
-    } finally { await page.close(); }
-});
-
 it('updates the hosted document theme and language while the page is open', async () => {
     const page = await openHostedPage();
     try {

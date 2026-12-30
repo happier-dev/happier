@@ -356,6 +356,11 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
             runInNewContext(script.replaceAll('import.meta.url', '"https://page.test/app.js"'), realm);
             expect(new Set(realm.ids).size).toBe(2);
             for (const id of realm.ids!) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+
+            // Where the browser has its own, that one stays.
+            const secure: { ids?: string[]; crypto: object } = { crypto: { randomUUID: () => 'from-the-browser' } };
+            runInNewContext(script.replaceAll('import.meta.url', '"https://page.test/app.js"'), secure);
+            expect(secure.ids).toEqual(['from-the-browser', 'from-the-browser']);
         }
     });
 
