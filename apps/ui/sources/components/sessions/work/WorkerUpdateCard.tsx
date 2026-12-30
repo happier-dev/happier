@@ -56,7 +56,7 @@ import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/do
 import { useDeviceType } from '@/utils/platform/responsive';
 import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
 import { workerUpdateFallbackTitle } from './workerUpdateTitle';
-import { readWorkerResult } from './readWorkerResult';
+import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import type { WorkItem } from './workProjection';
@@ -70,11 +70,9 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const engineLabel = engine ? resolveExecutionRunBackendLabel({ kind: 'backend', backendId: engine.agentId }) ?? engine.agentId : null;
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
-    const preview = update.runtimeIssueV1?.sanitizedPreview;
     const unreadableAnswer = update.workerKind === 'execution_run' && !isEmbedWindowContext()
         ? readUnreadableRunAnswer(update.executionRunOutcome?.error) : null;
-    const resultIsFailure = Boolean(update.runtimeIssueV1 && update.result
-        && (update.result === unreadableAnswer || update.result === update.runtimeIssueV1.code || update.result === preview || (preview && update.result.includes(preview))));
+    const resultIsFailure = isWorkerResultFailure(update, unreadableAnswer);
     // A Run worker is run again, never restarted as a Session; a Session worker is a Session the person can restart.
     const runtimeIssue = update.runtimeIssueV1 && readableRuntimeIssue(update.runtimeIssueV1);
     const issue = presentSessionRuntimeIssue(runtimeIssue, {

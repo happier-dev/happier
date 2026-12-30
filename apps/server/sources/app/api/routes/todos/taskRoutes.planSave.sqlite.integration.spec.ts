@@ -16,6 +16,7 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { kvRoutes } from '../kv/kvRoutes';
 import { taskRoutes } from './taskRoutes';
 
@@ -33,7 +34,7 @@ async function signedInAccount(mode: Mode) {
 /** One signed-in device: its Account's KV and Task routes over HTTP. Only the client's cipher is a stand-in; the Home never opens it. */
 function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAccount>>, batchBaseUrl = baseUrl) {
     const scope = { serverId: 'home', accountId: account.id };
-    const state = { dropReply: false, longestUrl: 0, beforeBatch: undefined as (() => Promise<void>) | undefined };
+    const state = { dropReply: false, longestUrl: 0, conflicts: [] as StoredRow[][], beforeBatch: undefined as (() => Promise<void>) | undefined };
     const flip = (bytes: Uint8Array) => bytes.map(byte => byte ^ 0xff);
     const seal = (value: unknown) => privacyKit.encodeBase64(flip(new TextEncoder().encode(JSON.stringify(value))));
     const openSealed = (value: string) => JSON.parse(new TextDecoder().decode(flip(privacyKit.decodeBase64(value)))) as unknown;
@@ -66,7 +67,11 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
         mutate: async mutations => {
             const { status, body } = await send('POST', '/v1/kv', { mutations: mutations.map(row => ({ ...row, value: encode(row.value) })) });
             if (state.dropReply) { state.dropReply = false; throw new Error('connection lost'); }
-            if (status === 409) return { success: false, errors: (body as { errors: StoredRow[] }).errors.map(decode) };
+            if (status === 409) {
+                const { errors } = body as { errors: StoredRow[] };
+                state.conflicts.push(errors);
+                return { success: false, errors: errors.map(decode) };
+            }
             expect(status, JSON.stringify(body)).toBe(200);
             return body as { success: true; results: { key: string; version: number }[] };
         },
@@ -81,8 +86,8 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
         crypto: { randomBytes: length => new Uint8Array(randomBytes(length)), openAccount: async value => ({ value: openSealed(value) }),
             sealAccount: async value => seal(value), openKey: async () => null,
             open: async value => openSealed(value), seal: async value => seal(value) } };
-    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.transition', input: unknown) =>
-        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused' });
+    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.transition', input: unknown, claimant?: { sessionId: string }) =>
+        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant });
     return { state, port, run,
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
@@ -104,6 +109,62 @@ describe('Saved plan through the Home', () => {
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('leaves two deleted helpers deleted when their stale offer includes a new helper', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const phone = device(baseUrl, owner);
+            const laptop = device(baseUrl, owner);
+            const old = [{ id: 'run:old-a', title: 'Build' }, { id: 'run:old-b', title: 'Test' }];
+            const offer = { source: { kind: 'session_work', id: 'offer' }, sessionId: 'lead', tasks: old };
+            const first = await phone.save(offer);
+            if (first.status !== 'plan_applied') throw new Error(JSON.stringify(first));
+            for (const { taskId } of first.tasks) expect(await phone.remove(taskId)).toMatchObject({ status: 'deleted' });
+
+            expect(await laptop.lookUp(offer)).toEqual({ status: 'refused', reason: 'task_plan_not_saved' });
+            const next = { id: 'run:new', title: 'Deploy' };
+            const saved = await laptop.save({ ...offer, tasks: [...old, next] });
+            expect(saved).toMatchObject({ status: 'plan_applied', alreadySaved: old.map(task => task.id), tasks: [{ planTaskId: next.id }] });
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            expect(saved.jobTaskId).toBeUndefined();
+            expect(laptop.state.conflicts).toEqual([expect.arrayContaining(first.tasks.map(({ taskId }) =>
+                expect.objectContaining({ key: `todo.${taskId}`, version: 1, value: null })))]);
+            const persisted = await db.userKVStore.findMany({ where: { accountId: owner.id, key: { in: first.tasks.map(({ taskId }) => `todo.${taskId}`) } } });
+            expect(persisted.map(row => row.value)).toEqual([null, null]);
+        }, { authentication: 'real' });
+    });
+
+    it('does not expose a released helper Session in the shared Task or its exact read', async () => {
+        const owner = await signedInAccount('plain');
+        const reader = await signedInAccount('plain');
+        await makeShareEligibleForTest(owner.id, reader.id);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, owner);
+            const viewer = device(baseUrl, reader);
+            const helperSessionId = 'builder-session';
+            const saved = await author.save({ source: { kind: 'session_work', id: `session:${helperSessionId}` }, sessionId: 'lead', tasks: [
+                { id: `session:${helperSessionId}`, title: 'Build', work: { state: 'working', attempt: { sessionId: helperSessionId } } },
+            ] });
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const { taskId } = saved.tasks[0]!;
+            expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'unstarted',
+                claim: { kind: 'release' } }, { sessionId: helperSessionId })).toMatchObject({ status: 'applied' });
+
+            const url = `/v1/tasks/${owner.id}/${taskId}`;
+            const share = await app.inject({ method: 'PUT', url: `${url}/grants`, headers: owner.headers,
+                payload: { principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view' } });
+            expect(share.statusCode, share.body).toBe(200);
+            const resource = await app.inject({ method: 'GET', url, headers: reader.headers });
+            expect(resource.statusCode, resource.body).toBe(200);
+            expect(resource.json()).toMatchObject({ content: { t: 'plain', v: { id: taskId } } });
+            expect(resource.body).not.toContain(helperSessionId);
+            const exact = await viewer.run('tasks.internal.read', { ownerAccountId: owner.id, taskId });
+            expect(exact).toMatchObject({ status: 'applied', todo: { id: taskId } });
+            expect(JSON.stringify(exact)).not.toContain(helperSessionId);
+        }, { authentication: 'real' });
+    });
 
     it.each(['plain', 'e2ee'] as const)('finds the same Tasks after a lost reply, from another device, and only for their owner (%s)', async mode => {
         const owner = await signedInAccount(mode);

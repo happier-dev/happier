@@ -26,9 +26,9 @@ const plan = (prefix: string, change: Partial<PlanTask> = {}): PlanTask[] => [
 
 /**
  * An Account's rows as its Home serves them: a deleted row reads like one that never was, and a refused
- * write names one row of its conflict (apps/server kvGet, kvBulkGet and readUserKvMutationConflict).
+ * write preflight returns all mismatched rows (apps/server kvGet, kvBulkGet and kvMutate).
  */
-function planHome(options: { ownKey?: Set<string> } = {}) {
+function planHome(options: { ownKey?: Set<string>; rollbackConflict?: boolean } = {}) {
   const rows = new Map<string, { key: string; value: unknown; version: number }>();
   const writes: (readonly AccountJsonKvMutation[])[] = [];
   const home = { rows, writes, lookUps: 0, dropReply: false, beforeWrite: undefined as undefined | (() => Promise<void> | void) };
@@ -46,9 +46,9 @@ function planHome(options: { ownKey?: Set<string> } = {}) {
       home.beforeWrite = undefined;
       await before?.();
       writes.push(mutations);
-      const conflict = [...mutations].sort((a, b) => a.key < b.key ? -1 : 1)
-        .find(row => row.version !== (rows.get(row.key)?.version ?? -1));
-      if (conflict) return { success: false, errors: [rows.get(conflict.key) ?? { key: conflict.key, value: null, version: -1 }] };
+      const conflicts = mutations.filter(row => row.version !== (rows.get(row.key)?.version ?? -1));
+      if (conflicts.length) return { success: false, errors: (options.rollbackConflict ? conflicts.slice(0, 1) : conflicts)
+        .map(({ key }) => rows.get(key) ?? { key, value: null, version: -1 }) };
       for (const row of mutations) rows.set(row.key, { ...row, value: structuredClone(row.value), version: row.version + 1 });
       if (home.dropReply) { home.dropReply = false; throw new Error('connection lost'); }
       return { success: true, results: mutations.map(row => ({ key: row.key, version: row.version + 1 })) };
@@ -125,6 +125,63 @@ describe('Saving work underway', () => {
     });
   });
 
+  it('saves a failed helper once even when the offer and title change', async () => {
+    const home = planHome();
+    const old = { id: 'run:failed', title: 'Retry the build' };
+    const next = { id: 'session:new', title: 'Inspect the deploy' };
+    const first = await home.saved([old], { source: workSource });
+    expect(await home.check([old])).toMatchObject({ status: 'refused', reason: 'task_plan_not_saved' });
+    expect(await home.check([old], { source: workSource })).toEqual(first);
+    const fields = { source: { ...workSource, id: next.id } };
+    expect(await home.check([next, old], fields)).toMatchObject({ status: 'refused', reason: 'task_plan_not_saved' });
+    const partial = await home.saved([next, { ...old, title: 'New attempt' }], fields);
+    expect(partial.alreadySaved).toEqual([old.id]);
+    expect(partial.jobTaskId).toBeUndefined();
+    expect(partial.tasks[1]).toEqual(first.tasks[0]);
+    expect(home.todo(first.tasks[0]!.taskId).title).toBe(old.title);
+    expect(home.writes[1]?.map(row => row.key)).toEqual([`todo.${partial.tasks[0]!.taskId}`, 'todo.index']);
+    expect(await home.saved([next, old], fields)).toEqual({ ...partial, alreadySaved: [next.id, old.id] });
+    expect(home.writes).toHaveLength(2);
+  });
+
+  it('retries overlapping saves from two devices with only their new helpers', async () => {
+    const home = planHome();
+    const common = { id: 'run:common', title: 'Build' };
+    const other = { id: 'run:other', title: 'Lint' };
+    const own = { id: 'run:own', title: 'Test' };
+    let winner: Awaited<ReturnType<typeof home.saved>> | undefined;
+    home.beforeWrite = async () => { winner = await home.saved([other, common], { source: workSource }); };
+    const saved = await home.saved([common, own], { source: { ...workSource, id: common.id } });
+    expect(saved).toMatchObject({ alreadySaved: [common.id] });
+    expect(saved.jobTaskId).toBeUndefined();
+    expect(saved.tasks[0]).toEqual(winner?.tasks[1]);
+    expect(home.todo(saved.tasks[1]!.taskId).parentId).toBeUndefined();
+    expect(home.rows.size).toBe(5);
+  });
+
+  it.each([false, true])('leaves two deleted helpers deleted and saves the new one (rollback conflict: %s)', async rollbackConflict => {
+    const home = planHome({ rollbackConflict });
+    const old = [{ id: 'run:old-a', title: 'First task' }, { id: 'run:old-b', title: 'Second task' }];
+    const fields = { source: workSource };
+    const first = await home.saved(old, fields);
+    for (const { taskId } of first.tasks) home.remove(taskId);
+    const next = { id: 'run:new', title: 'The new task' };
+    const saved = await home.saved(rollbackConflict ? [next, ...old] : [...old, next], fields);
+    expect(saved).toMatchObject({ alreadySaved: old.map(task => task.id), tasks: [{ planTaskId: next.id }] });
+    expect(saved.jobTaskId).toBeUndefined();
+    expect(home.writes).toHaveLength(rollbackConflict ? 4 : 3);
+    expect(home.writes.at(-1)?.map(row => row.key)).toEqual([`todo.${saved.tasks[0]!.taskId}`, 'todo.index']);
+    for (const { taskId } of first.tasks) expect(home.todo(taskId)).toBeNull();
+
+    // The Home names one key only in a race; its ordinary answer names them all.
+    if (rollbackConflict) return;
+    expect(await home.save(old, fields)).toMatchObject({ status: 'refused', reason: 'task_plan_deleted' });
+    const copy = await home.saved(old, { ...fields, copy: true });
+    expect(copy.tasks.map(task => task.taskId)).not.toEqual(first.tasks.map(task => task.taskId));
+    expect(await home.saved(old, { ...fields, copy: true })).toEqual(copy);
+    expect(await home.save(old, fields)).toMatchObject({ status: 'refused', reason: 'task_plan_deleted' });
+  });
+
   it('keeps an open part blocked until its Save-recorded result is completed', async () => {
     const home = planHome();
     const saved = await home.saved([
@@ -148,10 +205,11 @@ describe('Saving work underway', () => {
     const fields = { source: workSource };
     home.dropReply = true;
     expect(await home.save(underway('a'), fields)).toMatchObject({ status: 'uncertain' });
-    const found = await home.check(underway('b'), fields);
+    const offer = underway('a');
+    const found = await home.check(offer, fields);
     if (found.status !== 'plan_applied') throw new Error(JSON.stringify(found));
-    expect(found.tasks.map(task => task.planTaskId)).toEqual(underway('b').map(task => task.id));
-    expect(await home.save(underway('b'), fields)).toEqual(found);
+    expect(found.tasks.map(task => task.planTaskId)).toEqual(offer.map(task => task.id));
+    expect(await home.save(offer, fields)).toEqual({ ...found, alreadySaved: offer.map(task => task.id) });
     expect(home.writes).toHaveLength(1);
     const taskId = found.tasks[1]!.taskId;
     expect(await home.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'ready_for_review',
@@ -173,11 +231,10 @@ describe('Saving work underway', () => {
       if (read.status !== 'applied') throw new Error('Expected an exact Task read');
       expect(read.todo.lastReturned).toEqual(lastReturned);
     }
-    const next = underway('c');
+    const next = underway('a');
     next[1]!.work = { state: 'returned', attempt: working, report: 'Fixed' };
-    const same = { ...found, tasks: found.tasks.map((task, position) => ({ ...task, planTaskId: next[position]!.id })) };
-    expect(await home.check(next, fields)).toEqual(same);
-    expect(await home.save(next, fields)).toEqual(same);
+    expect(await home.check(next, fields)).toEqual(found);
+    expect(await home.save(next, fields)).toEqual({ ...found, alreadySaved: next.map(task => task.id) });
     expect(home.todo(taskId)).not.toHaveProperty('attemptBinding');
     expect(home.writes).toHaveLength(2);
   });

@@ -29,7 +29,7 @@ type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revi
     /** The plan was answered. Another card or device may have saved its Tasks just before. */
     answered?: boolean;
 }>;
-type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks'>;
+type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks' | 'alreadySaved'>;
 type ActionReply = ReturnType<typeof InternalTaskCreateOutputSchema.parse> | ReturnType<typeof InternalTaskReadOutputSchema.parse>;
 type Operation = 'lookup' | 'check' | 'save' | 'copy' | 'compare' | 'revise';
 type Review = Readonly<{ review: string; change: PlanVersionChange }>;
@@ -40,9 +40,9 @@ const UNSURE: Presentation = { state: { kind: 'unsure' } };
 
 function presentReply(reply: ActionReply | null, operation: Operation, prior = UNSAVED, review?: Review): Presentation | null {
     if (reply?.status === 'plan_applied') {
-        const { jobTaskId, tasks } = reply;
+        const { jobTaskId, tasks, alreadySaved } = reply;
         const openTaskId = jobTaskId ?? tasks[0]?.taskId;
-        return { state: { kind: 'saved', count: tasks.length }, saved: { jobTaskId, tasks }, openTaskId };
+        return { state: { kind: 'saved', count: tasks.length }, saved: { jobTaskId, tasks, ...(operation !== 'check' && alreadySaved ? { alreadySaved } : {}) }, openTaskId };
     }
     if (reply?.status === 'refused') {
         if (reply.reason === 'task_plan_changed' && 'jobTaskId' in reply) {
@@ -287,6 +287,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
         state, saved,
+        /** The Account is bound, so a save can be sent. */
+        ready,
         prepareStart,
         openHref, jobTitle: readJobTitle(),
         save: React.useCallback(() => run('save'), [run]),

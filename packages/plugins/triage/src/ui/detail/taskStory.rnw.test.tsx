@@ -161,6 +161,35 @@ it('attributes a Run report to Save only when the result was recorded at Save', 
   }
 });
 
+it('attributes a returned Session result to Save only when it was recorded at Save', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const { source, ...localRef } = HAPPIER_TASK;
+  const instance = { ...INTERNAL_TASK_DRAFT_V1, v: 1 as const,
+    instance: { source, sourceInstanceId: '6a741117-c35d-47ee-9060-efb56c6ea275' } };
+  const caption = 'Result added when this was saved as a task';
+
+  for (const addedAtSave of [true, false]) {
+    const todo = { id: localRef.entryId, title: 'Review the work', version: 6, state: 'ready_for_review', done: false,
+      createdAt: 1, updatedAt: 2,
+      lastReturned: { by: { sessionId: 'worker' }, version: 0,
+        ...(addedAtSave ? { addedAtSave: true as const } : {}) },
+    } satisfies TaskList['todos'][number];
+    const result = await getInternalTask({ v: 1, instance, localRef }, {
+      accountScope: scope, signal: new AbortController().signal,
+      services: { actions: { execute: async (id: string) => id === 'tasks.internal.read'
+        ? { status: 'applied', scope, todo }
+        : { status: 'ok', scope, todos: [], undoneOrder: [], completedOrder: [] } } },
+    } as unknown as TriageDataActionContext);
+    if (result.kind !== 'present') throw new Error('Expected the opened Task');
+    const fixture = await mountStory(HAPPIER_TASK, true, { review: readInternalTaskDetailDataV1(result.detailData) });
+    expect(await fixture.getByRole('group', { name: 'Comments on task-7' })).toBeTruthy();
+    if (addedAtSave) expect(await fixture.getByText(caption)).toBeTruthy();
+    else expect(await fixture.queryByText(caption)).toBeUndefined();
+    await fixture.dispose();
+    mounted.splice(mounted.indexOf(fixture), 1);
+  }
+});
+
 it('keeps the report when the Task has no completion step', async () => {
   const fixture = await mountStory(HAPPIER_TASK, true, { review: { state: 'started', runLink: { sessionId: 'lead', runId: 'run-7' } } });
   expect(await fixture.getByRole('group', { name: 'Run report run-7' })).toBeTruthy();

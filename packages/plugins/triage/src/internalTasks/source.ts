@@ -580,6 +580,9 @@ export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): 
   // Take also binds a Session. An earlier Run by itself is history.
   const takenBySessionId = task.claimedAt === undefined ? undefined : task.attemptBinding?.sessionId;
   if (takenBySessionId !== undefined && !links.has(takenBySessionId)) links.set(takenBySessionId, task.claimedAt!);
+  const returnedBy = task.lastReturned?.by;
+  if (ownerAccountId === scope.accountId && task.claimedAt === undefined && returnedBy && returnedBy.runId === undefined
+    && !links.has(returnedBy.sessionId)) links.set(returnedBy.sessionId, task.updatedAt);
   return { links, ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
     ...(task.assignee?.kind === 'session' && !links.has(task.assignee.sessionId) ? { assignedSessionId: task.assignee.sessionId } : {}) };
 }

@@ -9687,6 +9687,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             nothingAdded: '未新增任何內容',
             savedPlanChanged: '此計畫在儲存後已變更',
             savedJobDeleted: '由此計畫儲存的工作已刪除',
+            saveWorkAsTasks: '儲存為任務',
+            workGoesOn: '進行中的工作會繼續。之後可以暫停新工作',
+            workAlreadySaved: '這些都已儲存為任務，沒有新增內容。',
+            workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+                const stands = [needsYou > 0 && `${needsYou} 個需要你處理`, review > 0 && `${review} 個待審核`, working > 0 && `${working} 個進行中`, open > 0 && `${open} 個未開始`].filter(Boolean).join('、');
+                return `已按目前狀態儲存為 ${count} 個任務：${stands}。不會重新開始任何工作。現在可以暫停新工作。`;
+            },
+            savedWorkJobDeleted: '由此工作儲存的任務已刪除',
             checkSave: '檢查儲存',
             saveAsNewTasks: '另存為新任務',
             openSavedTasks: '開啟已儲存的任務',

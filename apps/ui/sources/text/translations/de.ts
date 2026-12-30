@@ -11126,6 +11126,14 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             nothingAdded: 'Es wurde nichts hinzugefügt',
             savedPlanChanged: 'Dieser Plan hat sich seit dem Speichern geändert',
             savedJobDeleted: 'Der aus diesem Plan gespeicherte Auftrag wurde gelöscht',
+            saveWorkAsTasks: 'Als Aufgaben speichern',
+            workGoesOn: 'Was läuft, geht weiter. Danach kannst du neue Arbeit pausieren',
+            workAlreadySaved: 'Das alles ist schon als Aufgaben gespeichert. Es kam nichts dazu.',
+            workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+                const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} braucht dich` : `${needsYou} brauchen dich`), review > 0 && `${review} bereit zur Prüfung`, working > 0 && `${working} in Arbeit`, open > 0 && `${open} offen`].filter(Boolean).join(', ');
+                return `Als ${count === 1 ? '1 Aufgabe' : `${count} Aufgaben`} gespeichert, so wie es steht: ${stands}. Nichts beginnt von vorn. Jetzt kannst du neue Arbeit pausieren.`;
+            },
+            savedWorkJobDeleted: 'Der aus dieser Arbeit gespeicherte Auftrag wurde gelöscht',
             checkSave: 'Speichern prüfen',
             saveAsNewTasks: 'Als neue Aufgaben speichern',
             openSavedTasks: 'Gespeicherte Aufgaben öffnen',

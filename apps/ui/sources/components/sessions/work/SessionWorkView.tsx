@@ -95,6 +95,7 @@ import { SessionWorkMapView } from './SessionWorkMapView';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useWorkViewPreference, type WorkViewKind } from './workViewPreference';
 import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
+import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
@@ -496,6 +497,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const roleMenuActions = useSessionWorkMenuActions({
         sessionId: props.sessionId, serverId: sessionServerId, hasReports, crewOffer,
     });
+    const { action: saveWorkAction, line: savedWorkLine } = useSaveWorkAsTasks({
+        sessionId: props.sessionId, serverId: sessionServerId,
+        own: ownerMetadata !== null && stepRunId === null, sources: presented ? sources : null,
+    });
     const canConfigureReviewer = ownerMetadata !== null && !stepRunId;
     const menuActions = React.useMemo(() => canConfigureReviewer && sessionServerId
         ? [...roleMenuActions, {
@@ -681,8 +686,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
         </View>
     ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openTriggers, openWide, stepRunId, styles.headerActions]);
     usePaneHeaderSlotContent(React.useMemo(
-        () => ({ line: headerLine, action: headerAction, menuActions: usedAction ? [usedAction, ...menuActions] : menuActions }),
-        [headerAction, headerLine, menuActions, usedAction],
+        () => {
+            const actions = usedAction ? [usedAction, ...menuActions] : menuActions;
+            return { line: headerLine, action: headerAction, menuActions: saveWorkAction ? [saveWorkAction, ...actions] : actions };
+        },
+        [headerAction, headerLine, menuActions, saveWorkAction, usedAction],
     ));
     const listed = React.useMemo(() => listWaitingFirst(crewTree?.groups ?? fullStateGroups), [crewTree, fullStateGroups]);
     // A piece's row names who is on it, so they have no second row beside it. A Crew keeps its own list whole.
@@ -1026,6 +1034,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
             </WorkViewportContext.Provider>
             </PluginUiScrollActivityProvider>
             </WriteToLeadContext.Provider>
+            {savedWorkLine}
             {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} /> : null}
         </View>
     );

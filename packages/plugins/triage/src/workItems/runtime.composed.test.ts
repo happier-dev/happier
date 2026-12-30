@@ -19,7 +19,12 @@ describe('internal task Work Items batch', () => {
         const todos = Array.from({ length: 1_000 }, (_, index) => ({
             id: `task-${index}`, title: `Task ${index}`, done: false, createdAt: index, updatedAt: 100,
             ...(index === 0 ? { parentId: 'task-1' } : {}),
-            linkedSessions: { session: { title: 'Current work', linkedAt: 3, session: { ...scope, sessionId: index < 3 ? 'session' : 'unrelated' } },
+            ...(index === 1 ? { state: 'started', claimedAt: 5, attemptBinding: { sessionId: 'session' },
+                settledClaim: { attempt: { sessionId: 'session', runId: 'previous-run' } } } : {}),
+            ...(index === 2 ? { state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'session' },
+                runLink: { sessionId: 'session', runId: 'returned-run' },
+                settledClaim: { attempt: { sessionId: 'session', runId: 'returned-run' } } } : {}),
+            linkedSessions: index === 2 ? {} : { session: { title: 'Current work', linkedAt: 3, session: { ...scope, sessionId: index < 3 ? 'session' : 'unrelated' } },
                 foreign: { title: 'Other Home', linkedAt: 4, session: { ...scope, serverId: 'other-home', sessionId: 'foreign' } } },
         }));
         const rows = new Map<string, { value: unknown; version: number }>(todos.map(todo => [`todo.${todo.id}`, { value: todo, version: 1 }]));
@@ -87,7 +92,7 @@ describe('internal task Work Items batch', () => {
                 const linked = await findLinkedTriageWorkItems({ serverId: scope.serverId, sessionIds }, context);
                 expect(linked).toEqual({ itemIds, complete: true });
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
-                const first = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, context);
+                const first = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds, includeNativeTaskFacts: true }, context);
                 expect(itemIds.map(id => first[id]?.title)).toEqual(['Task 0', 'Task 1', 'Task 2']);
                 expect(first[itemIds[0]!]!.parentItemId).toBe(itemIds[1]);
                 // The state a Task is already in isn't offered; every other one is.
@@ -95,6 +100,10 @@ describe('internal task Work Items batch', () => {
                 expect(first[itemIds[0]!]!.transitions?.map(({ label }) => label)).toEqual(['Backlog', 'In progress', 'Ready for review', 'Done', 'Canceled']);
                 expect(first[itemIds[0]!]!.linkedSessions).toEqual([{ serverId: scope.serverId, sessionId: 'session' }]);
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
+                expect(first[itemIds[1]!]!.task).toMatchObject({ claim: { sessionId: 'session' } });
+                expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnedBy');
+                expect(first[itemIds[2]!]!).toMatchObject({ linkedSessions: [],
+                    task: { assigneeSessionId: 'session', returnedBy: { sessionId: 'session', runId: 'returned-run' } } });
                 rows.set('todo.task-0', { value: { ...todos[0]!, title: 'Updated task', linkedSessions: {} }, version: 2 });
                 // A refresh creates a new surface-load context, as the Board host does.
                 const second = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, { ...context });

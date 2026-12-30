@@ -182,6 +182,8 @@ export type WorkItem = Readonly<{
     timelineStartedAtMs?: number | null;
     /** Absent before an observed end. Null means the end has no known time. */
     timelineEndedAtMs?: number | null;
+    /** Session reporting edge before archived intermediates are elided for display. */
+    managerSessionId?: string;
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
     atMs?: number | null;
     /** When the owner recorded the delivered outcome or settlement, when known. */
@@ -302,7 +304,7 @@ export type WorkReportSessionSource = Readonly<{
 
 export type WorkManagedRunSource = Readonly<{
     run: WorkflowRunWorkStatusSummary & Pick<WorkflowRunSummaryV1, 'id'>
-        & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'finishedAt'>>;
+        & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'createdAt' | 'finishedAt'>>;
     canEdit?: boolean;
     title: string;
     /** The run's state word (`describeWorkflowRunState`). */
@@ -481,6 +483,7 @@ function projectReportSessions(
                 facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
                 ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
                 ...(source.facts[0] ? { place: source.facts[0] } : {}),
+                managerSessionId,
                 timelineStartedAtMs: source.createdAt,
                 atMs: source.atMs ?? null,
                 ...(status.failedOutcome ? { outcomeAtMs: source.statusFacts.latestWorkerUpdate?.createdAt } : {}),
@@ -593,6 +596,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             ...(starterSessionId ? { timelineStarterKey: `session:${starterSessionId}` } : {}),
             ...(isTerminalWorkflowRunState(source.run.state)
                 ? { timelineEndedAtMs: source.run.finishedAt ? Date.parse(source.run.finishedAt) : null } : {}),
+            timelineStartedAtMs: source.run.createdAt ? Date.parse(source.run.createdAt) : null,
             outcomeAtMs: source.run.finishedAt ? Date.parse(source.run.finishedAt) : null,
             parentKey: null,
             level: 0,
@@ -788,6 +792,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             ? retainWorkItems(item.projectCommands, old.projectCommands) : item.projectCommands;
         if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
+            && item.managerSessionId === old.managerSessionId
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && (item.atMs ?? null) === (old.atMs ?? null)

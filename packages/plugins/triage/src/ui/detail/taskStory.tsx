@@ -106,14 +106,13 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   // the view's one primary step, through the source's own completed transition.
   const runLink = props.review?.runLink;
   const complete = task.complete ?? null;
-  const hero = runLink === undefined && complete === null ? null : (
+  const addedAtSave = props.review?.earlierResult?.addedAtSave === true;
+  const hero = runLink === undefined && complete === null && !addedAtSave ? null : (
     <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
-      {runLink === undefined ? null : <>
-        <WorkerUpdateCard run={runLink} />
-        {props.review?.earlierResult?.addedAtSave === true ? (
-          <Text variant="meta" tone="muted" value={text('plugins.triage.tasks.review.addedAtSave', 'Result added when this was saved as a task')} />
-        ) : null}
-      </>}
+      {runLink === undefined ? null : <WorkerUpdateCard run={runLink} />}
+      {addedAtSave ? (
+        <Text variant="meta" tone="muted" value={text('plugins.triage.tasks.review.addedAtSave', 'Result added when this was saved as a task')} />
+      ) : null}
       {complete === null ? null : (
         <Row gap="small" align="center">
           <Action.Control action={complete.action} controller={complete.controller} variant="primary"

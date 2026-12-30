@@ -10912,6 +10912,14 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       nothingAdded: 'Rien n’a été ajouté',
       savedPlanChanged: 'Ce plan a changé depuis son enregistrement',
       savedJobDeleted: 'Le travail enregistré depuis ce plan a été supprimé',
+      saveWorkAsTasks: 'Enregistrer comme tâches',
+      workGoesOn: 'Ce qui est en cours continue. Ensuite, tu peux mettre le nouveau travail en pause',
+      workAlreadySaved: 'Tout cela est déjà enregistré comme tâches. Rien n’a été ajouté.',
+      workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+          const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} a besoin de toi` : `${needsYou} ont besoin de toi`), review > 0 && `${review} à relire`, working > 0 && `${working} en cours`, open > 0 && `${open} à commencer`].filter(Boolean).join(', ');
+          return `Enregistré en ${count === 1 ? '1 tâche' : `${count} tâches`}, en l’état : ${stands}. Rien ne recommence. Tu peux maintenant mettre le nouveau travail en pause.`;
+      },
+      savedWorkJobDeleted: 'Le travail enregistré à partir de celui-ci a été supprimé',
       checkSave: 'Vérifier l’enregistrement',
       saveAsNewTasks: 'Enregistrer comme nouvelles tâches',
       openSavedTasks: 'Ouvrir les tâches enregistrées',

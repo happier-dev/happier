@@ -10757,6 +10757,14 @@ export const zhHans: TranslationStructure = {
       nothingAdded: '未添加任何内容',
       savedPlanChanged: '此计划在保存后已更改',
       savedJobDeleted: '由此计划保存的工作已删除',
+      saveWorkAsTasks: '保存为任务',
+      workGoesOn: '正在进行的工作会继续。之后可以暂停新工作',
+      workAlreadySaved: '这些都已保存为任务，没有新增内容。',
+      workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+          const stands = [needsYou > 0 && `${needsYou} 个需要你处理`, review > 0 && `${review} 个待审核`, working > 0 && `${working} 个进行中`, open > 0 && `${open} 个未开始`].filter(Boolean).join('、');
+          return `已按当前状态保存为 ${count} 个任务：${stands}。不会重新开始任何工作。现在可以暂停新工作。`;
+      },
+      savedWorkJobDeleted: '由此工作保存的任务已删除',
       checkSave: '检查保存',
       saveAsNewTasks: '另存为新任务',
       openSavedTasks: '打开已保存的任务',

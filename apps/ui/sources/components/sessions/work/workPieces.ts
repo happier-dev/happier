@@ -33,6 +33,7 @@ export type WorkPieceSource = Readonly<{
     blockedBy?: readonly TaskResourceAddressV1[];
     href?: string;
     workerKeys?: readonly string[];
+    workerRunId?: string;
     /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
     assignedKey?: string;
     savedFrom?: Exclude<WorkPieceRef, { kind: 'task' }>;
@@ -124,7 +125,13 @@ export function projectWorkPieces(
 ): WorkPieceProjection {
     if (!sources?.length) return EMPTY_WORK_PIECE_PROJECTION;
     const workerByKey = new Map<string, WorkItem>();
-    for (const worker of workers ?? []) workerByKey.set(worker.key, worker);
+    const runWorkers = sources.some(source => source.workerRunId !== undefined) ? new Map<string, string>() : undefined;
+    for (const worker of workers ?? []) {
+        workerByKey.set(worker.key, worker);
+        const { open } = worker;
+        if (runWorkers && (worker.kind === 'background_run' && open.kind === 'agent_activity'
+            || open.kind === 'workflow_run') && open.runId) runWorkers.set(open.runId, worker.key);
+    }
 
     const piecesByKey = new Map<string, Readonly<{ source: WorkPieceSource; group: PieceGroup }>>();
     const keyByOrigin = new Map<string, string>();
@@ -140,6 +147,8 @@ export function projectWorkPieces(
         if (keyByOrigin.has(key)) continue;
         const origin = source.savedFrom && piecesByKey.get(readWorkPieceKey(source.savedFrom))?.source;
         const assigned = new Set([...(source.workerKeys ?? []), ...(origin?.workerKeys ?? [])]);
+        const runWorker = source.workerRunId === undefined ? undefined : runWorkers?.get(source.workerRunId);
+        if (runWorker !== undefined) assigned.add(runWorker);
         const active: string[] = [];
         const others: string[] = [];
         for (const workerKey of assigned) {
@@ -206,8 +215,13 @@ export function projectWorkPieces(
 }
 
 /** Whether a piece already stands for this worker. One that was only given a piece still shows what it does itself. */
-export function isOnWorkPiece({ piecesByWorkerKey }: Pick<WorkPieceProjection, 'piecesByWorkerKey'>, workerKey: string): boolean {
-    return piecesByWorkerKey.get(workerKey)?.some(piece => piece.assignedKey !== workerKey) === true;
+export function isOnWorkPiece(
+    { piecesByWorkerKey }: Pick<WorkPieceProjection, 'piecesByWorkerKey'>,
+    workerKey: string,
+    kind?: WorkPieceRef['kind'],
+): boolean {
+    return piecesByWorkerKey.get(workerKey)?.some(piece =>
+        piece.assignedKey !== workerKey && (kind === undefined || piece.ref.kind === kind)) === true;
 }
 
 export function selectWorkPieces(projection: WorkProjection, filter: WorkPieceFilter): Readonly<{

@@ -20,7 +20,7 @@ function refusalWords(reason: string): string {
     }
 }
 
-function lineFor(state: PlanTaskSaveState, count: number, jobTitle: string | undefined): Line {
+function lineFor(state: PlanTaskSaveState, count: number, jobTitle: string | undefined, of: 'plan' | 'work'): Line {
     switch (state.kind) {
         case 'unsaved': return { icon: 'check-square', title: t('session.planOutput.tasksPreview', { count, ...(jobTitle ? { job: jobTitle } : {}) }) };
         case 'saving': return { icon: 'check-square', title: t('session.planOutput.savingTasks', { count }) };
@@ -31,17 +31,23 @@ function lineFor(state: PlanTaskSaveState, count: number, jobTitle: string | und
         case 'saved': return { icon: 'check-square', title: t('session.planOutput.tasksSaved', { count: state.count }), ...(state.fromEarlierPlan ? { detail: t('session.planOutput.savedFromEarlier') } : {}) };
         case 'changed': return { icon: 'warning-circle', title: t('session.planOutput.savedPlanChanged'),
             ...(state.look === 'reading' ? { detail: t('session.planOutput.comparingVersions') } : state.look === 'failed' ? { detail: t('session.planOutput.changesUnavailable') } : {}) };
-        case 'deleted': return { icon: 'warning-circle', title: t('session.planOutput.savedJobDeleted'), detail: t('session.planOutput.nothingAdded') };
+        case 'deleted': return { icon: 'warning-circle', title: t(of === 'work' ? 'session.planOutput.savedWorkJobDeleted' : 'session.planOutput.savedJobDeleted'), detail: t('session.planOutput.nothingAdded') };
     }
 }
 
-/** What saving makes of this plan, and how that went. It stands in the plan card, above its buttons. */
+/** What saving makes of this plan or running work, and how that went. */
 export function PlanTaskSave(props: Readonly<{
     state: PlanTaskSaveState;
-    /** How many Tasks the plan proposes. */
+    /** What is saved: an agent's plan, or work already under way. */
+    of?: 'plan' | 'work';
+    /** How many Tasks it becomes. */
     count: number;
     /** The job that will hold them. A single Task has none. */
     jobTitle?: string;
+    /** The place around it draws the edge. */
+    flat?: boolean;
+    /** Saves again after a save that added nothing. */
+    onSave?: () => void | Promise<unknown>;
     onCheck?: () => void | Promise<void>;
     onOpen?: () => void;
     onSaveAsNew?: () => void | Promise<void>;
@@ -55,7 +61,7 @@ export function PlanTaskSave(props: Readonly<{
     const { theme } = useUnistyles();
     const { state } = props;
     const testID = props.testID ?? 'plan-task-save';
-    const line = lineFor(state, props.count, props.jobTitle);
+    const line = lineFor(state, props.count, props.jobTitle, props.of ?? 'plan');
     const change = state.kind === 'changed' ? state.change : undefined;
     const comparing = state.kind === 'changed' && state.look === 'reading';
     // Starting is the card's one main button, so these stay quieter.
@@ -67,8 +73,10 @@ export function PlanTaskSave(props: Readonly<{
         ? <RoundButton testID={`${testID}-new`} size="small" display="secondary" title={t('session.planOutput.saveAsNewTasks')} action={async () => props.onSaveAsNew?.()} /> : null;
     const open = !change && (state.kind === 'saved' || state.kind === 'changed') && props.onOpen
         ? <RoundButton testID={`${testID}-open`} size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={props.onOpen} /> : null;
+    const again = (state.kind === 'absent' || state.kind === 'refused') && props.onSave
+        ? <RoundButton testID={`${testID}-again`} size="small" display="secondary" title={t('session.planOutput.saveTasks')} action={async () => { await props.onSave?.(); }} /> : null;
     return (
-        <View testID={testID} style={styles.row}>
+        <View testID={testID} style={[styles.row, props.flat ? styles.flat : null]}>
             <View style={styles.words}>
                 <View style={styles.mark}><Icon name={line.icon} size={16} color={theme.colors.text.secondary} /></View>
                 <View accessibilityLiveRegion="polite" style={styles.text}>
@@ -76,7 +84,7 @@ export function PlanTaskSave(props: Readonly<{
                     {line.detail ? <Text style={styles.quiet}>{line.detail}</Text> : null}
                 </View>
             </View>
-            {check || compare || saveAsNew || open ? <View style={styles.actions}>{check}{compare}{saveAsNew}{open}</View> : null}
+            {check || again || compare || saveAsNew || open ? <View style={styles.actions}>{check}{again}{compare}{saveAsNew}{open}</View> : null}
             {change ? <PlanVersionChangeView change={change} onUse={props.onUseNewVersion} onLeave={props.onLeaveChange} testID={`${testID}-change`} /> : null}
         </View>
     );
@@ -85,6 +93,7 @@ export function PlanTaskSave(props: Readonly<{
 const stylesheet = StyleSheet.create((theme) => ({
     // Buttons stand beside the words and move below them where the card is narrow.
     row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s10, paddingTop: theme.space.s10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    flat: { paddingTop: 0, borderTopWidth: 0 },
     words: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10, flexGrow: 1, flexShrink: 1, flexBasis: 220 },
     mark: { width: 16, minHeight: 20, alignItems: 'center', justifyContent: 'center' },
     text: { flex: 1, minWidth: 0, gap: theme.space.s2 },

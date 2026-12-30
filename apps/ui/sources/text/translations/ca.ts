@@ -10452,6 +10452,14 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             nothingAdded: 'No s’ha afegit res',
             savedPlanChanged: 'Aquest pla ha canviat des que el vas desar',
             savedJobDeleted: 'La feina desada d’aquest pla s’ha suprimit',
+            saveWorkAsTasks: 'Desa com a tasques',
+            workGoesOn: 'El que està en marxa continua. Després pots posar en pausa la feina nova',
+            workAlreadySaved: 'Tot això ja està desat com a tasques. No s’ha afegit res.',
+            workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+                const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} et necessita` : `${needsYou} et necessiten`), review > 0 && `${review} a punt per revisar`, working > 0 && `${working} en marxa`, open > 0 && `${open} per començar`].filter(Boolean).join(', ');
+                return `Desat com a ${count === 1 ? '1 tasca' : `${count} tasques`}, tal com està: ${stands}. Res no torna a començar. Ara pots posar en pausa la feina nova.`;
+            },
+            savedWorkJobDeleted: 'La feina desada d’aquest treball s’ha suprimit',
             checkSave: 'Comprova el desament',
             saveAsNewTasks: 'Desa com a tasques noves',
             openSavedTasks: 'Obre les tasques desades',

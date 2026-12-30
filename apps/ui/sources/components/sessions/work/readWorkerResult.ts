@@ -6,6 +6,14 @@ import { t } from '@/text';
 import { readWorkflowResultRows } from '@/components/workflows/presentation/workflowResultReading';
 import { readWorkflowResultReviewId } from '@/components/workflows/run/workflowRunReviewResult';
 
+/** The producer put the runtime failure in the result field. */
+export function isWorkerResultFailure(update: WorkerUpdateV1, unreadableAnswer: string | null): boolean {
+    const preview = update.runtimeIssueV1?.sanitizedPreview;
+    return Boolean(update.runtimeIssueV1 && update.result
+        && (update.result === unreadableAnswer || update.result === update.runtimeIssueV1.code || update.result === preview
+            || (preview && update.result.includes(preview))));
+}
+
 /**
  * A worker's structured result reaches its Session as stored, for the Agent that reads it. A person reads its named
  * fields, a reviewer's own overview, or the Review a Run is the record of; one cut in the middle can't be read, and

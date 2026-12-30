@@ -11301,6 +11301,14 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       nothingAdded: 'Non è stato aggiunto nulla',
       savedPlanChanged: 'Questo piano è cambiato da quando lo hai salvato',
       savedJobDeleted: 'Il lavoro salvato da questo piano è stato eliminato',
+      saveWorkAsTasks: 'Salva come attività',
+      workGoesOn: 'Ciò che è in corso continua. Poi puoi mettere in pausa il nuovo lavoro',
+      workAlreadySaved: 'Tutto questo è già salvato come attività. Non è stato aggiunto nulla.',
+      workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+          const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} ha bisogno di te` : `${needsYou} hanno bisogno di te`), review > 0 && `${review} da rivedere`, working > 0 && `${working} in corso`, open > 0 && `${open} da iniziare`].filter(Boolean).join(', ');
+          return `Salvato come ${count === 1 ? '1 attività' : `${count} attività`}, così com’è: ${stands}. Nulla ricomincia. Ora puoi mettere in pausa il nuovo lavoro.`;
+      },
+      savedWorkJobDeleted: 'Il lavoro salvato da qui è stato eliminato',
       checkSave: 'Controlla salvataggio',
       saveAsNewTasks: 'Salva come nuove attività',
       openSavedTasks: 'Apri attività salvate',

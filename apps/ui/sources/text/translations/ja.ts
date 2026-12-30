@@ -11381,6 +11381,14 @@ localTailscale: {
       nothingAdded: '何も追加されていません',
       savedPlanChanged: '保存した後にこのプランが変更されました',
       savedJobDeleted: 'このプランから保存したジョブは削除されました',
+      saveWorkAsTasks: 'タスクとして保存',
+      workGoesOn: '進行中の作業はそのまま続きます。その後、新しい作業を一時停止できます',
+      workAlreadySaved: 'これらはすべてタスクとして保存済みです。追加されたものはありません。',
+      workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+          const stands = [needsYou > 0 && `対応待ち${needsYou}件`, review > 0 && `レビュー待ち${review}件`, working > 0 && `作業中${working}件`, open > 0 && `未着手${open}件`].filter(Boolean).join('、');
+          return `${count}件のタスクとして現在の状態のまま保存しました：${stands}。最初からやり直すものはありません。新しい作業を一時停止できます。`;
+      },
+      savedWorkJobDeleted: 'この作業から保存したジョブは削除されました',
       checkSave: '保存を確認',
       saveAsNewTasks: '新しいタスクとして保存',
       openSavedTasks: '保存したタスクを開く',

@@ -39,6 +39,9 @@ type SavedPart = z.infer<typeof savedPart>;
 type SavedPlan = z.infer<typeof savedPlan>;
 type DraftPart = { kind: 'phase' | 'task'; id: string; signature: string; previous?: SavedPart; todo: TodoItemV1 };
 
+const planRootId = (sessionId: string, kind: string, id: string, copy?: string) =>
+  `plan-${computeCanonicalDomainSeparatedDigest('happier.task.plan.root.v1', [sessionId, kind, id, ...(copy === undefined ? [] : [copy])])}`;
+
 function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: TodoPlan) {
   const positions = new Map(tasks.map(({ id }, position) => [id, position]));
   const phasePositions = new Map(milestones?.map(({ id }, position) => [id, position]));
@@ -52,13 +55,13 @@ function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: 
   const proposal = digest('authored', milestones?.length
     ? [milestones.map(({ title, details }) => [title, details ?? null]), authored] : authored);
   const rootId = joins === undefined
-    ? `plan-${computeCanonicalDomainSeparatedDigest('happier.task.plan.root.v1', [sessionId, source.kind, source.id, ...(copy ? [proposal] : [])])}`
+    ? planRootId(sessionId, source.kind, source.id, copy ? proposal : undefined)
     : `plan-${computeCanonicalDomainSeparatedDigest('happier.task.plan.joined-job.v1', [joins, 'job'])}`;
   const jobTaskId = joins !== undefined || tasks.length > 1 || milestones?.length ? rootId : undefined;
   return { proposal, rootId, jobTaskId };
 }
 
-function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: string, now: number, saved?: SavedPlan) {
+function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: string, now: number, saved?: SavedPlan, workIds?: ReadonlyMap<string, string>) {
   const phases = plan.milestones ?? [];
   const templates = [
     ...phases.map(part => ({ kind: 'phase' as const, part })),
@@ -77,12 +80,13 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
   const assigned = templates.map(template => {
     const previous = draftCounts.get(template.signature) === 1 && savedCounts.get(template.signature) === 1
       ? bySignature.get(template.signature) : undefined;
-    const id = previous?.id ?? (template.kind === 'phase' ? partId(rootId, 'phase', nextPhase++)
+    const workId = template.kind === 'task' && template.part.id !== undefined ? workIds?.get(template.part.id) : undefined;
+    const id = previous?.id ?? workId ?? (template.kind === 'phase' ? partId(rootId, 'phase', nextPhase++)
       : grouped ? partId(rootId, 'task', nextTask++) : rootId);
     return { ...template, id, previous };
   });
   const phaseIds = new Map(phases.flatMap(({ id }, position) => id === undefined ? [] : [[id, assigned[position]!.id]]));
-  const taskIds = new Map(plan.tasks.map(({ id }, position) => [id, assigned[phases.length + position]!.id]));
+  const taskIds = workIds ?? new Map(plan.tasks.map(({ id }, position) => [id, assigned[phases.length + position]!.id]));
   const parts: DraftPart[] = assigned.map(({ id, kind, signature, previous }, position) => {
     const draft = kind === 'task' ? plan.tasks[position - phases.length]! : undefined;
     const { title, details } = assigned[position]!.part;
@@ -117,6 +121,12 @@ function underWay(todo: TodoItemV1) {
 
 type PlanRow = { todo: TodoItemV1; storedTodo: unknown; version: number; opened?: OpenedTaskResourceV1 };
 type Rows = ReadonlyMap<string, PlanRow | null>;
+
+function openPlanKvRow(id: string, row: { value: unknown; version: number }): PlanRow | null | 'deleted' | undefined {
+  if (row.value === null) return row.version >= 0 ? 'deleted' : undefined;
+  const parsed = TodoItemV1StoredSchema.safeParse(row.value);
+  return parsed.success && parsed.data.id === id ? { todo: parsed.data, storedTodo: row.value, version: row.version } : null;
+}
 
 function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: SavedPlan, rows: Rows, now: number) {
   const draft = buildParts(plan, rootId, true, owner, now, saved);
@@ -206,11 +216,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
   if ((plan.tasks.length + phaseCount === 0 && !plan.revision && !plan.compare) || (joins !== undefined && plan.copy)) {
     return { status: 'refused', reason: 'invalid_input' };
   }
-  const { rootId, jobTaskId, proposal } = addressTodoPlan(plan);
   const now = Date.now();
-  const initial = buildParts(plan, rootId, jobTaskId !== undefined, scope.accountId, now);
-  const initialIds = [...new Set([rootId, ...initial.parts.map(({ id }) => id)])];
-  const replay = plan.revision && digest('revision', [plan.revision.review, [...new Set(plan.revision.remove)].sort()]);
   const refuse = (reason: string): TodoPlanSaveOutput => ({ status: 'refused', reason });
   const applied = (ids: readonly string[], exists: (id: string) => boolean, job?: string): Applied => ({
     status: 'plan_applied', scope, ...(job === undefined ? {} : { jobTaskId: job }),
@@ -243,17 +249,133 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const found = new Map<string, PlanRow | null | 'deleted'>();
     for (const id of ids) {
       const row = rows.get(taskKey(id));
-      if (!row) continue;
-      if (row.value === null) {
-        if (row.version >= 0) found.set(id, 'deleted');
-        continue;
-      }
-      const parsed = TodoItemV1StoredSchema.safeParse(row.value);
-      found.set(id, parsed.success && parsed.data.id === id
-        ? { todo: parsed.data, storedTodo: row.value, version: row.version } : null);
+      const opened = row && openPlanKvRow(id, row);
+      if (opened !== undefined) found.set(id, opened);
     }
     return found;
   };
+
+  type IndexRow = Awaited<ReturnType<AccountJsonKvCollectionPort['read']>>;
+  const prepareInitialWrite = async ({ draft, address, initial, indexRow, privatePlans, joined }: {
+    draft: TodoPlan; address: ReturnType<typeof addressTodoPlan>; initial: ReturnType<typeof buildParts>; indexRow: IndexRow;
+    privatePlans?: Record<string, unknown>; joined?: PlanRow | null;
+  }) => {
+    const { rootId, jobTaskId, proposal } = address;
+    const initialIds = [...new Set([rootId, ...initial.parts.map(({ id }) => id)])];
+    const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : TodoIndexV1StoredSchema.parse(indexRow.value);
+    const rows = initial.parts.map(part => part.todo);
+    if (jobTaskId !== undefined) rows.unshift(createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title
+      ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId }, now));
+    const root = rows[0]!;
+    if (privatePlans !== undefined) {
+      const origin = joined?.todo.planOrigin;
+      const source = origin?.source ?? draft.source;
+      rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title,
+        planOrigin: { sessionId: origin?.sessionId ?? draft.sessionId,
+          source: source.kind === 'session_work' ? { ...source, id: rootId } : source, digest: proposal } };
+    }
+    const joinedPart = joined && { ...joined.todo, parentId: rootId };
+    const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, joined ? { joined: joined.todo } : undefined);
+    if (refusal) return { refusal };
+    const mutations: AccountJsonKvMutation[] = rows.map(todo => ({ key: taskKey(todo.id), value: todo, version: -1 }));
+    let undoneOrder = [...index.undoneOrder, ...initialIds];
+    const parts = privatePlans === undefined ? [] : initial.parts.map(part => recordPart(part, 0));
+    if (joined && joinedPart) {
+      const id = joinedPart.id;
+      mutations.push({ key: taskKey(id), version: joined.version, value: retainStoredFields(joined.storedTodo, joined.todo, joinedPart) });
+      undoneOrder = [...index.undoneOrder.filter(taskId => taskId !== id), rootId,
+        ...(joinedPart.done ? [] : [id]), ...initial.parts.map(part => part.id)];
+      // This part came from the person, outside authored matching and removal.
+      parts.push({ ...recordPart({ id, signature: signature('joined', id), todo: joinedPart }, joined.version + 1), retained: true });
+    }
+    const indexValue = retainStoredFields(indexRow.value, index, { ...index, undoneOrder });
+    const saved: SavedPlan = { digest: proposal, nextTask: initial.nextTask, nextPhase: initial.nextPhase, parts };
+    mutations.push({ key: INDEX_KEY, version: indexRow.version, value: privatePlans === undefined || jobTaskId === undefined ? indexValue
+      : { ...indexValue, savedPlans: { ...privatePlans, [rootId]: saved } } });
+    return { mutations };
+  };
+
+  const workSource = plan.source.kind === 'session_work';
+  if (workSource && (plan.compare || plan.revision)) return refuse('invalid_input');
+
+  // A Work offer identifies each helper independently. Copies and explicit joins keep their addressing.
+  if (workSource && !plan.copy && joins === undefined && plan.tasks.length > 0) {
+    const workIds = new Map(plan.tasks.map(({ id }) => [id, planRootId(plan.sessionId, plan.source.kind, id)]));
+    const saved = new Map<string, PlanRow | 'deleted'>();
+    const pending = new Map(plan.tasks.map(task => [taskKey(workIds.get(task.id)!), task]));
+    const workReply = (phases?: Applied['phases'], jobTaskId?: string): Applied => {
+      const tasks = plan.tasks.flatMap(({ id }) => {
+        const taskId = workIds.get(id)!;
+        return saved.get(id) === 'deleted' ? [] : [{ planTaskId: id, taskId }];
+      });
+      const alreadySaved = plan.tasks.filter(({ id }) => saved.has(id)).map(({ id }) => id);
+      return {
+        status: 'plan_applied', scope, tasks,
+        ...(jobTaskId === undefined ? {} : { jobTaskId }), ...(phases === undefined ? {} : { phases }),
+        ...(!lookUpOnly && alreadySaved.length ? { alreadySaved } : {}),
+      };
+    };
+    const seen = await readRows([...workIds.values()]);
+    requireCurrent();
+    for (const [key, task] of pending) {
+      const row = seen.get(workIds.get(task.id)!);
+      if (row === null) return refuse('task_content_unavailable');
+      if (row === undefined) continue;
+      saved.set(task.id, row);
+      pending.delete(key);
+    }
+    const finishKnownWork = () => {
+      const liveRows = [...saved.values()].filter(row => row !== 'deleted');
+      if (lookUpOnly && liveRows.length !== plan.tasks.length) return refuse('task_plan_not_saved');
+      if (liveRows.length === 0) return refuse('task_plan_deleted');
+      const parentId = liveRows[0]?.todo.parentId;
+      return workReply(undefined, liveRows.every(row => row.todo.parentId === parentId) ? parentId : undefined);
+    };
+    if (pending.size === 0) return finishKnownWork();
+    if (lookUpOnly) return refuse('task_plan_not_saved');
+
+    let indexRow = await port.read(INDEX_KEY);
+    let conflictsWithoutProgress = 0;
+    while (pending.size > 0) {
+      const tasks = [...pending.values()];
+      const draft = { ...plan, tasks };
+      const firstId = workIds.get(tasks[0]!.id)!;
+      const jobTaskId = tasks.length > 1 || phaseCount > 0 ? partId(firstId, 'job', 0) : undefined;
+      const address = { ...addressTodoPlan(draft), rootId: jobTaskId ?? firstId, jobTaskId };
+      const initial = buildParts(draft, address.rootId, jobTaskId !== undefined, scope.accountId, now, undefined, workIds);
+      const prepared = await prepareInitialWrite({ draft, address, initial, indexRow });
+      if (prepared.refusal) return { status: 'refused', ...prepared.refusal };
+      const written = await mutate(prepared.mutations);
+      if (written.success) {
+        const keys = new Set(written.results.map(row => row.key));
+        return prepared.mutations.every(row => keys.has(row.key))
+          ? workReply(plan.milestones?.map(({ id }, position) => ({ milestoneId: id, taskId: initial.parts[position]!.id })), jobTaskId)
+          : { status: 'uncertain', reason: 'task_receipt_incomplete' };
+      }
+
+      const previousSize = pending.size;
+      for (const conflict of written.errors) {
+        if (conflict.key === INDEX_KEY) indexRow = conflict;
+        const task = pending.get(conflict.key);
+        if (!task) continue;
+        const row = openPlanKvRow(workIds.get(task.id)!, conflict);
+        if (row === null) return refuse('task_content_unavailable');
+        if (row === undefined) continue;
+        saved.set(task.id, row);
+        pending.delete(conflict.key);
+      }
+      // Preflight returns every mismatched row. A rollback race can name just one.
+      if (pending.size < previousSize) conflictsWithoutProgress = 0;
+      else if (++conflictsWithoutProgress === 2) return refuse('task_conflict');
+    }
+    return finishKnownWork();
+  }
+
+  const address = addressTodoPlan(plan);
+  const { rootId, jobTaskId, proposal } = address;
+  const initial = buildParts(plan, rootId, jobTaskId !== undefined, scope.accountId, now);
+  const initialIds = [...new Set([rootId, ...initial.parts.map(({ id }) => id)])];
+  const replay = plan.revision && digest('revision', [plan.revision.review, [...new Set(plan.revision.remove)].sort()]);
 
   const inspect = async () => {
     const indexRow = await port.read(INDEX_KEY);
@@ -289,6 +411,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     if (root.todo.planOrigin?.digest === proposal && (!replay || saved?.replay === replay)) {
       return applied((saved?.parts ?? initial.parts).map(({ id }) => id), id => rows.has(id), saved ? rootId : jobTaskId);
     }
+    if (workSource) return refuse('task_conflict');
     if (!plan.compare && !plan.revision) return changed;
     if (!saved || saved.digest !== root.todo.planOrigin?.digest) return refuse('task_plan_version_unavailable');
     if ([...rows.values()].some(row => !row)) return refuse('task_content_unavailable');
@@ -349,32 +472,9 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const before = await existing(state, !lookUpOnly);
     if (before) return before;
     const { indexRow, privatePlans, joined } = state;
-    const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : TodoIndexV1StoredSchema.parse(indexRow.value);
-    const rows = initial.parts.map(part => part.todo);
-    if (jobTaskId !== undefined) rows.unshift(createTodoItemV1({ id: rootId, title: plan.title ?? plan.tasks[0]?.title
-      ?? plan.milestones![0]!.title, group: true, createdBy: scope.accountId }, now));
-    const root = rows[0]!;
-    const origin = joined?.todo.planOrigin;
-    rows[0] = { ...root, title: plan.copy ? `${root.title} (2)` : root.title,
-      planOrigin: { sessionId: origin?.sessionId ?? plan.sessionId, source: origin?.source ?? plan.source, digest: proposal } };
-    const joinedPart = joined && { ...joined.todo, parentId: rootId };
-    const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, joined ? { joined: joined.todo } : undefined);
-    if (refusal) return { status: 'refused', ...refusal };
-    const mutations: AccountJsonKvMutation[] = rows.map(todo => ({ key: taskKey(todo.id), value: todo, version: -1 }));
-    let undoneOrder = [...index.undoneOrder, ...initialIds];
-    const parts = initial.parts.map(part => recordPart(part, 0));
-    if (joined && joinedPart) {
-      const id = joinedPart.id;
-      mutations.push({ key: taskKey(id), version: joined.version, value: retainStoredFields(joined.storedTodo, joined.todo, joinedPart) });
-      undoneOrder = [...index.undoneOrder.filter(taskId => taskId !== id), rootId,
-        ...(joinedPart.done ? [] : [id]), ...initial.parts.map(part => part.id)];
-      // This part came from the person, outside authored matching and removal.
-      parts.push({ ...recordPart({ id, signature: signature('joined', id), todo: joinedPart }, joined.version + 1), retained: true });
-    }
-    const indexValue = retainStoredFields(indexRow.value, index, { ...index, undoneOrder });
-    const saved: SavedPlan = { digest: proposal, nextTask: initial.nextTask, nextPhase: initial.nextPhase, parts };
-    mutations.push({ key: INDEX_KEY, version: indexRow.version, value: jobTaskId === undefined ? indexValue
-      : { ...indexValue, savedPlans: { ...privatePlans, [rootId]: saved } } });
+    const prepared = await prepareInitialWrite({ draft: plan, address, initial, indexRow, privatePlans, joined });
+    if (prepared.refusal) return { status: 'refused', ...prepared.refusal };
+    const { mutations } = prepared;
     const written = await mutate(mutations);
     if (written.success) {
       const keys = new Set(written.results.map(row => row.key));

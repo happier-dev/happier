@@ -65,14 +65,17 @@ export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItem
         if (ref.kind !== 'task') return [];
         const item = items.get(buildWorkBoardItemKeyV1(ref));
         if (!item?.task) return [];
-        const { address, blockedBy, state, readiness, claim, assigneeSessionId } = item.task;
+        const { address, blockedBy, state, readiness, claim, returnedBy, assigneeSessionId } = item.task;
+        const worker = claim ?? returnedBy;
         return [{
             ref: { kind: 'task', ...address },
             title: item.title,
             ...(blockedBy === undefined ? {} : { blockedBy }),
             classification: { state: state ?? item.category ?? undefined, readiness },
             ...readTaskPause(address.taskId, state ?? item.category ?? undefined, readiness, taskItems.scope.accountId),
-            ...(claim === undefined ? {} : { workerKeys: [readWorkSessionKey(claim.sessionId)] }),
+            ...(worker === undefined ? {} : worker.sessionId === taskItems.sessionId && worker.runId
+                ? { workerRunId: worker.runId }
+                : { workerKeys: [readWorkSessionKey(worker.sessionId)] }),
             ...(assigneeSessionId === undefined ? {} : { assignedKey: readWorkSessionKey(assigneeSessionId) }),
             ...(item.page === undefined ? {} : { href: readWorkItemTaskHref(ref.pluginId, item.page) }),
         }];

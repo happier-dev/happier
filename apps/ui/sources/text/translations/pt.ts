@@ -11167,6 +11167,14 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       nothingAdded: 'Nada foi adicionado',
       savedPlanChanged: 'Este plano mudou desde que o guardou',
       savedJobDeleted: 'O trabalho guardado deste plano foi eliminado',
+      saveWorkAsTasks: 'Guardar como tarefas',
+      workGoesOn: 'O que está em curso continua. Depois podes pausar trabalho novo',
+      workAlreadySaved: 'Tudo isto já está guardado como tarefas. Nada foi adicionado.',
+      workSaved: ({ count, needsYou, review, working, open }: { count: number; needsYou: number; review: number; working: number; open: number }) => {
+          const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} precisa de ti` : `${needsYou} precisam de ti`), review > 0 && `${review} por rever`, working > 0 && `${working} em curso`, open > 0 && `${open} por começar`].filter(Boolean).join(', ');
+          return `Guardado como ${count === 1 ? '1 tarefa' : `${count} tarefas`}, tal como está: ${stands}. Nada recomeça. Agora podes pausar trabalho novo.`;
+      },
+      savedWorkJobDeleted: 'O trabalho guardado a partir daqui foi eliminado',
       checkSave: 'Verificar gravação',
       saveAsNewTasks: 'Guardar como novas tarefas',
       openSavedTasks: 'Abrir tarefas guardadas',

@@ -133,6 +133,7 @@ export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictO
   /** The job that holds the Tasks; a single proposed Task has none. */
   jobTaskId: z.optional(taskAddress.taskId),
   phases: z.optional(z.array(z.strictObject({ milestoneId: z.optional(taskAddress.taskId), taskId: taskAddress.taskId }))),
+  alreadySaved: z.optional(z.array(taskAddress.taskId).check(z.minLength(1))),
   tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId })),
 }));
 export const InternalTaskPlanComparisonSchema = lazyZodSchema(() => z.strictObject({

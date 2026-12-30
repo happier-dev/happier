@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
-import type { TaskList } from '../../../internalTasks/source.js';
+import { projectInternalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
 import { buildTriageJob } from './jobModel.js';
 
 export const scope = { serverId: 'home', accountId: 'owner' };
@@ -13,6 +13,26 @@ export const inventory = (todos: TaskList['todos']): TaskList => ({
 });
 
 describe('Triage job model', () => {
+  it('links a returned Session from the Task and its job only in its own Account and without a Run or claim', () => {
+    const assignee = { kind: 'session', sessionId: 'helper' } as const;
+    const returned = { parentId: 'job', assignee, lastReturned: { by: { sessionId: 'helper' }, version: 1 } };
+    const list = inventory([
+      task('job', { group: true }), task('returned', returned),
+      task('run', { ...returned, lastReturned: { by: { sessionId: 'helper', runId: 'run' }, version: 1 } }),
+      task('taken', { ...returned, claimedAt: 2, attemptBinding: { sessionId: 'active' } }),
+      task('foreign', { ...returned, ownerAccountId: 'other' }),
+    ]);
+    const links = (id: string, owner?: string) => projectInternalTaskSessionLinks({ localRef: ref(id, owner) }, list).links;
+    expect(links('returned')).toMatchObject([{ sessionId: 'helper' }]);
+    expect(links('run')).toEqual([]);
+    expect(links('taken')).toMatchObject([{ sessionId: 'active' }]);
+    expect(links('foreign', 'other')).toEqual([]);
+    const job = buildTriageJob(list, ref('job'))!;
+    const piece = job.pieces.find(item => item.ref.entryId === 'returned');
+    expect(piece?.linkedSessionIds).toEqual(['helper']);
+    expect(piece?.assignedSessionId).toBeUndefined();
+  });
+
   it('projects 250 cards across six flagged phases and keeps unrelated card identities after a refresh', () => {
     const phases = Array.from({ length: 6 }, (_, index) => task('phase-' + index, {
       group: true, parentId: 'job', ...(index === 1 ? { blockedBy: ['phase-0'] } : {}),

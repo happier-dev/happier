@@ -1,0 +1,321 @@
+import * as React from 'react';
+import { Pressable } from 'react-native';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    InternalTaskPlanCreateAppliedSchema,
+    InternalTaskPlanCreateInputSchema,
+} from '@happier-dev/protocol/actions/internalTaskActions';
+
+import { act, createDeferred, findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
+import {
+    ServerCredentialAccountScopeBindingProvider,
+    useServerCredentialAccountScopeBinding,
+    useServerCredentialAccountScopes,
+} from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+
+import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
+import { projectWork, type WorkProjection, type WorkProjectionInput } from './workProjection';
+
+const { write, read } = vi.hoisted(() => ({ write: vi.fn(), read: vi.fn() }));
+
+// The Task Action endpoint is the boundary. Keep the front door, mounted
+// Account admission, Work projection, save hook and rendered line real.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return {
+        ...original,
+        createFrontDoorActionExecute: (executor, options) => original.createFrontDoorActionExecute(executor ?? {
+            execute: (id, input, context) => {
+                if (id !== 'tasks.internal.read') throw new Error(`Unexpected Action read: ${id}`);
+                return read(input, context?.expectedAccountId);
+            },
+            executeConfirmed: (id, input, context) => {
+                if (id !== 'tasks.internal.create') throw new Error(`Unexpected Action write: ${id}`);
+                return write(input, context?.expectedAccountId);
+            },
+        }, options),
+    } satisfies typeof original;
+});
+
+installDisconnectedServerSocketBoundary();
+beforeEach(() => {
+    write.mockReset();
+    read.mockReset();
+});
+afterEach(standardCleanup);
+
+const SAVE = 'session-work-more.work.saveAsTasks';
+const LINE = 'work-tasks-saved';
+const CLOSE = 'work-tasks-saved-close';
+const CHECK = 'work-tasks-save-check';
+const AGAIN = 'work-tasks-save-again';
+const SESSION_TITLE = 'Ship the build';
+const resolving = { binding: null, resolution: { kind: 'resolving' } } as const;
+
+type Session = ReturnType<typeof createSessionFixture>;
+type Report = WorkProjectionInput['reportSessions'][number];
+
+function report(sessionId: string, title: string, state: 'in_progress' | 'completed' | 'failed', createdAt: number, managerSessionId = 'lead'): Report {
+    const statusFacts = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+        active: true, activeAt: 100, latestTurnStatus: state, latestTurnStatusObservedAt: 100,
+    }), 100);
+    return {
+        sessionId, managerSessionId, title, createdAt, agentId: null, facts: [], archived: false, stalled: false,
+        statusFacts: state === 'failed' ? { ...statusFacts, latestWorkerUpdate: { ownerState: 'failed', createdAt: 100 } } : statusFacts,
+    };
+}
+
+function work(sessionId: string, overrides: Partial<WorkProjectionInput> = {}): WorkProjection {
+    return projectWork({
+        sessionId, reportSessions: [report('build', 'Build', 'in_progress', 1, sessionId)],
+        agentEntries: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+        describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        ...overrides,
+    });
+}
+
+function WorkPane({ session, projection, waitingForSaveBinding, own = true }: Readonly<{
+    session: Session;
+    projection: WorkProjection;
+    waitingForSaveBinding?: boolean;
+    own?: boolean;
+}>) {
+    const { id: sessionId, serverId } = session;
+    const agentActivity = useSessionAgentActivity({ sessionId, serverId, session });
+    const credential = useServerCredentialAccountScopeBinding(serverId);
+    const bindings = useServerCredentialAccountScopes([serverId]);
+    const operationBinding = serverId ? bindings.get(serverId) : undefined;
+    const { action, line } = useSaveWorkAsTasks({
+        sessionId, serverId: serverId ?? null, own, sources: { projection, agentActivity, operationBinding },
+    });
+    return <>
+        {action ? <Pressable testID={action.inlineTestID} accessibilityLabel={action.title} onPress={action.onPress} /> : null}
+        <ServerCredentialAccountScopeBindingProvider serverId={serverId ?? null} state={waitingForSaveBinding ? resolving : credential}>
+            {line}
+        </ServerCredentialAccountScopeBindingProvider>
+    </>;
+}
+
+async function setup() {
+    const home = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl: 'https://work-task-save.test', accountId: 'owner', currentAccount: true }],
+        route: () => undefined,
+    });
+    onTestFinished(home.dispose);
+    const serverId = home.homes.home!.id;
+    const session = (id: string) => createSessionFixture({
+        id, serverId, ownerAccountId: 'owner', metadata: { name: SESSION_TITLE, path: '/repo', host: 'dev' },
+    });
+    const lead = session('lead');
+    const next = session('next');
+    storage.getState().applySessions([lead, next]);
+    const success = (raw: unknown, accountId = 'owner'): ActionExecuteResult => {
+        const { plan } = InternalTaskPlanCreateInputSchema.parse(raw);
+        return {
+            ok: true,
+            result: InternalTaskPlanCreateAppliedSchema.parse({
+                status: 'plan_applied', scope: { serverId, accountId }, jobTaskId: 'job',
+                tasks: plan.tasks.map(task => ({ planTaskId: task.id, taskId: `saved-${task.id}` })),
+            }),
+        };
+    };
+    write.mockImplementation(success);
+    const mount = async (initialProjection = work(lead.id), waitingForSaveBinding = false) => {
+        const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId(SAVE)).toBeTruthy());
+        return Object.assign(screen, {
+            show: (projection: WorkProjection, { session = lead, own = true }: { session?: Session; own?: boolean } = {}) =>
+                screen.update(<WorkPane session={session} projection={projection} own={own} />),
+            lineText: () => {
+                const line = screen.findHostByTestId(LINE);
+                return line ? findAllHostTestInstances(line, () => true)
+                    .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ') : '';
+            },
+            save: () => screen.pressByTestIdAsync(SAVE),
+        });
+    };
+    return { home, lead, next, mount, success };
+}
+
+function savedText(counts: { count: number; needsYou: number; review: number; working: number; open: number }) {
+    return t('session.planOutput.workSaved', counts);
+}
+
+it('writes all Work parts as they stand and shows the counts, including the waiting helper', async () => {
+    const { mount, lead } = await setup();
+    storage.getState().applyMessages(lead.id, [{
+        id: 'notes-report', seq: 1, createdAt: 100, localId: null, role: 'event', isSidechain: false,
+        content: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: 'notes',
+            ownerState: 'settled', wake: 'finished', canInspect: true, headline: 'Draft ready', result: 'Wrote the release notes.' } },
+    }]);
+    const screen = await mount(work('lead', {
+        reportSessions: [report('build', 'Build', 'in_progress', 1), report('notes', 'Write notes', 'completed', 3),
+            report('retry', 'Re-run the checks', 'failed', 4)],
+        agentEntries: [{
+            id: 'question', kind: 'subagent', status: 'waiting', title: 'Ask about the deploy',
+            startedAtMs: 2, endedAtMs: null, runId: null, metaDetail: null, parentId: null,
+            subagentId: null, sidechainId: null, detailState: 'unloaded', provenance: 'headline', attentionKinds: [],
+        }],
+    }));
+    expect(write).not.toHaveBeenCalled();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 4, needsYou: 1, review: 1, working: 1, open: 1 })));
+    expect(write.mock.calls).toEqual([[{
+        plan: {
+            sessionId: 'lead', source: { kind: 'session_work', id: 'session:build' }, title: SESSION_TITLE,
+            tasks: [
+                { id: 'session:build', title: 'Build', work: { state: 'working', attempt: { sessionId: 'build' } } },
+                { id: 'agent:question', title: 'Ask about the deploy', work: { state: 'working', attempt: { sessionId: 'lead' } } },
+                { id: 'session:notes', title: 'Write notes', work: { state: 'returned', attempt: { sessionId: 'notes' }, report: 'Wrote the release notes.' } },
+                { id: 'session:retry', title: 'Re-run the checks' },
+            ],
+        },
+    }, 'owner']]);
+});
+
+it('checks a lost reply using the original offer without writing a second time', async () => {
+    const { mount, success } = await setup();
+    write.mockImplementationOnce(async input => {
+        const committed = success(input);
+        read.mockResolvedValueOnce(committed);
+        throw new TypeError('Connection lost after the Task Action committed');
+    });
+    const screen = await mount();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
+    expect(screen.findHostByTestId(CLOSE)).toBeNull();
+    expect(screen.findHostByTestId(CHECK)).toBeTruthy();
+
+    await screen.show(work('lead', { reportSessions: [report('build', 'Build', 'completed', 1), report('deploy', 'Deploy', 'in_progress', 2)] }));
+    await screen.save();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(CHECK);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    expect(read.mock.calls).toEqual([write.mock.calls[0]]);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(screen.findHostByTestId(CLOSE)).toBeTruthy();
+});
+
+it('does not count a failed helper offered again after another helper was saved', async () => {
+    const { mount, success } = await setup();
+    const retry = report('retry', 'Retry', 'failed', 2);
+    const screen = await mount(work('lead', { reportSessions: [report('build', 'Build', 'in_progress', 1), retry] }));
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 2, needsYou: 0, review: 0, working: 1, open: 1 })));
+    const build = { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'saved-session:build' },
+        title: 'Build', classification: { state: 'started' }, workerKeys: ['session:build'] } as const;
+    const deploy = { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'saved-session:deploy' },
+        title: 'Deploy', classification: { state: 'started' }, workerKeys: ['session:deploy'] } as const;
+    const reportSessions = [report('build', 'Build', 'in_progress', 1), retry, report('deploy', 'Deploy', 'in_progress', 4)];
+    write.mockImplementation(input => {
+        const reply = success(input);
+        return { ...reply, result: { ...InternalTaskPlanCreateAppliedSchema.parse(reply.ok && reply.result), alreadySaved: ['session:retry'] } };
+    });
+    await screen.show(work('lead', { reportSessions, pieceSources: [build] }));
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[1]?.[0]).plan.tasks.map(task => task.id)).toEqual(['session:retry', 'session:deploy']);
+
+    await screen.show(work('lead', { reportSessions, pieceSources: [build, deploy] }));
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.workAlreadySaved')));
+    expect(write).toHaveBeenCalledTimes(3);
+});
+
+it('drops the line on both Session and Account changes while a reply is in flight', async () => {
+    const { home, mount, next, success } = await setup();
+    const screen = await mount();
+    const inFlight = async () => {
+        const reply = createDeferred<ActionExecuteResult>();
+        write.mockImplementationOnce(() => reply.promise);
+        await screen.save();
+        expect(screen.findHostByTestId(LINE)).toBeTruthy();
+        const [input] = write.mock.lastCall!;
+        return () => act(async () => { reply.resolve(success(input)); await reply.promise; });
+    };
+    const finishLead = await inFlight();
+    await screen.show(work(next.id), { session: next });
+    expect(screen.findHostByTestId(LINE)).toBeNull();
+    await finishLead();
+    expect(screen.findHostByTestId(LINE)).toBeNull();
+
+    const finishNext = await inFlight();
+    await act(async () => { await home.switchAccount('home', 'colleague'); });
+    await vi.waitFor(() => {
+        expect(screen.findHostByTestId(LINE)).toBeNull();
+        expect(screen.findHostByTestId(SAVE)).toBeTruthy();
+    });
+    await finishNext();
+    expect(screen.findHostByTestId(LINE)).toBeNull();
+
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    expect(write.mock.calls.map(([, accountId]) => accountId)).toEqual(['owner', 'owner', 'colleague']);
+});
+
+it('lets the person press Save tasks again after a refusal or a Check save that finds nothing', async () => {
+    const { mount } = await setup();
+    write.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_conflict' } });
+    write.mockRejectedValueOnce(new TypeError('Connection lost before the Task Action committed'));
+    read.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_plan_not_saved' } });
+    const screen = await mount();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveConflict')));
+    expect(write).toHaveBeenCalledTimes(1);
+
+    await screen.pressByTestIdAsync(AGAIN);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
+    expect(write.mock.calls).toEqual([write.mock.calls[0], write.mock.calls[0]]);
+
+    await screen.show(work('lead', { reportSessions: [report('build', 'Build', 'in_progress', 1), report('deploy', 'Deploy', 'in_progress', 2)] }));
+    await screen.pressByTestIdAsync(CHECK);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.notSaved')));
+    expect(read.mock.calls).toEqual([write.mock.calls[1]]);
+    expect(write).toHaveBeenCalledTimes(2);
+
+    await screen.pressByTestIdAsync(AGAIN);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 2, needsYou: 0, review: 0, working: 2, open: 0 })));
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[2]?.[0]).plan.tasks.map(task => task.id)).toEqual([
+        'session:build', 'session:deploy',
+    ]);
+    expect(screen.findHostByTestId(AGAIN)).toBeNull();
+});
+
+it('holds the pressed offer until its save Account binds and sends it once', async () => {
+    const { mount } = await setup();
+    const screen = await mount(work('lead'), true);
+    await screen.save();
+    expect(screen.lineText()).toContain(t('session.planOutput.savingTasks', { count: 1 }));
+    expect(screen.findHostByTestId(AGAIN)).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+
+    const changed = work('lead', { reportSessions: [report('deploy', 'Deploy', 'in_progress', 2)] });
+    await screen.show(changed);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    await screen.show(changed);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(task => task.id)).toEqual(['session:build']);
+});
+
+it('offers neither the action nor the line for Work outside the viewer’s own Session', async () => {
+    const { mount } = await setup();
+    const projection = work('lead');
+    const screen = await mount(projection);
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+
+    await screen.show(projection, { own: false });
+    expect(screen.findHostByTestId(SAVE)).toBeNull();
+    expect(screen.findHostByTestId(LINE)).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+});

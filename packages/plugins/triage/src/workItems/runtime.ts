@@ -216,7 +216,8 @@ async function readWorkItems(
                 }) ?? [],
                 ...(state === undefined ? {} : { state }),
                 ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
-                ...(detail?.claim === undefined ? {} : { claim: detail.claim.attemptBinding }),
+                ...(detail?.claim !== undefined ? { claim: detail.claim.attemptBinding }
+                    : detail?.earlierResult !== undefined ? { returnedBy: detail.earlierResult.by } : {}),
                 ...(detail?.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: detail.assignedAgent.sessionId }),
             } } : {}),
             title: snapshot.title, category: triageTaskStatusCategoryV1(snapshot.state),

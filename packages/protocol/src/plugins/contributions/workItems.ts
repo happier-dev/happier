@@ -35,6 +35,8 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
     state: z.optional(TodoStateV1Schema),
     readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
     claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
+    /** The last returner, only when there is no active claim. */
+    returnedBy: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
     assigneeSessionId: z.optional(ItemId),
   }))),
   transitions: z.optional(z.readonly(z.array(z.readonly(z.strictObject({ id: ItemId, label: ItemId, category: PluginWorkItemCategoryV1Schema }))))),
