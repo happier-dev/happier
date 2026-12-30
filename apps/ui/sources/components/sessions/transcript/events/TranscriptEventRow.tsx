@@ -56,7 +56,7 @@ import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machine
 import { SessionWorkEventRow } from './SessionWorkEventRow';
 import { useSessionStopRecord } from './useSessionStopRecord';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { isOwnerWaitEvent } from './visitorTranscriptRows';
+import { isExhaustedPoolRetryEvent, isOwnerWaitEvent } from './visitorTranscriptRows';
 import Animated, { FadeInUp } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -374,8 +374,7 @@ function isObservedOnlyConnectedServiceSwitchAttempt(
 }
 
 function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>): string {
-    if (event.status === 'retry_scheduled' && event.groupId && event.reason === 'no_eligible_member'
-        && event.diagnostic?.diagnostics?.runtimeFailureKind === 'usage_limit') {
+    if (isExhaustedPoolRetryEvent(event)) {
         return formatExhaustedAccountPoolWait(event.nextRetryAtMs ?? null, Date.now());
     }
     if (event.status === 'cancelled') {

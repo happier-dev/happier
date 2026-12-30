@@ -6771,8 +6771,7 @@ export function useSessionComposerController({
                 machine: resolveSessionProviderRecoveryTarget({ serverId: session.serverId,
                     replacementContinuation: session.replacementContinuation }, ownerMetadata?.machineId) } });
         }, [ownerMetadata?.machineId, providerLaunchBinding, router, session.replacementContinuation, session.serverId]);
-        const keyCapRecovery = visibleUsageLimitRecoveryPresentation?.banner.mode === null
-            && !visibleUsageLimitRecoveryPresentation.waiting
+        const keyCapRecovery = visibleUsageLimitRecoveryPresentation?.needsPerson
             && sessionRuntimeStatusSource.lastRuntimeIssue?.usageLimit?.recoveryDecision === 'manual_intervention'
             && ownsSession && providerLaunchBinding && sessionAccountLifetime?.isCurrent()
             && sessionAccountScope && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())
@@ -8080,7 +8079,7 @@ export function useSessionComposerController({
                 onResultShown={setUsageLimitResultShown}
                 onChooseOther={connectedServicesAuthRecoveryChip && !usageLimitRecoveryGuest
                     ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); } : undefined}
-                onWait={visibleUsageLimitRecoveryPresentation?.waiting ? KEEP_WAITING : visibleUsageLimitRecoveryPresentation && [visibleUsageLimitRecoveryPresentation.banner.mode,
+                onWait={visibleUsageLimitRecoveryPresentation?.waiting ? KEEP_WAITING : visibleUsageLimitRecoveryPresentation && !visibleUsageLimitRecoveryPresentation.needsPerson && [visibleUsageLimitRecoveryPresentation.banner.mode,
                     ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map(action => action.kind)].includes('enable')
                     ? () => { void handleUsageLimitRecoveryAction('enable'); } : undefined}
             >{(onUseAnotherAccount, deciding) => visibleUsageLimitRecoveryPresentation && !handingOver ? (
@@ -8108,14 +8107,14 @@ export function useSessionComposerController({
                         resetAtMs={visibleUsageLimitRecoveryPresentation.banner.resetAtMs}
                         surfaceFocus={surfaceFocusSignal}
                         testID={visibleUsageLimitRecoveryPresentation.banner.testID}
-                        actionTestID={keyCapRecovery ? 'session-usageLimit-recovery-manageKey' : visibleUsageLimitRecoveryPresentation.banner.actionTestID}
+                        actionTestID={visibleUsageLimitRecoveryPresentation.banner.actionTestID}
                         title={visibleUsageLimitRecoveryPresentation.banner.title}
                         body={visibleUsageLimitRecoveryPresentation.banner.body}
-                        actionLabel={keyCapRecovery?.label ?? visibleUsageLimitRecoveryPresentation.banner.actionLabel}
-                        actionAccessibilityLabel={keyCapRecovery?.label ?? visibleUsageLimitRecoveryPresentation.banner.actionAccessibilityLabel}
+                        actionLabel={visibleUsageLimitRecoveryPresentation.banner.actionLabel}
+                        actionAccessibilityLabel={visibleUsageLimitRecoveryPresentation.banner.actionAccessibilityLabel}
                         disabled={usageLimitRecoveryActionsDisabled || !hasWriteAccess || visibleUsageLimitRecoveryPresentation.banner.actionsDisabled}
-                        onActionPress={keyCapRecovery?.onPress ?? (() => visibleUsageLimitRecoveryPresentation.banner.mode
-                            ? handleUsageLimitRecoveryAction(visibleUsageLimitRecoveryPresentation.banner.mode) : undefined)}
+                        onActionPress={() => visibleUsageLimitRecoveryPresentation.banner.mode
+                            ? handleUsageLimitRecoveryAction(visibleUsageLimitRecoveryPresentation.banner.mode) : undefined}
                         secondaryActions={[
                             // The quiet Hide leads, farthest from the primary action, like "Not now".
                             buildComposerBannerHideAction({
@@ -8123,6 +8122,9 @@ export function useSessionComposerController({
                                 accessibilityLabel: t('session.usageLimitRecovery.actions.hideBanner'),
                                 onPress: usageLimitRecoveryBanner.toggle,
                             }),
+                            ...(keyCapRecovery ? [{ key: 'manage_key', accessibilityLabel: keyCapRecovery.label, label: keyCapRecovery.label,
+                                testID: 'session-usageLimit-recovery-manageKey', disabled: usageLimitRecoveryActionsDisabled || !hasWriteAccess,
+                                onPress: keyCapRecovery.onPress }] : []),
                             ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map((action) => ({
                                 key: action.kind,
                                 accessibilityLabel: action.accessibilityLabel,

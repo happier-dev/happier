@@ -21,3 +21,10 @@ it('renders the ready machine and its recorded duration through the real transla
   expect(screen.getTextContent()).toContain('Devbox');
   expect(screen.getTextContent()).toContain(formatActiveStepElapsed(41000));
 });
+
+it('says how long a turn worked before its usage limit, never that it failed', async () => {
+  const line = async (outcome: 'limited' | 'failed') => (await renderScreen(<TranscriptMarkerRow
+    marker={{ type: 'turn-end', outcome, durationMs: 14_000, joinsChanges: false }} />)).getTextContent();
+  expect(await line('limited')).toBe('Worked for 14s');
+  expect(await line('failed')).toBe('Failed after 14s');
+});

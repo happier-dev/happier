@@ -29,8 +29,8 @@ export type TranscriptMarker =
     /** The person asked from another screen than before, read from the agent's own screen reads. */
     | Readonly<{ type: 'screen-changed'; from: string; to: string }>
     | Readonly<{ type: 'machine-ready'; operationId: string; firstTurnLocalId: string; machineName: string; durationMs: number }>
-    /** `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
-    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped' | 'failed'; durationMs: number; joinsChanges: boolean }>
+    /** `limited`: the turn ended at a usage limit, which its own row says. `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
+    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped' | 'failed' | 'limited'; durationMs: number; joinsChanges: boolean }>
     /** The turn's host died mid-answer and could write nothing itself. */
     | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>
     /** What this answer made, placed by `placeAnswerResults`. */

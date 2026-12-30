@@ -218,7 +218,7 @@ const messages = [
 
 type PoolScenario =
   | 'answered continuation' | 'reopened continuation' | 'older page' | 'successive moves'
-  | 'unfinished continuation' | 'completed without a reply' | 'unrelated answer' | 'intervening message' | 'intervening Stop';
+  | 'waiting for the reset' | 'unfinished continuation' | 'completed without a reply' | 'unrelated answer' | 'intervening message' | 'intervening Stop';
 function spentKeyRecovery(scenario: PoolScenario) {
   const settled = scenario !== 'unfinished continuation';
   const answered = settled && scenario !== 'completed without a reply';
@@ -266,6 +266,18 @@ function spentKeyRecovery(scenario: PoolScenario) {
     updatedAt: T0 + startSeq * 100_000 + 72_000,
     transcriptAnchors: { startSeqInclusive: startSeq, startUserMessageSeq: startSeq, userMessageSeqs: [startSeq], endSeqInclusive: startSeq + 2 },
   });
+  if (scenario === 'waiting for the reset') {
+    const wait = (seq: number, data: Record<string, unknown>) => wireMessage(seq, { role: 'agent', content: { type: 'event', id: `wait-${seq}`, data: {
+      type: 'connected-service-runtime-auth-recovery', serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', ...data,
+    } } });
+    return {
+      turns: SessionTurnsProjectionV1Schema.parse({ ...projection, latestTurnId: 'turn-a', turns: [failed('turn-a', 1)] }),
+      recoveryMessages: [messages[0]!, diagnostic(2, 'turn-a'), failureMarker(3, 'turn-a'),
+        wait(4, { status: 'retry_scheduled', diagnostic: { code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery',
+          source: 'runtime_auth_recovery', diagnostics: { runtimeFailureKind: 'usage_limit' }, suggestedActions: ['retry'] } }),
+        wait(5, { status: 'cancelled', reason: 'usage_limit_recovery_cancelled' })],
+    };
+  }
   const latestTurnId = chained ? 'turn-c' : 'turn-b';
   const turns = SessionTurnsProjectionV1Schema.parse({
     ...projection, latestTurnId,
@@ -324,7 +336,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true },
     ...([
       'answered continuation', 'reopened continuation', 'older page', 'successive moves',
-      'unfinished continuation', 'completed without a reply', 'unrelated answer', 'intervening message', 'intervening Stop',
+      'waiting for the reset', 'unfinished continuation', 'completed without a reply', 'unrelated answer', 'intervening message', 'intervening Stop',
     ] satisfies PoolScenario[])
       .map(poolScenario => ({ showTurnDuration: true, turnsAtOpen: true, cutOff: false, disconnected: false, poolScenario })),
   ];
@@ -465,7 +477,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
 
       if (poolScenario) {
         let rendered = screen;
-        if (poolScenario === 'reopened continuation') {
+        if (poolScenario === 'reopened continuation' || poolScenario === 'waiting for the reset') {
           const readsAtFirstOpen = turnReads;
           await screen.unmount();
           await sync.ensureSessionVisibleForMessageRoute(sessionId, {
@@ -474,6 +486,16 @@ describe('Session open → settled turns and read cursor → transcript markers'
           rendered = await renderScreen(<OpenTranscript />);
           await flushHookEffects({ cycles: 40 });
           expect(turnReads).toBeGreaterThan(readsAtFirstOpen);
+        }
+        if (poolScenario === 'waiting for the reset') {
+          // The reopened chat still tells what happened, once: the limit, how long it worked, and that the wait was ended.
+          const told = rendered.getTextContent();
+          expect(told.split('session.runtimeFailure.providerCreditExhausted')).toHaveLength(2);
+          expect(told).toContain('session.transcriptTurnEnd.workedFor');
+          expect(told).toContain('message.connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped');
+          expect(told).not.toContain('session.transcriptTurnEnd.failedAfter');
+          expect(told).not.toContain('connectedServices.diagnostics.status.recovery_retry_scheduled');
+          return;
         }
         const stoppedTurn = () => rowShape(chatListHarnessState.legendListProps?.data as readonly Row[] | undefined)
           .includes('marker:transcript-marker:turn-end:turn-a');

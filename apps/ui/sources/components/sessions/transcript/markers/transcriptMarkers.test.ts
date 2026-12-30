@@ -218,6 +218,17 @@ describe('transcript markers', () => {
     ]);
   });
 
+  it('calls a turn that ended at a usage limit limited, not failed, and keeps its line', () => {
+    const { rows, getMessageById } = rowsFor([user(1), agent(2)]);
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'limited', status: 'failed', startedAt: 0, updatedAt: 14_000, terminalAt: 14_000,
+        transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2 },
+        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 14_000 } },
+    ]);
+    expect(insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds }).at(-1))
+      .toMatchObject({ marker: { type: 'turn-end', outcome: 'limited', durationMs: 14_000 } });
+  });
+
   it('ends a stopped turn before the prompt that interrupted it, though its end was recorded after that prompt', () => {
     const { rows, getMessageById } = rowsFor([user(1), agent(3), user(4), agent(8)]);
     const turnEnds = projectTranscriptTurnEnds([

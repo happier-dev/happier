@@ -6,6 +6,17 @@ import { isRuntimeIssueMessageMeta } from './runtimeIssueMessage';
 
 export const isOwnerWaitEvent = (event: AgentEvent): boolean => classifyVisitorTranscriptEvent(event) === 'waiting';
 
+/** A pool that has no account left: its row says why, which no other line does. */
+export function isExhaustedPoolRetryEvent(event: AgentEvent): boolean {
+    return isUsageLimitRetryEvent(event) && Boolean(event.groupId) && event.reason === 'no_eligible_member';
+}
+
+/** The notice that a used-up limit is tried again later. */
+export function isUsageLimitRetryEvent(event: AgentEvent): event is Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }> {
+    return event.type === 'connected-service-runtime-auth-recovery' && event.status === 'retry_scheduled'
+        && event.diagnostic?.diagnostics?.runtimeFailureKind === 'usage_limit';
+}
+
 /**
  * The rows a visitor's frame draws. The owner's rows are left out, except the newest wait while nothing but the
  * visitor's own messages came after it: it then says that nobody can answer. A failed answer already says so itself.

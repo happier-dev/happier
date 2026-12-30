@@ -834,11 +834,6 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     // A message that asked to join the turn but has to wait says so on its own row.
                     : visualState.queuedReason === 'steer_unavailable_waiting_for_turn'
                         ? t('session.pendingMessages.queuedReasons.steerUnavailableWaitingForTurn')
-                    // The Session's limit, in the words and with the reset its card has.
-                    : visualState.queuedReason === 'waiting_for_quota_reset'
-                        ? [t('session.usageLimitRecovery.banner.waitingTitle'), usageLimitWait?.resetAtMs == null ? null
-                            : t('usage.board.plans.capacityResets', { time: formatMoment(usageLimitWait.resetAtMs, Date.now()) })]
-                            .filter(Boolean).join(' · ')
                     // Held behind a blocked row is this queue's own fact, not the Session's: say it here.
                     : visualState.queuedReason === 'waiting_for_blocked_predecessor'
                         ? [t('session.pendingMessages.queuedReasons.waitingForBlockedPredecessor'),
@@ -858,6 +853,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // message, the current turn).
         const queuedReasonLabel = visualState.queuedReason === 'waiting_for_foreground_turn'
             ? t('session.pendingMessages.queuedReasons.waitingForForegroundTurn')
+            // The Session's limit, in the words and with the reset its card has.
+            : visualState.queuedReason === 'waiting_for_quota_reset'
+                ? [t('session.usageLimitRecovery.banner.waitingTitle'), usageLimitWait?.resetAtMs == null ? null
+                    : t('usage.board.plans.capacityResets', { time: formatMoment(usageLimitWait.resetAtMs, Date.now()) })]
+                    .filter(Boolean).join(' · ')
             : visualState.queuedReason === 'steer_unavailable_waiting_for_turn'
                 ? t('session.pendingMessages.queuedReasons.steerUnavailableWaitingForTurn')
             : visualState.queuedReason === 'waiting_for_runtime_activity'

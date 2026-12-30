@@ -93,7 +93,7 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
   const duration = formatTranscriptNavigationDuration(marker.durationMs);
   if (duration === null) return null;
   const text =
-    marker.outcome === 'worked'
+    marker.outcome === 'worked' || marker.outcome === 'limited'
       ? t('session.transcriptTurnEnd.workedFor', { duration })
       : marker.outcome === 'failed'
         ? t('session.transcriptTurnEnd.failedAfter', { duration })

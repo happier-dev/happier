@@ -473,29 +473,37 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         expect(presentation?.banner).toMatchObject({
             title: 'session.runtimeFailure.providerCreditExhausted',
             body: 'session.runtimeFailure.providerCreditRecovery',
-            mode: status === 'waiting' ? 'cancel' : 'switch_account_now',
-            secondaryActions: [],
+            mode: status === 'waiting' ? 'resume_now' : 'switch_account_now',
+            secondaryActions: status === 'waiting' ? [{ kind: 'cancel' }] : [],
         });
+        // Nothing goes on by itself, so nothing says that it waits.
+        expect(presentation?.waiting).toBe(false);
         expect(presentation?.banner).not.toHaveProperty('resetAtMs');
     });
 
-    it('shows how to resolve a spent key cap without offering to wait', () => {
+    it.each([false, true])('shows how to resolve a spent key cap and offers Resume without promising to go on (wait kept: %s)', keptWait => {
+        const issue: SessionRuntimeIssueV1 = {
+            ...usageLimitIssue,
+            usageLimit: { v: 1, quotaScope: 'account', recoverability: 'manual', resetAtMs: null,
+                retryAfterMs: null, recoveryDecision: 'manual_intervention' },
+        };
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true,
-            lastRuntimeIssue: {
-                ...usageLimitIssue,
-                usageLimit: { v: 1, quotaScope: 'account', recoverability: 'manual', resetAtMs: null,
-                    retryAfterMs: null, recoveryDecision: 'manual_intervention' },
-            },
+            lastRuntimeIssue: issue,
             latestTurnStatus: 'failed',
-            recoveryState: null,
+            recoveryState: keptWait ? { status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+                armedAtMs: issue.occurredAt, resetAtMs: null, nextCheckAtMs: null, attemptCount: 0 } : null,
             settings: { v: 1, mode: 'auto_wait' },
             translate: translateUsageLimitRecoveryKeyForTest,
         });
 
         expect(presentation?.banner).toMatchObject({
-            mode: null, body: 'settingsProvidersCollection.usage.keyCapRecovery', secondaryActions: [],
+            title: 'session.usageLimitRecovery.banner.title', mode: keptWait ? 'resume_now' : 'enable',
+            actionLabel: 'session.usageLimitRecovery.actions.resumeNow',
+            body: 'settingsProvidersCollection.usage.keyCapRecovery', secondaryActions: keptWait ? [{ kind: 'cancel' }] : [],
         });
+        expect(presentation?.waiting).toBe(false);
+        expect(presentation?.statusBadge.label).toBe('session.usageLimitRecovery.status.ready');
         expect(presentation?.banner).not.toHaveProperty('resetAtMs');
     });
 

@@ -4174,6 +4174,33 @@ describe('SessionView (direct sessions)', () => {
     expect(sessionUsageLimitSwitchAccountNowSpy).not.toHaveBeenCalled();
   });
 
+  it.each(['cancelled', null] as const)('resumes a running Session out of credit when no wait runs (%s)', async status => {
+    installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true, usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] } } } });
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
+    const serviceId = 'happier.agent.claude/anthropic';
+    const lastRuntimeIssue = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, agentId: 'claude',
+      failureCause: { phase: 'turn', failureReason: 'usage_limit', httpStatus: 400, providerErrorCode: 'billing_error' },
+      usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+        recoveryDecision: 'manual_intervention', connectedService: { serviceId, profileId: 'primary', groupId: null } },
+    } satisfies SessionRuntimeIssueV1;
+    const issueFingerprint = buildUsageLimitIssueFingerprint(lastRuntimeIssue);
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, lastRuntimeIssue,
+      metadata: { ...storageState.sessions.s1.metadata, ...(status ? { sessionUsageLimitRecoveryV1: {
+        v: 1, status, issueFingerprint, armedAtMs: 1, runtimeAuthRecoveryAttemptId: 'attempt-1', resetAtMs: null, nextCheckAtMs: null,
+        attemptCount: 0, maxAttempts: 1, lastProbeError: null, selectedAuth: { kind: 'profile', serviceId, profileId: 'primary' },
+      } } : {}) } };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(screen.getTextContent()).toContain('session.usageLimitRecovery.actions.resumeNow');
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-enable'));
+    await settleDirectSessionView();
+    expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledExactlyOnceWith('s1',
+      expect.objectContaining({ issueFingerprint }), expect.objectContaining({ serverId: 'server-route-1' }));
+    expect(sessionUsageLimitCheckNowSpy).not.toHaveBeenCalled();
+    expect(resumeSessionSpy).not.toHaveBeenCalled();
+  });
+
   it.each(['dated limit', 'exhausted credit'])('keeps %s and its ways on after its owner cancels the wait', async failure => {
     installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true } } });
     featureEnabledState['sessions.usageLimitRecovery'] = true;
@@ -4209,6 +4236,12 @@ describe('SessionView (direct sessions)', () => {
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditExhausted');
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditRecovery');
       expect(screen.getTextContent()).not.toContain('session.usageLimitRecovery.banner.waitingTitle');
+      sessionUsageLimitCheckNowSpy.mockResolvedValueOnce({ ok: true, status: 'waiting', sessionId: 's1' });
+      await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-resumeNow'));
+      await settleDirectSessionView();
+      expect(sessionUsageLimitCheckNowSpy).toHaveBeenCalledWith('s1', expect.objectContaining({ serverId: 'server-route-1' }));
+      // Still without credit: the same card, with the same way on.
+      expect(screen.findByTestId('session-usageLimit-recovery-resumeNow')).toBeTruthy();
     }
     sessionUsageLimitWaitResumeCancelSpy.mockResolvedValueOnce({ ok: true, status: 'cancelled', sessionId: 's1' });
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-cancel'));

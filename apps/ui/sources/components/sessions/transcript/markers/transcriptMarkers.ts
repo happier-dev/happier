@@ -8,6 +8,7 @@ import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pe
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
+import { isAgentsAtOnceLimitIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { findLast } from '@/utils/findLast';
@@ -64,6 +65,10 @@ function readStartSeq(turn: SessionTurnV1): number | null {
   return readSeq(turn.transcriptAnchors?.startSeqInclusive) ?? readSeq(turn.transcriptAnchors?.startUserMessageSeq);
 }
 
+function failedWithUsageLimit(turn: SessionTurnV1): boolean {
+  return turn.status === 'failed' && turn.lastRuntimeIssue?.source === 'usage_limit';
+}
+
 /**
  * Match answered pool continuations against adjacent turns, starting at the answer so a
  * successful move can also resolve the usage-limit failures from preceding moves.
@@ -73,8 +78,6 @@ export function projectRecoveredUsageLimitTurnIds(
   messageIds: readonly string[],
   getMessageById: (id: string) => Message | undefined,
 ): ReadonlySet<string> | undefined {
-  const failedWithUsageLimit = (turn: SessionTurnV1) =>
-    turn.status === 'failed' && turn.lastRuntimeIssue?.source === 'usage_limit';
   if (!turns?.some(failedWithUsageLimit)) return;
 
   const interruptionBeforeContinuation = new Map<number, number>();
@@ -128,7 +131,7 @@ export function projectTranscriptTurnEnds(
         ? 'worked'
         : turn.status === 'cancelled'
           ? 'stopped'
-          : turn.status === 'failed' ? 'failed' : null;
+          : turn.status === 'failed' ? (failedWithUsageLimit(turn) && !isAgentsAtOnceLimitIssue(turn.lastRuntimeIssue) ? 'limited' : 'failed') : null;
     if (!outcome || typeof turn.terminalAt !== 'number') continue;
     const durationMs = turn.terminalAt - turn.startedAt;
     if (!Number.isFinite(durationMs) || durationMs < 0) continue;

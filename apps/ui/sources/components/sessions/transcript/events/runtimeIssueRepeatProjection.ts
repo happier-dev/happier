@@ -17,7 +17,7 @@ import {
 } from './runtimeIssueMessage';
 import { createSpokenTurnRepeatReader } from './spokenTurnRepeat';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { filterVisitorTranscriptMessageIds } from './visitorTranscriptRows';
+import { filterVisitorTranscriptMessageIds, isExhaustedPoolRetryEvent, isUsageLimitRetryEvent } from './visitorTranscriptRows';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { pendingDeliveryWaitsForOwnerInEmbed } from '@/components/sessions/pending/pendingMessageVisualState';
 
@@ -79,6 +79,11 @@ function isPersonWroteNotice(message: Message | undefined): boolean {
   return message?.kind === 'user-text' && isPersonWroteFollowInput(readHostFollowInputMeta(message.meta));
 }
 
+/** The limit's own line and the card above the composer say that the Session waits, and until when. An embed has no card. */
+function isUsageLimitRetryToldElsewhere(message: Message | undefined): boolean {
+  return message?.kind === 'agent-event' && isUsageLimitRetryEvent(message.event) && !isExhaustedPoolRetryEvent(message.event);
+}
+
 function createRuntimeIssueRowReader() {
   const questionsByRecoveryId = new Map<string, string>();
   const questionsByAccount = new Map<string, string>();
@@ -113,6 +118,7 @@ function createRuntimeIssueRowReader() {
 function collectHiddenTranscriptRows(
   visibleMessageIdsOldestFirst: readonly string[],
   messagesById: Readonly<Record<string, Message>>,
+  embed: boolean,
   workflowRunStarts?: TranscriptWorkflowRunStarts,
 ): Readonly<{
   hidden: ReadonlySet<string>;
@@ -127,6 +133,10 @@ function collectHiddenTranscriptRows(
   const readRuntimeIssueRow = createRuntimeIssueRowReader();
   for (const messageId of visibleMessageIdsOldestFirst) {
     const message = messagesById[messageId];
+    if (!embed && isUsageLimitRetryToldElsewhere(message)) {
+      (hidden ??= new Set()).add(messageId);
+      continue;
+    }
     if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
@@ -199,6 +209,10 @@ function resolveTranscriptVisibilityProjection(
       hasContextCompactionLifecycle = true;
       break;
     }
+    if (!embed && isUsageLimitRetryToldElsewhere(message)) {
+      (hidden ??= new Set()).add(messageId);
+      continue;
+    }
     if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
@@ -227,7 +241,7 @@ function resolveTranscriptVisibilityProjection(
       candidateIds,
       messagesById,
     );
-    const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, workflowRunStarts);
+    const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, embed, workflowRunStarts);
     visible = runs
       ? compactionVisible.filter((messageId) => !runs.hidden.has(messageId))
       : compactionVisible;

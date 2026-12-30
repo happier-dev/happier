@@ -3465,7 +3465,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             .toBe('Queued. Waiting for an earlier message');
     });
 
-    it.each(['native', 'connected', 'failed check', 'shared with a guest'] as const)('says a message waits for the Session limit and when it resets (%s)', async kind => {
+    it.each(['native', 'connected', 'failed check', 'shared with a guest'] as const)('marks a message that waits for the Session limit "Queued" and tells assistive tech when it resets (%s)', async kind => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const resetAtMs = Date.now() + 2 * 60 * 60_000;
         sessionValue = { active: false, presence: 'offline', thinking: false, metadata: kind === 'shared with a guest' ? { usageLimitWaitV1: {
@@ -3483,8 +3483,11 @@ describe('PendingMessagesTranscriptBlock', () => {
         }));
         const label = (id: string) => screen.findByTestId(`pendingMessages.pendingAffordanceLabel:${id}`)?.props.children;
 
-        expect(label('head')).toBe(kind === 'failed check' ? 'Queued'
-            : `Waiting for usage limit reset · resets ${formatMoment(resetAtMs, Date.now())}`);
+        // The card above the composer says the limit and its reset.
+        expect(label('head')).toBe('Queued');
+        const spoken = screen.findByTestId('pendingMessages.pendingAffordance:head')?.props.accessibilityLabel;
+        if (kind === 'failed check') expect(spoken).not.toContain('usage limit');
+        else expect(spoken).toBe(`Queued. Waiting for usage limit reset · resets ${formatMoment(resetAtMs, Date.now())}`);
         expect(label('later')).toBe('Queued');
         expect(label('urgent')).not.toContain('usage limit');
     });
