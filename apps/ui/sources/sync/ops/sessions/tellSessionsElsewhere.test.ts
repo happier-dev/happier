@@ -14,18 +14,21 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 
 // The Home's two answers: the person's saved Settings, and the call to their Session on the other computer.
 const home = vi.hoisted(() => ({ version: 1, off: [] as string[], calls: [] as { sessionId: string; method: string; payload: unknown }[],
-    reachable: true, approvalOff: false, autoWait: false, hold: null as Promise<void> | null }));
+    reachable: true, approvalOff: false, autoWait: false, settingsReads: 0, hold: null as Promise<void> | null }));
 vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
     captureLazyActionAccountContext: async () => ({ accountId: 'alice', accountLifetime: lifetime(), assertCurrent: () => {}, readArtifactContents: async ([id]: string[]) => [{
         status: 'fulfilled', value: { artifactId: id, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
             header: { kind: PROFILE_KIND, name: 'Saved profile' },
             body: JSON.stringify({ kind: PROFILE_KIND, profile: { name: 'Saved profile', description: 'Private description',
                 actions: { 'session.fork': { enabled: !home.approvalOff } } } }) },
-    }], dispose: () => {}, readRawSettingsSnapshot: async () => ({ version: home.version,
-        raw: { actionsSettingsV1: { v: 1, actions: Object.fromEntries(home.off.map(id => [id, { enabled: false, disabledSurfaces: [], approvalRequiredSurfaces: [] }])),
-            machineApprovalProfiles: { 'own-computer': 'careful' } }, usageLimitRecoverySettingsV1: {
-            mode: home.autoWait ? 'auto_wait' : 'ask', customResumePrompt: 'Keep this text private',
-        } } }) }),
+    }], dispose: () => {}, readRawSettingsSnapshot: async () => {
+        home.settingsReads += 1;
+        return { version: home.version, raw: {
+            actionsSettingsV1: { v: 1, actions: Object.fromEntries(home.off.map(id => [id, { enabled: false, disabledSurfaces: [], approvalRequiredSurfaces: [] }])),
+                machineApprovalProfiles: { 'own-computer': 'careful' } },
+            usageLimitRecoverySettingsV1: { mode: home.autoWait ? 'auto_wait' : 'ask', customResumePrompt: 'Keep this text private' },
+        } };
+    } }),
 }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', () => ({
     sessionRpcWithServerAccountScope: async ({ sessionId, method, payload }: { sessionId: string; method: string; payload: unknown }) => {
@@ -61,7 +64,7 @@ const saveSettings = () => storage.setState({ settings: settingsParse({}), setti
 beforeEach(() => {
     serverNumber += 1;
     serverId = `server-${serverNumber}`;
-    Object.assign(home, { version: 1, off: [], calls: [], reachable: true, hold: null, approvalOff: false, autoWait: false });
+    Object.assign(home, { version: 1, off: [], calls: [], reachable: true, hold: null, approvalOff: false, autoWait: false, settingsReads: 0 });
     storage.setState({ sessions: {}, settingsVersion: null, machineListByServerId: { [serverId]: [
         createHydratedPlainMachineFixture({ id: 'machine-bob', accountId: 'bob', machine: { access } }),
         createHydratedPlainMachineFixture({ id: 'machine-own', accountId: 'alice' }),
@@ -70,6 +73,16 @@ beforeEach(() => {
 });
 
 describe('what a person chooses reaches their Sessions on somebody else\'s computer', () => {
+    it('tells an encrypted guest Session only its mode when the person edits it', async () => {
+        put('session', { mode: 'yolo' });
+        home.off = ['session.fork'];
+        home.autoWait = true;
+        tellSessionElsewhere(lifetime(), 'session', 'permissionMode');
+        await settle();
+        expect(sent()).toEqual([{ v: 1, sessionId: 'session', permissionMode: { mode: 'yolo', updatedAt: 10 } }]);
+        expect(home.settingsReads).toBe(0);
+    });
+
     it('tells the saved permission mode and the saved Off and Ask choices', async () => {
         put('session', { mode: 'yolo' });
         home.off = ['session.fork'];
@@ -95,16 +108,30 @@ describe('what a person chooses reaches their Sessions on somebody else\'s compu
         expect(home.calls).toEqual([]);
     });
 
-    it('waits for a stopped Session to run, and brings a change made meanwhile', async () => {
+    it('delivers an edit made before the Session runs once its Machine is known', async () => {
+        const inventory = storage.getState().machineListByServerId;
+        storage.setState({ machineListByServerId: { [serverId]: [] } });
+        put('session', { mode: 'read-only', active: false });
+        tellSessionElsewhere(lifetime(), 'session', 'permissionMode');
+        expect(sent()).toEqual([]);
+        put('session', { mode: 'read-only' });
+        expect(sent()).toEqual([]);
+        storage.getState().applyMachines([...inventory[serverId]!], true, { sourceServerId: serverId });
+        await settle();
+        expect(sent()).toEqual([{ v: 1, sessionId: 'session', permissionMode: { mode: 'read-only', updatedAt: 10 } }]);
+    });
+
+    it('merges a mode edit with a publication already waiting for the Session to run', async () => {
         put('session', { mode: 'yolo', active: false });
         tellSessionElsewhere(lifetime(), 'session');
         put('session', { mode: 'read-only', at: 20, active: false });
-        tellSessionElsewhere(lifetime(), 'session');
+        tellSessionElsewhere(lifetime(), 'session', 'permissionMode');
         await settle();
         expect(home.calls).toEqual([]);
         put('session', { mode: 'read-only', at: 20 });
         await settle();
-        expect(sent()).toMatchObject([{ permissionMode: { mode: 'read-only', updatedAt: 20 } }]);
+        expect(sent()).toMatchObject([{ permissionMode: { mode: 'read-only', updatedAt: 20 },
+            actionChoices: { settingsVersion: 1 }, automaticUsageLimitWait: false }]);
         put('session', { mode: 'read-only', at: 20 });
         await settle();
         expect(home.calls).toHaveLength(1);
@@ -133,17 +160,19 @@ describe('what a person chooses reaches their Sessions on somebody else\'s compu
         } finally { stop(); }
     });
 
-    it('brings a change made while it was telling', async () => {
+    it('sends two quick mode edits in order, even while the first call is pending', async () => {
         let release = () => {};
         home.hold = new Promise(resolve => { release = resolve; });
         put('session', { mode: 'yolo' });
-        tellSessionElsewhere(lifetime(), 'session');
+        tellSessionElsewhere(lifetime(), 'session', 'permissionMode');
         await settle();
-        put('session', { mode: 'default', at: 20 });
-        tellSessionElsewhere(lifetime(), 'session');
+        put('session', { mode: 'read-only', at: 20 });
+        tellSessionElsewhere(lifetime(), 'session', 'permissionMode');
+        const sentBeforeAck = sent();
         release();
         await settle();
-        expect(sent().map(({ permissionMode }) => permissionMode?.mode)).toEqual(['yolo', 'default']);
+        expect(sentBeforeAck.map(({ permissionMode }) => permissionMode?.mode)).toEqual(['yolo']);
+        expect(sent().map(({ permissionMode }) => permissionMode?.mode)).toEqual(['yolo', 'read-only']);
     });
 
     it('leaves it to the next message when that computer can\'t be reached', async () => {

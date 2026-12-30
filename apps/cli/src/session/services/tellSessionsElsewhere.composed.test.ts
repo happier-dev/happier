@@ -118,7 +118,7 @@ it('tells an encrypted person\'s running Session on somebody else\'s computer th
   await withGuest({ signIn: 'account', computerOf: 'friend' }, async ({ executor, sessionId, told }) => {
     const lowered = await executor.execute('session.permission_mode.set', { sessionId, permissionMode: 'read-only' }, person);
     expect(lowered, JSON.stringify(lowered)).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(told).toMatchObject([{ sessionId, permissionMode: { mode: 'read-only' }, actionChoices: { settingsVersion: 4 } }]));
+    await vi.waitFor(() => expect(told).toEqual([{ v: 1, sessionId, permissionMode: { mode: 'read-only', updatedAt: expect.any(Number) } }]));
     const off = await executor.execute('actions.policy.set', switchOff, confirmed);
     expect(off, JSON.stringify(off)).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(told).toHaveLength(2));

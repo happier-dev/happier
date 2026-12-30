@@ -4600,8 +4600,9 @@ function deferActionPort<T>(create: () => T): () => T {
       const session = cachedSession ?? (await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)).session;
       let hostUpdatedAt: number | undefined;
       // Another person's computer can't write this Session's record: this device saves its person's own choice and tells the Session.
-      const savesOwnChoice = session?.active === true && context?.surface === 'ui' && context.authority === 'present_user'
-        && isSessionAccessOwner(session.access, session.accessLevel)
+      const editsOwnChoice = session && context?.surface === 'ui' && context.authority === 'present_user'
+        && isSessionAccessOwner(session.access, session.accessLevel);
+      const savesOwnChoice = session?.active === true && editsOwnChoice
         && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, readSessionOwnerMetadataView(session)?.machineId ?? ''));
       if (session?.active && !savesOwnChoice) {
         const authentication = readOriginalAccountActionAuthentication(accountContext.credentials.token);
@@ -4644,7 +4645,9 @@ function deferActionPort<T>(create: () => T): () => T {
       });
       clearSessionDraftCurrentnessLocal({ scope, address, currentness,
         fieldIds: ['extensions.happier.nextPromptPermissionModeV1'] });
-      if (savesOwnChoice) tellSessionElsewhere(accountContext.accountOnlyLifetime, sessionId);
+      if (editsOwnChoice && session.encryptionMode === 'e2ee') {
+        tellSessionElsewhere(accountContext.accountOnlyLifetime, sessionId, 'permissionMode');
+      }
       return { ok: true };
     },
 

@@ -755,7 +755,7 @@ describe('default Action executor mode and catalog contracts', () => {
       })]);
       expect.soft(homes.requestsFor('/v1/actions/review.start')).toEqual([]);
       expect.soft(asked).toEqual([]);
-      // This device keeps the permission mode, which that computer can't write into the person's record.
+      // The plaintext Session gets its permission mode from Home. This edit cannot send Account settings to the computer.
       asked.length = 0;
       const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
       await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'alice' });
@@ -772,6 +772,44 @@ describe('default Action executor mode and catalog contracts', () => {
       expect.soft(await executor.execute('session.fork', { sessionId }, context())).toMatchObject({ ok: false });
       expect.soft(asked).toEqual([]);
     } finally { daemonAnswer = previousAnswer; }
+  });
+
+  it('tells a scoped Session about a permission mode edit made before it starts', async () => {
+    const sessionId = 'starting-encrypted-session-mode';
+    const metadata = { path: '/repo', host: 'bob.local', flavor: 'claude', machineId: 'machine-a' };
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(41));
+    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: false, metadata,
+    }), keys);
+    installSession(sessionId, metadata, serverId, 1, row);
+    storage.setState({ sessions: {} });
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    expect(storage.getState().sessions[sessionId]).toMatchObject({ active: false, encryptionMode: 'e2ee' });
+    const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'alice' });
+
+    const encryption = await Encryption.createFromContentKeyPair({ publicKey: keys.publicKey, machineKey: keys.secretKey });
+    await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(9)]]));
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const content = { mode: 'e2ee' as const, cipher: encryption.getSessionEncryption(sessionId)! };
+    const received: unknown[] = [];
+    daemonAnswer = async request => {
+      expect(request.method).toBe(`${sessionId}:${SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1}`);
+      const { params, callId } = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+      received.push(params);
+      return socketRpcCodec.encodeResponse(content, { ok: true }, callId);
+    };
+
+    const result = await createDefaultActionExecutor().execute('session.permission_mode.set', { sessionId, permissionMode: 'read-only' }, context());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(received).toEqual([]);
+    storage.setState(state => ({ sessions: { ...state.sessions, [sessionId]: { ...state.sessions[sessionId]!, active: true } } }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+        sessionStart: 'scoped' } } })]);
+    await vi.waitFor(() => expect(received).toEqual([{ v: 1, sessionId,
+      permissionMode: { mode: 'read-only', updatedAt: expect.any(Number) } }]));
   });
 
   it.each(['text', 'text to a conversation', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, Machine absent', 'resume, managed folder', 'resume by an automation', 'resume, start refused', 'resume, waits for sign-in', 'resume, computer goes away', 'resume, request cancelled', 'resume, taken before the Session shows', 'resume, access ends', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
