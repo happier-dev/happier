@@ -86,6 +86,92 @@ describe('accepted Workflow selection bindings', () => {
     ]);
   });
 
+  it('refuses a read-only Session Role as the fixer while allowing the same Role to review', async () => {
+    const roleId = 'hands-off';
+    const role = RoleArtifactV1Schema.parse({ name: 'Hands Off', instructions: roleInstructionsFromTextV1('Work on the selected findings.'),
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, runsAs: { kind: 'session' },
+      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+    const placement = { executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/project' } };
+    const participant = { kind: 'agent', choice: { kind: 'role', roleId }, placement };
+    const effects = {
+      resolveTargetAvailability: available,
+      readRoleSelection: async () => ({ settingsRoles: { [roleId]: role } }),
+      readActionContract: async (id: string) =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    };
+    const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+      instructions: 'Check the changes.', scope: 'repository', reviewers: [participant],
+    }), { reviewId: 'review', roundOrdinal: 1 });
+    expect(await materialize({ definition: review.definition, context: { ...context, inputs: review.inputs }, effects }))
+      .toMatchObject({ ok: true, snapshot: { materializedLeaves: expect.arrayContaining([expect.objectContaining({
+        blockId: 'step-1-reviewer-1', selection: expect.objectContaining({ permissionMode: 'read-only' }),
+      })]) } });
+
+    const graph = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['finding']], checkFix: false });
+    const request = { definition: graph, context: { ...context, inputs: { implementer: participant } }, effects };
+    expect(await materialize({ ...request, effects: { ...effects,
+      readRoleSelection: async () => ({ settingsRoles: { [roleId]: { ...role, workspaceWrites: 'allow' as const } } }),
+    } })).toMatchObject({ ok: true });
+    expect(await materialize(request)).toMatchObject({ ok: false, error: {
+      code: 'review_fix_requires_workspace_writes', blockId: 'fix',
+    } });
+  });
+
+  it('admits a new Review round with fix against the actual fixing Session’s write policy', async () => {
+    const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+      instructions: 'Check the changes.', scope: 'repository', then: 'fix', sessionId: 'target',
+      reviewers: [{ kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) }],
+    }), { reviewId: 'review', roundOrdinal: 1 });
+    const effects = { resolveTargetAvailability: available,
+      readSessionWorkspaceWrites: async () => 'allow' as const,
+      readActionContract: async (id: string) =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    };
+    const request = { definition: review.definition, context: { ...context, inputs: review.inputs,
+      origin: { ...context.origin, originSessionId: 'origin' } }, effects };
+    const first = await materialize(request);
+    if (!first.ok) throw new Error(JSON.stringify(first.error));
+    const denied = { ...effects, readSessionWorkspaceWrites: async (sessionId: string) =>
+      sessionId === 'target' ? 'deny' as const : 'allow' as const };
+    expect(await materialize({ ...request, effects: denied, replay: { snapshot: first.snapshot } }))
+      .toMatchObject({ ok: true });
+    expect(await materialize({ ...request, effects: denied, replay: { snapshot: first.snapshot, anotherRound: true } }))
+      .toMatchObject({ ok: false, error: { code: 'review_fix_requires_workspace_writes', blockId: 'fix' } });
+  });
+
+  it('admits a saved Review fix against the write policy of its exact Session selector', async () => {
+    const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+      instructions: 'Check the changes.', scope: 'repository', then: 'fix', sessionId: 'target',
+      reviewers: [{ kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) }],
+    }), { reviewId: 'review', roundOrdinal: 1 });
+    const address = { serverId: 'home', sessionId: 'target' };
+    const fix = review.definition.blocks.find(block => block.id === 'fix');
+    if (fix?.kind !== 'action') throw new Error('Expected the Review Apply step');
+    const definition = { ...review.definition, blocks: review.definition.blocks.map(block => block === fix
+      ? { ...fix, input: { ...fix.input, sessionId: { kind: 'literal' as const, value: { selector: 'sessions', addresses: [address] } } } }
+      : block) };
+    const request = { definition, context: { ...context, inputs: review.inputs,
+      source: { kind: 'saved' as const, definitionId: '84a6bc9c-0418-44f6-a593-8a751bde13e0',
+        revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
+      origin: { ...context.origin, originSessionId: 'origin' } }, effects: {
+      resolveTargetAvailability: available,
+      readActionContract: async (id: string) =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      resolveSessionTarget: async (target: unknown) => {
+        const parsed = ActionSessionAddressV1Schema.safeParse(target);
+        return parsed.success && parsed.data.serverId === address.serverId && parsed.data.sessionId === address.sessionId
+          ? { address, machineId: 'machine' } : null;
+      },
+      admitSessionAuthority: async () => true,
+      readSessionWorkspaceWrites: async () => 'allow' as const,
+    } };
+    expect(await materialize(request)).toMatchObject({ ok: true });
+    expect(await materialize({ ...request, effects: { ...request.effects,
+      readSessionWorkspaceWrites: async (sessionId: string) => sessionId === 'target' ? 'deny' : 'allow',
+    } })).toMatchObject({ ok: false, error: { code: 'review_fix_requires_workspace_writes', blockId: 'fix' } });
+  });
+
   it('reports the Work Preset’s Session Role when it is chosen for the detached checker', async () => {
     const definition = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['alpha'], ['beta']], checkFix: true });
     const placement = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' } };

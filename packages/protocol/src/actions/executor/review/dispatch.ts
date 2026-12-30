@@ -6,6 +6,7 @@ import { ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, 
 import { createReviewCommentListPredicate, matchesReviewCommentCheckerShareV1 } from '../../../reviews/comments/queries.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
 import { normalizeId } from '../inputReading.js';
+import { readReviewFixWorkspaceWriteRefusalV1 } from '../../../reviews/reviewApplyV1.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { SessionTargetV1 } from '../../sessionTargetV1.js';
 import { publishesReviewDecisionV1, type ReviewCommentV1 } from '../../../reviews/comments/v1.js';
@@ -17,7 +18,7 @@ import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorTh
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
 import { buildAcceptedReviewFindingsForVerifyV1, buildReviewFindingsForgeEvidenceV1, buildReviewFindingsFixInstructionsV1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
-import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
+import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope, resolveServerIdForSession } from '../sessionScope.js';
 import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
@@ -369,6 +370,18 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(workspace && others.every(other => other?.machineId === workspace.machineId && other.path === workspace.path)
                   ? { workspace } : {}) } : {}),
             } };
+          }
+          // A Workflow start admits the fixer before dispatching its first step.
+          if (ctx.actionCaller?.kind !== 'workflowRun' && deps.readReviewFixSessionWorkspaceWrites) {
+            const sessionId = normalizeId(apply.sessionId);
+            if (!sessionId) return { ok: false, errorCode: 'session_context_unavailable', error: 'session_context_unavailable', effectAttempted: false };
+            const serverId = ctx.sessionTargetsV1?.targets[0]?.serverId ?? ctx.expectedSessionAddress?.serverId
+              ?? resolveServerIdForSession(deps, ctx, sessionId);
+            const policy = await deps.readReviewFixSessionWorkspaceWrites({ sessionId, serverId }, ctx);
+            ctx.signal?.throwIfAborted();
+            if (!policy.ok) return policy;
+            const refusal = readReviewFixWorkspaceWriteRefusalV1(policy.result);
+            if (refusal) return { ok: false, errorCode: refusal.code, error: refusal.message, effectAttempted: false };
           }
           // Plugin delivery retains the existing host invocation identity; the message owner
           // still owns admission, local-id derivation and idempotency. Never mint a second id.

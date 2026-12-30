@@ -27179,6 +27179,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         waitingTitle: 'Pas encore possible',
         subtreeDenied: 'Un agent peut démarrer du travail uniquement dans sa propre session ou dans les sessions qu’il dirige.',
         roleTargetUnavailable: "Le rôle sélectionné est indisponible. Choisissez un rôle disponible.",
+        reviewFixRequiresWorkspaceWrites: 'Choisissez une session ou un rôle qui peut modifier des fichiers pour corriger les problèmes relevés lors de la revue.',
         accountRolesUnavailableTitle: 'Rôles du compte indisponibles',
         accountRolesUnavailable: 'Happier n’a pas pu lire les paramètres des rôles de votre compte.',
         encryptedSharedMachineReviewUnavailable: 'Avec un compte chiffré, les revues ne sont pas encore disponibles sur la machine d’une autre personne. Lancez cette revue sur votre propre machine.',

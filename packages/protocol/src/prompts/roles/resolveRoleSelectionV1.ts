@@ -38,6 +38,13 @@ export function resolveRolesSnapshotV1(input: Pick<ResolveRoleSelectionV1Input,
   }));
 }
 
+/** A retained Role provides its write policy without consulting the Account Role source. */
+export function readSessionWorkspaceWriteRoleSourceIdV1(metadata: unknown): string | undefined {
+  const sessionRoles = readSessionRolesV1(metadata);
+  if (!sessionRoles?.roleId || sessionRoles.sessionRoles[sessionRoles.roleId]) return undefined;
+  return sessionRoles.roleId;
+}
+
 /** Roles may tighten the authored Session ceiling, never relax it or change permission intent. */
 export function readSessionWorkspaceWritesV1(
   metadata: unknown,

@@ -944,8 +944,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     }, authority => readSessionSnapshotForAuthority({ authority, sessionId, signal,
                         includeTurns: false, isCurrent: account.accountLifetime.isCurrent }));
                     account.assertCurrent();
-                    const machineId = opened.session ? readSessionOwnerMetadataView(opened.session)?.machineId?.trim() : null;
-                    return machineId ? { target: { sessionId }, machineId } : null;
+                    const metadata = opened.session ? readSessionOwnerMetadataView(opened.session) : undefined;
+                    const machineId = metadata?.machineId?.trim();
+                    return machineId ? { target: { sessionId }, machineId, metadata } : null;
                 }),
                 callMachineAction: input => withActionAccountRequestSignal(account, input.signal, async signal => {
                     const result = await machineRpcWithServerScope({ machineId: input.machineId,

@@ -2331,6 +2331,8 @@ export type ActionExecutorDeps = Readonly<{
     }>,
   ) => Promise<unknown>;
   reviewRecords?: (context: ActionExecutorContext) => ReviewRecordPortV1;
+  readReviewFixSessionWorkspaceWrites?: (target: Readonly<{ sessionId: string; serverId: string | null }>,
+    context: ActionExecutorContext) => Promise<ActionExecuteFailure | Readonly<{ ok: true; result: 'allow' | 'deny' | undefined }>>;
   reviewCommentAction?: ((args: Readonly<{
     actionId: ReviewCommentActionIdV1;
     input: unknown;

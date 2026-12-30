@@ -26978,6 +26978,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         waitingTitle: '暂时还不行',
         subtreeDenied: '代理只能在自己的会话或由其领导的会话中启动工作。',
         roleTargetUnavailable: "所选角色不可用。请选择一个可用的角色。",
+        reviewFixRequiresWorkspaceWrites: '请选择可以修改文件的会话或角色，以处理审查中发现的问题。',
         accountRolesUnavailableTitle: '账户角色不可用',
         accountRolesUnavailable: 'Happier 无法读取你的账户角色设置。',
         encryptedSharedMachineReviewUnavailable: '使用加密账户时，暂时无法在他人的机器上进行审查。请在自己的机器上运行此次审查。',

@@ -1,3 +1,4 @@
+import { readReviewFixWorkspaceWriteRefusalV1 } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { createProviderErrorV1, createSavedSecretProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1, describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
@@ -30,6 +31,22 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('localizes a read-only fixer refusal from standalone Review Apply', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const refusal = readReviewFixWorkspaceWriteRefusalV1('deny')!;
+        try {
+            setPreferredLanguageFromSettings('de');
+            const reason = resolveActionExecutionFailureMessage({
+                ok: false, errorCode: refusal.code, error: refusal.message, effectAttempted: false,
+            }, 'Fallback', { closedCodesOnly: true });
+            expect(reason).toBe(t('workflows.problem.reviewFixRequiresWorkspaceWrites'));
+            expect(reason).not.toBe(refusal.message);
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
     it('explains the recorded refusal to create a public link for a Review', () => {
         const errorCode = 'artifact_kind_not_shareable';
 

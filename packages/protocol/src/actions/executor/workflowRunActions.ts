@@ -2647,7 +2647,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           args.context.recordActionStartDiagnostic?.({ phase: 'workflow_materialization', refusalReason: materialized.error.reason });
         throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
           errorCode: materialized.error.code,
-          error: materialized.error.code === 'role_policy_unenforceable'
+          error: materialized.error.code === 'role_policy_unenforceable' || materialized.error.code === 'review_fix_requires_workspace_writes'
             ? readWorkflowOperationProblemCopyV1(materialized.error.code).text : materialized.error.code,
           details: materialized.error });
       }

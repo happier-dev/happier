@@ -663,6 +663,7 @@ import {
   type CreateDefaultRuntimeActionExecutorInput,
 } from './defaultRuntimeActionExecutor';
 import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { projectPickedSessionProviderSecretsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -3713,6 +3714,18 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext.assertCurrent();
       const { crewRecipientChoicesV1 } = readAccountSettingsSnapshot();
       return readCrewRecipientChoicesForIdV1(crewRecipientChoicesV1, crewId);
+    } : undefined,
+    readReviewFixSessionWorkspaceWrites: accountContext ? async ({ sessionId, serverId }, context) => {
+      assertExpectedActionAccount(accountContext, context);
+      if (serverId && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
+        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false };
+      }
+      const { session } = await readAccountSessionControlTarget(accountContext, sessionId, context.signal);
+      const metadata = readSessionOwnerMetadataView(session);
+      if (!metadata) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
+      const roleId = readSessionWorkspaceWriteRoleSourceIdV1(metadata);
+      const layers = roleId ? await readUiWorkflowRoleSelection(accountContext, [roleId], context.signal) : undefined;
+      return { ok: true, result: readSessionWorkspaceWritesV1(metadata, layers) };
     } : undefined,
     readReviewSessionSetup: accountContext ? createReviewSessionSetupReader({
       readTarget: (sessionId, signal) => readAccountSessionControlTarget(accountContext, sessionId, signal),

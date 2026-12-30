@@ -94,7 +94,8 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   ...AGENT_START_REFUSAL_CODES_V1,
   'invalid_input', 'currentness_conflict', 'workflow_http_error', 'feature_disabled',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
-  'content_unavailable', 'legacy_conversion_unsupported', 'role_policy_unenforceable', 'placement_requires_session_machine',
+  'content_unavailable', 'legacy_conversion_unsupported', 'role_policy_unenforceable', 'review_fix_requires_workspace_writes',
+  'placement_requires_session_machine',
   'placement_cannot_read_private_session_preset', 'placement_cannot_use_provider',
   'placement_cannot_create_deployment_environment', 'placement_requires_own_computer',
 ] as const;

@@ -14,7 +14,8 @@ import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
-import { isExecutionRunStartActionIdV1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { isExecutionRunStartActionIdV1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1,
+  REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
 import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
@@ -48,7 +49,7 @@ import { createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowExecutionSeed
 import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
-import type { WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
+import type { WorkflowReviewFixRequiresWorkspaceWritesV1, WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import type { WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { readWorkflowContextConsumerV1, readWorkflowSessionContentPlacementRefusalV1, type WorkflowSessionContentPlacementV1 } from './workflowSessionContentPlacementV1.js';
@@ -63,6 +64,8 @@ import { readSessionStartConnectedAccountLayersV1 } from '../sessions/creation/s
 import { workflowStepAcceptsExistingSessionV1 } from './workflowInputSessionV1.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
+import { readReviewFixWorkspaceWriteRefusalV1 } from '../reviews/reviewApplyV1.js';
+import { normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import type { ReviewNewRoundScopeV1 } from '../reviews/reviewNewRoundScopeV1.js';
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
@@ -102,6 +105,8 @@ export type WorkflowRolePolicyRefusalV1 = Readonly<{
 
 export type WorkflowMaterializationEffectsV1 = Readonly<{
   resolveSessionTarget?: ResolveWorkflowSessionTargetV1;
+  /** Effective Role policy for an admitted existing Session, read with the same authorization as its placement. */
+  readSessionWorkspaceWrites?: (sessionId: string) => Promise<'allow' | 'deny' | undefined>;
   /** Admission against the original caller's canonical Session corpus, not Account access. */
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1, signal?: AbortSignal) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string;
@@ -159,7 +164,7 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
 }>;
 
 export type WorkflowMaterializationErrorV1 = AgentStartRefusalV1 | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1
-  | WorkflowSessionContentPlacementRefusalV1 | (WorkflowStepSelectionRefusalV1 & Readonly<{ blockId: string }>)
+  | WorkflowSessionContentPlacementRefusalV1 | WorkflowReviewFixRequiresWorkspaceWritesV1 | (WorkflowStepSelectionRefusalV1 & Readonly<{ blockId: string }>)
   | (SessionStartConnectedServiceRefusalV1 & Readonly<{ blockId: string }>)
   | Readonly<{
   code: 'invalid_input' | 'source_unavailable' | 'target_unavailable'; blockId?: string; issues?: readonly WorkflowValidationIssue[];
@@ -586,11 +591,14 @@ function hasUnresolvedValue(value: unknown): boolean {
 }
 export { hasUnresolvedValue as hasUnresolvedWorkflowValueV1 };
 
-/** Whether an Action step may send a Session accepted findings to fix. A choice that is not known yet counts as one. */
-function mayFixReviewFindings(definition: WorkflowDefinitionV1, leaf: Readonly<{ id: string; actionId: string; input: Readonly<Record<string, WorkflowActionFieldBindingV1>> }>,
+/** A fixer gets the prepared findings prompt or asks an existing Session to fix directly. */
+function mayFixReviewFindings(definition: WorkflowDefinitionV1, leaf: WorkflowLeafV1, preparedFindings: ReadonlySet<string>,
   frames: readonly WorkflowResolvedInputsV1[], origin: WorkflowBindingContext['origin'], purpose: 'run' | 'definition'): boolean {
-  if (leaf.actionId === 'review.apply') return !Object.hasOwn(leaf.input, 'destination');
-  const then = leaf.actionId === 'review.start' ? leaf.input.then : undefined;
+  if (leaf.kind === 'step') return leaf.input.some(reference => reference.kind === 'result'
+    && reference.path.length === 1 && reference.path[0] === 'prompt' && preparedFindings.has(reference.producer.blockId));
+  if (leaf.kind !== 'action') return false;
+  if (leaf.actionId === REVIEW_APPLY_ACTION_ID_V1) return !Object.hasOwn(leaf.input, 'destination');
+  const then = leaf.actionId === REVIEW_START_ACTION_ID_V1 ? leaf.input.then : undefined;
   if (!then) return false;
   const defaults = Object.fromEntries(definition.inputs.flatMap(field => field.default === undefined ? [] : [[field.name, field.default]]));
   return frames.some(frame => {
@@ -1224,7 +1232,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         return { ...declared, required: false, default: defaults[field.name]! };
       }) };
     }
-    const leaves = sourceKey === '$root' && includeRootLeaf ? leavesOf(definition).filter(includeRootLeaf) : leavesOf(definition);
+    const authoredLeaves = leavesOf(definition);
+    const leaves = sourceKey === '$root' && includeRootLeaf ? authoredLeaves.filter(includeRootLeaf) : authoredLeaves;
+    const preparedFindings = new Set(authoredLeaves.flatMap(leaf => {
+      if (leaf.kind !== 'action' || leaf.actionId !== REVIEW_APPLY_ACTION_ID_V1) return [];
+      const destination = leaf.input.destination;
+      return destination?.kind === 'literal' && (destination.value === 'prompt' || destination.value === 'improve') ? [leaf.id] : [];
+    }));
     const authorityBindings: Array<{ inputName: string; targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] }> = [];
     if (purpose === 'run' || input.effects.admitSessionAuthority) {
       for (const field of authored.inputs.filter(field => field.valueType === 'json' && field.inputType
@@ -1790,6 +1804,78 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (boundSessions) sidecar.sessionBindings = boundSessions;
       if (boundParticipants) sidecar.participantBindings = boundParticipants;
       if (boundEngines) sidecar.engineBindings = boundEngines;
+      const inputsByFrame = sourceInputs.get(sourceKey) ?? [];
+      if (mayFixReviewFindings(authored, leaf, preparedFindings, inputsByFrame, input.context.origin, purpose)) {
+        const choices = listWorkflowAcceptedLeafSelectionsV1(sidecar);
+        const reAdmitFix = purpose === 'run' && (!replay || replay.anotherRound || agentOverride);
+        const originSessionId = input.context.origin?.originSessionId;
+        if (reAdmitFix) {
+          for (const choice of choices) {
+            const refused = readReviewFixWorkspaceWriteRefusalV1(choice.selection.workspaceWrites ?? choice.role?.workspaceWrites)
+              ?? (choice.participant?.kind === 'model'
+                ? readReviewFixWorkspaceWriteRefusalV1(choice.participant.launch.configuration?.workspaceWrites) : null);
+            if (refused) return { ok: false, error: { code: refused.code, blockId: leaf.id } };
+          }
+        }
+        const readSessionWorkspaceWrites = input.effects.readSessionWorkspaceWrites;
+        if (purpose === 'run' && readSessionWorkspaceWrites && (reAdmitFix || boundSessions)) {
+          const fixingSessions = new Map<string, WorkflowResolvedSessionTargetV1 | undefined>();
+          if (leaf.kind === 'step') {
+            if (boundSessions) {
+              for (const target of boundSessions.targets) {
+                if (reAdmitFix || !frozen?.sessionBindings?.targets.some(previous => sameStrictJsonValue(previous.address, target.address))) {
+                  fixingSessions.set(target.address.sessionId, undefined);
+                }
+              }
+            } else {
+              for (const choice of choices) {
+                const conversation = choice.selection.conversation;
+                if (conversation?.kind === 'existing_session') fixingSessions.set(conversation.sessionId, undefined);
+                if (conversation?.kind === 'origin_session' && originSessionId) fixingSessions.set(originSessionId, undefined);
+              }
+            }
+          } else if (leaf.kind === 'action' && leaf.actionId === REVIEW_APPLY_ACTION_ID_V1 && leaf.input.sessionId) {
+            for (const inputs of inputsByFrame) {
+              for (const bound of bindWorkflowLeafInputsV1(authored, { id: leaf.id, input: { sessionId: leaf.input.sessionId } },
+                { inputs, origin: input.context.origin }, purpose)) {
+                let target: ReturnType<typeof normalizeSessionTargetV1>;
+                try { target = normalizeSessionTargetV1(bound.sessionId); } catch { continue; }
+                if (typeof target === 'string') {
+                  if (!fixingSessions.has(target)) fixingSessions.set(target, undefined);
+                  continue;
+                }
+                if (target.selector !== 'sessions' || target.addresses.length !== 1) continue;
+                const address = target.addresses[0]!;
+                // Resolve the qualified address before reusing authority admitted for a Session id.
+                const resolved = await resolveSessionTarget?.(address);
+                if (!resolved || resolved.address.sessionId !== address.sessionId) {
+                  return { ok: false, error: { code: 'subtree_denied', blockId: leaf.id } };
+                }
+                fixingSessions.set(address.sessionId, resolved);
+              }
+            }
+          }
+          for (const [sessionId, resolved] of fixingSessions) {
+            const admitted = sessionId === originSessionId
+              || authorityBindings.some(binding => binding.targets.some(target => target.address.sessionId === sessionId))
+              || choices.some(choice => choice.participant?.kind === 'session' && choice.participant.session.sessionId === sessionId);
+            if (!admitted) {
+              if (input.effects.admitSessionAuthority) {
+                const target = resolved ?? await resolveSessionTarget?.(sessionId);
+                if (!target || target.address.sessionId !== sessionId || !await input.effects.admitSessionAuthority(target)) {
+                  return { ok: false, error: { code: 'subtree_denied', blockId: leaf.id } };
+                }
+              } else if (!mayAdmitSessionWithoutDedicatedAuthority(input)) {
+                return unavailable(leaf.id, { code: 'target_unavailable', reason: 'run_admission_unavailable' });
+              }
+            }
+            const refused = readReviewFixWorkspaceWriteRefusalV1(await readSessionWorkspaceWrites(sessionId));
+            if (refused) return { ok: false, error: { code: refused.code, blockId: leaf.id } };
+          }
+        }
+        // The Session that fixes has to edit. The reviewers beside it can still run read-only.
+        if (leaf.kind === 'action' && selection.permissionMode === undefined) fixPermissions.push('default');
+      }
       if (leaf.kind === 'action') {
         if (purpose === 'run' && leaf.actionId === WORKSPACE_FILES_EXEC_ACTION_ID_V1) {
           return unavailable(leaf.id, { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode: 'workspace_target_unavailable' });
@@ -1920,9 +2006,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
         if (targets.length) sidecar.sessionAuthorityBindings = [...sidecar.sessionAuthorityBindings ?? [], { targets }];
       }
-      // The Session that fixes has to edit, so the Fix's message can't be read-only like the reviewers beside it.
-      if (leaf.kind === 'action' && selection.permissionMode === undefined
-        && mayFixReviewFindings(authored, leaf, sourceInputs.get(sourceKey) ?? [], input.context.origin, purpose)) fixPermissions.push('default');
       // Every executable leaf carries concrete authoring fields. Mutable roles
       // and profile catalogs cannot influence dispatch or recovery after this pass.
       const { workspaceWrites: _workspaceWrites, ...execution } = selection;

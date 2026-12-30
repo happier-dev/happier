@@ -27141,6 +27141,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         waitingTitle: 'Пока невозможно',
         subtreeDenied: 'Агент может начинать работу только в своей сессии или в сессиях, которыми он руководит.',
         roleTargetUnavailable: "Выбранная роль недоступна. Выберите доступную роль.",
+        reviewFixRequiresWorkspaceWrites: 'Выберите сеанс или роль с правом изменять файлы, чтобы исправить замечания проверки.',
         accountRolesUnavailableTitle: 'Роли аккаунта недоступны',
         accountRolesUnavailable: 'Happier не удалось прочитать настройки ролей вашего аккаунта.',
         encryptedSharedMachineReviewUnavailable: 'С зашифрованным аккаунтом пока нельзя запускать проверки на чужом устройстве. Запустите эту проверку на своём устройстве.',

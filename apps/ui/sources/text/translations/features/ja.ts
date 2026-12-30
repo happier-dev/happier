@@ -27038,6 +27038,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         waitingTitle: 'まだできません',
         subtreeDenied: 'エージェントが作業を開始できるのは、自分のセッションまたは自分が指揮するセッションだけです。',
         roleTargetUnavailable: "選択したロールは利用できません。利用可能なロールを選択してください。",
+        reviewFixRequiresWorkspaceWrites: '指摘事項に対応するには、ファイルを変更できるセッションまたはロールを選んでください。',
         accountRolesUnavailableTitle: 'アカウントのロールを利用できません',
         accountRolesUnavailable: 'Happier はアカウントのロール設定を読み取れませんでした。',
         encryptedSharedMachineReviewUnavailable: '暗号化されたアカウントでは、他の人のマシンでレビューを実行する機能はまだ利用できません。このレビューは自分のマシンで実行してください。',

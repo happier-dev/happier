@@ -146,6 +146,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     subtree_denied: { repair: 'none', accessibilitySemantics: 'alert' },
     role_target_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     role_policy_unenforceable: { repair: 'none', accessibilitySemantics: 'alert' },
+    review_fix_requires_workspace_writes: { repair: 'none', accessibilitySemantics: 'alert' },
     role_runs_as_mismatch: { repair: 'none', accessibilitySemantics: 'alert' },
     policy_denied_field: { repair: 'none', accessibilitySemantics: 'alert' },
     permission_exceeds_ceiling: { repair: 'none', accessibilitySemantics: 'alert' },

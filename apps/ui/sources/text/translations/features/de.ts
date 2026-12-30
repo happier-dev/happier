@@ -26610,6 +26610,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         waitingTitle: 'Noch nicht möglich',
         subtreeDenied: 'Ein Agent kann Arbeit nur in seiner eigenen Session oder in Sessions starten, die er leitet.',
         roleTargetUnavailable: "Die ausgewählte Rolle ist nicht verfügbar. Wähle eine verfügbare Rolle.",
+        reviewFixRequiresWorkspaceWrites: 'Wähle eine Sitzung oder Rolle, die Dateien ändern kann, um die Befunde zu beheben.',
         accountRolesUnavailableTitle: 'Kontorollen nicht verfügbar',
         accountRolesUnavailable: 'Happier konnte die Rolleneinstellungen deines Kontos nicht lesen.',
         encryptedSharedMachineReviewUnavailable: 'Mit einem verschlüsselten Konto sind Reviews auf dem Computer einer anderen Person noch nicht verfügbar. Führe diesen Review auf deinem eigenen Computer aus.',

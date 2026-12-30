@@ -190,6 +190,7 @@ export const HOME_REVIEW_READ_ACTION_IDS_V1 = ['reviews.list', REVIEW_GET_ACTION
   REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1] as const;
 export const REVIEW_ENGINES_LIST_ACTION_ID_V1 = 'review.engines.list' as const;
 export const REVIEW_START_ACTION_ID_V1 = 'review.start' as const;
+export const REVIEW_APPLY_ACTION_ID_V1 = 'review.apply' as const;
 export const REVIEW_IMPORT_ACTION_ID_V1 = 'review.import' as const;
 export const REVIEW_PREPARE_ROUND_ACTION_ID_V1 = 'review.prepare_round' as const;
 export const REVIEW_SETTLE_ROUND_ACTION_ID_V1 = 'review.settle_round' as const;
@@ -1173,7 +1174,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     REVIEW_SETTLE_ROUND_ACTION_ID_V1,
     REVIEW_NEW_ROUND_ACTION_ID_V1,
     ...Object.values(REVIEW_HUMAN_ACTION_IDS_V1),
-    'review.apply',
+    REVIEW_APPLY_ACTION_ID_V1,
     'review.walkthrough',
     'review.explain_findings',
     'subagents.plan.start',

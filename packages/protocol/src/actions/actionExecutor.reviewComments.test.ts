@@ -548,7 +548,12 @@ describe('createActionExecutor (review comments)', () => {
     let current = comment;
     let sibling: typeof comment | null = null;
     const sent: string[] = [];
+    let workspaceWrites: 'allow' | 'deny' = 'allow';
     const executor = createActionExecutor(createDeps({
+      readReviewFixSessionWorkspaceWrites: async ({ sessionId, serverId }) => {
+        expect({ serverId, sessionId }).toEqual({ serverId: 'home', sessionId: 'origin' });
+        return { ok: true, result: workspaceWrites };
+      },
       resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
       reviewCommentAction: async ({ input }) => {
         const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
@@ -580,6 +585,14 @@ describe('createActionExecutor (review comments)', () => {
     expect(sent[1]).toContain('comment-1');
     expect(sent[1]).toContain('comment-2');
     expect(sent[1]).toContain('"expectedServerRevision": 9');
+    workspaceWrites = 'deny';
+    for (const surface of ['ui', 'cli'] as const) {
+      const request = surface === 'cli' ? { ...input, sessionId: { selector: 'self', of: 'origin' } } : input;
+      await expect(executor.execute('review.apply', request, { ...context, surface })).resolves.toMatchObject({
+        ok: false, errorCode: 'review_fix_requires_workspace_writes', effectAttempted: false,
+      });
+    }
+    expect(sent).toHaveLength(2);
     // Another surface changed acceptance after the card's initial read.
     current = { ...comment, reviewTriageStatus: 'reject', state: 'dismissed', serverRevision: 8 };
     await expect(executor.execute('review.apply', input, context)).resolves.toMatchObject({

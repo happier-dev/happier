@@ -1333,6 +1333,7 @@ export const en = {
         waitingTitle: 'Not possible yet',
         subtreeDenied: 'An agent can only start work in its own session or in sessions it leads.',
         roleTargetUnavailable,
+        reviewFixRequiresWorkspaceWrites: WORKFLOW_OPERATION_PROBLEM_COPY_V1.review_fix_requires_workspace_writes.text as string,
         accountRolesUnavailableTitle: 'Account roles unavailable',
         // The Protocol owns the English copy; localized values use the string type.
         accountRolesUnavailable: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['read-failed'] as string,

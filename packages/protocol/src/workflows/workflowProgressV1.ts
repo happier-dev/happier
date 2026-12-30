@@ -2,6 +2,7 @@ import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
 import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '../auth/hostedTermsAcceptance.js';
+import { reviewFixRequiresWorkspaceWritesMessageV1 } from '../reviews/reviewApplyV1.js';
 import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
 import { FILESYSTEM_WRITE_GUARD_ERROR_CODES, FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
 import { WorkflowListedRepositorySourceV1Schema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
@@ -1306,6 +1307,7 @@ const workflowProblemCopy = {
   subtreeDenied: { key: 'workflows.problem.subtreeDenied', text: "An agent can only start work in its own session or in sessions it leads." },
   roleTargetUnavailable: { key: 'workflows.problem.roleTargetUnavailable', text: "The selected Role is unavailable. Choose an available Role." },
   rolePolicyUnenforceable: { key: 'errors.rolePolicyUnenforceable', text: "This Agent can’t be limited to reading files. Choose another Agent." },
+  reviewFixRequiresWorkspaceWrites: { key: 'workflows.problem.reviewFixRequiresWorkspaceWrites', text: reviewFixRequiresWorkspaceWritesMessageV1 },
   roleRunsAsMismatch: { key: 'workflows.problem.roleRunsAsMismatch', text: "This role runs in a way this step cannot use. Choose another role or change how the step runs." },
   policyDeniedField: { key: 'workflows.problem.policyDeniedField', text: "Your agent settings do not allow the requested setting for work an agent starts." },
   permissionExceedsCeiling: { key: 'workflows.problem.permissionExceedsCeiling', text: "This needs more permission than the agent that started it has." },
@@ -1406,6 +1408,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   subtree_denied: workflowProblemCopy.subtreeDenied,
   role_target_unavailable: workflowProblemCopy.roleTargetUnavailable,
   role_policy_unenforceable: workflowProblemCopy.rolePolicyUnenforceable,
+  review_fix_requires_workspace_writes: workflowProblemCopy.reviewFixRequiresWorkspaceWrites,
   role_runs_as_mismatch: workflowProblemCopy.roleRunsAsMismatch,
   policy_denied_field: workflowProblemCopy.policyDeniedField,
   machine_reach_denied: workflowProblemCopy.policyDeniedField,
@@ -1610,6 +1613,11 @@ export function projectWorkflowHomeDisabledActionFailureV1(decision: FeatureDeci
 }
 
 /** Closed semantic failure returned by the Workflow Action family dependency. */
+const WorkflowReviewFixRequiresWorkspaceWritesV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('review_fix_requires_workspace_writes'), blockId: WorkflowBlockIdSchema,
+}));
+export type WorkflowReviewFixRequiresWorkspaceWritesV1 = z.infer<typeof WorkflowReviewFixRequiresWorkspaceWritesV1Schema>;
+
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
   // remain closed by the owning variant below.
@@ -1697,6 +1705,11 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     errorCode: z.literal('role_policy_unenforceable'),
     details: z.optional(z.strictObject({ code: z.literal('role_policy_unenforceable'),
       blockId: z.optional(WorkflowBlockIdSchema), field: z.optional(z.string()) })),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowReviewFixRequiresWorkspaceWritesV1Schema.shape.code,
+    effectAttempted: z.optional(z.literal(false)),
+    details: WorkflowReviewFixRequiresWorkspaceWritesV1Schema,
   }),
   z.extend(envelope, {
     errorCode: WorkflowContentNeedsSessionMachineV1Schema.shape.code,

@@ -27087,6 +27087,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         waitingTitle: 'Ainda não é possível',
         subtreeDenied: 'Um agente só pode iniciar trabalho na sua própria sessão ou em sessões que lidera.',
         roleTargetUnavailable: "A função selecionada não está disponível. Escolha uma função disponível.",
+        reviewFixRequiresWorkspaceWrites: 'Escolha uma sessão ou função que possa alterar arquivos para corrigir os problemas apontados na revisão.',
         accountRolesUnavailableTitle: 'Papéis da conta indisponíveis',
         accountRolesUnavailable: 'O Happier não conseguiu ler as configurações dos papéis da sua conta.',
         encryptedSharedMachineReviewUnavailable: 'Com uma conta encriptada, as revisões ainda não estão disponíveis no computador de outra pessoa. Executa esta revisão no teu próprio computador.',

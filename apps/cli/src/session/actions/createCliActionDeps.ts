@@ -38,7 +38,7 @@ import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { importBrowserProfileCookiesV1 } from '@happier-dev/protocol/browser/profile/v1';
 import { importCliSavedSecretPasskeysForOperation } from './cliActionDeps/browserProfileLogins';
@@ -220,6 +220,7 @@ import { readCliActionBoundSessionId } from './cliActionBoundSession';
 import { createCliBoundSessionMetadataReader, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
 import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { enrichCliActionApprovalContext } from './enrichCliActionApprovalContext';
 import { dispatchOriginalAccountAction, readAdmittedBotTemplateParentActionIdV1,
   resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -2906,6 +2907,24 @@ export function createCliActionDeps(params: CliActionDepsParams,
 
     sessionList,
     sessionRead,
+    readReviewFixSessionWorkspaceWrites: async ({ sessionId, serverId }, context) => {
+      const session = await resolveTransportForSession(sessionId, context.signal, { context, actionId: REVIEW_APPLY_ACTION_ID_V1 },
+        serverId ? { serverId, sessionId } : undefined);
+      if (!session.ok) return { ok: false, errorCode: session.code, error: session.code, effectAttempted: false };
+      const metadata = readTransportSessionOwnerMetadata(session, context);
+      if (!metadata) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
+      const roleId = readSessionWorkspaceWriteRoleSourceIdV1(metadata);
+      const roleSelection = roleId ? await Promise.all([
+        readRoleSources(context.signal, { roleIds: [roleId] }),
+        readReadyAccountRoleOverrides(context.signal),
+      ]) : undefined;
+      const overrides = roleSelection?.[1];
+      if (overrides && overrides.status !== 'ready') {
+        return { ok: false, errorCode: 'account_role_overrides_unavailable', error: 'account_role_overrides_unavailable', effectAttempted: false };
+      }
+      return { ok: true, result: readSessionWorkspaceWritesV1(metadata, roleSelection
+        ? { roleSourceInventory: roleSelection[0], settingsOverrides: overrides?.overrides } : undefined) };
+    },
     readSessionComposerMetadata: async (address, context) => {
       const session = await resolveTransportForSession(address.sessionId, context.signal,
         { context, actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 }, address);

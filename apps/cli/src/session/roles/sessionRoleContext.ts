@@ -3,7 +3,7 @@ import { listRolesLeftOutV1, roleSourcesUnavailableV1 } from '@happier-dev/proto
 import { readRetainedCrewRowStartV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionRolesV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { readSessionWorkspaceWritesV1, resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1, resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleEngineV1, ResolvedRolesSnapshotV1, SessionRolePromptContextV1, V2SessionByIdResponse } from '@happier-dev/protocol';
 import type { RoleSelectionRefusalV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -191,8 +191,7 @@ export function createSessionRoleContext(params: Readonly<{
     },
     readWorkspaceWrites: () => {
       const metadata = params.readMetadata();
-      const sessionRoles = readSessionRolesV1(metadata);
-      if (!sessionRoles?.roleId || sessionRoles.sessionRoles[sessionRoles.roleId]) return readSessionWorkspaceWritesV1(metadata);
+      if (!readSessionWorkspaceWriteRoleSourceIdV1(metadata)) return readSessionWorkspaceWritesV1(metadata);
       const overrides = params.readAccountRoleOverrides();
       return overrides.status === 'ready' ? readSessionWorkspaceWritesV1(metadata, {
         roleSourceInventory, settingsOverrides: overrides.overrides,

@@ -3,6 +3,7 @@ import { findActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/proto
 import { readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecSections';
 import { normalizeToolSearchQueryV1, scoreToolSearchMatchV1 } from '@happier-dev/protocol/tools/toolCatalogSearchV1';
 import { formatCompactToolSignatureV1 } from '@happier-dev/protocol/tools/formatCompactToolSignatureV1';
+import { REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1 } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 
@@ -151,7 +152,11 @@ export function bindSessionToolActions(params: Readonly<{
     },
     callTool,
     async sessionToolsCall(input, ctx) {
-      return projectSessionToolCallResult(await callTool(input, ctx));
+      const outcome = await callTool(input, ctx);
+      if (input.source === 'happier' && !outcome.ok && outcome.errorCode === REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1) {
+        throw createActionExecuteFailureError(outcome);
+      }
+      return projectSessionToolCallResult(outcome);
     },
   };
 }

@@ -27130,6 +27130,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         waitingTitle: 'Jeszcze nie teraz',
         subtreeDenied: 'Agent może rozpoczynać pracę tylko we własnej sesji lub w sesjach, które prowadzi.',
         roleTargetUnavailable: "Wybrana rola jest niedostępna. Wybierz dostępną rolę.",
+        reviewFixRequiresWorkspaceWrites: 'Wybierz sesję lub rolę, która może zmieniać pliki, aby wprowadzić poprawki po przeglądzie.',
         accountRolesUnavailableTitle: 'Role konta są niedostępne',
         accountRolesUnavailable: 'Happier nie mógł odczytać ustawień ról Twojego konta.',
         encryptedSharedMachineReviewUnavailable: 'Korzystając z zaszyfrowanego konta, nie można jeszcze uruchamiać przeglądów na komputerze innej osoby. Uruchom ten przegląd na własnym komputerze.',

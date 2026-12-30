@@ -1,4 +1,5 @@
 import { throwIfAborted } from '../../abortSignal.js';
+import { readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginActionSchemasReadResponseSchema } from '../../daemon/contributionRegistryProjection.js';
 import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryDescriptors, MachineAgentInventoryUnavailableError, projectMachineAgentsDetectResponse } from '../../capabilities/machineAgentInventory.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
@@ -24,7 +25,9 @@ type MachineTarget = WorkflowMaterializationMachineTargetV1;
 export type WorkflowMaterializationHostDepsV1 = Readonly<{
   serverId?: string;
   serverIdentityId?: string;
-  readAuthorizedSession: (sessionId: string, signal?: AbortSignal) => Promise<Readonly<{ target: Readonly<{ sessionId: string }>; machineId: string }> | null>;
+  readAuthorizedSession: (sessionId: string, signal?: AbortSignal) => Promise<Readonly<{
+    target: Readonly<{ sessionId: string }>; machineId: string; metadata?: unknown;
+  }> | null>;
   isHomeEquivalent: (serverId: string) => boolean | Promise<boolean>;
   callMachineAction: (input: Readonly<{ machineId: string; method: string; request: unknown; signal?: AbortSignal }>) => Promise<unknown>;
   readRoleSelection: (roleId: string, signal?: AbortSignal) => Promise<RoleSelection>;
@@ -320,6 +323,14 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
           deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,
+        readSessionWorkspaceWrites: async sessionId => {
+          throwIfAborted(target.signal);
+          const metadata = (await readSession(sessionId))?.metadata;
+          const roleId = readSessionWorkspaceWriteRoleSourceIdV1(metadata);
+          const layers = roleId ? await deps.readRoleSelection(roleId, target.signal) : undefined;
+          throwIfAborted(target.signal);
+          return readSessionWorkspaceWritesV1(metadata, layers);
+        },
         resolveSessionTarget: async (value) => {
           throwIfAborted(target.signal);
           const serverId = deps.serverIdentityId ?? deps.serverId;

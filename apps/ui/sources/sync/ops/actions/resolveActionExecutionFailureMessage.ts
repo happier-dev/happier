@@ -655,6 +655,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'friends-disabled') return t('friends.disabled');
     if (code === 'cancelled') return t('voiceSurface.actionCanceled');
     if (code === 'admission_unavailable') return t('session.startFailure.cause.admission_unavailable');
+    if (code === 'review_fix_requires_workspace_writes') return t('workflows.problem.reviewFixRequiresWorkspaceWrites');
     if (code === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
     if (code === 'compose_docker_tool_unavailable') return t('errors.machineComposeDockerToolUnavailable');
     if (code === 'systemd_tool_unavailable') return t('errors.machineSystemdToolUnavailable');

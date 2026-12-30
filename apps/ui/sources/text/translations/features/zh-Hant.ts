@@ -26999,6 +26999,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         waitingTitle: '暫時還不行',
         subtreeDenied: '代理只能在自己的工作階段或由其領導的工作階段中啟動工作。',
         roleTargetUnavailable: '此角色無法在這裡使用。',
+        reviewFixRequiresWorkspaceWrites: '請選擇可以修改檔案的工作階段或角色，以處理審查發現的問題。',
         accountRolesUnavailableTitle: '帳戶角色無法使用',
         accountRolesUnavailable: 'Happier 無法讀取你的帳戶角色設定。',
         encryptedSharedMachineReviewUnavailable: '使用加密帳戶時，暫時無法在他人的機器上進行審查。請在自己的機器上執行這次審查。',

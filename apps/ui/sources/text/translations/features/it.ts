@@ -27102,6 +27102,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         waitingTitle: 'Non ancora possibile',
         subtreeDenied: 'Un agente può avviare lavoro solo nella propria sessione o nelle sessioni che coordina.',
         roleTargetUnavailable: "Il ruolo selezionato non è disponibile. Scegli un ruolo disponibile.",
+        reviewFixRequiresWorkspaceWrites: 'Scegli una sessione o un ruolo che possa modificare i file per correggere i problemi emersi dalla revisione.',
         accountRolesUnavailableTitle: 'Ruoli dell’account non disponibili',
         accountRolesUnavailable: 'Happier non ha potuto leggere le impostazioni dei ruoli del tuo account.',
         encryptedSharedMachineReviewUnavailable: 'Con un account crittografato, le revisioni non sono ancora disponibili sul computer di un’altra persona. Esegui questa revisione sul tuo computer.',

@@ -27041,6 +27041,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         waitingTitle: 'Todavía no es posible',
         subtreeDenied: 'Un agente solo puede iniciar trabajo en su propia sesión o en sesiones que dirige.',
         roleTargetUnavailable: "El rol seleccionado no está disponible. Elige un rol disponible.",
+        reviewFixRequiresWorkspaceWrites: 'Elige una sesión o un rol que pueda cambiar archivos para corregir los hallazgos de la revisión.',
         accountRolesUnavailableTitle: 'Roles de la cuenta no disponibles',
         accountRolesUnavailable: 'Happier no pudo leer la configuración de roles de tu cuenta.',
         encryptedSharedMachineReviewUnavailable: 'Con una cuenta cifrada, las revisiones aún no están disponibles en el equipo de otra persona. Haz esta revisión en tu propio equipo.',
