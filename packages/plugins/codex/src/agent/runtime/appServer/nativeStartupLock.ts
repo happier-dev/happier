@@ -51,7 +51,7 @@ export async function withCodexNativeStartupLock<TResult>(
     : null;
   // Placed guest paths do not exist on the controller host; avoid spawning a
   // remote --version probe solely to check a host-local warmup marker.
-  const candidateRoot = process.platform === 'linux' && store?.sqliteHome
+  const candidateRoot = store?.sqliteHome
     ? await realpath(store.sqliteHome).catch(() => null) : null;
   const versionOutput = candidateRoot && configuration
     ? configuration.versionOutput ?? await configuration.readVersion?.() ?? '' : '';

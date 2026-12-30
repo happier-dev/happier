@@ -8,23 +8,130 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { withCodexNativeStartupLock } from './nativeStartupLock.js';
 
-const osBoundary = vi.hoisted(() => ({ home: '' }));
+const osBoundary = vi.hoisted(() => ({
+  home: '',
+  emulateWindowsProcessBirth: false,
+  emulateMacosPreferences: false,
+}));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    stat: (path: Parameters<typeof actual.stat>[0], options?: Parameters<typeof actual.stat>[1]) => {
+      const managedPreferences = '/Library/Managed Preferences/';
+      if (osBoundary.emulateMacosPreferences && typeof path === 'string' && path.startsWith(managedPreferences)) {
+        return actual.stat(join(osBoundary.home, 'managed-preferences', path.slice(managedPreferences.length)), options);
+      }
+      return actual.stat(path, options);
+    },
+  };
+});
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawnSync(command: string, args: string[], options: import('node:child_process').SpawnSyncOptions) {
+      // Supply the native process-birth observation for the real lock on a Linux worker.
+      if (osBoundary.emulateWindowsProcessBirth && command === 'powershell.exe') {
+        return { status: 0, stdout: '2026-12-30T12:00:00.0000000Z\n' };
+      }
+      return actual.spawnSync(command, args, options);
+    },
+  };
+});
 vi.mock('node:os', async importOriginal => {
   const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: osBoundary.home }) };
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: osBoundary.home, username: 'test-codex-user' }) };
 });
 
 beforeEach(async () => { osBoundary.home = await mkdtemp(join(tmpdir(), 'codex-startup-scope-')); });
 afterEach(async () => { await rm(osBoundary.home, { recursive: true, force: true }); });
 
-function startup(sqliteHome: string, versionOutput = 'codex-cli 0.162.1') {
-  return { processEnv: { CODEX_HOME: join(osBoundary.home, 'auth-home'), CODEX_SQLITE_HOME: sqliteHome }, versionOutput, cwd: join(osBoundary.home, 'project') };
+function startup(sqliteHome: string, versionOutput = 'codex-cli 0.162.1', processEnv?: Record<string, string>) {
+  return { processEnv: { CODEX_HOME: join(osBoundary.home, 'auth-home'), CODEX_SQLITE_HOME: sqliteHome, ...processEnv }, versionOutput, cwd: join(osBoundary.home, 'project') };
 }
 
 async function completeDatabase(root: string) {
   await mkdir(root, { recursive: true });
   await writeFile(join(root, 'state_5.sqlite'), 'SQLite format 3\0');
 }
+
+describe.each(['linux', 'darwin', 'win32'] as const)('native startup on %s', platform => {
+  it.each([
+    { state: 'warm', expected: 'ready' },
+    { state: 'first start', expected: 'waiting' },
+    { state: 'changed version', expected: 'waiting' },
+    { state: 'unknown store', expected: 'waiting' },
+    ...(platform === 'darwin' ? [
+      { state: 'machine managed preferences', expected: 'waiting' },
+      { state: 'user managed preferences', expected: 'waiting' },
+    ] as const : []),
+    ...(platform === 'win32' ? [
+      { state: 'system config.toml', expected: 'waiting' },
+      { state: 'system requirements.toml', expected: 'waiting' },
+      { state: 'missing ProgramData', expected: 'waiting' },
+    ] as const : []),
+  ] as const)('reports $expected for $state while another home is initializing', async ({ state, expected }) => {
+    const firstRoot = join(osBoundary.home, 'first');
+    const secondRoot = join(osBoundary.home, 'second');
+    const programData = join(osBoundary.home, 'program-data');
+    const firstConfig = startup(firstRoot, 'codex-cli 0.177.3', { ProgramData: programData });
+    firstConfig.processEnv.CODEX_HOME = join(osBoundary.home, 'first-home');
+    const secondConfig = startup(secondRoot, 'codex-cli 0.177.3', state === 'missing ProgramData' ? {} : { ProgramData: programData });
+    secondConfig.processEnv.CODEX_HOME = join(osBoundary.home, 'second-home');
+    await mkdir(firstRoot);
+    await mkdir(secondConfig.cwd);
+    if (state !== 'first start') {
+      await completeDatabase(secondRoot);
+      const oldVersion = state === 'changed version' ? '0.162.1' : '0.177.3';
+      await writeFile(join(secondRoot, '.happier-codex-native-startup.version'), `${oldVersion}\n`);
+    }
+    if (state === 'unknown store') {
+      await mkdir(secondConfig.processEnv.CODEX_HOME);
+      await writeFile(join(secondConfig.processEnv.CODEX_HOME, 'auth.json'), '{}');
+    }
+
+    if (state === 'machine managed preferences' || state === 'user managed preferences') {
+      const preferences = join(osBoundary.home, 'managed-preferences', state === 'user managed preferences' ? 'test-codex-user' : '');
+      await mkdir(preferences, { recursive: true });
+      await writeFile(join(preferences, 'com.openai.codex.plist'), '<plist version="1.0"><dict/></plist>');
+    }
+    if (state === 'system config.toml' || state === 'system requirements.toml') {
+      const config = join(programData, 'OpenAI', 'Codex');
+      await mkdir(config, { recursive: true });
+      await writeFile(join(config, state === 'system config.toml' ? 'config.toml' : 'requirements.toml'), 'sqlite_home = "D:/OtherStore"\n');
+    }
+
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const initializing = new Promise<void>(resolve => { release = resolve; });
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    osBoundary.emulateMacosPreferences = platform === 'darwin';
+    osBoundary.emulateWindowsProcessBirth = platform === 'win32' && process.platform !== 'win32';
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
+    try {
+      const first = withCodexNativeStartupLock(async () => { enter(); await initializing; },
+        undefined, undefined, firstConfig);
+      let second: Promise<unknown> | undefined;
+      try {
+        await Promise.race([entered, first]);
+        let waiting!: () => void;
+        const queued = new Promise<'waiting'>(resolve => { waiting = () => resolve('waiting'); });
+        second = withCodexNativeStartupLock(async () => 'ready' as const, undefined, undefined, secondConfig,
+          active => { if (active) waiting(); });
+        expect(await Promise.race([second, queued])).toBe(expected);
+      } finally {
+        release();
+        await Promise.all([first, second]);
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', platformDescriptor);
+      osBoundary.emulateMacosPreferences = false;
+      osBoundary.emulateWindowsProcessBirth = false;
+    }
+  });
+});
 
 describe.skipIf(process.platform !== 'linux')('native SQLite startup admission', () => {
   beforeEach(async () => {

@@ -1,4 +1,5 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalAbsolutePathsEqual, expandHomePath, readConnectedAccountNativeHomeState, resolveConfiguredNativeHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
@@ -93,6 +94,18 @@ async function resolveNativeSqliteHome(
     const systemConfig = process.platform === 'win32' ? [] : [
       '/etc/codex/config.toml', '/etc/codex/requirements.toml', '/etc/codex/managed_config.toml',
     ];
+    if (process.platform === 'darwin') {
+      const managedPreferences = '/Library/Managed Preferences';
+      systemConfig.push(
+        join(managedPreferences, 'com.openai.codex.plist'),
+        join(managedPreferences, userInfo().username, 'com.openai.codex.plist'),
+      );
+    } else if (process.platform === 'win32') {
+      const programData = params.env.ProgramData;
+      if (!programData) return null;
+      const codexConfig = join(programData, 'OpenAI', 'Codex');
+      systemConfig.push(join(codexConfig, 'config.toml'), join(codexConfig, 'requirements.toml'));
+    }
     if ((await Promise.all([
       ...systemConfig,
       join(codexHome, 'cloud-config-bundle-cache.json'),
