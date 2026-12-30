@@ -869,7 +869,10 @@ it('preserves a typed relay refusal and rejects a malformed backup result', asyn
   const actionId = 'deployments.backups.run';
   const refusal = { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', effectAttempted: false } as const;
   const denied = harness(actionId, { waived: true, relayExecution: refusal });
-  expect(await denied.executor.execute(actionId, denied.input, workflowContext)).toMatchObject(refusal);
+  expect(await denied.executor.execute(actionId, denied.input, workflowContext)).toMatchObject({
+    ok: false, errorCode: refusal.errorCode, effectAttempted: false,
+    error: expect.stringContaining('Ask its owner for deployment access'),
+  });
 
   const malformed = harness(actionId, { waived: true, relayExecution: { ok: true, result: { kind: 'verified' } } });
   expect(await malformed.executor.execute(actionId, malformed.input, workflowContext)).toMatchObject({
