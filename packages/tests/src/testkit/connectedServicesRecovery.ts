@@ -398,6 +398,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
   profileId: string;
   providerEmail: string;
   apiKey?: string;
+  apiKeyField?: 'token' | 'apiKey';
   accessToken?: string;
   refreshToken?: string;
   idToken?: string | null;
@@ -427,7 +428,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
       providerEmail: params.providerEmail,
       ...(params.providerOrganizationId ? { organizationUuid: params.providerOrganizationId } : {}),
       expiresAtMs: String(expiresAt),
-    } : { token: params.apiKey },
+    } : { [params.apiKeyField ?? 'token']: params.apiKey },
   });
   const contentRoot = params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret);
   const content = sealQualifiedConnectedAccountContentEnvelope({
