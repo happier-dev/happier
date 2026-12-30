@@ -578,7 +578,9 @@ it('finds the second mixed Markdown selection after a guest posts and the owner 
     pending.forEach(callback => callback(0));
   });
   expect(screen.findAllHostsByTestId(`artifact:passage-mark:${commentId}`)).toHaveLength(1);
-  await act(async () => body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 108, clientY: 60 })));
+  await act(async () => {
+    body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 108, clientY: 60 }));
+  });
   expect(onOpen).toHaveBeenCalledWith(commentId);
 });
 

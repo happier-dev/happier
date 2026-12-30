@@ -9,7 +9,10 @@ let platform: 'android' | 'web' = 'web';
 installMarkdownCommonModuleMocks({
   reactNative: async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { get OS() { return platform; }, select: values => values[platform] ?? values.default } });
+    return createReactNativeWebMock({ Platform: {
+      get OS() { return platform; },
+      select: (values: Record<string, unknown>) => values[platform] ?? values.default,
+    } });
   },
 });
 

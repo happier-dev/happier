@@ -18,7 +18,7 @@ import { useRoleCatalogEntryValue, useRoleDisplayName } from '@/components/roles
 import { NewSessionStartAsContent } from './NewSessionStartAsContent';
 import { StartAsDetailsBody } from './StartAsDetails';
 import { StartAsPicker } from './StartAsPicker';
-import type { StartAsRow, StartAsSection } from './startAsPickerTypes';
+import type { StartAsListRow, StartAsSection } from './startAsPickerTypes';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -144,8 +144,9 @@ describe('useStartAsRoleSource', () => {
       expect.objectContaining({ id: backgroundRole }),
     ]) });
     // A Role's details say what it is told, and that it only reads, instead of the composer's permission.
-    const readDetails = async (row: StartAsRow | undefined) => {
-      const details = await renderScreen(<StartAsDetailsBody row={row!}
+    const readDetails = async (row: StartAsListRow | undefined) => {
+      if (!row) throw new Error('Expected Start as row');
+      const details = await renderScreen(<StartAsDetailsBody row={row}
         composerFacts={[{ id: 'permission', label: t('newSession.startAs.permission'), value: 'Composer permission' }]} />);
       const text = details.getTextContent();
       await details.unmount();

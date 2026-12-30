@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
@@ -187,7 +188,7 @@ it.each(['account', 'machine', 'home', 'home partial'] as const)('queries Accoun
     let nestedRead: unknown;
     const activate = (api: import('@happier-dev/plugin-sdk').PluginAccountApi) => {
         api.actions.register('read-setting', async (_value, context) =>
-            context.services.actions.execute('settings.get', { anchor: 'appearance.themeMode' }));
+            projectNativeJsonValueForTransport(await context.services.actions.execute('settings.get', { anchor: 'appearance.themeMode' })));
         api.actions.register('query', async (value, context) => {
             const queryNumber = ++queries;
             if (providerPlacement === 'home partial' && queryNumber === 2) throw new Error('source unavailable');
