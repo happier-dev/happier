@@ -138,6 +138,8 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         // Beside the quiet way out, checking now is the ordinary button.
         ...(recoveryAction ? [quietPrimary && recoveryAction === immediateAction ? { ...recoveryAction, variant: 'raised' as const } : recoveryAction] : [])];
     return <WarningActionBanner
+        density="comfortable"
+        iconName="warning-circle"
         {...props}
         content={<>{props.content}{details ? <>
             <HappierDisclosureToggle testID={`${props.testID}-details-toggle`} label={t('common.details')}
@@ -170,7 +172,6 @@ export function SessionUsageLimitRecoveryCard({ serverId, viewerOwnsSession = fa
 }>) {
     const helpers = useUsageLimitHelpersLine(leadAgentId);
     const accountLabel = useUsageLimitAccountLabel(props.runtimeIssue, serverId, viewerOwnsSession, runRecoveryTarget);
-    // The sentence about the helpers needs the card's width; the actions go below it.
     return <SessionUsageLimitRecoveryBanner {...props} accountLabel={accountLabel}
-        {...(helpers ? { actionsPlacement: 'below' as const, content: <>{props.content}<UsageLimitHelpersLine line={helpers} /></> } : {})} />;
+        {...(helpers ? { content: <>{props.content}<UsageLimitHelpersLine line={helpers} /></> } : {})} />;
 }

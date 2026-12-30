@@ -349,6 +349,16 @@ describe('WarningActionBanner', () => {
         });
     });
 
+    it('keeps a comfortable card\'s actions below its copy on a wide window too', async () => {
+        const { WarningActionBanner } = await import('./WarningActionBanner');
+        const render = (density?: 'comfortable') => renderScreen(<WarningActionBanner testID="warning" density={density}
+            title="Usage limit reached" body="Resets 14:30" actionTestID="warning-primary" actionLabel="Resume" onActionPress={vi.fn()} />);
+        const width = async (density?: 'comfortable') =>
+            flattenStyle((await render(density)).findByTestId('warning-actions-row')?.props.style).width;
+        expect(await width('comfortable')).toBe('100%');
+        expect(await width()).toBeUndefined();
+    });
+
     it('wraps action buttons to a separate row on mobile', async () => {
         windowDimensionsState.width = 390;
         const { WarningActionBanner } = await import('./WarningActionBanner');

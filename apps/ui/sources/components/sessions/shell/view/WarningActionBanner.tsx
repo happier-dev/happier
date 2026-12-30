@@ -1,3 +1,4 @@
+import { useIsTablet } from '@/utils/platform/responsive';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { Typography } from '@/constants/Typography';
 import * as React from 'react';
@@ -62,6 +63,11 @@ export type WarningActionBannerProps = Readonly<{
      * (the external Agent's "Runs in Codex on …", owner 2026-11-11).
      */
     chrome?: 'card' | 'none';
+    /**
+     * `comfortable` is a card that explains a decision (the usage limit, lab `.rl-lim`): its copy in the body role,
+     * its actions always below the copy, and buttons a finger's height on a phone. `compact` (default) is a notice.
+     */
+    density?: 'compact' | 'comfortable';
     testID: string;
 }>;
 
@@ -82,6 +88,7 @@ const BANNER_PADDING_VERTICAL = 10;
  * control and touch devices still get a forgiving target.
  */
 const ACTION_HEIGHT = 28;
+const COMFORTABLE_PHONE_ACTION_HEIGHT = 38;
 
 const actionBaseStyle = {
     flexShrink: 0,
@@ -117,6 +124,13 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
     const presentationTheme = usePluginUiTheme(theme);
     const width = useWindowWidth();
     const plain = props.chrome === 'none';
+    const comfortable = props.density === 'comfortable';
+    const phone = !useIsTablet();
+    const actionsBelow = comfortable || props.actionsPlacement === 'below';
+    const paddingVertical = comfortable ? theme.space.s12 : BANNER_PADDING_VERTICAL;
+    // Concentric with the banner surface: inner radius = outer radius - the inset between them.
+    const actionRadius = comfortable ? theme.borderRadius.md : theme.parts.composer.radius - BANNER_PADDING_VERTICAL;
+    const actionHeight = comfortable && phone ? COMFORTABLE_PHONE_ACTION_HEIGHT : ACTION_HEIGHT;
     const [measuredWidth, setMeasuredWidth] = React.useState<number | null>(null);
     const availableWidth = typeof measuredWidth === 'number' && measuredWidth > 0 ? measuredWidth : width;
     const handleLayout = React.useCallback((
@@ -139,7 +153,7 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
         && typeof props.actionLabel === 'string'
         && typeof props.actionTestID === 'string';
     const secondaryActions = props.secondaryActions ?? [];
-    const inlineActions = props.actionsPlacement !== 'below' && availableWidth >= INLINE_ACTIONS_MIN_WIDTH;
+    const inlineActions = !actionsBelow && availableWidth >= INLINE_ACTIONS_MIN_WIDTH;
     const actionsInTitle = props.actionsPlacement === 'title' && inlineActions && Boolean(props.title);
 
     const actionsNode = hasPrimaryAction || secondaryActions.length > 0 ? (
@@ -171,8 +185,8 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                     onPress={action.onPress}
                     style={({ pressed, focused }) => [{
                         ...actionBaseStyle,
-                        // Concentric with the banner surface: inner radius = outer radius - the inset between them.
-                        borderRadius: theme.parts.composer.radius - BANNER_PADDING_VERTICAL,
+                        minHeight: actionHeight,
+                        borderRadius: actionRadius,
                         paddingHorizontal: theme.space.s10,
                         backgroundColor: action.variant === 'raised' ? theme.colors.edge.fill : theme.colors.button.secondary.background,
                         ...(action.variant === 'raised' ? { borderWidth: 1, borderColor: theme.colors.border.strong } : {}),
@@ -199,8 +213,9 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                     onPress={props.onActionPress!}
                     style={({ pressed, focused }) => [{
                         ...actionBaseStyle,
-                        // Concentric with the banner surface: inner radius = outer radius - the inset between them.
-                        borderRadius: theme.parts.composer.radius - BANNER_PADDING_VERTICAL,
+                        minHeight: actionHeight,
+                        borderRadius: actionRadius,
+                        ...(comfortable ? { paddingHorizontal: theme.space.s10 } : {}),
                         backgroundColor: theme.colors.button.primary.background,
                         opacity: props.disabled ? 0.45 : pressed ? motionTokens.press.opacitySubtle : 1,
                     }, focusRingStyle({ focused, color: theme.colors.border.focus })]}
@@ -213,11 +228,11 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
         </View>
     ) : null;
 
-    const bannerRadius = theme.parts.composer.radius;
+    const bannerRadius = comfortable ? theme.borderRadius.md + theme.space.s4 : theme.parts.composer.radius;
     const banner = (
         <HappierBanner
             testID={props.testID}
-            onLayout={props.actionsPlacement === 'below' ? undefined : handleLayout}
+            onLayout={actionsBelow ? undefined : handleLayout}
             title={props.title ?? props.body ?? ''}
             description={props.body}
             tone={tone === 'warning' ? 'warning' : 'neutral'}
@@ -228,7 +243,7 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
             icon={iconName ? (
                 // The mark is centred on the title's own line, which holds the actions when they sit beside it.
                 <View style={{ height: actionsInTitle ? ACTION_HEIGHT : ITEM_TITLE_TEXT_METRICS.compact.lineHeight, justifyContent: 'center' }}>
-                    <Icon name={iconName} size={16} color={toneTokens.icon} />
+                    <Icon name={iconName} size={comfortable ? 18 : 16} color={toneTokens.icon} />
                 </View>
             ) : undefined}
             style={[
@@ -242,8 +257,8 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                     }
                     : {
                         paddingHorizontal: BANNER_PADDING_HORIZONTAL,
-                        paddingVertical: BANNER_PADDING_VERTICAL,
-                        // The composer stack's radius: the banner and the panel below it round alike.
+                        paddingVertical,
+                        // The composer stack's radius: a notice and the panel below it round alike.
                         borderRadius: bannerRadius,
                     },
                 props.style,
@@ -268,7 +283,7 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                 <Text
                     selectable
                     style={{
-                        ...ITEM_SUBTITLE_TEXT_METRICS.compact,
+                        ...(comfortable ? ITEM_TITLE_TEXT_METRICS : ITEM_SUBTITLE_TEXT_METRICS).compact,
                         color: theme.colors.text.secondary,
                         // Quotas, reset times, and countdowns live in this copy; tabular
                         // figures keep it from twitching as they tick.
