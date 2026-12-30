@@ -93,6 +93,31 @@ describe('CLI model transition recovery', () => {
       details: { reason: 'authentication_unavailable' } });
   });
 
+  it.each([
+    ['the Home refuses it', 'session_team_credential_binding_rejected', 'This Team model is turned off. Choose another model.',
+      { success: false, error: 'session_team_credential_binding_rejected', reason: 'disabled' }],
+    ['the Home cannot be reached', 'publication_failed_rolled_back',
+      'The model change couldn’t be saved, so the previous model is still in use. Choose the model again.', new Error('connect ECONNREFUSED')],
+  ] as const)('says what to do when a cancelled switch cannot go back to the shared model because %s', async (_name, errorCode, error, answer) => {
+    const converted = createSessionOwnerMetadataV1({ metadata: { flavor: 'codex' } });
+    if (!converted.ok) throw new Error('Invalid owner fixture');
+    fetchSessionById.mockResolvedValue({
+      id: sessionId, active: true, activeAt: 1, share: null, metadataLayoutVersion: 1, encryptionMode: 'plain',
+      metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(converted.ownerMetadata), ownerMetadataVersion: 1,
+      agentState: null, agentStateVersion: 0,
+    });
+    callSessionRpc.mockResolvedValue({ ok: true, status: 'applied', activeSelection: { ...requestedSelection, providerConnectionId: null },
+      unsavedIntent: { updatedAt: 9, ref: { source: 'team_resource', resourceId: 'model-b', teamId: 'team-1', expectedResourceRevision: 0,
+        deliveryMode: 'brokered', agentTargetKey: activeSelection.agentTargetKey, modelId: 'shared-model' } } });
+    if (answer instanceof Error) patchSessionMetadataEnvelopeTuple.mockRejectedValue(answer);
+    else patchSessionMetadataEnvelopeTuple.mockResolvedValue(answer);
+    const deps = createCliSessionModelActionDeps({
+      token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null }, sessionId: '', mode: 'plain', ctx: null,
+    }, { projectHomeId: 'fixture-home', resolveServerRequestHeaders: () => null });
+    await expect(deps.sessionModelUnarm!({ sessionId, context: {} })).resolves.toMatchObject({ ok: false, errorCode, error });
+  });
+
   it('forwards a Connected Account selection to the active runner without applying the ambient connection', async () => {
     const modelSelection = ConnectedAccountSessionModelRefV2Schema.parse({
       source: 'connected_account', purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },

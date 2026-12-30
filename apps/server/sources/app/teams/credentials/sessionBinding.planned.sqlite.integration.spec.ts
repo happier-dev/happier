@@ -1125,6 +1125,22 @@ describe("planned Session Team credential selection (SQLite)", () => {
             .resolves.toEqual({ ok: true });
     });
 
+    it('lets a Session give up its shared model while shared credentials are switched off, and choose none', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const write = (intents: unknown) => inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, { sessionId: f.session.id,
+            accountId: f.creator.id, intents, authentication: TEST_AUTHENTICATION }));
+        await expect(write([f.intent])).resolves.toEqual({ ok: true });
+        const feature = 'HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED';
+        process.env[feature] = '0';
+        try {
+            await expect(write([f.intent])).resolves.toEqual({ ok: false, reason: 'feature_disabled' });
+            await expect(write([{ v: 1, slot: { kind: 'provider_model' }, resourceId: null }])).resolves.toEqual({ ok: true });
+        } finally {
+            process.env[feature] = '1';
+        }
+        await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: f.session.id } })).resolves.toBe(0);
+    });
+
     it.each(['clear', 'replace', 'replace_all', 'delete_resource'] as const)('allows %s for a valid native selection that was never submitted', async operation => {
         const f = await createNativeSessionTeamCredentialFixture();
         await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: {

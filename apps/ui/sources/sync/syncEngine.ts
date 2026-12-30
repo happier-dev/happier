@@ -447,6 +447,7 @@ import { readBuiltInExternalSessionTranscriptInitialDirection } from '@happier-d
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isSessionPersonallyTrackedForViewer } from './domains/session/readState/sessionViewer';
 import type { UiDirectTeamModelCommit } from '@/sync/api/externalActionAccountTransport';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { updateSessionMetadataWithRetry as updateSessionMetadataWithRetryRpc, type SessionMetadataUpdateRequest, type SessionMetadataTeamCredentialBinding, type UpdateMetadataAck } from './domains/session/metadata/updateSessionMetadataWithRetry';
 import type { ArtifactBodyInput, ArtifactHeader, DecryptedArtifact } from './domains/artifacts/artifactTypes';
@@ -6917,6 +6918,7 @@ class Sync {
         };
 
         let directTeamModelCommit: Awaited<ReturnType<UiDirectTeamModelCommit>> | undefined;
+        let committedTeamModel: SessionTeamCredentialBindingIntentV1 | undefined;
         const readPatchSession = (): Session | null => {
             assertCurrent();
             return exactAuthority ? mutationSession : storage.getState().sessions[sessionId] ?? mutationSession;
@@ -7059,6 +7061,8 @@ class Sync {
                         ...(exactAuthority ? { authority: exactAuthority } : {}),
                         isCurrent,
                     });
+                committedTeamModel = result.result === 'success' && 'mode' in payload && payload.mode === 'owner_team_credential_binding'
+                    ? payload.teamCredentialBindings.find(binding => binding.slot.kind === 'provider_model') : undefined;
                 // HTTP tuple/conditioned writers normalize a strict matched
                 // success receipt before retirement. Preserve that fact; raw
                 // legacy socket ACKs retain their existing fence.
@@ -7147,6 +7151,7 @@ class Sync {
                 const committedSession = {
                     ...ordinarySession,
                     ...(options?.botPausedAt !== undefined ? { botPausedAt: options.botPausedAt } : {}),
+                    ...(committedTeamModel ? { acceptedTeamCredentialBinding: committedTeamModel } : {}),
                     metadata:
                         next.value.sharedMetadata as unknown as Metadata,
                     metadataVersion: next.metadataVersion,
@@ -7181,6 +7186,7 @@ class Sync {
             updater,
             sessionExpectation: options?.sessionExpectation,
             teamCredentialBinding: options?.teamCredentialBinding,
+            getAcceptedTeamCredentialBinding: () => readPatchSession()?.acceptedTeamCredentialBinding,
             mutationIntent: options?.mutationIntent,
             expectedMetadataRevision: options?.expectedMetadataRevision,
             botPausedAt: options?.botPausedAt,

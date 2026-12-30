@@ -1,11 +1,8 @@
 import { projectUsageLimitWaitChange } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
-import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { sessionModelChangeTeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 
-import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
 
 import {
   prepareSessionMetadataTuplePatchV1,
@@ -973,37 +970,9 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             // Recompute on each tuple CAS attempt, from the transition that
             // actually won. Active and inactive model owners share this writer.
             teamCredentialBindings = params.teamCredentialBindings;
-            const previousModelIntentV2 = readSessionModelSelectionV2FromMetadata(previous);
-            const nextModelIntentV2 = readSessionModelSelectionV2FromMetadata(next);
-            if (!teamCredentialBindings && nextModelIntentV2
-              && !isDeepStrictEqual(previousModelIntentV2?.ref, nextModelIntentV2.ref)
-              && (nextModelIntentV2.ref.source === 'team_resource'
-                || previousModelIntentV2?.ref.source === 'team_resource'
-                || acceptedTeamCredentialBinding?.resourceId != null)) {
-              const nextBinding = sessionModelSelectionV2TeamBindingIntent(nextModelIntentV2);
-              const nextSource = { ...nextBinding, providerModelSelection: undefined };
-              const acceptedSource = { ...acceptedTeamCredentialBinding, providerModelSelection: undefined };
-              const previousModel = previousModelIntentV2?.ref
-                ?? resolveModelSelectionIntentFromSessionMetadata(previous, nextModelIntentV2.ref.agentTargetKey)?.selection;
-              // Startup can normalize a V1 model tuple using the source Home
-              // already accepted. That projection does not admit a new choice.
-              if (!isDeepStrictEqual(nextSource, acceptedSource)
-                || previousModel?.agentTargetKey !== nextModelIntentV2.ref.agentTargetKey
-                || previousModel.modelId !== nextModelIntentV2.ref.modelId) {
-                teamCredentialBindings = [nextBinding];
-              }
-            }
-            if (!teamCredentialBindings && next.modelSelectionIntentV2 === undefined
-              && (previous.modelSelectionIntentV2 !== undefined || acceptedTeamCredentialBinding?.resourceId != null)) {
-              const previousIntent = SessionModelSelectionIntentV1Schema.safeParse(previous.modelSelectionIntentV1);
-              const nextIntent = SessionModelSelectionIntentV1Schema.safeParse(next.modelSelectionIntentV1);
-              const ordinaryIntentChanged = nextIntent.success && (!previousIntent.success
-                || JSON.stringify(previousIntent.data) !== JSON.stringify(nextIntent.data));
-              const removedTeamIntent = readSessionModelSelectionV2FromMetadata(previous)?.ref.source === 'team_resource';
-              if (nextIntent.success && (removedTeamIntent
-                || (acceptedTeamCredentialBinding?.resourceId != null && ordinaryIntentChanged))) {
-                teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: null }];
-              }
+            if (!teamCredentialBindings) {
+              const changed = sessionModelChangeTeamBindingIntent({ previous, next, accepted: acceptedTeamCredentialBinding });
+              if (changed) teamCredentialBindings = [changed];
             }
             if (previous.actionConfirmationsV1 !== undefined || next.actionConfirmationsV1 !== undefined) {
               const confirmations = next.actionConfirmationsV1 === undefined

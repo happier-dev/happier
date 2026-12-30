@@ -11,6 +11,7 @@ import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, Ses
 import { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { standardCleanup } from '@/dev/testkit';
@@ -43,9 +44,10 @@ const machineId = 'machine-1';
 const installationId = 'installation-1';
 const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'shared-model',
     expectedResourceRevision: 3, deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
+const { kind: _kind, ...sharedRoute } = selection;
 
 /** The Home's Session key is either the one the owner record names, or another one made with the Account's public key. */
-async function changeModel(servedKey: 'named by the owner' | 'another key', effort?: 'high' | 'low') {
+async function changeModel(servedKey: 'named by the owner' | 'another key', effort?: 'high' | 'low', change: 'choose' | 'cancel' = 'choose') {
     const homeId = `srv_model_key_${servedKey === 'another key' ? 'other' : 'own'}`;
     const serverUrl = `https://${homeId.replaceAll('_', '-')}.test`;
     const secret = new Uint8Array(32).fill(24);
@@ -117,7 +119,23 @@ async function changeModel(servedKey: 'named by the owner' | 'another key', effo
     } });
 
     const mountedHome = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
-        request: createSessionReadBatchFetchBoundary(homes.request), configureSocket: configureConnectedServerSocketBoundary });
+        request: createSessionReadBatchFetchBoundary(homes.request), configureSocket: socket => {
+            configureConnectedServerSocketBoundary(socket);
+            vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+            // The Session goes back to the shared model it runs on, and its computer can't write that down for the person.
+            vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, call) => {
+                if (event !== 'rpc-call') return { v: 1, ok: true, admittedSessionIds: [] };
+                const cipher = createSessionDataKeyCipher(served.dataKey);
+                const content = { mode: 'e2ee' as const, cipher: { encryptRaw: cipher.seal, decryptRaw: async (sealed: string) => {
+                    const opened = await cipher.open(sealed);
+                    return opened.status === 'authenticated' ? opened.value : null;
+                } } };
+                const { callId } = await socketRpcCodec.decodeRequestParams(content, call.params, call.method);
+                return { ok: true, result: await socketRpcCodec.encodeResponse(content, { ok: true, status: 'applied',
+                    activeSelection: { agentTargetKey: selection.agentTargetKey, providerConnectionId: null, modelId: selection.modelId },
+                    unsavedIntent: { updatedAt: 9, ref: { source: 'team_resource', ...sharedRoute } } }, callId) };
+            });
+        } });
     onTestFinished(() => mountedHome.dispose());
     await settleInitialHomeReadsForTest();
     await publishMachineInventoryForTest({ serverId, accountId }, [createHydratedPlainMachineFixture({ id: machineId, accountId })]);
@@ -129,14 +147,16 @@ async function changeModel(servedKey: 'named by the owner' | 'another key', effo
             options: [{ name: 'Low', value: 'low' }, { name: 'Medium', value: 'medium' }],
         }] : undefined,
     };
-    const result = await createDefaultActionExecutor(executorOptions).execute('session.model.set',
-        { sessionId, teamCredentialModel: selection, applyTiming: 'next_prompt' }, { serverId, surface: 'ui', expectedAccountId: accountId });
+    const context = { serverId, surface: 'ui' as const, expectedAccountId: accountId };
+    const executor = createDefaultActionExecutor(executorOptions);
+    const result = change === 'cancel' ? await executor.execute('session.model.unarm', { sessionId }, context)
+        : await executor.execute('session.model.set', { sessionId, teamCredentialModel: selection, applyTiming: 'next_prompt' }, context);
     return { result, grants, opened: homes.requestsFor(materialPath), homeId, ownerKey, publicKey, secret, paths: homes.requests.map(({ path }) => path) };
 }
 
-it('seals the shared value with the Session key its owner record names', async () => {
-    const { result, grants, opened, homeId, ownerKey, publicKey } = await changeModel('named by the owner');
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'intent_updated' } });
+it.each([['choose', 'intent_updated'], ['cancel', 'applied']] as const)('seals the shared value with the Session key its owner record names (%s)', async (change, status) => {
+    const { result, grants, opened, homeId, ownerKey, publicKey } = await changeModel('named by the owner', undefined, change);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status } });
     expect(opened).toHaveLength(1);
     expect(grants.map(request => request.operation)).toEqual(['pick', 'set']);
     const written = grants[1];

@@ -17,6 +17,10 @@ vi.mock('axios', async importOriginal => {
   return { ...actual, default: { ...actual.default, ...http } };
 });
 
+const callSessionRpc = vi.hoisted(() => vi.fn());
+// The Session's computer is the other boundary.
+vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc }));
+
 import { createSessionDataKeyCipher, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import type { Credentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -125,4 +129,16 @@ it('opens and sends nothing when the served key is not the one the owner record 
   expect(home.opened).toEqual([]);
   expect(home.grants).toEqual([]);
   expect(outcome).toMatchObject({ code: 'content_unavailable' });
+});
+
+it('gives a directly shared model back with its value when the own model for the next message is cancelled', async () => {
+  const home = answerAsHome('named by the owner');
+  const { kind: _kind, ...route } = selection;
+  callSessionRpc.mockResolvedValue({ ok: true, status: 'applied',
+    activeSelection: { agentTargetKey: selection.agentTargetKey, providerConnectionId: null, modelId: selection.modelId },
+    unsavedIntent: { updatedAt: 9, ref: { source: 'team_resource', ...route } } });
+  await expect(setSessionModel({ credentials: paired.credentials, idOrPrefix: sessionId, unarm: true, context: { serverIdentityId: homeId } }))
+    .resolves.toMatchObject({ ok: true, status: 'applied' });
+  expect(home.opened).toHaveLength(1);
+  expect(home.grants.map(request => request.operation)).toEqual(['pick', 'set']);
 });

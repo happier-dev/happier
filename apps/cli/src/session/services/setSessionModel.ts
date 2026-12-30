@@ -14,7 +14,7 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
-import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { readTeamCredentialProviderModelSelection, resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -172,6 +172,7 @@ async function saveModelIntentAsRequester(params: Readonly<{
   credentials: StoredCredentials;
   sessionTarget: ResolvedSessionTransportContext;
   resolveAuthorizationHeaders?: Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders'];
+  commitDirectTeamModel?: Parameters<typeof updateSessionMetadataWithRetry>[0]['commitDirectTeamModel'];
 }>, selection: SessionModelRef, notBefore: number): Promise<void> {
   await updateSessionMetadataWithRetry({
     token: params.credentials.token, credentials: params.credentials,
@@ -179,6 +180,7 @@ async function saveModelIntentAsRequester(params: Readonly<{
     sessionId: params.sessionTarget.sessionId, rawSession: params.sessionTarget.rawSession,
     accountEncryptionCurrentness: params.sessionTarget.accountEncryptionCurrentness,
     updater: createSessionModelIntentCandidate({ selection, notBefore }, undefined).update,
+    commitDirectTeamModel: params.commitDirectTeamModel,
   });
 }
 
@@ -307,6 +309,28 @@ export async function setSessionModel(params: Readonly<{
     };
   }
 
+  /** A directly shared model reaches the Session's computer only together with its sealed value. */
+  const prepareDirectCommit = async (requested: TeamCredentialProviderModelSelectionV1,
+    teamCredentialBindings: SessionTeamCredentialBindingIntentListV1, ownMachineId?: string | null) => {
+    const machineId = params.externalAction?.context.externalActionExecutionAuthorization?.binding.machineId
+      ?? sessionTarget.rawSession.computerMachineBinding?.machineId
+      ?? ownMachineId;
+    return requested.deliveryMode === 'direct' && typeof machineId === 'string' && machineId
+      && sessionTarget.rawSession.runtimePlacement?.kind !== 'home'
+      ? await prepareDirectTeamModelChange({
+          credentials: params.credentials, serverId: mutationServerId,
+          homeIdentityId: params.context?.serverIdentityId ?? readServerIdentityIdFromFeaturesSnapshot(params.serverFeaturesSnapshot),
+          session: sessionTarget, machineId, selection: requested, teamCredentialBindings,
+          context: params.context ?? params.externalAction?.context,
+          resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
+        })
+      : undefined;
+  };
+  const readOwnerMetadata = () => tryDecryptSessionOwnerMetadataView({
+    credentials: params.credentials, rawSession: sessionTarget.rawSession,
+    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+  });
+
   if (params.unarm) {
     if (sessionTarget.rawSession.active !== true) return { ok: false, code: 'unsupported' };
     const { unsavedIntent, ...result } = SessionModelTransitionResultV1Schema.parse(await callSessionRpc({
@@ -317,15 +341,25 @@ export async function setSessionModel(params: Readonly<{
     }));
     if (unsavedIntent) {
       if (!ownsSession(sessionTarget)) return result.ok ? modelNotSaved(sessionTarget) : { ...result, sessionId: sessionTarget.sessionId };
-      await saveModelIntentAsRequester({ ...params, sessionTarget }, unsavedIntent.ref, unsavedIntent.updatedAt);
+      const { ref, updatedAt } = unsavedIntent;
+      const selection = 'source' in ref ? { v: 2 as const, updatedAt, ref } : null;
+      const shared = readTeamCredentialProviderModelSelection({ modelSelection: selection });
+      try {
+        const commitDirectTeamModel = selection && shared ? await prepareDirectCommit(shared,
+          [sessionModelSelectionV2TeamBindingIntent(selection)], readOwnerMetadata()?.machineId) : undefined;
+        await saveModelIntentAsRequester({ ...params, sessionTarget, commitDirectTeamModel }, ref, updatedAt);
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'session_team_credential_binding_rejected') throw error;
+        // The computer is back on this model already, but the Home keeps the cancelled one until it is chosen again.
+        const requestedSelection = projectSessionModelTransitionRequestedSelectionV1(ref);
+        return { ok: false, status: 'publication_failed_rolled_back', sessionId: sessionTarget.sessionId,
+          activeSelection: result.activeSelection ?? requestedSelection, requestedSelection, reason: projectPluginFailureText(error) };
+      }
     }
     return { ...result, sessionId: sessionTarget.sessionId };
   }
 
-  const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials: params.credentials, rawSession: sessionTarget.rawSession,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-  });
+  const metadata = readOwnerMetadata();
   const teamCredentialModel = params.teamCredentialModel ?? (
     params.modelSelection || params.modelId === undefined || Object.prototype.hasOwnProperty.call(params, 'providerConnectionId') ? null
       : resolveAmbientTeamCredentialModelForModelIntent(metadata, params.modelId)
@@ -369,19 +403,7 @@ export async function setSessionModel(params: Readonly<{
         ...(requested.nativeDelivery ? { nativeDelivery: requested.nativeDelivery } : {}),
       },
     ];
-    const machineId = params.externalAction?.context.externalActionExecutionAuthorization?.binding.machineId
-      ?? sessionTarget.rawSession.computerMachineBinding?.machineId
-      ?? metadata.machineId;
-    const commitDirectTeamModel = requested.deliveryMode === 'direct' && typeof machineId === 'string' && machineId
-      && sessionTarget.rawSession.runtimePlacement?.kind !== 'home'
-      ? await prepareDirectTeamModelChange({
-          credentials: params.credentials, serverId: mutationServerId,
-          homeIdentityId: params.context?.serverIdentityId ?? readServerIdentityIdFromFeaturesSnapshot(params.serverFeaturesSnapshot),
-          session: sessionTarget, machineId, selection: requested, teamCredentialBindings,
-          context: params.context ?? params.externalAction?.context,
-          resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
-        })
-      : undefined;
+    const commitDirectTeamModel = await prepareDirectCommit(requested, teamCredentialBindings, metadata.machineId);
     try {
       const result = await updateSessionMetadataWithRetry({
         token: params.credentials.token,

@@ -529,10 +529,12 @@ async function readSessionByIdPayload(params: SessionByIdRequest, onHttpRefusal?
 
 export async function fetchSessionById(params: SessionByIdRequest): Promise<RawSessionRecord | null> {
   const { sessionDetailProof, token, sessionId, reason, signal } = params;
-  const result = sessionDetailProof
-    ? await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, resolveAuthorizationHeaders: () => sessionDetailProof })
-    : await readSessionByIdPayload(params);
-  return result?.session ?? null;
+  if (!sessionDetailProof) return (await readSessionByIdPayload(params))?.session ?? null;
+  const result = await fetchRestrictedSessionAttachDetail({ token, sessionId, reason, signal, resolveAuthorizationHeaders: () => sessionDetailProof });
+  // The Home names a shared model only while one is chosen: an admitted signed read without it says that none is.
+  return result?.runtimeAdmitted
+    ? { ...result.session, acceptedTeamCredentialBinding: result.session.acceptedTeamCredentialBinding ?? null }
+    : result?.session ?? null;
 }
 
 /** Read the exact Session and installation envelope under the installed Restricted bearer. */

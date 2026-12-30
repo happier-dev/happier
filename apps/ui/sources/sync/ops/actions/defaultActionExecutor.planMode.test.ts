@@ -1,3 +1,4 @@
+import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -190,7 +191,9 @@ function installSession(id: string, partialMetadata: Partial<NonNullable<ReturnT
   const answer = { select: (input: unknown) => {
     if (input === undefined || input === null) return { body: { session: row } };
     const inactivePatch = SessionMetadataInactiveModelIntentOwnerPatchV1Schema.safeParse(input);
-    const patch = inactivePatch.success ? inactivePatch.data : SessionMetadataTuplePatchV1Schema.parse(input);
+    const teamModelPatch = SessionTeamCredentialBindingMetadataPatchV1Schema.safeParse(input);
+    const patch = inactivePatch.success ? inactivePatch.data : teamModelPatch.success ? teamModelPatch.data
+      : SessionMetadataTuplePatchV1Schema.parse(input);
     if (patch.mode === 'shared_editor') throw new Error('Owner mode change used shared-editor metadata');
     const target = patch.mode === 'owner_migration' ? patch.target : patch;
     // The Home refuses a write from an older revision; the App then writes again from the current one.
@@ -204,6 +207,8 @@ function installSession(id: string, partialMetadata: Partial<NonNullable<ReturnT
     row = SessionCurrentProjectionRecordV1Schema.parse({ ...row,
       metadataLayoutVersion: 1, metadata: target.sharedMetadata.ciphertext,
       ownerMetadata: target.ownerMetadata, agentState: target.agentState.ciphertext,
+      ...(teamModelPatch.success ? { acceptedTeamCredentialBinding: teamModelPatch.data.teamCredentialBindings[0]!.resourceId === null
+        ? null : teamModelPatch.data.teamCredentialBindings[0] } : {}),
       metadataVersion: row.metadataVersion + 1, agentStateVersion: (row.agentStateVersion ?? 0) + (agentStateChanged ? 1 : 0),
     });
     return { body: SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
@@ -5067,23 +5072,76 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(opened.ownerMetadata.work).toMatchObject({ sessionRolesV1: saved });
   });
 
-  it('saves the model itself when the Session runs on a computer that cannot write its person\'s record', async () => {
+  const sharedModelRef = { source: 'team_resource' as const, teamId: 'team', resourceId: 'shared', expectedResourceRevision: 1,
+    deliveryMode: 'brokered' as const, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'shared-model' };
+  const sharedModelBinding = { v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: 'team', resourceId: 'shared', expectedResourceRevision: 1,
+    deliveryMode: 'brokered' as const, providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'shared-model' } };
+  const noSharedModel = { v: 1, slot: { kind: 'provider_model' }, resourceId: null };
+  /** What the App told the Home about the Session's shared model. */
+  const savedSharedModels = (sessionId: string) => [`/v2/sessions/${sessionId}`, `/v2/sessions/${sessionId}?accessProjectionVersion=1`]
+    .flatMap(path => homes.requestsFor(path)).flatMap(request => {
+      const patch = SessionTeamCredentialBindingMetadataPatchV1Schema.safeParse(request.input);
+      return patch.success ? [{ bindings: patch.data.teamCredentialBindings, stopped: patch.data.sessionExpectation !== undefined }] : [];
+    });
+
+  it.each([
+    ['never used a shared model', { active: true }],
+    ['leaves a shared model', { active: true, recorded: true, held: true }],
+    ['left it earlier, but the Home still holds it', { active: true, held: true }],
+    ['is stopped and leaves a shared model', { active: false, recorded: true, held: true }],
+  ] as const)('saves the own model of a Session that %s', async (_name, state) => {
+    const { active, recorded, held } = { recorded: false, held: false, ...state };
     const sessionId = 'model-worker';
-    const metadata = { path: '/repo', host: 'tester.local', flavor: 'claude', machineId: 'machine-a' };
+    const metadata = { path: '/repo', host: 'tester.local', flavor: 'claude', machineId: 'machine-a',
+      ...(recorded ? { modelSelectionIntentV2: { v: 2 as const, updatedAt: 1, ref: sharedModelRef } } : {}) };
     const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(43));
-    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata,
-      metadataVersion: 8, agentStateVersion: 3 }), keys);
+    const row = await sealSessionForEncryptedAccount({ ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active, metadata,
+      metadataVersion: 8, agentStateVersion: 3 }), acceptedTeamCredentialBinding: held ? sharedModelBinding : null }, keys);
     const read = installSession(sessionId, metadata, serverId, 1, row);
+    if (!active) storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: { ...storage.getState().sessions[sessionId]!, active } } });
     daemonAnswer = ({ params }) => {
       const { selection } = params as { selection: { agentTargetKey: string } };
       return { ok: true, status: 'applied', activeSelection: selection, unsavedIntent: { ref: selection, updatedAt: 7 } };
     };
-    const answered = await createDefaultActionExecutor().execute('session.model.set', { sessionId, modelId: 'claude-sonnet-4-5' }, context());
-    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { status: 'applied', modelId: 'claude-sonnet-4-5' } });
+    const answered = await createDefaultActionExecutor().execute('session.model.set', { sessionId, modelId: 'claude-sonnet-4-5', providerConnectionId: null }, context());
+    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { status: active ? 'applied' : 'intent_updated', modelId: 'claude-sonnet-4-5' } });
     expect(answered).not.toHaveProperty('result.unsavedIntent');
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: read().ownerMetadata, material: { type: 'dataKey', machineKey: keys.secretKey } });
     if (!opened.ok) throw new Error('Committed owner metadata unavailable');
     expect(JSON.stringify(opened.ownerMetadata)).toContain('claude-sonnet-4-5');
+    // The Home names the shared model to the computer until it is told that none is chosen.
+    expect(savedSharedModels(sessionId)).toEqual(held ? [{ bindings: [noSharedModel], stopped: !active }] : []);
+  });
+
+  it('gives the shared model back to the Home when the own model for the next message is cancelled', async () => {
+    const sessionId = 'model-cancel';
+    const own = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-sonnet-4-5' };
+    const metadata = { path: '/repo', host: 'tester.local', flavor: 'claude', machineId: 'machine-a',
+      modelSelectionIntentV2: { v: 2 as const, updatedAt: 1, ref: sharedModelRef } };
+    const row = { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata,
+      metadataVersion: 8, agentStateVersion: 3 }), acceptedTeamCredentialBinding: sharedModelBinding };
+    installSession(sessionId, metadata, serverId, 1, row);
+    const running = { ...own, modelId: sharedModelRef.modelId };
+    daemonAnswer = ({ params }) => 'unarm' in (params as object)
+      ? { ok: true, status: 'applied', activeSelection: running, unsavedIntent: { ref: sharedModelRef, updatedAt: 9 } }
+      : { ok: true, status: 'applied', activeSelection: running, unsavedIntent: { ref: own, updatedAt: 7 } };
+    const executor = createDefaultActionExecutor();
+    expect(await executor.execute('session.model.set', { sessionId, modelId: own.modelId, providerConnectionId: null, applyTiming: 'next_prompt' }, context()))
+      .toMatchObject({ ok: true });
+    const cancelled = await executor.execute('session.model.unarm', { sessionId }, context());
+    expect(cancelled, JSON.stringify(cancelled)).toMatchObject({ ok: true });
+    expect(savedSharedModels(sessionId).map(({ bindings }) => bindings)).toEqual([[noSharedModel], [sharedModelBinding]]);
+
+    // The computer is back on the shared model, but the Home refuses to write it down: the person has to choose again.
+    expect(await executor.execute('session.model.set', { sessionId, modelId: own.modelId, providerConnectionId: null, applyTiming: 'next_prompt' }, context()))
+      .toMatchObject({ ok: true });
+    for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `PATCH /v2/sessions/${sessionId}${suffix}`, { status: 409,
+      body: { code: 'session_team_credential_binding_rejected', reason: 'resource_changed' } });
+    const refused = await executor.execute('session.model.unarm', { sessionId }, context());
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'publication_failed_rolled_back' });
+    const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+    const { t } = await import('@/text');
+    expect(resolveActionExecutionFailureMessage(refused, 'unexplained')).toBe(t('session.modelTransitionFailure.cause.publication_failed_rolled_back'));
   });
 
   it.each(['session.model.set', 'session.model.unarm'] as const)('tells a Team member whose %s the Session follows that only its owner can save it', async actionId => {

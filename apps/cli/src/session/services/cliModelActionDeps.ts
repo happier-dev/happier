@@ -25,10 +25,18 @@ function projectSessionModelActionFailure(result: Extract<SetSessionModelResult,
     errorCode,
     error: errorCode === 'restart_required'
       ? `This model change requires a runner restart. Create a new Session with ${readCliToolName()} session create using the requested model and Provider.`
+      : errorCode === 'publication_failed_rolled_back' ? 'The model change couldn’t be saved, so the previous model is still in use. Choose the model again.'
       : ownerReason ? projectPluginFailureMessage(ownerReason) : errorCode,
     ...('candidates' in result && result.candidates ? { candidates: result.candidates } : {}),
     ...('status' in result ? { details: result } : {}),
   };
+}
+
+function projectTeamBindingRefusal(error: unknown) {
+  const errorCode = 'session_team_credential_binding_rejected';
+  if (!(error instanceof Error && 'code' in error && error.code === errorCode && 'reason' in error)) throw error;
+  const details = { reason: error.reason };
+  return { ok: false as const, errorCode, error: describeTeamCredentialRefusal(errorCode, details) ?? errorCode, details };
 }
 
 export function createCliSessionModelActionDeps(
@@ -58,7 +66,12 @@ export function createCliSessionModelActionDeps(
             privateKey: params.externalActionMachineRequestPrivateKey },
         } : {}),
       });
-      const result = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
+      let result: SetSessionModelResult;
+      try {
+        result = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
+      } catch (error) {
+        return projectTeamBindingRefusal(error);
+      }
       if (!result.ok) return projectSessionModelActionFailure(result);
       const { sessionId: _sessionId, ...transition } = result;
       return SessionModelTransitionResultV1Schema.parse(transition);
@@ -120,10 +133,7 @@ export function createCliSessionModelActionDeps(
       try {
         res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
       } catch (error) {
-        const errorCode = 'session_team_credential_binding_rejected';
-        if (!(error instanceof Error && 'code' in error && error.code === errorCode && 'reason' in error)) throw error;
-        const details = { reason: error.reason };
-        return { ok: false, errorCode, error: describeTeamCredentialRefusal(errorCode, details) ?? errorCode, details };
+        return projectTeamBindingRefusal(error);
       }
       if (!res.ok) return projectSessionModelActionFailure(res);
       if (res.status === 'intent_updated') {

@@ -3,8 +3,9 @@ export { NativeSessionModelRefV2Schema, AccountProviderConnectionSessionModelRef
 export { readSessionModelSelectionProviderConnectionId, readSessionModelRefProviderConnectionId, projectSessionModelSelectionV2ToV1 } from './projection.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 
-import { serializeSessionModelSelectionV1, deserializeSessionModelSelectionV1, type SessionActiveModelSelectionV1, type SessionModelSelectionV1 } from './v1.js';
+import { SessionModelSelectionIntentV1Schema, resolveSessionModelSelectionIntentV1, serializeSessionModelSelectionV1, deserializeSessionModelSelectionV1, type SessionActiveModelSelectionV1, type SessionModelSelectionV1 } from './v1.js';
 import { type TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/providerModelSelectionV1.js';
 import { type SessionTeamCredentialBindingIntentV1, type SessionTeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 
@@ -111,4 +112,41 @@ export function sessionModelSelectionV2TeamBindingIntent(
     providerModelSelection: { agentTargetKey: teamSelection.ref.agentTargetKey, modelId: teamSelection.ref.modelId, ...context },
     ...(teamSelection.ref.nativeDelivery ? { nativeDelivery: teamSelection.ref.nativeDelivery } : {}),
   };
+}
+
+/**
+ * The shared-model choice that has to reach the Home together with a change of the Session's metadata, or undefined
+ * when the change leaves it as it is. Every metadata writer asks here, on each attempt of its write.
+ */
+export function sessionModelChangeTeamBindingIntent(input: Readonly<{
+  previous: Readonly<Record<string, unknown>>;
+  next: Readonly<Record<string, unknown>>;
+  /** The choice the Home holds now. */
+  accepted: SessionTeamCredentialBindingIntentV1 | null | undefined;
+}>): ReturnType<typeof sessionModelSelectionV2TeamBindingIntent> | undefined {
+  const { previous, next, accepted } = input;
+  const holdsSharedModel = accepted != null && accepted.resourceId !== null;
+  const previousIntent = SessionModelSelectionV2Schema.safeParse(previous.modelSelectionIntentV2).data;
+  const leavesSharedModel = previousIntent?.ref.source === 'team_resource';
+  const nextIntent = SessionModelSelectionV2Schema.safeParse(next.modelSelectionIntentV2).data;
+  if (nextIntent) {
+    const { ref } = nextIntent;
+    if (sameStrictJsonValue(previousIntent?.ref, ref)
+      || !(ref.source === 'team_resource' || leavesSharedModel || holdsSharedModel)) return undefined;
+    const binding = sessionModelSelectionV2TeamBindingIntent(nextIntent);
+    const previousModel = previousIntent?.ref ?? resolveSessionModelSelectionIntentV1({
+      canonical: previous.modelSelectionIntentV1, legacy: previous.modelOverrideV1, agentTargetKey: ref.agentTargetKey,
+    })?.selection;
+    // Startup can normalize a V1 model tuple using the source the Home already accepted. That projection does not admit a new choice.
+    return sameStrictJsonValue({ ...binding, providerModelSelection: undefined }, { ...accepted, providerModelSelection: undefined },
+      { omitUndefinedObjectMembers: true })
+      && previousModel?.agentTargetKey === ref.agentTargetKey && previousModel.modelId === ref.modelId ? undefined : binding;
+  }
+  if (next.modelSelectionIntentV2 !== undefined) return undefined;
+  const ownIntent = SessionModelSelectionIntentV1Schema.safeParse(next.modelSelectionIntentV1);
+  if (!ownIntent.success) return undefined;
+  const ownIntentChanged = !sameStrictJsonValue(
+    SessionModelSelectionIntentV1Schema.safeParse(previous.modelSelectionIntentV1).data, ownIntent.data);
+  return leavesSharedModel || (holdsSharedModel && ownIntentChanged)
+    ? { v: 1, slot: { kind: 'provider_model' }, resourceId: null } : undefined;
 }

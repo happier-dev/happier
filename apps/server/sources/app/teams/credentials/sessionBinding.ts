@@ -272,8 +272,8 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         replaceExisting?: boolean;
     }>,
 ): Promise<SessionTeamCredentialBindingWriteResult> {
-    // Retiring all authority during cutover remains valid with the feature off.
-    if (!(input.replaceExisting && input.intents.length === 0)
+    // Giving up shared models stays possible with the feature off: only a write that chooses one needs it.
+    if (input.intents.some((intent) => intent.resourceId !== null)
         && !await isServerFeatureEnabledForHome("teams.credentialResources", { tx })) {
         return { ok: false, reason: "feature_disabled" };
     }

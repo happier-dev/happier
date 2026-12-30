@@ -116,6 +116,7 @@ import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode 
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
@@ -136,7 +137,7 @@ import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
-import { admitDirectTeamModelChange, readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
+import { admitDirectTeamModelChange, readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart, type UiDirectTeamModelCommit } from '@/sync/api/externalActionAccountTransport';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
@@ -1918,12 +1919,28 @@ function deferActionPort<T>(create: () => T): () => T {
       ? { ok: false, errorCode: 'superseded', error: 'superseded' }
       : { ...request, metadataVersion: committed.metadataVersion };
   };
+  /** A directly shared model reaches the Session's computer only together with its sealed value. */
+  const admitDirectSessionModel = async (input: Readonly<{ sessionId: string; serverId?: string | null; requestId: string;
+    selection: TeamCredentialProviderModelSelectionV1; context?: ActionExecutorContext }>) => {
+    const { sessionId, selection, requestId, context } = input;
+    const session = storage.getState().sessions[sessionId];
+    const machineId = selection.deliveryMode === 'direct' && accountContext && session?.runtimePlacement?.kind !== 'home'
+      ? resolveSessionMachineId(sessionId, input.serverId ?? accountContext.serverId)
+        || (session && readSharedSessionMachineId(session))
+        || await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)
+          .then(({ session: exactSession, target: machineTarget }) => resolveSessionMessageMachineId(exactSession, machineTarget))
+      : undefined;
+    return machineId && accountContext
+      ? await admitDirectTeamModelChange({ account: accountContext, sessionId, machineId, requestId, selection, context }) : null;
+  };
   /** The Session runs where nobody can write this person's record. This device can, so it saves the model choice. */
-  const saveModelIntentAsRequester = async (target: Readonly<{ sessionId: string; serverId?: string | null }>, ref: SessionModelRef, updatedAt: number) => {
+  const saveModelIntentAsRequester = async (target: Readonly<{ sessionId: string; serverId?: string | null }>, ref: SessionModelRef, updatedAt: number,
+    prepareDirectTeamModelCommit?: UiDirectTeamModelCommit) => {
     const nowMs = () => updatedAt;
     const candidate = 'source' in ref ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, ref, updatedAt: 0 }, nowMs })
       : createModelIntentMetadataCasCandidate({ selection: ref, nowMs });
     await sync.patchSessionMetadataWithRetry(target.sessionId, candidate.update, { serverId: target.serverId?.trim() || null,
+      ...(prepareDirectTeamModelCommit ? { prepareDirectTeamModelCommit } : {}),
       ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}) });
     return candidate.readState();
   };
@@ -6385,7 +6402,22 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!transition.ok) return projectSessionModelTransitionFailure(transition);
       if (unsavedIntent) {
         if (!ownsSession(sessionId)) return modelNotSaved;
-        await saveModelIntentAsRequester({ sessionId, serverId }, unsavedIntent.ref, unsavedIntent.updatedAt);
+        const { ref, updatedAt } = unsavedIntent;
+        // The choice that is cancelled may have taken the shared model from the Home; it is given back with the model.
+        const shared = 'source' in ref ? readTeamCredentialProviderModelSelection({ modelSelection: { v: 2, updatedAt, ref } }) : null;
+        const directChange = shared
+          ? await admitDirectSessionModel({ sessionId, serverId, requestId: randomUUID(), selection: shared, context }) : null;
+        // The computer is back on this model already, but the App and the Home keep the cancelled one until it is chosen again.
+        const notSaved = (reason: string) => projectSessionModelTransitionFailure({ ok: false, status: 'publication_failed_rolled_back',
+          activeSelection: transition.activeSelection, requestedSelection: projectSessionModelTransitionRequestedSelectionV1(ref),
+          ...(reason.trim() ? { reason } : {}) });
+        if (directChange && !directChange.ok) return notSaved(directChange.errorCode);
+        try {
+          await saveModelIntentAsRequester({ sessionId, serverId }, ref, updatedAt,
+            directChange && 'prepareCommit' in directChange ? directChange.prepareCommit : undefined);
+        } catch (error) {
+          return notSaved(projectPluginFailureText(error));
+        }
       }
       return transition;
     },
@@ -6441,16 +6473,8 @@ function deferActionPort<T>(create: () => T): () => T {
           details: { status: 'team_resource_active_transition_unsupported', reason: 'session_activated_before_team_resource_commit' },
         });
         try {
-          const machineId = requested.deliveryMode === 'direct' && accountContext && session.runtimePlacement?.kind !== 'home'
-            ? resolveSessionMachineId(normalizedSessionId, serverId ?? accountContext.serverId)
-              || readSharedSessionMachineId(session)
-              || await readAccountSessionControlTarget(accountContext, normalizedSessionId, args.context?.signal)
-                .then(({ session: exactSession, target: machineTarget }) => resolveSessionMessageMachineId(exactSession, machineTarget))
-            : undefined;
-          const directChange = machineId && accountContext ? await admitDirectTeamModelChange({
-            account: accountContext, sessionId: normalizedSessionId, machineId,
-            requestId: args.context?.actionRequestId ?? randomUUID(), selection: requested, context: args.context,
-          }) : null;
+          const directChange = await admitDirectSessionModel({ sessionId: normalizedSessionId, serverId,
+            requestId: args.context?.actionRequestId ?? randomUUID(), selection: requested, context: args.context });
           if (directChange && !directChange.ok) return directChange;
           const prepareDirectTeamModelCommit = directChange && 'prepareCommit' in directChange ? directChange.prepareCommit : undefined;
           await sync.patchSessionMetadataWithRetry(normalizedSessionId, candidate.update, {
