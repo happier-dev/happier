@@ -228,6 +228,20 @@ describe('Antigravity turn failures beyond the recognised messages', () => {
       .toMatchObject({ source: 'provider_status_error', code: 'provider_status_error' });
   });
 
+  it('reports a terminal failure after partial output when the conversation store cannot be read', async () => {
+    const error = await withConversationStore([], async (geminiHome) => {
+      await writeFile(join(geminiHome, 'antigravity-cli', 'conversations', 'sess_main.db'), 'invalid sqlite database');
+      return await runAgyTurn({
+        text: 'Partial response.\n⚠ Agent execution terminated due to error.\n',
+        processEnv: { GEMINI_HOME: geminiHome },
+      });
+    });
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.runtimeAuthClassification).toBeUndefined();
+    expect(classifyPrimarySessionRuntimeIssue({ provider: 'agy', cause: 'status_error', error, occurredAt: 1 }))
+      .toMatchObject({ source: 'provider_status_error', code: 'provider_status_error' });
+  });
+
   it('fails a refused turn as a usage limit of the selected account', async () => {
     const error = await runAgyTurn({ stopReason: 'refusal', processEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
       { kind: 'group', serviceId: 'antigravity', groupId: 'selected-pool', activeProfileId: 'selected-profile', fallbackProfileId: 'fallback', generation: 7 }]) } });

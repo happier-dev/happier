@@ -177,6 +177,7 @@ function modelAnsweredBeforeFailure(turnText: string | undefined, failureLine: s
 /**
  * Fail on a refusal or the CLI's terminal failure chunk. A warning after assistant text also
  * needs a native error record for this turn, since an ordinary reply can end in a warning quote.
+ * If the store is unreadable, keep a generic failure without triggering account recovery or a retry.
  */
 export function classifyAgyAssistantTurnFailure(params: Readonly<{
   text: string; lastMessageText?: string; turnText?: string; processEnv?: NodeJS.ProcessEnv; stopReason?: StopReason | null; providerSessionId?: string | null;
@@ -188,10 +189,13 @@ export function classifyAgyAssistantTurnFailure(params: Readonly<{
   const processEnv = params.processEnv ?? process.env;
   const selection = findConnectedServiceChildSelection(processEnv, 'antigravity');
   const message = chunk ?? 'Antigravity refused the turn (exhausted quota).';
-  const record = readAgyTurnErrorRecord(processEnv, params.providerSessionId ?? null);
+  const evidence = readAgyTurnErrorRecord(processEnv, params.providerSessionId ?? null);
+  const record = evidence?.kind === 'recorded' ? evidence.message : null;
   const answeredBeforeWarning = chunk !== undefined
     && modelAnsweredBeforeFailure(params.turnText ?? params.text, chunk);
-  if (answeredBeforeWarning && !record && !refusal) return null;
+  if (answeredBeforeWarning && !refusal && !record) {
+    return evidence?.kind === 'unreadable' ? new AgyTurnFailure(message) : null;
+  }
   const classification = classifyAgyFailureEvidence({ message, record, refusal, selection });
   const transient = !classification && !refusal && chunk !== undefined
     && NOT_FOUND_FAILURE.test(record ? `${chunk}\n${record}` : chunk)
