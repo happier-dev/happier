@@ -145,7 +145,7 @@ import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isWorkflowReview
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readCapturedSessionModel, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
-import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
+import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1, type BoundApprovalProfileV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
@@ -930,6 +930,27 @@ function resolveSessionStartPermission(ctx: ActionExecutorContext, requestedMode
     return { ok: false as const, error: createPermissionPolicyResult(ctx, permission.permissionDecision) };
   }
   return { ok: true as const, mode: permission.permissionDecision?.normalizedMode };
+}
+
+async function readActionBoundApprovalProfile(
+  deps: Pick<ActionExecutorDeps, 'readApprovalProfile'>,
+  id: string,
+  context: ActionExecutorContext,
+): Promise<BoundApprovalProfileV1 | ActionExecuteFailure> {
+  // A host that cannot read the named profile cannot use wider Account settings.
+  const builtInProfile = deps.readApprovalProfile ? null : getBuiltInApprovalProfileV1(id);
+  if (!deps.readApprovalProfile && !builtInProfile) {
+    return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+  }
+  try {
+    return deps.readApprovalProfile ? await deps.readApprovalProfile(id, context)
+      : { profile: builtInProfile, resolution: { status: 'available', requestedId: id } };
+  } catch (error) {
+    const refusal = !context.signal?.aborted && parseActionExecuteFailure(error);
+    if (refusal && refusal.errorCode === 'approval_context_unavailable') return refusal;
+    const errorCode = context.signal?.aborted ? 'cancelled' : 'approval_context_unavailable';
+    return withActionFailureCauseDiagnostic({ ok: false as const, errorCode, error: errorCode }, error, 'action.approval_profile.read');
+  }
 }
 
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
@@ -4334,22 +4355,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ctx = { ...ctx, sessionApprovalConsents };
     }
     if (!existingAdmission && !skipSessionApprovalReads && ctx.approvalProfileId && ctx.approvalProfile === undefined) {
-      // Built-in profiles are known everywhere. A host that cannot read the named profile must not
-      // fall back to the Account settings, which can allow more than the profile does.
-      const builtInProfile = deps.readApprovalProfile ? null : getBuiltInApprovalProfileV1(ctx.approvalProfileId);
-      if (!deps.readApprovalProfile && !builtInProfile) {
-        return { ok: false as const, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
-      }
-      try {
-        ctx = { ...ctx, approvalProfile: deps.readApprovalProfile
-          ? await deps.readApprovalProfile(ctx.approvalProfileId, ctx)
-          : { profile: builtInProfile, resolution: { status: 'available', requestedId: ctx.approvalProfileId } } };
-      } catch (error) {
-        const refusal = !ctx.signal?.aborted && parseActionExecuteFailure(error);
-        if (refusal && refusal.errorCode === 'approval_context_unavailable') return refusal;
-        const errorCode = ctx.signal?.aborted ? 'cancelled' : 'approval_context_unavailable';
-        return withActionFailureCauseDiagnostic({ ok: false as const, errorCode, error: errorCode }, error, 'action.approval_profile.read');
-      }
+      const approvalProfile = await readActionBoundApprovalProfile(deps, ctx.approvalProfileId, ctx);
+      if ('ok' in approvalProfile) return approvalProfile;
+      ctx = { ...ctx, approvalProfile };
     }
     const liveEnvironmentScope = existingAdmission?.approvalScope?.kind === 'environment' || spec.approvalScope === 'environment';
     // Home already admitted this Session write. The carrier supplies exposure
@@ -10249,7 +10257,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (dispatchSessionControls1Result !== null) return dispatchSessionControls1Result;
         const dispatchSessionLifecycle2Result = await dispatchSessionLifecycle2({ actionId, deps, parsed, ctx, data, sameHome: (left, right) => isSameHome(left, right, ctx), isDeferredApprovalResult, stopThenArchiveSession, executeHostChild });
         if (dispatchSessionLifecycle2Result !== null) return dispatchSessionLifecycle2Result;
-        const dispatchSessionWorkResult = await dispatchSessionWork({ actionId, data, deps, ctx, parsed });
+        const dispatchSessionWorkResult = await dispatchSessionWork({ actionId, data, deps, ctx, parsed },
+          readActionBoundApprovalProfile);
         if (dispatchSessionWorkResult !== null) return dispatchSessionWorkResult;
         const dispatchSessionTranscriptResult = await dispatchSessionTranscript({ actionId, data, deps, ctx });
         if (dispatchSessionTranscriptResult !== null) return dispatchSessionTranscriptResult;

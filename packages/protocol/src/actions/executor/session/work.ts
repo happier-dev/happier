@@ -1,4 +1,4 @@
-import { evaluateApprovalProfileSessionAttentionAutoDecisionV1 } from '../../approvalProfiles.js';
+import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, type BoundApprovalProfileV1 } from '../../approvalProfiles.js';
 import { readSessionAttentionTriggerCause } from '../../actionApprovalPolicy.js';
 import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '../../../activity/agentRequestSummary.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
@@ -18,11 +18,15 @@ import type { SessionStatusPendingRequestSelectorV1 } from '../../../sessions/co
 import type { SessionTasksSetInputV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowTriggerListResultV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
-import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
+import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 
 
 
-export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>): Promise<ActionExecuteResult | null> {
+export async function dispatchSessionWork(
+  inv: Pick<CoreInvocation, 'actionId' | 'data' | 'deps' | 'ctx' | 'parsed'>,
+  readApprovalProfile: (deps: Pick<ActionExecutorDeps, 'readApprovalProfile'>, id: string, context: ActionExecutorContext)
+    => Promise<BoundApprovalProfileV1 | ActionExecuteFailure>,
+): Promise<ActionExecuteResult | null> {
   const { actionId, data, deps, ctx, parsed } = inv;
   const requesterContext = ctx.authority || isAgentCaller(ctx) ? { context: ctx } : {};
   if (actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1 || actionId === 'session.wake.list' || actionId === 'session.wake.cancel') {
@@ -89,8 +93,19 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
               ? { ...status, triggeringQuestionDecision: { allowed: false, reason: refusal } }
               : status);
           }
+          const answerProfileId = ctx.triggeringQuestionApprovalProfileId;
+          let profile = ctx.approvalProfile?.profile;
+          if (evidence.attentionKind && answerProfileId !== undefined) {
+            if (answerProfileId === null) {
+              profile = null;
+            } else {
+              const bound = await readApprovalProfile(deps, answerProfileId, ctx);
+              if ('ok' in bound) return bound;
+              profile = bound.profile;
+            }
+          }
           const decision = evidence.attentionKind ? evaluateApprovalProfileSessionAttentionAutoDecisionV1({
-            profile: ctx.approvalProfile?.profile, actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
+            profile, actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
             attentionKind: evidence.attentionKind, safety: 'safe', projectId: ctx.sessionAttentionProjectId, question,
           }) : { allowed: false, reason: 'no_triggering_question' };
           return completeActionResult({ ...status, triggeringQuestionDecision: decision });

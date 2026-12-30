@@ -50,6 +50,14 @@ async function readRunWorkSessionIds(runId: string, readFinishedSteps: ReadWorkf
   return [...new Set((await readFinishedSteps()).flatMap(step => step.runId === runId ? readStepWorkSessionId(step) ?? [] : []))];
 }
 
+export function readWorkflowActionApprovalProfileId(execution: Readonly<{
+  approvalProfileId?: string | null;
+  origin?: WorkflowAcceptedOriginV1;
+}>): string | null | undefined {
+  return execution.approvalProfileId !== undefined
+    ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
+}
+
 /** Host-private context from an accepted Workflow execution, never Action input. */
 export function buildWorkflowActionContext(execution: Readonly<{
   runId: string;
@@ -80,8 +88,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const starter = execution.origin?.authenticatedStarterV1;
   const starterSurface = execution.origin?.actionPolicy?.surface;
   const automationId = execution.automationId ?? (execution.source?.kind === 'automation' ? execution.source.automationId : undefined);
-  const approvalProfileId = execution.approvalProfileId !== undefined
-    ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
+  const approvalProfileId = readWorkflowActionApprovalProfileId(execution);
   const approvalProfileSource = execution.workflowApprovalProfileSource
     ?? (execution.approvalProfileId === undefined ? execution.origin?.actionPolicy?.approvalProfileSource : undefined);
   const approvalProfileTeamOrGroupDerived = execution.approvalProfileId === undefined

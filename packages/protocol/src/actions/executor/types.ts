@@ -780,6 +780,8 @@ export type ActionExecutorContext = Readonly<{
   automaticDeploymentSourceOwner?: ActionExecutorContext['automaticDeploymentOwner'];
   /** Host-bound source Session project identity for scoped sessionAttention approval bounds. */
   sessionAttentionProjectId?: string | null;
+  /** Host-only profile of the linked answer step, when it differs from the status step's profile. */
+  triggeringQuestionApprovalProfileId?: string | null;
   /** Host-only decision from the status Action that produced this Run's triggering question. */
   triggeringQuestionDecision?: import('../approvalProfiles.js').ApprovalProfileSessionAttentionDecisionV1;
   /** Existing invocation's host transport, retained across contributed dispatch; never wire authority. */

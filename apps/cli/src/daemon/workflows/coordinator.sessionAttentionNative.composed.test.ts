@@ -11,6 +11,7 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { describeApprovalRequestFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { SessionQuestionKindV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { projectWorkflowSessionAttentionEventOccurrenceV1, sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
@@ -79,6 +80,7 @@ async function createPendingNativeRequest(
   kind: 'user_action' | 'permission', mode: 'plain' | 'e2ee' = 'plain',
   question?: Readonly<{ kind: SessionQuestionKindV1; lasting?: boolean; isSecret?: boolean; privateField?: boolean }>,
   nativeChoices: ReturnType<typeof buildOpenCodePermissionApprovalRequest>['nativeChoices'] = permissionChoices('provider-approval-a'),
+  sourceProjectId?: string,
 ) {
   const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
   const published = createDeferred<void>();
@@ -130,7 +132,7 @@ async function createPendingNativeRequest(
   const evidence = buildSessionUserActionRequiredLifecycleOccurrence({ sessionId, occurrence });
   const cause = buildLifecycleCause({ triggerId: 'native-attention', triggerRevision: 1,
     definition: { kind: 'sessionLifecycle', events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
-    occurrence: evidence });
+    occurrence: evidence, sourceProjectId });
   const personContext = () => ({ signal: new AbortController().signal,
     authorization: { kind: 'session.permission.respond' as const, sessionId,
       actor: { kind: 'accountUser' as const, accountId: 'native-owner', relationship: 'owner' as const } } });
@@ -208,7 +210,8 @@ const legacyQuestionDefinition = WorkflowDefinitionV1Schema.parse({ ...questionD
 function createCoordinator(native: Awaited<ReturnType<typeof createPendingNativeRequest>>,
   executeStep: Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep'], ownStepWithoutProfile = false, ask = false,
   persistence = { store: createInMemoryWorkflowCoordinatorStore(), approval: null as ApprovalRequestV2 | null },
-  disconnectAfterApproval = false) {
+  disconnectAfterApproval = false,
+  savedProfiles?: readonly ReturnType<typeof ApprovalProfileV1Schema.parse>[]) {
   const profile = ApprovalProfileV1Schema.parse({ id: 'native-safe', name: 'Native safe', actions: {
     'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false,
       ...(native.question ? { allowedQuestionKinds: ['wording'], allowedProjectIds: ['shop'] } : {}) } },
@@ -218,15 +221,19 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
     },
   } });
   const { store } = persistence;
+  const readStatus = vi.fn(native.cli.sessionStatusGet);
   const artifactId = 'native-answer-approval';
   let disconnected = false;
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
-    sessionStatusGet: native.cli.sessionStatusGet, sessionUserActionAnswer: native.cli.sessionUserActionAnswer,
+    sessionStatusGet: readStatus, sessionUserActionAnswer: native.cli.sessionUserActionAnswer,
     sessionPermissionRespond: native.cli.sessionPermissionRespond,
     notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
     ...(ownStepWithoutProfile ? { readActionsSettings: () => accountSettingsParse({}).actionsSettingsV1 } : {}),
+    ...(ask || savedProfiles ? {
+      readApprovalProfile: id => bindApprovalProfileV1(
+        (savedProfiles ?? [profile]).map(profile => ({ id: profile.id, profile })), id),
+    } : {}),
     ...(ask ? {
-      readApprovalProfile: id => bindApprovalProfileV1([{ id: profile.id, profile }], id),
       approvalsCreate: async ({ request }) => {
         persistence.approval = ApprovalRequestV2Schema.parse(request);
         return { artifactId };
@@ -251,8 +258,9 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
       buildContext: async execution => {
         const built = buildWorkflowActionContext({ ...execution, automationId: 'native-automation' });
         const context = { ...built, runtimeAccountId: 'native-owner', expectedAccountId: 'native-owner', defaultSessionId: sessionId,
-          ...(native.question ? { sessionAttentionProjectId: 'shop' } : {}),
+          ...(native.question && !savedProfiles ? { sessionAttentionProjectId: 'shop' } : {}),
           ...(ask ? { serverId: homeId, serverIdentityId: homeId, defaultSessionMachineId: 'machine-1' } : {}) };
+        if (savedProfiles) return context;
         return ownStepWithoutProfile
           ? { ...context, actionCaller: { ...built.actionCaller!, stepSavedByOwner: true } as typeof built.actionCaller }
           : { ...context, approvalProfileId: profile.id,
@@ -260,7 +268,7 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
       },
     },
   });
-  return { store, persistence, readApproval: () => persistence.approval,
+  return { store, persistence, readStatus, readApproval: () => persistence.approval,
     replayApproval: () => executor.replayApprovedApprovalRequest({
       artifactId, callerAuthority: 'present_user',
       currentAccount: { accountId: 'native-owner', serverId: homeId, serverIdentityId: homeId },
@@ -271,17 +279,24 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
     run: (definition: WorkflowDefinitionV1 = native.question ? questionDefinition : legacyQuestionDefinition, manual = false) => coordinator.run({ runId: 'native-attention-run',
     definition, inputs: definition.inputs?.some(input => input.name === 'sourceSessionId') ? { sourceSessionId: sessionId } : {},
     executionTarget: { kind: 'detached_run' },
-    ...(ask ? { origin: { kind: 'direct', originSessionId: sessionId, actionRequestAttributionV1: {
-      requestRef: 'native-attention', requester: { serverId: homeId, accountId: 'native-owner' },
-      persona: { serverId: homeId, sessionId }, origin: null,
-    } } } : {}),
+    ...(savedProfiles ? { source: { kind: 'automation', automationId: 'native-automation', definitionId: 'native-triage',
+      revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: 'native-owner' } } } : {}),
+    ...(savedProfiles || ask ? { origin: { kind: 'direct', originSessionId: sessionId,
+      ...(savedProfiles ? { startApprovedBy: { accountId: 'native-owner' },
+        actionPolicy: { surface: 'agent', authority: 'account_automation' } } : {}),
+      ...(ask ? { actionRequestAttributionV1: {
+        requestRef: 'native-attention', requester: { serverId: homeId, accountId: 'native-owner' },
+        persona: { serverId: homeId, sessionId }, origin: null,
+      } } : {}),
+    } } : {}),
     ...(!manual ? { automationCause: native.cause,
       triggerEventValues: sealWorkflowTriggerEventValuesV1([definition], projectWorkflowSessionAttentionEventOccurrenceV1(native.cause)),
     } : {}),
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) };
 }
 
-function createClassifierTransport(decision: 'answer' | 'empty_answer' | 'missing_answer' | 'abstain' | 'error' | 'timeout', selectedAnswer: string = yesId) {
+function createClassifierTransport(decision: 'answer' | 'empty_answer' | 'missing_answer' | 'abstain' | 'error' | 'timeout', selectedAnswer: string = yesId,
+  savedProfiles?: readonly ReturnType<typeof ApprovalProfileV1Schema.parse>[]) {
   const started = vi.fn();
   let localInputId = '';
   let sink: ExecutionRunWorkflowObservationSink | null = null;
@@ -290,6 +305,8 @@ function createClassifierTransport(decision: 'answer' | 'empty_answer' | 'missin
     resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     buildActionContext: execution => buildWorkflowActionContext(execution),
     actionExecutor: createActionExecutor({
+      ...(savedProfiles ? { readApprovalProfile: id => bindApprovalProfileV1(
+        savedProfiles.map(profile => ({ id: profile.id, profile })), id) } : {}),
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
       // These ports are daemon RPC boundaries. The detached step executor,
       // Action admission, result decoder and observation deadline remain real.
@@ -344,6 +361,103 @@ describe('D3 native request producer → Workflow → registered permission owne
       });
     } finally { await native.close(); }
   });
+  it.each([
+    { sourceProject: 'shop', defaultProject: 'shop', answerProject: 'shop', outcome: 'succeeded' },
+    { sourceProject: 'shop', defaultProject: 'shop', answerProject: 'studio', outcome: 'skipped' },
+    { sourceProject: 'shop', defaultProject: 'studio', answerProject: 'shop', outcome: 'succeeded' },
+    { sourceProject: 'studio', defaultProject: 'studio', answerProject: 'shop', outcome: 'skipped' },
+    { sourceProject: 'studio', defaultProject: 'shop', answerProject: 'studio', outcome: 'paused', ask: true },
+  ] as const)('uses the answer scope for a $sourceProject question with a $defaultProject default and a $answerProject answer ($outcome)',
+    async row => {
+      const explicitAsk = 'ask' in row && row.ask;
+      const native = await createPendingNativeRequest('user_action', mode, { kind: 'wording' }, undefined, row.sourceProject);
+      try {
+        const profile = (id: string, projectId: string, ask: boolean) => ApprovalProfileV1Schema.parse({
+          id, name: id, actions: {
+            'session.user_action.answer': {
+              sessionAttention: { allowedAttentionKinds: ['decision'], allowedQuestionKinds: ['wording'], allowedProjectIds: [projectId] },
+              ...(ask ? { approvalRequiredSurfaces: ['agent'] } : {}),
+            },
+          },
+        });
+        const defaultProfile = profile('default-profile', row.defaultProject, false);
+        const answerProfile = row.defaultProject === row.answerProject
+          ? defaultProfile : profile('answer-profile', row.answerProject, explicitAsk);
+        const savedProfiles = answerProfile === defaultProfile ? [defaultProfile] : [defaultProfile, answerProfile];
+        const definition = updateWorkflowBlock({
+          ...questionDefinition, defaults: { ...questionDefinition.defaults, approvalProfileId: defaultProfile.id },
+        }, 'submit-answer', block => {
+          if (block.kind !== 'action') throw new Error('Expected the starter answer Action');
+          return { ...block, execution: { ...block.execution, approvalProfileId: answerProfile.id } };
+        });
+        const classifier = createClassifierTransport('answer', 'Revised wording', savedProfiles);
+        const workflow = createCoordinator(native, classifier.executeStep, false, explicitAsk, undefined, undefined, savedProfiles);
+
+        const result = await workflow.run(definition);
+        const statusReads = workflow.readStatus.mock.calls.filter(([request]) => request.live !== undefined);
+        expect(statusReads).toHaveLength(1);
+        if (!explicitAsk) expect(workflow.readStatus).toHaveBeenCalledTimes(1);
+        const state = native.session.getAgentStateSnapshot();
+        if (row.outcome === 'skipped') {
+          expect(result).toMatchObject({ state: 'skipped', skippedReason: 'no_work', skippedSummary: 'project_not_allowed' });
+          expect(classifier.started).not.toHaveBeenCalled();
+        } else if (row.outcome === 'paused') {
+          expect(result).toMatchObject({ state: 'paused', reason: 'approval_required' });
+          expect(workflow.readApproval()).toMatchObject({ status: 'open', actionArgs: { requestId: 'native-request' } });
+          // The existing Ask preview loads the question to display to the person.
+          expect(workflow.readStatus).toHaveBeenCalledTimes(2);
+        } else {
+          expect(result).toMatchObject({ state: 'succeeded' });
+          expect(state?.requests?.['native-request']).toBeUndefined();
+          expect(state?.completedRequests?.['native-request']).toMatchObject({
+            answeredBy: { kind: 'automation' }, structuredAnswersV1: { [questionId]: ['Revised wording'] },
+          });
+          return;
+        }
+        expect(state?.requests?.['native-request']).toBeDefined();
+        expect(boundary.rpc).not.toHaveBeenCalledWith(expect.objectContaining({ method: `${sessionId}:session.user_action.answer` }));
+      } finally { await native.close(); }
+    });
+
+  it.each([
+    { name: 'answers when two linked answer steps share one profile', kinds: ['wording'], shared: true, gate: true, answered: true },
+    { name: 'keeps the question with the person when two linked answer steps differ and nothing reads the refusal',
+      kinds: undefined, shared: false, gate: false, answered: false },
+  ])('$name', async ({ kinds, shared, gate, answered }) => {
+    const native = await createPendingNativeRequest('user_action', mode, { kind: 'wording' }, undefined, 'shop');
+    try {
+      const savedProfiles = ['answer-profile', 'other-profile'].map(id => ApprovalProfileV1Schema.parse({ id, name: id, actions: {
+        'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowedProjectIds: ['shop'],
+          ...(kinds ? { allowedQuestionKinds: kinds } : {}) } },
+      } }));
+      let secondAnswer: WorkflowDefinitionV1['blocks'][number] | undefined;
+      const withAnswer = updateWorkflowBlock({ ...questionDefinition,
+        defaults: { ...questionDefinition.defaults, approvalProfileId: 'answer-profile' } }, 'submit-answer', block => {
+        if (block.kind !== 'action') throw new Error('Expected the starter answer Action');
+        secondAnswer = { ...block, id: 'submit-other-answer',
+          execution: { ...block.execution, approvalProfileId: shared ? 'answer-profile' : 'other-profile' } };
+        return block;
+      });
+      const definition = updateWorkflowBlock(withAnswer, 'act', block => {
+        if (block.kind !== 'if') throw new Error('Expected the starter branch');
+        return { ...block, then: [secondAnswer!, ...block.then] };
+      });
+      const classifier = createClassifierTransport('answer', 'Revised wording', savedProfiles);
+      const workflow = createCoordinator(native, classifier.executeStep, false, true, undefined, undefined, savedProfiles);
+
+      const result = await workflow.run(gate ? definition
+        : { ...definition, blocks: definition.blocks.filter(block => block.id !== 'gate') });
+      const state = native.session.getAgentStateSnapshot();
+      if (answered) {
+        expect(result).toMatchObject({ state: 'succeeded' });
+        expect(state?.completedRequests?.['native-request']).toMatchObject({ answeredBy: { kind: 'automation' } });
+      } else {
+        expect(result).toMatchObject({ state: 'paused', reason: 'approval_required' });
+        expect(state?.requests?.['native-request']).toBeDefined();
+      }
+    } finally { await native.close(); }
+  });
+
   it('keeps a legacy unlabelled question with the person before starting a scout', async () => {
     const native = await createPendingNativeRequest('user_action', mode);
     try {
