@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_13d51c23e950175d, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_25dd7b6d31302699, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2a4fc0726273cc77, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_7ee2ffbd7ed72a2e, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_b0a8711fdb4e3060, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_d0ebff022bfddc99, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_13d51c23e950175d, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_40caf2c13d8ef018, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_96f9822fca0e6379, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_b0a8711fdb4e3060, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_d0ebff022bfddc99, ActionDtoShape_da7580327fa8063b, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionTranscriptsActionInputById = {
@@ -103,7 +103,7 @@ export type SessionTranscriptsActionResultById = {
         reply: {
             v: 1;
             status: 'available';
-            progress: ActionDtoShape_2a4fc0726273cc77;
+            progress: ActionDtoShape_40caf2c13d8ef018;
             verifiedPersonQuestion?: true | undefined;
             recipient?: ActionDtoShape_731723e8c29b7659;
             returnRecipient?: ActionDtoShape_731723e8c29b7659;
@@ -128,7 +128,7 @@ export type SessionTranscriptsActionResultById = {
         } | {
             kind: 'failed';
             message: string;
-            runtimeIssueV1?: ActionDtoShape_7ee2ffbd7ed72a2e;
+            runtimeIssueV1?: ActionDtoShape_da7580327fa8063b;
             usage?: ActionDtoShape_1eb71fe3d50135eb;
         } | {
             kind: 'final_text';
@@ -207,7 +207,7 @@ export type SessionTranscriptsActionResultById = {
             surfaceItemReference?: ActionDtoShape_117d6137ce55c4ec;
             deliveryResolution?: ActionDtoShape_da872101393cd06a;
             reactionWithdrawn?: true | undefined;
-            notDelivered?: ActionDtoShape_25dd7b6d31302699;
+            notDelivered?: ActionDtoShape_96f9822fca0e6379;
             pendingOwnsTranscript?: true | undefined;
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
@@ -237,7 +237,7 @@ export type SessionTranscriptsActionResultById = {
             surfaceItemReference?: ActionDtoShape_117d6137ce55c4ec;
             deliveryResolution?: ActionDtoShape_da872101393cd06a;
             reactionWithdrawn?: true | undefined;
-            notDelivered?: ActionDtoShape_25dd7b6d31302699;
+            notDelivered?: ActionDtoShape_96f9822fca0e6379;
             pendingOwnsTranscript?: true | undefined;
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;

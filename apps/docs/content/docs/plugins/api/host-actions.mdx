@@ -952,7 +952,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `action.spec.get`
 
-**Get action spec** — Get a Happier action spec, hints, examples and invoking Session context. When schemaSections are listed, read one with the same id and its schemaPath. A section may list fields or continuation pages. Omit schemaPath for the overview. Section-local # references resolve against the original inputSchema, outputSchema or terminalOutputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to &#123;kind:"home"&#125; for Home. Never guess serverId/accountId.
+**Get action spec** — Get a Happier action spec, hints, examples and invoking Session context. When schemaSections are listed, read one with the same id and its schemaPath; never guess a path. A section may list fields or continuation pages. Omit schemaPath for the overview. Section-local # references resolve against the original inputSchema, outputSchema or terminalOutputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to &#123;kind:"home"&#125; for Home. Never guess serverId/accountId.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -23876,6 +23876,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `v` (number): V
 - `sessionId` (text, required): Session id
 - `subjects` (json, required): Subjects
+- `includeRecipientReadAccess` (boolean): Include recipient read access
 
 ## `session.access.context.set`
 
@@ -23955,6 +23956,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `subject` (json, required): Subject
 - `accessLevel` (select, required): Access level
 - `canApprovePermissions` (boolean, required): Can approve permissions
+- `atLeastView` (boolean): At least view
 - `requiredTeamCredential` (json): Required team credential
 
 ## `session.access.grants.list`
@@ -29970,6 +29972,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `managedTeamDefaults` (json): Team member defaults
 - `managedGroupDefaults` (json): Group member defaults
 - `managedSettings` (json): Member setting choices
+- `managedFixedSetting` (json): Team requirement
 - `v` (number): V
 - `userBrowserExtension` (select): User browser extension
 - `previousAuthenticationPolicy` (json): Previous authentication policy

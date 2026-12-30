@@ -11779,6 +11779,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.hold.reason": "Warum? (optional)",
   "plugins.triage.tasks.hold.running": "Agenten, die schon arbeiten, machen ihre Aufgabe fertig.",
   "plugins.triage.tasks.hold.shared": "Wem du nur eine einzelne Aufgabe gegeben hast, kann sie weiterhin beginnen.",
+  "plugins.triage.tasks.hold.startDisabled": "Neue Arbeit pausiert",
   "plugins.triage.tasks.hold.title": "Neue Arbeit pausiert",
   "plugins.triage.tasks.hold.with": "Pausiert mit {title}",
   "plugins.triage.tasks.hold.working.one": "{count} arbeitet noch",

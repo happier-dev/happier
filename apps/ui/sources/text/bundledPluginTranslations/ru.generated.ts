@@ -11781,6 +11781,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.hold.reason": "Почему? (необязательно)",
   "plugins.triage.tasks.hold.running": "Агенты, которые уже работают, закончат.",
   "plugins.triage.tasks.hold.shared": "Те, кому вы дали только одну задачу, всё ещё могут её начать.",
+  "plugins.triage.tasks.hold.startDisabled": "Новая работа приостановлена",
   "plugins.triage.tasks.hold.title": "Новая работа приостановлена",
   "plugins.triage.tasks.hold.with": "Приостановлено вместе с {title}",
   "plugins.triage.tasks.hold.working.one": "{count} ещё работает",

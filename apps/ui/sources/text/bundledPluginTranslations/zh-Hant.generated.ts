@@ -11779,6 +11779,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.hold.reason": "原因（選填）",
   "plugins.triage.tasks.hold.running": "已經在工作的代理會繼續完成。",
   "plugins.triage.tasks.hold.shared": "只從你這裡得到單一任務的人仍然可以開始該任務。",
+  "plugins.triage.tasks.hold.startDisabled": "新工作已暫停",
   "plugins.triage.tasks.hold.title": "新工作已暫停",
   "plugins.triage.tasks.hold.with": "隨 {title} 一起暫停",
   "plugins.triage.tasks.hold.working.one": "{count} 個仍在工作",
