@@ -89,10 +89,12 @@ it('says why an approved second opinion asked nobody', () => {
         reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code: 'preview_changed' });
 });
 
-it('reuses the Session start reason when an approved opinion could not start its reviewer', () => {
+it.each([
+    ['session.target_preparation', 'machine_target_not_current', 'session.startFailure.cause.admission_unavailable'],
+    ['session.launch', 'filesystem_identity_custody_unavailable', 'errors.agentIsolationUnavailable'],
+] as const)('reuses the Session start reason when an approved opinion could not start its reviewer (%s)', (phase, causeCode, reason) => {
     const errorCode = 'spawn_failed';
-    const failureCause = { phase: 'session.target_preparation', errorClass: 'Error',
-        errorCode: 'machine_target_not_current', httpStatus: null };
+    const failureCause = { phase, errorClass: 'Error', errorCode: causeCode, httpStatus: null };
     const request = ApprovalRequestV2Schema.parse({
         v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId: 'source' },
         requestedSurface: 'agent', actionId: 'discussion.second_opinion.start', actionArgs: { question: 'What would you change?' },
@@ -109,7 +111,7 @@ it('reuses the Session start reason when an approved opinion could not start its
     });
     const failure = readApprovalExecutionFailure(request);
     if (!failure) throw new Error('Missing reviewer invite refusal');
-    const expected = { reason: t('session.startFailure.cause.admission_unavailable'), code: errorCode, message: null };
+    const expected = { reason: t(reason), code: errorCode, message: null };
     expect.soft(presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'))).toMatchObject(expected);
     expect(presentApprovalFailureOutcome(request, failure)).toMatchObject(expected);
 });

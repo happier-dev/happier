@@ -339,7 +339,7 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
             message: failure.error, rawDetails: failure.details })),
         message: null, code: failure.errorCode ?? null, technicalDetails, recoveryAction: null,
     };
-    if (scope === undefined && failure.errorCode === 'spawn_failed' && cause?.phase === 'session.target_preparation') {
+    if (scope === undefined && failure.errorCode === 'spawn_failed' && cause && !readProviderRefusalCodeV1(failure)) {
         const reason = presentSessionStartupFailureCause(cause.errorCode);
         if (reason) return { reason, message: null, code: failure.errorCode, technicalDetails, recoveryAction: null };
     }
