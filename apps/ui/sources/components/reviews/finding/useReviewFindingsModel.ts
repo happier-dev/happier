@@ -14,6 +14,8 @@ import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestio
 import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
+import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
     type ReviewFindingRoundContextV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
@@ -42,7 +44,7 @@ import { filterVisibleMachines } from '@/sync/domains/machines/resolveServerScop
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
-import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
+import { buildReviewFindingTaskDraft, projectReviewFindingRoots, projectReviewFindingThreadComments } from './reviewFindingRoots';
 import type { FindingReviewers } from '../detail/useFindingReviewers';
 import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
 import { reviewRosterOf, reviewRoundReviewerIdentity, reviewRoundReviewerName } from '../reviewRoundReviewers';
@@ -205,8 +207,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const memberByRunId = React.useMemo(() => new Map(members.map((member) => [member.runId, member] as const)), [members]);
     const rows = React.useMemo(() => record ? [] : sortReviewFindingRows(mergeReviewFindings(members)), [members, Boolean(record)]);
     const rowById = React.useMemo(() => new Map(rows.map((row) => [row.rowId, row] as const)), [rows]);
-    const native = React.useMemo(() => projectReviewFindingRoots(recordReviewId ?? '', record?.comments ?? EMPTY_COMMENTS),
-        [record?.comments, recordReviewId]);
+    const roundOrdinal = record?.round.roundOrdinal;
+    const native = React.useMemo(() => projectReviewFindingRoots(recordReviewId ?? '', record?.comments ?? EMPTY_COMMENTS, roundOrdinal),
+        [record?.comments, recordReviewId, roundOrdinal]);
     const { rows: sealedRows, unavailableFindings } = native;
     const rootById = React.useMemo(() => new Map(sealedRows.map(row => [row.rowId, row.comment] as const)), [sealedRows]);
     // Retained payloads keep the current reviewer's local finding id; durable roots may originate in an older round.
@@ -267,11 +270,14 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         return failure;
     }, []);
     const [isApplying, setIsApplying] = React.useState(false);
+    const [pendingApply, setPendingApply] = React.useState<Readonly<{
+        accountLifetime: ServerAccountScopeLifetime; sessionId: string; localIds: readonly string[];
+    }> | null>(null);
     const threadEntriesByRowId = React.useMemo(() => {
         const entriesByRowId = new Map<string, ReviewFindingThreadEntryView[]>();
         if (record) {
             const rowByThreadId = new Map(sealedRows.map(row => [row.comment.threadId, row]));
-            for (const comment of record.comments) {
+            for (const comment of projectReviewFindingThreadComments(record.comments, record.round.roundOrdinal, record.rounds)) {
                 if (!comment.parentCommentId) continue;
                 const row = rowByThreadId.get(comment.threadId);
                 if (!row) continue;
@@ -511,6 +517,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const capturedLifetime = accountLifetime;
         if (!canActRef.current || !scope || !sessionId || !capturedLifetime?.isCurrent() || hasPendingDecisions || acceptedCount === 0) return false;
         setError(null);
+        setPendingApply(null);
         setIsApplying(true);
         try {
             let results: readonly unknown[];
@@ -538,15 +545,19 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                     }),
                 })) })];
             }
-            // The Session can refuse the message although the Action itself settled.
-            const parsed = results.map(value => ReviewFindingsApplyResultV1Schema.parse(value));
-            for (const result of parsed) {
-                if (result.status === 'rejected') {
-                    recordFailure({ ok: false, errorCode: result.code, error: result.code }, t('session.reviewFindings.errors.applyAcceptedFailed'));
-                    return false;
-                }
-            }
-            return parsed.some(result => result.status !== 'unchanged');
+            const messages = results.map(value => ReviewFindingsApplyResultV1Schema.parse(value))
+                .filter(result => result.status !== 'unchanged');
+            const admissions = messages.map(readSessionComposerMessageAdmission);
+            // Pending already owns the exact operation. Keep its address so a retry never prepares the findings again.
+            const localIds = admissions.flatMap(admission => admission.kind === 'unaccepted'
+                && admission.receipt?.status === 'outcomeUnknown' && admission.code === SESSION_INPUT_PENDING_CODE
+                ? [admission.receipt.localId] : []);
+            if (localIds.length > 0) setPendingApply({ accountLifetime: capturedLifetime, sessionId, localIds });
+            const unaccepted = admissions.find(admission => admission.kind === 'unaccepted');
+            if (!unaccepted) return messages.length > 0;
+            recordFailure({ ok: false, errorCode: unaccepted.code, error: unaccepted.code, details: unaccepted.receipt },
+                t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return false;
         } catch (e) {
             if (followUpExecution.isCurrent()) recordFailure(e, t('session.reviewFindings.errors.applyAcceptedFailed'));
             return false;
@@ -554,6 +565,25 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             setIsApplying(false);
         }
     }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, members, recordFailure, reviewId, scope, commentIdsForRows]);
+
+    const retryApply = React.useCallback(async (): Promise<string | null> => {
+        if (!pendingApply || pendingApply.accountLifetime !== accountLifetime || !accountLifetime?.isCurrent()
+            || !canActRef.current || isApplying) return null;
+        setIsApplying(true);
+        setError(null);
+        try {
+            await Promise.all(pendingApply.localIds.map(localId => followUpExecution.executeValue('session.pending.retry', {
+                sessionId: pendingApply.sessionId, localId,
+            })));
+            setPendingApply(null);
+            return pendingApply.sessionId;
+        } catch (error) {
+            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return null;
+        } finally {
+            setIsApplying(false);
+        }
+    }, [accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, isApplying, pendingApply, recordFailure]);
 
     /** The Review Action prepares one fresh prompt; each destination keeps its own admission and approval. */
     const applyPreparedPrompt = React.useCallback(async (destination: 'newSession' | 'clipboard', rowIds?: readonly string[]): Promise<boolean> => {
@@ -753,6 +783,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             eligible: eligibleForImplementation,
             run: () => { fireAndForget(implementFixes(sessionId), { tag: 'useReviewFindingsModel.implementFixes' }); },
             runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
+            retryInSession: pendingApply?.accountLifetime === accountLifetime ? retryApply : null,
             runInNewSession: (rowIds?: readonly string[]) => applyPreparedPrompt('newSession', rowIds),
             copyPrompt: (rowIds?: readonly string[]) => applyPreparedPrompt('clipboard', rowIds),
             busy: isApplying,

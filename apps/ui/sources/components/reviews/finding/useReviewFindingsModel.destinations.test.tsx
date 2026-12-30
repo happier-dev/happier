@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import '@/sync/ops/actions/defaultActionExecutor';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -12,8 +12,15 @@ import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAv
 import { storage } from '@/sync/domains/state/storage';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainMachineRowFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { useReviewFindingsModel } from './useReviewFindingsModel';
@@ -98,6 +105,68 @@ it('retains the admitted Action refusal when asking a reviewer or implementing a
         await waitForHomeGovernance(() => expect(hook.getCurrent().implement.busy).toBe(false));
         expect(hook.getCurrent()).toMatchObject({ failure: { errorCode: 'action_disabled', requestId: expect.any(String) } });
     } finally { await hook.unmount(); }
+});
+
+it('retries the saved Session delivery after a lost reply and reads eligibility only for a fresh Apply', async () => {
+    const machineId = 'fix-computer';
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: 1 };
+    homes.answer(serverId, 'GET /v1/features', { body: features });
+    homes.answer(serverId, 'GET /v1/features/authenticated', { body: features });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://review-prepared.test', accountId: 'alice',
+        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        const target = installSessionActionFixture({ homes, storage, serverId, session: {
+            id: 'target-session', ownerAccountId: 'alice', encryptionMode: 'plain', active: false,
+            metadata: { path: '/repo', host: 'tester.local', homeDir: '/home/alice', machineId, flavor: 'codex' },
+        } });
+        const computer = createMachineFixture({ id: machineId, active: false, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [computer]);
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'alice', machine: computer });
+        homes.answer(serverId, `GET /v1/machines/${machineId}`, { body: { machine } });
+        homes.answer(serverId, 'GET /v1/machines', { body: [machine] });
+        homes.answer(serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
+        const posted: unknown[] = [];
+        const committed = new Map<string, unknown>();
+        homes.answer(serverId, `POST /v2/sessions/${target.id}/pending`, { select: input => {
+            if (!input || typeof input !== 'object') throw new Error('Expected the Pending enqueue body');
+            const localId = PendingLocalIdSchema.parse(Reflect.get(input, 'localId'));
+            const didWrite = !committed.has(localId);
+            posted.push(input);
+            if (didWrite) committed.set(localId, input);
+            if (posted.length === 1) return { body: {} }; // The Home committed before losing the response.
+            return { body: { pending: { localId }, didWrite, requestedAction: Reflect.get(input, 'requestedAction') } };
+        } });
+        homes.answer(serverId, `GET /v2/sessions/${target.id}/pending`, { body: { pending: [] } });
+
+        const hook = await mountModel(true, [root.id]);
+        try {
+            await act(async () => { expect(await hook.getCurrent().implement.runInSession(target.id)).toBe(false); });
+            expect(posted).toHaveLength(1);
+            expect(hook.getCurrent().failure?.errorCode).toBe('session_input_pending');
+
+            serveComments([{ ...root, reviewTriageStatus: 'reject', serverRevision: 2 }]);
+            await act(async () => { expect(await hook.getCurrent().implement.retryInSession?.()).toBe(target.id); });
+            expect(posted).toHaveLength(2);
+            expect(posted[1]).toEqual(posted[0]);
+            expect(committed.size).toBe(1);
+            expect(hook.getCurrent().implement.retryInSession).toBeNull();
+
+            await act(async () => { expect(await hook.getCurrent().implement.runInSession(target.id)).toBe(false); });
+            expect(posted).toHaveLength(2);
+
+            const revised = { ...root, body: 'Newly accepted version.', serverRevision: 3 };
+            serveComments([revised]);
+            await act(async () => { expect(await hook.getCurrent().implement.runInSession(target.id)).toBe(true); });
+            expect(posted).toHaveLength(3);
+            expect(committed.size).toBe(2);
+            expect(JSON.stringify(posted[2])).toContain(revised.body);
+        } finally { await hook.unmount(); }
+    } finally { await connection.dispose(); }
 });
 
 it('prepares only selected canonical accepted findings while leaving the other accepted finding out', async () => {

@@ -662,16 +662,21 @@ describe('createActionExecutor (review comments)', () => {
     })]);
   });
 
-  it('sends the approved Fix of a Workflow step as the step that asked', async () => {
+  it('delivers an approved Workflow Fix and sends only the still-open selection on a fresh Apply', async () => {
+    const firstFindingText = 'Rename the helper';
+    const retryFindingText = 'Retry the failed connection.';
     const comment = ReviewCommentV1Schema.parse({
       v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
       runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
-      body: 'Rename the helper', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      body: firstFindingText, bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
       anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'workflow', runId: 'run' }, state: 'open', reviewTriageStatus: 'accept', serverRevision: 1, createdAt: 1, updatedAt: 1,
     });
+    const retry = ReviewCommentV1Schema.parse({ ...comment, id: 'retry-finding', threadId: 'retry-finding',
+      findingId: 'retry-finding', findingIdentity: 'b'.repeat(64), body: retryFindingText });
+    let findings = [comment, retry];
     let stored: ApprovalRequest | null = null;
-    const sent: unknown[] = [];
+    const sent: Array<{ message: string; step: unknown; startDepth: unknown }> = [];
     const executor = createActionExecutor(createDeps({
       // Artifact persistence and the authenticated Home/message transports are boundaries.
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'review.apply': { approvalRequiredSurfaces: ['agent'] } } }),
@@ -680,10 +685,10 @@ describe('createActionExecutor (review comments)', () => {
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
-      reviewCommentAction: async () => ({ items: [comment], cursor: null }),
-      sessionSendMessage: async ({ context }) => {
-        sent.push({ step: context?.workflowSessionInput, startDepth: context?.agentStartWorkDepth });
-        return { status: 'accepted', localId: 'fix' };
+      reviewCommentAction: async () => ({ items: findings, cursor: null }),
+      sessionSendMessage: async ({ context, message }) => {
+        sent.push({ message, step: context?.workflowSessionInput, startDepth: context?.agentStartWorkDepth });
+        return { status: 'accepted', localId: `fix-${sent.length}` };
       },
     }));
     const step = { purpose: 'invocation', runId: 'run', invocationRecordId: 'fix-record', workDepth: 1 } as const;
@@ -697,7 +702,27 @@ describe('createActionExecutor (review comments)', () => {
       surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' });
     expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
     // The turn it starts runs at its step's depth, as without a question.
-    expect(sent).toEqual([{ step, startDepth: undefined }]);
+    expect(sent).toEqual([{ step, startDepth: undefined, message: expect.stringContaining(firstFindingText) }]);
+    expect(sent[0]?.message).toContain(retryFindingText);
+
+    const closed = { ...comment, reviewTriageStatus: 'reject' as const, serverRevision: 2 };
+    const stillOpen = { ...retry, body: 'Retry once the client is ready again.', serverRevision: 2 };
+    findings = [closed, stillOpen];
+    const selection = { reviewId: 'review', sessionId: 'origin', commentIds: [comment.id, retry.id] };
+    const person = { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' } as const;
+    await expect(executor.execute('review.apply', selection, person)).resolves.toMatchObject({
+      ok: true, result: { status: 'accepted', localId: 'fix-2' },
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ step: undefined, message: expect.stringContaining(stillOpen.body) });
+    expect(sent[1]?.message).not.toContain(firstFindingText);
+    expect(sent[1]?.message).not.toContain(retryFindingText);
+
+    findings = [closed, { ...stillOpen, reviewTriageStatus: 'reject', serverRevision: 3 }];
+    await expect(executor.execute('review.apply', selection, person)).resolves.toMatchObject({
+      ok: true, result: { status: 'unchanged', commentIds: [] },
+    });
+    expect(sent).toHaveLength(2);
   });
 
   it.each(['agent', 'mcp'] as const)('prepares Review fixes for %s without default approval and preserves saved Ask and read refusals', async surface => {

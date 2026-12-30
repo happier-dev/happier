@@ -1,5 +1,5 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { reviewCommentFindingScopeV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+import { readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import { sortReviewFindingRows } from '@/components/sessions/reviews/findings/reviewFindingsMerge';
 
 export function buildReviewFindingTaskDraft(rows: readonly Readonly<{
@@ -19,14 +19,23 @@ export function buildReviewFindingTaskDraft(rows: readonly Readonly<{
 }
 
 /** Durable roots and sealed payloads shared by native detail and embedded summaries. */
-export function projectReviewFindingRoots(reviewId: string, comments: readonly ReviewCommentV1[]): Readonly<{
+export function projectReviewFindingRoots(
+    reviewId: string,
+    comments: readonly ReviewCommentV1[],
+    roundOrdinal?: number,
+): Readonly<{
     roots: readonly ReviewCommentV1[];
     rows: readonly Readonly<{ rowId: string; finding: NonNullable<ReviewCommentV1['finding']>; comment: ReviewCommentV1 }>[];
     unavailableFindings: readonly ReviewCommentV1[];
 }> {
     const roots = comments.filter(comment => {
         const identity = reviewCommentFindingScopeV1(comment);
-        return identity?.[0] === 'review' && identity[1] === reviewId;
+        if (identity?.[0] !== 'review' || identity[1] !== reviewId) return false;
+        if (roundOrdinal === undefined) return true;
+        if (comment.roundOrdinal !== undefined && comment.roundOrdinal <= roundOrdinal) return true;
+        if (comment.appearances?.length) return comment.appearances.some(appearance => appearance.roundOrdinal <= roundOrdinal);
+        // Keep legacy roots whose first round was not recorded.
+        return comment.roundOrdinal === undefined;
     });
     return {
         roots,
@@ -34,4 +43,20 @@ export function projectReviewFindingRoots(reviewId: string, comments: readonly R
             ? [{ rowId: comment.id, finding: comment.finding, comment }] : [])),
         unavailableFindings: roots.filter(comment => !comment.finding),
     };
+}
+
+/** Later reviewer appearances cannot rewrite an earlier round's finding conversation. */
+export function projectReviewFindingThreadComments(
+    comments: readonly ReviewCommentV1[],
+    roundOrdinal: number,
+    rounds?: readonly Readonly<{ ordinal: number }>[],
+): readonly ReviewCommentV1[] {
+    const laterRoundReasons = new Set(rounds?.flatMap(round =>
+        round.ordinal > roundOrdinal ? [reviewFindingFoundAgainReasonV1(round.ordinal)] : []));
+    if (laterRoundReasons.size === 0) return comments;
+    return comments.filter(comment => {
+        if (!comment.parentCommentId || comment.author.kind === 'user') return true;
+        const foundAgain = readReviewFindingFoundAgainReasonV1(comment);
+        return foundAgain === undefined || !laterRoundReasons.has(foundAgain);
+    });
 }
