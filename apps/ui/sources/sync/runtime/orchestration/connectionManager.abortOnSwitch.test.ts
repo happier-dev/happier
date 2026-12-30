@@ -1557,7 +1557,7 @@ describe('switchConnectionToActiveServer', () => {
         const endpoints = [
             currentnessPath, '/v1/features/authenticated', '/v2/cursor',
             '/v1/account/profile?includeDeploymentArrival=1&includeRepairCandidates=1',
-            '/v2/account/settings', '/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active&pairingStatus=1',
+            '/v2/account/settings', '/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active&pairingStatus=1&includeRentalWakeOwner=1',
         ];
         await outcomes;
         await vi.waitFor(() => {
