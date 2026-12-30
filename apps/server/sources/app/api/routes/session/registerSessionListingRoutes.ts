@@ -1356,7 +1356,8 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const finishedTurnRows = input.finishedTurn && ownerIds.length
                     ? ownerIds.flatMap(id => {
                         const candidate = candidatesById.get(id);
-                        return candidate && 'deliveryMutes' in candidate ? [candidate as Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>] : [];
+                        // Both detail selects include SESSION_FINISHED_TURN_SELECT when requested.
+                        return candidate ? [candidate as Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>] : [];
                     })
                     : undefined;
                 const finishedTurnIds = input.finishedTurn && ownerIds.length
