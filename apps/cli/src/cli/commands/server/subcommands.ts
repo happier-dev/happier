@@ -686,6 +686,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
     }
   }
 
+  let keepServerUrl = false;
   // Best-effort: ask the server what its canonical/share URL is.
   if (!serverId) {
     try {
@@ -697,12 +698,11 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
         && HomeApplicationOriginV1Schema.safeParse(advertisedCanonical).success
         && !isHomeApplicationTransportDowngrade(serverUrl, advertisedCanonical)) {
         // cmdSet is always non-interactive today; adopt only when the current serverUrl is unshareable or insecure.
-        const shouldAdopt = !localServerUrl && isLocalishServerUrl(serverUrl);
-        if (shouldAdopt) {
-          if (isLocalishServerUrl(serverUrl)) {
-            localServerUrl = serverUrl;
-          }
+        if (!localServerUrl && isLocalishServerUrl(serverUrl)) {
+          localServerUrl = serverUrl;
           serverUrl = advertisedCanonical;
+        } else if (!localServerUrl && readHomeHttpsOrigin(serverUrl)) {
+          keepServerUrl = true;
         }
       }
 
@@ -729,7 +729,9 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
         use: shouldUse,
         ...(homeIdentityRecordPath ? { homeIdentityRecordPath } : {}),
       })
-    : await upsertServerProfileByUrl({ name: 'custom', serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse });
+    : await upsertServerProfileByUrl({
+        name: 'custom', serverUrl, keepServerUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse,
+      });
   if (!shouldUse) {
     const active = await getActiveServerProfile({ required: false });
     if (json) {

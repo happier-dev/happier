@@ -41,6 +41,18 @@ describe('Home target input and resolution', () => {
     })).toEqual({ status: 'unavailable', reason: 'no_approved_application_origin' });
   });
 
+  it('asks before leaving an admitted kept route for a separate certificate gateway', () => {
+    const gateway = 'https://route.example.test';
+    const kept = 'https://kept.example.test';
+    const withKept = { ...descriptor, endpoints: [...descriptor.endpoints, { kind: 'https' as const, url: kept }] };
+    expect(resolveHomeCertificateTarget({ descriptor: withKept, applicationUrl: kept, applicationUrlWasKept: true }))
+      .toEqual({ status: 'confirmation_required', applicationUrl: gateway });
+    expect(resolveHomeCertificateTarget({ descriptor: withKept, applicationUrl: gateway, applicationUrlWasKept: true }))
+      .toEqual({ status: 'ready', applicationUrl: gateway });
+    expect(resolveHomeCertificateTarget({ applicationUrl: kept, applicationUrlWasKept: true }))
+      .toEqual({ status: 'ready', applicationUrl: kept });
+  });
+
   it('transfers URL profiles without the controller-local route', async () => {
     const target = await resolveHomeTarget({
       input: { kind: 'https_url', url: 'https://home.example.test', localUrl: 'http://127.0.0.1:3010' },

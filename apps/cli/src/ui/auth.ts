@@ -23,7 +23,7 @@ import { onTerminalEnter } from '@/ui/onTerminalEnter';
 import { openBrowser, BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT } from '@/ui/openBrowser';
 import type { AuthMethod } from "./ink/AuthSelector";
 import type { CliHomeCertificateMethod } from "@/auth/cliHomeCertificateSignIn";
-import { certificateAddressUnavailable, certificateGatewayNeeded } from '@/auth/resolveCliHomeCertificateTarget';
+import { certificateAddressUnavailable, certificateGatewayNeeded, planCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import { activeMachineRegistrationServerId, ensureLocalMachineId, readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { logger } from './logger';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
@@ -50,7 +50,7 @@ import {
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
-import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
+import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, HomeTargetResolutionError, resolveHomeTargetFromDescriptor, resolveSeparateHomeCertificateGateway } from '@happier-dev/cli-common/homeTarget';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
@@ -82,6 +82,7 @@ import {
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { resolveTerminalAuthHomeSelection } from './authHomeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
@@ -287,7 +288,7 @@ export async function doAuth(options: Readonly<{
     try {
     const featuresSnapshot = acquiredRuntime?.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
         serverUrl: discoveryOrigin,
-        redirect: keptEnrollment?.redirect,
+        redirect: keptEnrollment?.publicFeaturesRedirect,
         ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
@@ -303,6 +304,16 @@ export async function doAuth(options: Readonly<{
         );
         return null;
     }
+    // Public discovery informs certificate sign-in. The verified enrollment runtime owns pairing.
+    const publicFeatures = featuresSnapshot.status === 'ready' ? featuresSnapshot.features : undefined;
+    const publicDescriptor = keptEnrollment && !target.descriptor ? publicFeatures?.homeConnectionDescriptor : undefined;
+    const observedCanonical = publicFeatures?.capabilities.server.canonicalServerUrl;
+    const observed = publicDescriptor && publicDescriptor.homeServerIdentityId === serverIdentityId
+        && resolveSeparateHomeCertificateGateway(publicDescriptor)
+        && (!observedCanonical
+            || createServerAddressComparableKey(publicDescriptor.canonicalServerUrl) === createServerAddressComparableKey(observedCanonical))
+        ? publicDescriptor : undefined;
+    const certificateTarget = observed ? resolveHomeTargetFromDescriptor({ descriptor: observed, authority: 'current_connection' }) : target;
     // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
     if (!target.descriptor) acceptSignInHome(discoveryOrigin);
 
@@ -310,14 +321,17 @@ export async function doAuth(options: Readonly<{
     const authenticatedExactDescriptorObservation: {
         current: ReturnType<typeof resolveAuthenticatedExactHomeConnectionDescriptorObservation> | null;
     } = { current: null };
-    const verifyClaimDestination = async (claimRuntime: TerminalAuthEnrollmentRuntime, token: string, signal = options.signal) => {
+    const verifyClaimDestination = async (
+        claimRuntime: TerminalAuthEnrollmentRuntime, token: string, signal = options.signal, claimTarget = target,
+    ) => {
         const snapshot = await fetchServerFeaturesSnapshot({
             serverUrl: claimRuntime.runtimeOrigin,
             token,
             redirect: claimRuntime.featuresRedirect,
             signal,
         });
-        verifyTerminalAuthEnrollmentRuntime({ target, runtime: claimRuntime, snapshot });
+        const verified = verifyTerminalAuthEnrollmentRuntime({ target: claimTarget, runtime: claimRuntime, snapshot });
+        if (claimTarget !== target) assertResolvedHomeTargetIdentity(claimTarget, verified.homeServerIdentityId);
         const exactDescriptorObservation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({
             snapshot,
             expectedHomeServerIdentityId: serverIdentityId,
@@ -362,6 +376,9 @@ export async function doAuth(options: Readonly<{
         return credentials;
     };
 
+    const plan = keptEnrollment && (isInteractive || !runtime) ? await planCliHomeCertificateTarget({
+        target: certificateTarget, keptApplicationUrl: keptEnrollment.applicationUrl, serverIdentityId,
+    }) : undefined;
     if (!envMethod) {
         if (options.signal?.aborted) return cancelAuthentication();
         const certificate = await import('@/auth/cliHomeCertificateSignIn');
@@ -369,7 +386,8 @@ export async function doAuth(options: Readonly<{
             !isInteractive || options.beforePersistCredential || options.retainedCredentialForMaterialRecovery || configuration.isDaemonProcess
             ? { methods: [], automatic: null }
             : await certificate.readCliHomeCertificateMethods({
-                target,
+                target: certificateTarget,
+                plan,
                 runtime: { runtimeOrigin: discoveryOrigin },
                 redirect: keptEnrollment?.redirect,
                 signal: options.signal,
@@ -388,12 +406,12 @@ export async function doAuth(options: Readonly<{
             token: string;
             opened: OpenTerminalProvisioningResponseResult;
             createdWith?: Uint8Array;
-        }>, claimRuntime: TerminalAuthEnrollmentRuntime, approvedByPerson: boolean): Promise<StoredCredentials | null> => {
+        }>, claimRuntime: TerminalAuthEnrollmentRuntime, approvedByPerson: boolean, claimTarget = target): Promise<StoredCredentials | null> => {
             const { token, opened, createdWith } = result;
             try {
                 options.signal?.throwIfAborted();
                 if (!current()) return null;
-                await verifyClaimDestination(claimRuntime, token);
+                await verifyClaimDestination(claimRuntime, token, options.signal, claimTarget);
                 if (!current()) return null;
                 const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                 const prepared = await prepareTerminalEnrollmentCredential({
@@ -437,7 +455,7 @@ export async function doAuth(options: Readonly<{
         while (authMethod === 'certificate' || authMethod === 'certificate-enroll') {
             if (!offered.methods.includes(authMethod)) return cancelAuthentication();
             const result = await certificate.signInWithCliHomeCertificate({
-                method: authMethod, target, runtime, serverId, serverIdentityId, canonicalServerUrl,
+                method: authMethod, target: certificateTarget, plan, runtime, serverId, serverIdentityId, canonicalServerUrl,
                 automatic: automatic !== null, current, signal: options.signal,
                 ...(isInteractive && automatic === null ? {
                     confirmGateway: async (address: string) => {
@@ -454,7 +472,13 @@ export async function doAuth(options: Readonly<{
                     || (code !== null && isNativeHomeTlsErrorCode(code, true))) return { kind: 'refused' as const };
                 throw error;
             });
-            if (result.kind === 'authenticated') return await finishHomeSignIn(result.response, result.runtime, automatic === null);
+            if (result.kind === 'authenticated') {
+                // On first sign-in, the claim must identify the Home seen at first contact.
+                const claimTarget = observed
+                    ? { ...target, homeServerIdentityId: serverIdentityId, applicationUrl: result.runtime.runtimeOrigin }
+                    : target;
+                return await finishHomeSignIn(result.response, result.runtime, automatic === null, claimTarget);
+            }
             if (result.kind === 'cancelled') return cancelAuthentication();
             if (result.kind === 'destination_unavailable' && result.gatewayUrl) {
                 console.log(certificateGatewayNeeded(result.gatewayUrl));

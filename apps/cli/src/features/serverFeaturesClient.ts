@@ -89,8 +89,8 @@ export type FetchServerFeaturesSnapshotParams = Readonly<{
   /** Caller wait budget for shared public reads; request deadline for fresh authenticated observations. */
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Exact endpoint observations, including certificate proof, refuse redirects. */
-  redirect?: 'error';
+  /** Certificate proof stays exact. URL-only discovery can follow same-origin redirects. */
+  redirect?: 'error' | 'same-origin';
   /** Injectable system boundary for probes/tests. Custom transports are always observed fresh. */
   fetchImpl?: typeof fetch;
   resolveAuthorizationHeaders?: (request: Readonly<{

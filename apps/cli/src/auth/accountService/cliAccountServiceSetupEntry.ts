@@ -533,7 +533,7 @@ export async function runCliAccountServiceSetupEntry(
         if (!origin) return { kind: 'account_service_unavailable' };
         const snapshot = acquired?.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
           serverUrl: origin,
-          redirect: keptEnrollment?.redirect,
+          redirect: keptEnrollment?.publicFeaturesRedirect,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
         });

@@ -1,4 +1,5 @@
 import { X509Certificate } from 'node:crypto';
+import dns from 'node:dns';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
@@ -70,13 +71,18 @@ async function withCertificateHome(run: (home: Readonly<{
   requests: readonly RecordedRequest[];
   countGatewayConnections(): number;
   answerAnnouncedAs(identity: string): void;
-  redirectSavedRead(path: DiscoveryPath): void;
+  redirectSavedRead(path: DiscoveryPath, sameOrigin?: boolean): void;
 }>) => Promise<void>, options: Readonly<{
   keptAddressOrder: KeptAddressOrder;
   acceptAnnouncedCertificate?: boolean;
+  acceptSavedCertificate?: boolean;
   unknownMethod?: boolean;
   admitSavedAddress?: boolean;
   declineAnnouncedAddress?: boolean;
+  setByUrl?: 'fresh' | 'existing' | 'unadvertised';
+  publicSplitGateway?: boolean;
+  publicCanonicalOnly?: boolean;
+  publicDescriptorMismatch?: 'canonical' | 'identity';
   recommendSelfSignInService?: boolean;
 }>): Promise<void> {
   await withTempDir('happier-kept-home-address-', async homeDir => {
@@ -85,8 +91,11 @@ async function withCertificateHome(run: (home: Readonly<{
     const output = captureConsoleLogAndMuteStdout();
     const previousExitCode = process.exitCode;
     const trusted = getCACertificates('default');
+    const savedHostname = options.setByUrl ? 'kept-home.example.test' : '127.0.0.1';
+    const lookup = dns.lookup;
     const [server, client] = await Promise.all([
-      createEphemeralTlsServerFixture(), createEphemeralTlsServerFixture({ usage: 'client' }),
+      createEphemeralTlsServerFixture({ additionalDnsNames: options.setByUrl ? [savedHostname] : [] }),
+      createEphemeralTlsServerFixture({ usage: 'client' }),
     ]);
     const [key, cert, serverCA, clientCA, clientCertificate] = await Promise.all([
       readFile(server.privateKeyPath), readFile(server.leafCertificatePath),
@@ -95,9 +104,13 @@ async function withCertificateHome(run: (home: Readonly<{
     const clientFingerprint = new X509Certificate(clientCertificate).fingerprint256;
     let gatewayConnections = 0;
     let announced: string;
+    let canonical: string;
     let savedAddress: string;
     let announcedIdentity = certificateHomeIdentity;
-    let savedRedirect: DiscoveryPath | undefined;
+    let savedRedirect: { path: DiscoveryPath; location: string } | undefined;
+    const acceptsCertificate = (route: RecordedRequest['route']) => route === 'announced'
+      ? options.acceptAnnouncedCertificate : options.acceptSavedCertificate;
+    let pairingStatusReads = 0;
     const requests: RecordedRequest[] = [];
     const gateways = (['announced', 'saved'] as const).map(route => createServer({
       key, cert, ca: clientCA, requestCert: true, rejectUnauthorized: false,
@@ -106,18 +119,22 @@ async function withCertificateHome(run: (home: Readonly<{
       const presentedClientCertificate = socket.authorized && socket.getPeerCertificate().fingerprint256 === clientFingerprint;
       requests.push({ route, path: request.url, presentedClientCertificate });
       response.setHeader('content-type', 'application/json');
-      if (route === 'saved' && savedRedirect && request.url === savedRedirect) {
-        response.writeHead(302, { location: `${announced}${savedRedirect}` }).end();
+      if (route === 'saved' && savedRedirect && request.url === savedRedirect.path) {
+        response.writeHead(302, { location: savedRedirect.location }).end();
         return;
       }
-      if (request.url === '/v1/auth/entry') {
+      if (options.publicSplitGateway && route === 'saved' && request.url === '/v1/auth/request') {
+        response.end(JSON.stringify({ expiresAt: Date.now() + 60_000 }));
+      } else if (options.publicSplitGateway && route === 'saved' && request.url?.startsWith('/v1/auth/request/status?')) {
+        response.end(JSON.stringify({ status: ++pairingStatusReads === 1 ? 'pending' : 'not_found' }));
+      } else if (request.url === '/v1/auth/entry') {
         response.end(JSON.stringify({ v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
           ...(options.recommendSelfSignInService ? { signInService: { v: 1, mode: 'self' } } : {}),
           actions: [{ kind: 'authenticate', methodId: options.unknownMethod ? 'email' : 'mtls', action: 'login',
             mode: 'keyless', origin: 'home', presentation: { displayName: 'Authentication' } }],
         }));
       } else if (request.url === '/v1/auth/mtls') {
-        if (route === 'announced' && options.acceptAnnouncedCertificate && presentedClientCertificate) {
+        if (acceptsCertificate(route) && presentedClientCertificate) {
           response.end(JSON.stringify({ success: true, token: acceptedCertificateToken }));
         } else {
           response.writeHead(401).end();
@@ -125,9 +142,9 @@ async function withCertificateHome(run: (home: Readonly<{
       } else if (request.url === '/v1/account/profile?projection=self' && options.admitSavedAddress
         && route === 'saved' && request.headers.authorization) {
         response.end(JSON.stringify({ id: 'fixture-certificate-account' }));
-      } else if (options.acceptAnnouncedCertificate && route === 'announced' && request.url === '/v1/account/encryption') {
+      } else if ((acceptsCertificate(route) || (options.acceptAnnouncedCertificate && options.publicSplitGateway)) && request.url === '/v1/account/encryption') {
         response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
-      } else if (options.acceptAnnouncedCertificate && route === 'announced'
+      } else if ((acceptsCertificate(route) || (options.acceptAnnouncedCertificate && options.publicSplitGateway))
         && request.method === 'POST' && request.url === '/v1/machines' && request.headers.authorization === `Bearer ${acceptedCertificateToken}`) {
         const body: Buffer[] = [];
         for await (const chunk of request) body.push(Buffer.from(chunk));
@@ -143,10 +160,13 @@ async function withCertificateHome(run: (home: Readonly<{
               homeLoginAssertion: { keyId: '0'.repeat(64), publicKeyBase64Url: Buffer.alloc(32).toString('base64url') },
             } } : {}),
             serverIdentity: { serverIdentityId: route === 'announced' ? announcedIdentity : certificateHomeIdentity },
-            server: { canonicalServerUrl: announced },
+            server: options.setByUrl === 'unadvertised' ? {} : { canonicalServerUrl: canonical },
           },
-          ...(request.headers.authorization ? { homeConnectionDescriptor: {
-            v: 1, revision: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
+          ...(options.publicSplitGateway || request.headers.authorization ? { homeConnectionDescriptor: {
+            v: 1,
+            revision: 1,
+            homeServerIdentityId: options.publicDescriptorMismatch === 'identity' ? 'srv_other_certificate_home' : certificateHomeIdentity,
+            canonicalServerUrl: options.publicDescriptorMismatch === 'canonical' ? 'https://other.example.test' : canonical,
             endpoints: [{ kind: 'https', url: announced },
               ...(options.admitSavedAddress ? [{ kind: 'https', url: savedAddress }] : [])],
           } } : {}),
@@ -159,17 +179,23 @@ async function withCertificateHome(run: (home: Readonly<{
     }));
     gateways[0].on('connection', () => { gatewayConnections += 1; });
     try {
-      const [announcedOrigin, saved] = await Promise.all(gateways.map(async gateway => {
+      const [announcedOrigin, saved] = await Promise.all(gateways.map(async (gateway, index) => {
         await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
         const address = gateway.address();
         if (!address || typeof address === 'string') throw new Error('Gateway did not bind');
-        return `https://127.0.0.1:${address.port}`;
+        return `https://${index === 0 ? '127.0.0.1' : savedHostname}:${address.port}`;
       }));
+      if (options.setByUrl) {
+        // URL-only set keeps a public-looking HTTPS alias. Resolve it to the TLS fixture.
+        dns.lookup = ((hostname, ...args) =>
+          Reflect.apply(lookup, dns, [hostname === savedHostname ? '127.0.0.1' : hostname, ...args])) as typeof lookup;
+      }
       announced = announcedOrigin;
+      canonical = options.publicSplitGateway && !options.publicCanonicalOnly ? 'https://canonical.example.test' : announced;
       savedAddress = saved;
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
         HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
-        HAPPIER_AUTH_METHOD: undefined, NO_PROXY: '127.0.0.1' });
+        HAPPIER_AUTH_METHOD: undefined, NO_PROXY: options.setByUrl ? `127.0.0.1,${savedHostname}` : '127.0.0.1' });
       setDefaultCACertificates([...trusted, serverCA]);
       reloadConfiguration();
       if (options.acceptAnnouncedCertificate) {
@@ -178,16 +204,26 @@ async function withCertificateHome(run: (home: Readonly<{
         expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
         output.logs.length = 0;
       }
-      if (options.declineAnnouncedAddress) {
+      if (options.setByUrl) {
+        const set = ['set', '--server-url', saved, '--json'];
+        if (options.setByUrl === 'existing') {
+          await handleServerCommand([...set, '--server-id', 'custom']);
+          output.logs.length = 0;
+        }
+        await handleServerCommand(set);
+        expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_set', data: { profile: { id: 'custom' } } });
+      } else if (options.declineAnnouncedAddress) {
         const restoreTty = setStdioTtyForTest({ stdin: true, stdout: true });
         let canonicalQuestionAsked = false;
         terminal.answer = question => {
-          expect(question).toContain(announced);
+          expect(question).toContain(canonical);
           canonicalQuestionAsked = true;
           return 'no';
         };
         try {
-          await handleServerCommand(['add', '--name', 'Certificate Home', '--server-url', saved, '--use']);
+          await handleServerCommand(['add', '--name', 'Certificate Home', '--server-url', saved, '--use',
+            ...(options.acceptSavedCertificate
+              ? ['--client-certificate', client.leafCertificatePath, '--client-key', client.privateKeyPath] : [])]);
         } finally {
           terminal.answer = undefined;
           restoreTty();
@@ -199,13 +235,16 @@ async function withCertificateHome(run: (home: Readonly<{
           '--client-certificate', client.leafCertificatePath, '--client-key', client.privateKeyPath]);
         expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
       }
-      const { id: profileId } = await getServerProfile('Certificate Home');
+      const { id: profileId } = await getServerProfile(options.setByUrl ? 'custom' : 'Certificate Home');
       reloadConfiguration();
       await run({ saved, announced, profileId, output, requests, countGatewayConnections: () => gatewayConnections,
         answerAnnouncedAs(identity) { announcedIdentity = identity; },
-        redirectSavedRead(path) { savedRedirect = path; },
+        redirectSavedRead(path, sameOrigin) {
+          savedRedirect = { path, location: sameOrigin ? '/v1/features-alias' : `${announced}${path}` };
+        },
       });
     } finally {
+      if (options.setByUrl) dns.lookup = lookup;
       setDefaultCACertificates(trusted);
       output.restore();
       process.exitCode = previousExitCode;
@@ -313,11 +352,23 @@ describe('certificate Home saved at a second HTTPS address', () => {
     },
   );
 
-  it.each(['no', 'yes', 'headless', 'unknown method'] as const)('opens the declared gateway only after the person answers yes during CLI login (%s)', async answer => {
+  it.each([
+    { answer: 'no', fresh: false }, { answer: 'yes', fresh: false },
+    { answer: 'headless', fresh: false }, { answer: 'unknown method', fresh: false },
+    { answer: 'no', fresh: true }, { answer: 'yes', fresh: true },
+    { answer: 'yes', fresh: true, publicOnly: true },
+  ] as const)('opens the declared gateway only after yes during CLI login ($answer, first login: $fresh, case %#)', async (scenario) => {
+    const { answer, fresh } = scenario;
+    const publicOnly = 'publicOnly' in scenario;
     await withCertificateHome(async ({ saved, announced, profileId, requests, output, countGatewayConnections }) => {
-      const fixtureToken = 'fixture-kept-home';
-      await writeCredentialsTokenOnlyForServerId(profileId, { token: fixtureToken });
-      await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: fixtureToken });
+      const fixtureToken = fresh ? undefined : 'fixture-kept-home';
+      if (fixtureToken) {
+        await writeCredentialsTokenOnlyForServerId(profileId, { token: fixtureToken });
+        await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: fixtureToken });
+      } else {
+        expect(await getServerProfile(profileId)).toMatchObject({ serverUrl: saved });
+        expect((await getServerProfile(profileId)).homeConnectionDescriptor).toBeUndefined();
+      }
       reloadConfiguration();
 
       const restoreTty = setStdioTtyForTest({ stdin: answer !== 'headless', stdout: answer !== 'headless' });
@@ -348,23 +399,27 @@ describe('certificate Home saved at a second HTTPS address', () => {
       };
       Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
       const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`fixture exit:${code}`); });
-      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const errors = vi.spyOn(console, 'error').mockImplementation((...args) => { output.logs.push(args.join(' ')); });
+      const command = () => handleAuthCommand(['login', '--no-daemon-start']);
       try {
         if (answer === 'yes') {
-          await handleAuthCommand(['login', '--no-daemon-start']);
+          await expect.soft(command()).resolves.toBeUndefined();
           expect.soft((await readStoredCredentialCustodyForServerId(profileId))?.token === acceptedCertificateToken).toBe(true);
           expect.soft((await readMachineRegistration(profileId)).confirmedByServer).toBe(true);
         } else {
           output.logs.length = 0;
-          await expect(handleAuthCommand(['login', '--no-daemon-start'])).rejects.toThrow('fixture exit:1');
+          await expect.soft(command()).rejects.toThrow('fixture exit:1');
           expect.soft((await readStoredCredentialCustodyForServerId(profileId))?.token === fixtureToken).toBe(true);
           expect.soft(output.logs.some(line => line.includes(announced))).toBe(true);
         }
         expect.soft(prompts).toBe(answer === 'headless' || answer === 'unknown method' ? 0 : 1);
-        expect.soft(paths('saved')).toEqual(answer === 'headless' ? ['/v1/features'] : ['/v1/features', '/v1/auth/entry']);
+        expect.soft(paths('saved').slice(0, 2)).toEqual(answer === 'headless' ? ['/v1/features'] : ['/v1/features', '/v1/auth/entry']);
+        expect.soft(paths('saved')).not.toContain('/v1/auth/mtls');
         if (answer === 'yes') {
-          expect.soft(paths('announced').slice(0, 3)).toEqual(['/v1/features', '/v1/auth/mtls', '/v1/features/authenticated']);
-          expect.soft(paths('announced').filter(path => path === '/v1/machines')).toHaveLength(1);
+          expect.soft(paths('announced').slice(0, 2)).toEqual(['/v1/features', '/v1/auth/mtls']);
+          const claimRoute = paths(fresh ? 'saved' : 'announced');
+          expect.soft(claimRoute).toContain('/v1/features/authenticated');
+          expect.soft(claimRoute.filter(path => path === '/v1/machines')).toHaveLength(1);
           expect.soft(requests.slice(before).filter(request => request.route === 'announced'
             && request.path === '/v1/auth/mtls' && request.presentedClientCertificate)).toHaveLength(1);
         } else {
@@ -381,9 +436,164 @@ describe('certificate Home saved at a second HTTPS address', () => {
         else Reflect.deleteProperty(process.stdin, 'setRawMode');
         restoreTty();
       }
-    }, { keptAddressOrder: 'add then observe', acceptAnnouncedCertificate: answer === 'yes', unknownMethod: answer === 'unknown method' });
-  });
+    }, {
+      keptAddressOrder: 'add then observe', acceptAnnouncedCertificate: answer === 'yes', unknownMethod: answer === 'unknown method',
+      declineAnnouncedAddress: fresh, publicSplitGateway: fresh, admitSavedAddress: fresh && !publicOnly,
+    });
+  }, 60_000);
 
+  it.each([
+    { kept: 'admitted' },
+    { kept: 'admitted without certificate sign-in', unknownMethod: true },
+    { kept: 'unlisted' },
+    { kept: 'unlisted', interactive: true },
+    { kept: 'unlisted', publicCanonicalOnly: true },
+    { kept: 'unlisted', publicCanonicalOnly: true, interactive: true },
+    { kept: 'unlisted', mismatch: 'canonical' },
+    { kept: 'unlisted', mismatch: 'identity' },
+    { kept: 'authenticated exclusion', excluded: true },
+  ] satisfies readonly Readonly<{
+    kept: string; unknownMethod?: boolean; interactive?: boolean; publicCanonicalOnly?: boolean;
+    mismatch?: 'canonical' | 'identity'; excluded?: boolean;
+  }>[])('uses the kept route for ordinary login ($kept, case %#)', async (scenario) => {
+    const { kept, unknownMethod, interactive = false, publicCanonicalOnly, mismatch, excluded } = scenario;
+    await withCertificateHome(async ({ saved, announced, profileId, requests, output, countGatewayConnections }) => {
+      if (excluded) {
+        const fixtureToken = 'fixture-kept-home';
+        await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: fixtureToken });
+        expect((await getServerProfile(profileId)).homeConnectionDescriptor).toBeDefined();
+        reloadConfiguration();
+      }
+      const restoreTty = setStdioTtyForTest({ stdin: interactive, stdout: interactive });
+      const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
+      if (interactive) {
+        terminal.choose = () => 'web';
+        Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
+      }
+      const env = createEnvKeyScope(['HAPPIER_AUTH_POLL_INTERVAL_MS', 'HAPPIER_AUTH_WAIT_TIMEOUT_MS', 'HAPPIER_NO_BROWSER_OPEN']);
+      const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`fixture exit:${code}`); });
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+      env.patch({ HAPPIER_AUTH_POLL_INTERVAL_MS: '5', HAPPIER_AUTH_WAIT_TIMEOUT_MS: '2000', HAPPIER_NO_BROWSER_OPEN: '1' });
+      try {
+        output.logs.length = 0;
+        await expect(handleAuthCommand(['login', '--no-daemon-start'])).rejects.toThrow('fixture exit:1');
+        const webLink = output.logs.find(line => line.includes('/terminal/connect#'));
+        const requestPaths = requests.slice(before).map(request => [request.route, request.path?.split('?')[0]]);
+        if (!excluded) {
+          expect.soft(webLink && new URLSearchParams(new URL(webLink).hash.slice(1)).get('server')).toBe(saved);
+          expect.soft(requestPaths.filter(([, pathname]) => pathname?.startsWith('/v1/auth/request'))).toEqual([
+            ['saved', '/v1/auth/request'],
+            ['saved', '/v1/auth/request/status'], ['saved', '/v1/auth/request/status'],
+          ]);
+        } else {
+          expect.soft(webLink).toBeUndefined();
+          expect.soft(requestPaths).toEqual([['saved', '/v1/features']]);
+        }
+        expect.soft(output.logs.some(line => line.includes(announced))).toBe(Boolean(excluded));
+        expect.soft(countGatewayConnections()).toBe(connectionsBefore);
+        expect.soft(resolveServerHttpBaseUrl()).toBe(saved);
+      } finally {
+        exit.mockRestore();
+        env.restore();
+        terminal.choose = undefined;
+        if (rawMode) Object.defineProperty(process.stdin, 'setRawMode', rawMode);
+        else Reflect.deleteProperty(process.stdin, 'setRawMode');
+        restoreTty();
+      }
+    }, {
+      keptAddressOrder: 'add then observe', declineAnnouncedAddress: true, publicSplitGateway: true,
+      admitSavedAddress: kept.startsWith('admitted'), unknownMethod, publicCanonicalOnly, publicDescriptorMismatch: mismatch,
+    });
+  }, 60_000);
+
+  it('uses the kept certificate address on first login with canonical-only publication', async () => {
+    await withCertificateHome(async ({ saved, profileId, requests, countGatewayConnections }) => {
+      const restoreTty = setStdioTtyForTest({ stdin: true, stdout: true });
+      const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
+      Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
+      const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`fixture exit:${code}`); });
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+      const offeredMethods: string[] = [];
+      const questions: string[] = [];
+      terminal.choose = methods => {
+        if (offeredMethods.length) return null;
+        offeredMethods.push(...methods);
+        return 'certificate';
+      };
+      terminal.answer = question => {
+        questions.push(question);
+        return 'no';
+      };
+      try {
+        await expect.soft(handleAuthCommand(['login', '--no-daemon-start'])).resolves.toBeUndefined();
+        expect.soft(offeredMethods).toContain('certificate');
+        expect.soft(questions).toEqual([]);
+        expect.soft(requests.slice(before).filter(request => request.path === '/v1/auth/mtls')).toEqual([
+          { route: 'saved', path: '/v1/auth/mtls', presentedClientCertificate: true },
+        ]);
+        expect.soft((await readStoredCredentialCustodyForServerId(profileId))?.token === acceptedCertificateToken).toBe(true);
+        expect.soft(countGatewayConnections()).toBe(connectionsBefore);
+        expect.soft(resolveServerHttpBaseUrl()).toBe(saved);
+      } finally {
+        exit.mockRestore();
+        terminal.choose = undefined;
+        terminal.answer = undefined;
+        if (rawMode) Object.defineProperty(process.stdin, 'setRawMode', rawMode);
+        else Reflect.deleteProperty(process.stdin, 'setRawMode');
+        restoreTty();
+      }
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true,
+      publicSplitGateway: true, publicCanonicalOnly: true, acceptSavedCertificate: true });
+  }, 60_000);
+
+  it.each([
+    { entry: 'login', sameOrigin: true }, { entry: 'named setup', sameOrigin: true },
+    { entry: 'login', sameOrigin: false }, { entry: 'named setup', sameOrigin: false },
+  ])('discovers a URL-only kept Home at $entry with same-origin redirect=$sameOrigin', async ({ entry, sameOrigin }) => {
+    await withCertificateHome(async ({ saved, profileId, requests, output, countGatewayConnections, redirectSavedRead }) => {
+      const login = entry === 'login';
+      const restoreTty = setStdioTtyForTest({ stdin: !login, stdout: !login });
+      terminal.answer = () => 'no';
+      const env = createEnvKeyScope(['HAPPIER_AUTH_POLL_INTERVAL_MS', 'HAPPIER_AUTH_WAIT_TIMEOUT_MS', 'HAPPIER_NO_BROWSER_OPEN']);
+      env.patch({ HAPPIER_AUTH_POLL_INTERVAL_MS: '5', HAPPIER_AUTH_WAIT_TIMEOUT_MS: '2000', HAPPIER_NO_BROWSER_OPEN: '1' });
+      const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`fixture exit:${code}`); });
+      const before = requests.length;
+      const connectionsBefore = countGatewayConnections();
+      redirectSavedRead('/v1/features', sameOrigin);
+      try {
+        output.logs.length = 0;
+        const command = login ? handleAuthCommand(['login', '--no-daemon-start'])
+          : handleSetupCommand(['--home', profileId, '--skip-daemon', '--skip-providers'], {
+            listInstalledAgentIdsFn: async () => [],
+            runHappyCliStepFn: async () => 1,
+          });
+        const failure = await command.then(() => null, (error: unknown) => error);
+        const paths = requests.slice(before).map(request => request.path?.split('?')[0]);
+        if (sameOrigin) {
+          expect.soft(paths.slice(0, 3)).toEqual([
+            '/v1/features', '/v1/features-alias', login ? '/v1/auth/request' : '/v1/auth/entry',
+          ]);
+          if (login) {
+            const link = output.logs.find(line => line.includes('/terminal/connect#'));
+            expect.soft(link && new URLSearchParams(new URL(link).hash.slice(1)).get('server')).toBe(saved);
+          }
+        } else {
+          expect.soft(paths).toEqual(['/v1/features']);
+          if (login) expect.soft(failure).toMatchObject({ message: 'fixture exit:1' });
+          else expect.soft(failure).toMatchObject({ code: 'credential_request_redirect_refused', status: 302 });
+        }
+        expect.soft(countGatewayConnections()).toBe(connectionsBefore);
+      } finally {
+        exit.mockRestore();
+        env.restore();
+        terminal.answer = undefined;
+        restoreTty();
+      }
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true,
+      publicSplitGateway: true, publicCanonicalOnly: true });
+  }, 60_000);
 
   it.each([
     ...(['login', 'named setup'] as const).flatMap(entry => [
@@ -472,23 +682,47 @@ describe('certificate Home saved at a second HTTPS address', () => {
     }, { keptAddressOrder: 'add then observe', admitSavedAddress: true });
   });
 
-  it('reloads at the address kept when the person declined the canonical Home during server add', async () => {
+  it.each([
+    { order: 'decline on add' },
+    { order: 'repeat named set' },
+    { order: 'fresh URL set', setByUrl: 'fresh' },
+    { order: 'existing URL set', setByUrl: 'existing' },
+    { order: 'unadvertised URL set', setByUrl: 'unadvertised' },
+  ] as const)('reloads at the intended address after exact observation ($order)', async ({ order, ...options }) => {
     await withCertificateHome(async ({ saved, announced, profileId, requests, output, countGatewayConnections }) => {
-      await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: 'fixture-kept-home' });
+      if (order === 'repeat named set') {
+        output.logs.length = 0;
+        await handleServerCommand(['set', '--server-id', profileId, '--server-url', saved, '--json']);
+        expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_set' });
+        reloadConfiguration();
+      }
+      expect(resolveServerHttpBaseUrl()).toBe(saved);
+      const observed = await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: 'fixture-kept-home' });
+      expect(observed.profile.homeConnectionDescriptor?.canonicalServerUrl).toBe(announced);
       reloadConfiguration();
       output.logs.length = 0;
       const before = requests.length;
       const connectionsBefore = countGatewayConnections();
-      expect.soft(resolveServerHttpBaseUrl()).toBe(saved);
+      const intended = order === 'unadvertised URL set' ? announced : saved;
+      expect.soft(resolveServerHttpBaseUrl()).toBe(intended);
       await handleServerCommand(['test', '--json']);
       expect.soft(JSON.parse(output.logs.join('\n'))).toMatchObject({
-        ok: true, kind: 'server_test', data: { ok: true, url: saved + '/health' },
+        ok: true, kind: 'server_test', data: { ok: true, url: intended + '/health' },
       });
-      expect.soft(requests.slice(before).map(request => request.route)).toEqual(['saved']);
-      await expect.soft(resolveCliHomeCertificateTarget({ serverId: profileId, serverIdentityId: certificateHomeIdentity }))
-        .resolves.toEqual({ status: 'unavailable', gatewayUrl: announced });
-      expect(countGatewayConnections()).toBe(connectionsBefore);
-    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true });
+      expect.soft(requests.slice(before).map(request => request.route)).toEqual([intended === saved ? 'saved' : 'announced']);
+      if (intended === saved) {
+        const target = await resolveTerminalAuthHomeTarget();
+        if (!target) throw new Error('Missing Home target');
+        const confirmGateway = vi.fn(async () => false);
+        await expect.soft(signInWithCliHomeCertificate({
+          method: 'certificate', target, canonicalServerUrl: target.canonicalAuthUrl,
+          runtime: { runtimeOrigin: saved, carrier: 'https', authenticatedCredentialDestination: null },
+          serverId: profileId, serverIdentityId: certificateHomeIdentity, automatic: false, confirmGateway, current: () => true,
+        })).resolves.toEqual({ kind: 'destination_unavailable', gatewayUrl: announced });
+        expect.soft(confirmGateway).toHaveBeenCalledExactlyOnceWith(announced);
+        expect(countGatewayConnections()).toBe(connectionsBefore);
+      }
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: !('setByUrl' in options), ...options });
   });
 
   it.each(['no', 'yes', 'headless', 'admitted B', 'locked B', 'active B'] as const)('uses the kept address through setup (%s)', async answer => {

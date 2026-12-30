@@ -82,7 +82,7 @@ export function resolveObservedServerProfileUrls(
     ? savedServerUrl : '';
   const localServerUrl = asUrl(profile.localServerUrl) || legacyCarrier;
   const canonicalServerUrl = asUrl(descriptor?.canonicalServerUrl);
-  const keptApplicationUrl = descriptor && profile.homeConnectionDescriptorAuthority !== 'advisory'
+  const keptApplicationUrl = profile.homeConnectionDescriptorAuthority !== 'advisory'
     && publicServerUrl === savedServerUrl && readHomeHttpsOrigin(savedServerUrl) ? savedServerUrl : undefined;
   return {
     serverUrl: publicServerUrl || keptApplicationUrl || resolveRetainedHttpsProfileUrl(savedServerUrl, canonicalServerUrl)

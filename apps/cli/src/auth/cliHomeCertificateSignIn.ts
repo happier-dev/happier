@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type HomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import {
   createKeyChallengeProofSigningInputV3,
@@ -31,6 +31,7 @@ export type CliHomeCertificateMethod = 'certificate' | 'certificate-enroll';
 
 export async function readCliHomeCertificateMethods(input: Readonly<{
   target: ResolvedHomeTarget;
+  plan?: HomeCertificateTarget;
   runtime: Pick<TerminalAuthEnrollmentRuntime, 'runtimeOrigin'>;
   redirect?: 'error';
   signal?: AbortSignal;
@@ -41,7 +42,7 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
   unavailable?: 'destination_unavailable';
 }>> {
   const ordinary = { methods: [], automatic: null };
-  const gateway = resolveHomeCertificateTarget({
+  const gateway = input.plan ?? resolveHomeCertificateTarget({
     applicationUrl: input.target.applicationUrl,
     descriptor: input.target.descriptor,
     credentialDestination: input.target.credentialDestination,
@@ -54,7 +55,7 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
   })
     .catch(error => {
       // The catalog read is optional for pairing when this Home has no certificate destination.
-      if (gateway.status !== 'ready' && error instanceof CredentialRequestRedirectError) return null;
+      if (gateway.status === 'unavailable' && error instanceof CredentialRequestRedirectError) return null;
       throw error;
     });
   if (entry?.kind !== 'ready' || entry.projection.state !== 'ready') return ordinary;
@@ -82,11 +83,11 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
       automatic = method;
     }
   }
-  if (gateway.status !== 'ready') return methods.size ? { ...offered, unavailable: 'destination_unavailable' } : offered;
+  if (gateway.status === 'unavailable') return methods.size ? { ...offered, unavailable: 'destination_unavailable' } : offered;
   return {
     ...offered,
     methods: Array.from(methods),
-    automatic: automatic && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl) ? automatic : null,
+    automatic: automatic && gateway.status === 'ready' && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl) ? automatic : null,
   };
 }
 
@@ -150,6 +151,7 @@ export async function finishCreatedHomeAccountSetup(input: Readonly<{
 export async function signInWithCliHomeCertificate(input: Readonly<{
   method: CliHomeCertificateMethod;
   target: ResolvedHomeTarget;
+  plan?: HomeCertificateTarget;
   runtime?: TerminalAuthEnrollmentRuntime;
   canonicalServerUrl: string;
   serverId: string;
@@ -160,7 +162,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<CertificateOutcome> {
   const target = await resolveCliHomeCertificateTarget({
-    target: input.target, serverIdentityId: input.serverIdentityId, signal: input.signal,
+    target: input.target, plan: input.plan, serverIdentityId: input.serverIdentityId, signal: input.signal,
     verifiedEndpointUrl: input.runtime?.carrier === 'https' ? input.runtime.runtimeOrigin : undefined,
     ...(!input.automatic && input.confirmGateway ? { confirmGateway: input.confirmGateway } : {}),
   });
@@ -173,6 +175,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
     runtimeOrigin: gateway,
     carrier: 'https',
     authenticatedCredentialDestination: { kind: 'https', applicationUrl: gateway },
+    featuresRedirect: 'error',
   };
   const { runtimeOrigin } = runtime;
   const post = (base: string, path: string, body: object, signal?: AbortSignal) =>

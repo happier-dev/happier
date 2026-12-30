@@ -135,6 +135,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
         runtimeOrigin: target.applicationUrl,
         carrier: 'https',
         authenticatedCredentialDestination: { kind: 'https', applicationUrl: target.applicationUrl },
+        ...(redirect ? { featuresRedirect: redirect } : {}),
       },
       close: async () => {},
     };

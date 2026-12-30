@@ -11,7 +11,8 @@ export async function resolveTerminalAuthHomeSelection(): Promise<Readonly<{
         const { target, keptEnrollment } = await resolveCurrentCliHomeTargetWithProfile();
         return target.descriptor
             ? { target, keptEnrollment }
-            : { target: await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl }), keptEnrollment: null };
+            : { target: await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl }),
+                keptEnrollment: keptEnrollment?.applicationUrl === configuration.apiServerUrl ? keptEnrollment : null };
     } catch (error) {
         console.log(error instanceof HomeTargetResolutionError
             ? `${error.code}: ${error.message}`

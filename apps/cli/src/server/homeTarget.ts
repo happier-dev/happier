@@ -41,7 +41,11 @@ export async function resolveCliHomeTarget(input: HomeTargetInput): Promise<Reso
   return await resolveHomeTarget({ input, readSavedProfile: readSavedCliHomeProfile });
 }
 
-export type CliKeptHomeEnrollment = Readonly<{ applicationUrl: string; redirect: 'error' }> & (
+export type CliKeptHomeEnrollment = Readonly<{
+  applicationUrl: string;
+  redirect: 'error';
+  publicFeaturesRedirect: 'same-origin' | 'error';
+}> & (
   | Readonly<{ kind: 'https' }>
   | Readonly<{ kind: 'public_only'; gatewayUrl?: string }>
 );
@@ -92,6 +96,7 @@ async function resolveCliHomeTargetWithProfile(
   const keptEnrollment: CliKeptHomeEnrollment | null = profile?.keptApplicationUrl !== applicationUrl ? null : {
     applicationUrl,
     redirect: 'error',
+    publicFeaturesRedirect: target.descriptor ? 'error' : 'same-origin',
     ...(applicationAllowed ? { kind: 'https' }
       : { kind: 'public_only', ...(declaredOrigin?.startsWith('https:') ? { gatewayUrl: declaredOrigin } : {}) }),
   };

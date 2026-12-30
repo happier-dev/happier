@@ -641,6 +641,14 @@ function resolveNewServerProfileBaseId(name: string, serverUrl: string): string 
   return 'cloud';
 }
 
+function keptServerUrlPreference(
+  serverUrl: string,
+  previousPublicServerUrl: string | undefined,
+  keepServerUrl?: boolean,
+): { publicServerUrl?: string } {
+  return keepServerUrl || previousPublicServerUrl === serverUrl ? { publicServerUrl: serverUrl } : {};
+}
+
 export async function addServerProfile(opts: Readonly<{
   name: string;
   serverUrl: string;
@@ -674,7 +682,7 @@ export async function addServerProfile(opts: Readonly<{
       id,
       name,
       serverUrl,
-      ...(opts.keepServerUrl || existing?.publicServerUrl === serverUrl ? { publicServerUrl: serverUrl } : {}),
+      ...keptServerUrlPreference(serverUrl, existing?.publicServerUrl, opts.keepServerUrl),
       ...(localServerUrl && localServerUrl !== serverUrl ? { localServerUrl } : {}),
       webappUrl,
       createdAt,
@@ -989,6 +997,7 @@ export async function selectServerProfileByUrl(
 type ServerProfileUpsert = Readonly<{
   name: string;
   serverUrl: string;
+  keepServerUrl?: boolean;
   localServerUrl?: string;
   webappUrl: string;
   preserveExistingWebappUrl?: true;
@@ -1049,6 +1058,7 @@ export async function upsertServerProfileByUrl(opts: ServerProfileUpsert): Promi
       ...profilePreferences,
       name: name || existing.name,
       serverUrl,
+      ...keptServerUrlPreference(serverUrl, servers[matchedId]?.publicServerUrl, opts.keepServerUrl),
       // Omission preserves an existing split URL. Supplying a local URL
       // equal to the canonical URL explicitly collapses that split.
       ...(opts.localServerUrl !== undefined
@@ -1211,14 +1221,14 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     const name = existing?.name || requestedName || id;
     const createdAt = existing?.createdAt || now;
     const canonicalUrl = existing?.homeConnectionDescriptor?.canonicalServerUrl;
-    const { publicServerUrl: _previousPublicUrl, ...savedProfile } = rawExisting;
+    const { publicServerUrl: previousPublicServerUrl, ...savedProfile } = rawExisting;
     const next = retainUnchangedProfileTimestamp({
       ...savedProfile,
       id,
       name,
       serverUrl,
-      // Preserve a selected carrier alias even when the descriptor publishes a different origin.
-      ...(canonicalUrl && canonicalUrl !== serverUrl ? { publicServerUrl: serverUrl } : {}),
+      // A named edit can select a carrier alias even when its descriptor publishes a different origin.
+      ...keptServerUrlPreference(serverUrl, previousPublicServerUrl, canonicalUrl !== undefined && canonicalUrl !== serverUrl),
       ...(opts.localServerUrl !== undefined
         ? { localServerUrl: localServerUrl && localServerUrl !== serverUrl ? localServerUrl : undefined }
         : {}),
