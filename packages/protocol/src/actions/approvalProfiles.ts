@@ -136,18 +136,19 @@ export function resolveWorkflowApprovalProfileSelectionV1(input: Readonly<{
   admitted?: WorkflowApprovalProfileSelectionV1;
   writesIntoExistingSession?: boolean;
 }>): WorkflowApprovalProfileSelectionV1 {
-  const trigger = input.admitted?.from === 'trigger' ? input.admitted.profileId : input.trigger;
+  const triggerSetProfile = input.triggerSet?.approvalProfileId;
+  const chosenSetProfile = input.triggerSet?.approvalProfileChosen === true ? triggerSetProfile : undefined;
+  const ask = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+  const trigger = input.admitted?.from === 'trigger' ? input.admitted.profileId
+    : input.trigger === ask || (input.admitted === undefined && chosenSetProfile === ask) ? ask : input.trigger;
   const authored = input.step === undefined ? input.workflow : input.step;
-  if (input.writesIntoExistingSession !== true && trigger === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID && authored !== trigger && authored !== READ_ONLY_APPROVAL_PROFILE_ID) {
+  if (input.writesIntoExistingSession !== true && trigger === ask && authored !== trigger && authored !== READ_ONLY_APPROVAL_PROFILE_ID) {
     return { profileId: trigger, from: 'trigger' };
   }
   if (input.step !== undefined) return { profileId: input.step, from: 'step' };
   if (input.workflow !== undefined) return { profileId: input.workflow, from: 'workflow' };
   if (input.admitted) return input.admitted;
-  const triggerSetProfile = input.triggerSet?.approvalProfileId;
-  if (triggerSetProfile !== undefined && input.triggerSet?.approvalProfileChosen === true) {
-    return { profileId: triggerSetProfile, from: 'trigger' };
-  }
+  if (chosenSetProfile !== undefined) return { profileId: chosenSetProfile, from: 'trigger' };
   if (input.trigger !== undefined) return { profileId: input.trigger, from: 'trigger' };
   if (input.strangersCanWrite) return { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'outside_start' };
   // Without a choice, the triggers keep the profile of whoever set them up.

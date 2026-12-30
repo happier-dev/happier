@@ -247,12 +247,12 @@ function snapshotFile(info: BigIntStats): FileSnapshot {
 function isNewFolderFile(
     previous: FileSnapshot | undefined,
     current: FileSnapshot,
-    changeTimeNs: string,
+    changeTimeNs?: string,
     renamed = false,
 ): boolean {
     return previous === undefined
         || (previous.fileIdentity !== undefined && current.fileIdentity !== undefined && previous.fileIdentity !== current.fileIdentity)
-        // Node can fall back to ctime. An edit or a scan alone cannot corroborate that value.
+        // Node can fall back to ctime. Live admission needs corroboration; a scan only reports a possible gap.
         || (previous.birthTimeNs !== undefined && current.birthTimeNs !== undefined
             && current.birthTimeNs !== previous.birthTimeNs
             && (renamed || current.birthTimeNs !== changeTimeNs));
@@ -281,7 +281,7 @@ async function scanDirectorySnapshot(directoryPath: string, previousFiles?: Fold
                 const file = snapshotFile(info);
                 files[entry.name] = file;
                 if (previousFiles && isNewFolderFile(
-                    Object.hasOwn(previousFiles, entry.name) ? previousFiles[entry.name] : undefined, file, String(info.ctimeNs),
+                    Object.hasOwn(previousFiles, entry.name) ? previousFiles[entry.name] : undefined, file,
                 )) {
                     arrivals.add(entry.name);
                 }
@@ -498,6 +498,22 @@ export function createFolderArrivalEventSourceAdapter(
         return { state, newlyAttached: attached, watcherDegraded: hadError || !attached };
     }
 
+    async function routePendingObservations(
+        context: BackgroundServiceContext,
+        state: LiveWatchState,
+        attempt: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate>,
+    ): Promise<PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate>> {
+        const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
+        context.signal.throwIfAborted();
+        if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The Folder Watch Machine is unavailable.' });
+        const subjectContexts: PluginEventObservationV1['subjectContexts'] = [{ role: 'context', subject: {
+            kind: 'machine', serverId: routing.serverIdentityId, machineId: routing.machineId,
+        } }];
+        const routed = { ...attempt, observations: attempt.observations.map(observation => ({ ...observation, subjectContexts })) };
+        state.pendingCheckpoint = routed;
+        return routed;
+    }
+
     function decodeDefinition(definition: PluginCheckpointedEventSourceDefinitionV1): FolderArrivalSourceConfigV1 | null {
         if (!isFolderFileArrivedEventRefV1(definition.eventRef)) return null;
         const parsed = FolderArrivalSourceConfigV1Schema.safeParse(definition.sourceConfig);
@@ -621,8 +637,12 @@ export function createFolderArrivalEventSourceAdapter(
 
         async observe({ context, definition, source }) {
             const basis = watchStateKey(definition.sourceInstanceId, source);
-            const pending = liveWatchers.get(basis)?.pendingCheckpoint;
-            if (pending) {
+            const watching = liveWatchers.get(basis);
+            const pending = watching?.pendingCheckpoint;
+            if (watching && pending) {
+                if (pending.observations.length > 0 && pending.observations[0]?.subjectContexts === undefined) {
+                    return routePendingObservations(context, watching, pending);
+                }
                 return {
                     ...pending,
                     observations: pending.observations.map(observation => ({ ...observation, observedDelta: 0 })),
@@ -633,11 +653,11 @@ export function createFolderArrivalEventSourceAdapter(
             // A large folder's list doesn't fit into one Account value, so it stays on the Machine that watches.
             const storage = context.services.storage.daemon;
             const retained = await storage.get(key, { signal: context.signal });
-            const stored = isStoredCheckpoint(retained) ? retained : null;
+            const retainedFiles = isStoredCheckpoint(retained) && retained.basis === basis ? retained.files : undefined;
 
             const { state, newlyAttached, watcherDegraded } = await ensureNativeWatcher(basis, definition.sourceInstanceId, source);
             const observedAt = now();
-            if (stored?.basis === basis) state.baselineFiles = stored.files;
+            if (retainedFiles) state.baselineFiles = retainedFiles;
 
             if (state.watcher === null) {
                 return {
@@ -648,8 +668,9 @@ export function createFolderArrivalEventSourceAdapter(
                 };
             }
 
-            // 1. Explicit initial baseline: capture existing files and emit 0 events.
-            if (!stored || stored.basis !== basis) {
+            const stored = state.baselineFiles;
+            // First setup captures existing files. An attached watcher can recover from its last saved baseline.
+            if (!stored) {
                 let baselineFiles: Record<string, FileSnapshot>;
                 try {
                     ({ files: baselineFiles } = await scanDirectorySnapshot(source.directoryPath));
@@ -663,7 +684,7 @@ export function createFolderArrivalEventSourceAdapter(
                         status: { state: 'attention', code: 'watcher_error' },
                     };
                 }
-                return {
+                const result: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate> = {
                     observations: [],
                     checkpoint: {
                         key,
@@ -679,16 +700,18 @@ export function createFolderArrivalEventSourceAdapter(
                     nextEligibleAt: null,
                     ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
                 };
+                state.pendingCheckpoint = result;
+                return result;
             }
 
             // Reconcile unknown entries on a gap while preserving pending named arrivals on the live watcher.
-            const reconcile = newlyAttached || state.observationGap;
+            const reconcile = newlyAttached || state.observationGap || retainedFiles === undefined;
             state.observationGap = false;
             let nextFiles: Map<string, FileSnapshot> | null = null;
             let scanArrivals: Set<string> | undefined;
             try {
                 if (reconcile) {
-                    const { files, arrivals } = await scanDirectorySnapshot(source.directoryPath, stored.files);
+                    const { files, arrivals } = await scanDirectorySnapshot(source.directoryPath, stored);
                     nextFiles = new Map(Object.entries(files));
                     scanArrivals = arrivals;
                 }
@@ -702,11 +725,11 @@ export function createFolderArrivalEventSourceAdapter(
                     status: { state: 'attention', code: 'watcher_error' },
                 };
             }
-            if (nextFiles && !newlyAttached) {
+            if (nextFiles) {
                 for (const name of nextFiles.keys()) {
                     if (!state.settleTimers.has(name) && !state.settledQueue.has(name)) continue;
                     // A named observation still needs its previous identity to tell an edit from a replacement.
-                    if (Object.hasOwn(stored.files, name)) nextFiles.set(name, stored.files[name]!);
+                    if (Object.hasOwn(stored, name)) nextFiles.set(name, stored[name]!);
                     else nextFiles.delete(name);
                     scanArrivals?.delete(name);
                 }
@@ -716,37 +739,22 @@ export function createFolderArrivalEventSourceAdapter(
                 ? { state: 'attention' as const, code: 'observation_gap', lastObservedAt: observedAt }
                 : watcherDegraded ? { state: 'attention' as const, code: 'watcher_error' } : undefined;
             const observations: PluginEventObservationV1[] = [];
-            let subjectContexts: PluginEventObservationV1['subjectContexts'];
-            const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());
+            const committedSettled = Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
-                const previous = Object.hasOwn(stored.files, relativePath) ? stored.files[relativePath] : undefined;
+                const previous = Object.hasOwn(stored, relativePath) ? stored[relativePath] : undefined;
                 if (settled.file === null) {
                     if (previous || nextFiles?.has(relativePath)) {
-                        (nextFiles ??= new Map(Object.entries(stored.files))).delete(relativePath);
+                        (nextFiles ??= new Map(Object.entries(stored))).delete(relativePath);
                     }
                     continue;
                 }
                 const { file } = settled;
                 if (reconcile || previous === undefined || previous.sizeBytes !== file.sizeBytes || previous.mtimeMs !== file.mtimeMs
                     || previous.fileIdentity !== file.fileIdentity || previous.birthTimeNs !== file.birthTimeNs) {
-                    (nextFiles ??= new Map(Object.entries(stored.files))).set(relativePath, file);
+                    (nextFiles ??= new Map(Object.entries(stored))).set(relativePath, file);
                 }
                 if (!isNewFolderFile(previous, file, settled.changeTimeNs, settled.renamed)) {
                     continue;
-                }
-                if (subjectContexts === undefined) {
-                    try {
-                        const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
-                        context.signal.throwIfAborted();
-                        if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The Folder Watch Machine is unavailable.' });
-                        subjectContexts = [{ role: 'context', subject: {
-                            kind: 'machine', serverId: routing.serverIdentityId, machineId: routing.machineId,
-                        } }];
-                    } catch (error) {
-                        // This attempt cannot save the scan. Reconcile again when routing returns.
-                        state.observationGap ||= reconcile;
-                        throw error;
-                    }
                 }
                 const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.file_arrived.v1', [
                     definition.sourceInstanceId,
@@ -764,7 +772,6 @@ export function createFolderArrivalEventSourceAdapter(
                     occurredAt: settled.arrivedAt,
                     observationReceivedAt: settled.arrivedAt,
                     observedDelta: 1,
-                    subjectContexts,
                     payload: {
                         relativePath,
                         sizeBytes: file.sizeBytes,
@@ -798,7 +805,7 @@ export function createFolderArrivalEventSourceAdapter(
                         v: 1,
                         basis,
                         directoryPath: source.directoryPath,
-                        files: nextFiles === null ? stored.files : Object.fromEntries(nextFiles),
+                        files: nextFiles === null ? stored : Object.fromEntries(nextFiles),
                         lastObservedAt: observedAt,
                     },
                     committedSettled,
@@ -807,8 +814,9 @@ export function createFolderArrivalEventSourceAdapter(
                 nextEligibleAt: null,
                 ...(status ? { status } : {}),
             };
+            // Keep the classified identities and gap date while Machine routing is unavailable.
             if (observations.length > 0 || missedFiles) state.pendingCheckpoint = result;
-            return result;
+            return observations.length > 0 ? routePendingObservations(context, state, result) : result;
         },
 
         async save({ context, definition, source, checkpoint }) {

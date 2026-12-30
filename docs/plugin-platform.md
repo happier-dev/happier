@@ -1175,7 +1175,9 @@ storage has none. A file's snapshot can include its birth time as the optional
 decimal nanosecond string `birthTimeNs`. The watcher compares the filesystem
 identity and birth times to recognize replacements. A Linux birth time equal to
 the change time can also be the runtime's fallback value. The watcher uses that
-value as replacement evidence when a native rename notification corroborates it.
+value as live replacement evidence when a native rename notification corroborates it.
+An offline scan can report a dated gap for a changed birth time on the same
+inode. The scan does not start a Run for that file.
 The watcher's settle timers also drive an
 on-demand Machine
 surface resource. It uses the requesting Account's admitted folder definitions

@@ -158,6 +158,48 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
+    it.each(['missing', 'wrong version', 'failed initial save'])('keeps named arrivals after a %s checkpoint', async failure => {
+        const dir = await makeTempWatchDir();
+        const { context, store } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        try {
+            const preExisting = join(dir, 'existing.txt');
+            await writeFile(preExisting, 'already present');
+            const baseline = await adapter.observe(args);
+            expect(baseline.observations).toEqual([]);
+            if (failure === 'failed initial save') {
+                const write = vi.spyOn(context.services.storage.daemon, 'set').mockRejectedValueOnce(new Error('disk write failed'));
+                await expect(adapter.save({ ...args, checkpoint: baseline.checkpoint! })).rejects.toThrow('disk write failed');
+                write.mockRestore();
+            } else {
+                await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+                if (failure === 'missing') store.clear();
+                else store.set(baseline.checkpoint!.key, { version: 1, value: { ...baseline.checkpoint!.value, v: 0 } });
+            }
+
+            const arrived = join(dir, 'arrived.txt');
+            await writeFile(arrived, 'new');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+            let recovered = await adapter.observe(args);
+            if (recovered.observations.length === 0 && failure === 'failed initial save' && recovered.checkpoint) {
+                await adapter.save({ ...args, checkpoint: recovered.checkpoint });
+                recovered = await adapter.observe(args);
+            }
+            expect(recovered.observations).toMatchObject([{ payload: { relativePath: 'arrived.txt' } }]);
+            await adapter.save({ ...args, checkpoint: recovered.checkpoint! });
+            wake.mockClear();
+            await writeFile(arrived, 'edited in place');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+            expect((await adapter.observe(args)).observations).toEqual([]);
+        } finally {
+            sub.dispose();
+        }
+    });
+
     it('starts watching a folder with only the Machine checkpoint store', async () => {
         const dir = await makeTempWatchDir();
         const { context, store } = createMemoryStorageContext();
@@ -750,6 +792,49 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
+    it('keeps a named arrival delivered while reattaching out of the missed-file baseline', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const first = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: first.decode(definition)!, isCurrent: async () => true };
+        const baseline = await first.observe(args);
+        await first.save({ ...args, checkpoint: baseline.checkpoint! });
+        // Retiring the first adapter closes the original watcher before the offline arrival.
+        const firstSub = first.subscribeWake!(async () => {});
+        firstSub.dispose();
+        await writeFile(join(dir, 'offline.txt'), 'missed');
+
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const reattached = createFolderArrivalEventSourceAdapter(Date.now, ((_path, callback) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as typeof watch);
+        const wake = vi.fn(async () => {});
+        const sub = reattached.subscribeWake!(wake);
+        const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+        const read = async () => {
+            await writeFile(join(dir, 'live.txt'), 'arrived');
+            watcher.emit('change', 'rename', 'live.txt');
+            return actualFs.readdir(dir, { withFileTypes: true });
+        };
+        vi.mocked(readdir).mockImplementationOnce(read as typeof readdir);
+        try {
+            const gap = await reattached.observe(args);
+            expect(gap.status?.code).toBe('observation_gap');
+            expect(gap.checkpoint?.value.files).toHaveProperty(['offline.txt']);
+            expect(gap.checkpoint?.value.files).not.toHaveProperty(['live.txt']);
+            await reattached.save({ ...args, checkpoint: gap.checkpoint! });
+            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+            const arrival = await reattached.observe(args);
+            expect(arrival.observations).toMatchObject([{ payload: { relativePath: 'live.txt' } }]);
+            await reattached.save({ ...args, checkpoint: arrival.checkpoint! });
+            expect((await reattached.observe(args)).observations).toEqual([]);
+        } finally {
+            sub.dispose();
+        }
+    });
+
     it('waits for a second write before emitting a queued arrival', async () => {
         const directoryPath = await makeTempWatchDir();
         const path = join(directoryPath, 'invoice.pdf');
@@ -1141,6 +1226,42 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
+    it.runIf(process.platform === 'linux')('dates an offline same-inode replacement without starting a historical Run', async () => {
+        const dir = await makeTempWatchDir();
+        const filename = 'receipt.txt';
+        const file = join(dir, filename);
+        await writeFile(file, 'original');
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const initial = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: initial.decode(definition)!, isCurrent: async () => true };
+        const firstSub = initial.subscribeWake!(async () => {});
+        const before = await lstat(file, { bigint: true });
+        try {
+            const baseline = await initial.observe(args);
+            await initial.save({ ...args, checkpoint: baseline.checkpoint! });
+        } finally {
+            firstSub.dispose();
+        }
+        await unlink(file);
+        await writeFile(file, 'replaced');
+        const replaced = await lstat(file, { bigint: true });
+        // Exercise the same-inode reuse boundary even on filesystems that allocate a new inode.
+        const metadata = Object.assign(replaced, { ino: before.ino, birthtimeNs: replaced.ctimeNs });
+        const reattached = createFolderArrivalEventSourceAdapter(() => 4_000);
+        const sub = reattached.subscribeWake!(async () => {});
+        try {
+            vi.mocked(lstat).mockResolvedValueOnce(metadata);
+            const gap = await reattached.observe(args);
+            expect(gap.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: 4_000 });
+            expect(gap.observations).toEqual([]);
+            await reattached.save({ ...args, checkpoint: gap.checkpoint! });
+            expect((await reattached.observe(args)).status).toBeUndefined();
+        } finally {
+            sub.dispose();
+        }
+    });
+
     it.each([1, 2])('reports one downtime observation_gap only for %i newly found files, not another restart or metadata edit', async missed => {
         const directoryPath = await makeTempWatchDir();
         await writeFile(join(directoryPath, 'pre-watch.txt'), 'already here');
@@ -1331,7 +1452,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('reconciles an unnamed arrival after routing returns for a named arrival', async () => {
+    it.each(['unchanged', 'deleted', 'edited'])('keeps a dated gap after routing returns for a %s missed file', async change => {
         const dir = await makeTempWatchDir();
         const { context, readExecutionRouting } = createMemoryStorageContext();
         const definition = makeDefinition(dir);
@@ -1340,7 +1461,8 @@ describe('settled machine-local folder file-arrival observer', () => {
             watcher.on('change', callback);
             return watcher;
         }) as unknown as typeof watch;
-        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        let clock = 1_000;
+        const adapter = createFolderArrivalEventSourceAdapter(() => clock, watchAtBoundary);
         const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
         const wake = vi.fn(async () => {});
         const sub = adapter.subscribeWake!(wake);
@@ -1356,12 +1478,20 @@ describe('settled machine-local folder file-arrival observer', () => {
 
             readExecutionRouting.mockResolvedValueOnce(null);
             await expect(adapter.observe(args)).rejects.toMatchObject({ code: 'target_unavailable' });
+            clock = 31_000;
+            if (change === 'deleted') await unlink(unnamed);
+            if (change === 'edited') {
+                await writeFile(unnamed, 'edited during routing failure');
+                watcher.emit('change', 'change', 'unnamed.pdf');
+                await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(3));
+            }
             const recovered = await adapter.observe(args);
-            expect(recovered.status?.code).toBe('observation_gap');
+            expect(recovered.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: 1_000 });
             expect(recovered.observations).toMatchObject([{ payload: { relativePath: 'named.pdf' } }]);
             expect(recovered.checkpoint?.value.files).toHaveProperty(['unnamed.pdf']);
             await adapter.save({ ...args, checkpoint: recovered.checkpoint! });
 
+            if (change === 'deleted') return;
             wake.mockClear();
             await writeFile(unnamed, 'edited in place');
             watcher.emit('change', 'change', 'unnamed.pdf');
