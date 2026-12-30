@@ -78,6 +78,7 @@ type OpenableContentEditionBinding = Readonly<{
 
 export type PluginSurfaceOpenableContentBinding = OpenableContentEditionBinding & Readonly<{
     workspaceFile?: PluginSurfaceOpenableWorkspaceFile;
+    knownSize?: Readonly<{ read: () => number | null; subscribe: (listener: () => void) => () => void }>;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
     watchOpenedEdition?: (listener: () => void) => () => void;
     watch?: (listener: () => void) => () => void;
@@ -600,6 +601,13 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     // replaces it rather than accumulating, so this binding never describes an
     // edit it has not read.
     const classification: OpenableContentClassificationMemo = { current: null };
+    let knownSizeBytes: number | null = null;
+    const sizeListeners = new Set<() => void>();
+    const publishSize = (sizeBytes: number) => {
+        if (knownSizeBytes === sizeBytes) return;
+        knownSizeBytes = sizeBytes;
+        for (const listener of sizeListeners) listener();
+    };
     let openedEdition: OpenedWorkspaceFileEdition | null = null;
     const editionListeners = new Set<() => void>();
     const holdOpenedEdition = (bytes: Uint8Array, digest: string, mimeType: string): void => {
@@ -608,14 +616,16 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         for (const listener of editionListeners) listener();
     };
 
-    const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => (
-        await statWorkspaceOpenableContent({
+    const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => {
+        const result = await statWorkspaceOpenableContent({
             target: input.target,
             filePath,
             memo: classification,
             ...(options?.signal ? { signal: options.signal } : {}),
-        })
-    );
+        });
+        if (!options?.signal?.aborted && (result.status === 'ready' || result.status === 'tooLarge')) publishSize(result.sizeBytes);
+        return result;
+    };
 
     const statMetadata = async (signal: AbortSignal | undefined): Promise<WorkspaceOpenableContentMetadata> => (
         await statWorkspaceFileMetadata({
@@ -682,6 +692,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             const content = encodeOpenableContent(bytes, derived);
             if (signal?.aborted) return { status: 'cancelled' };
             holdOpenedEdition(bytes, digest, derived.mimeType);
+            publishSize(bytes.byteLength);
             return {
                 status: 'ready',
                 content,
@@ -699,6 +710,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         if (request.as === 'replace' && result.status === 'saved') {
             const bytes = decodeBase64(request.base64, 'base64');
             holdOpenedEdition(bytes, bytesToHex(sha256(bytes)), deriveWorkspaceFileOpenableContentKind(filePath, bytes).mimeType);
+            publishSize(bytes.byteLength);
         }
         return result;
     };
@@ -712,6 +724,13 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     return Object.freeze({
         ref,
         workspaceFile: Object.freeze({ target: input.target, path: filePath }),
+        knownSize: {
+            read: () => knownSizeBytes,
+            subscribe: (listener: () => void) => {
+                sizeListeners.add(listener);
+                return () => { sizeListeners.delete(listener); };
+            },
+        },
         stat,
         read,
         ...(watch ? { watch } : {}),

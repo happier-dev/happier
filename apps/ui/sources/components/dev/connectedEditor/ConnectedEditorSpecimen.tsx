@@ -54,7 +54,7 @@ export function ConnectedEditorSpecimen(props: Readonly<{ state: string }>) {
         <View style={styles.page}>
             <FilePageHeader
                 fileName={FILE} filePath={`shop/suppliers/${FILE}`} summaryFacts={['24 KB']} modes={[]}
-                attribution={props.state === 'saved' ? { agentName: null, requesterName: null, updatedAt: openedAt, savedInEditor: true } : null}
+                savedInEditorAt={props.state === 'saved' ? openedAt : null}
                 notice={news ? <ConnectedEditorNewsLine news={news} onTryAgain={noop} onDownload={noop} /> : null}
                 displayMode="file" onDisplayMode={noop} find={null} edit={null} menuActions={[]} diffMode="pending" onDiffMode={noop}
                 hasPendingDelta={false} hasIncludedDelta={false} scmWriteEnabled={false} includeExcludeEnabled={false}

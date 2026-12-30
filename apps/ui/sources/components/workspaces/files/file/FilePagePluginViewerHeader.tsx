@@ -16,8 +16,10 @@ import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { getFileLanguageFromPath } from '@/utils/code/fileLanguage';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useFileViewCommands } from './useFileViewCommands';
+import { resolveFilePageSettledAttribution, useFilePageAttribution } from './useFilePageAttribution';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { FileViewActionOwner } from '@/sync/ops/actions/scopeActionFamily';
-import type { OpenedWorkspaceFileEdition } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import type { OpenedWorkspaceFileEdition, PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { usePluginDetailsViewerChoiceMenu, type PluginDetailsViewerChoiceModel } from '@/components/appShell/panes/details/surfaces/pluginDetailsViewerChoice';
 
 import type { PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
@@ -35,7 +37,11 @@ export function FilePagePluginViewerHeader(
     scope: WorkspaceScopeBase;
     filePath: string;
     fileRootPath?: string;
+    breadcrumbRoot?: string | null;
+    onOpenFolder?: (path: string) => void;
     sizeBytes?: number | null;
+    knownSize?: PluginSurfaceOpenableContentBinding['knownSize'];
+    active?: boolean;
     sessionId?: string | null;
     workspaceRefId?: string | null;
     targetKind?: 'session' | 'project';
@@ -92,6 +98,8 @@ export function FilePagePluginViewerHeader(
   const requestEdit = React.useCallback(() => { void requestView({ mode: 'edit' }); }, [requestView]);
   const machineReachable = !reachability.unreachable;
   const unavailableReason = describeCheckoutUnreachable(reachability);
+  const sizeBytes = React.useSyncExternalStore(props.knownSize?.subscribe ?? watchNothing,
+    props.knownSize?.read ?? readNoHead, readNoHead) ?? props.sizeBytes;
   const share = useFilePageSharing({
     scope: props.scope,
     filePath: props.filePath,
@@ -104,16 +112,16 @@ export function FilePagePluginViewerHeader(
     unavailableReason,
     readOpenedEdition: props.readOpenedEdition,
     onOpenLatest: props.onOpenLatest,
-    sourceFacts: typeof props.sizeBytes === 'number' ? formatFilePageBytes(props.sizeBytes) : '',
+    sourceFacts: typeof sizeBytes === 'number' ? formatFilePageBytes(sizeBytes) : '',
   });
   const size = useSurfaceStateSize();
   const viewerKind = resolveFileViewerKind({ path: props.filePath });
   const fileDetails = useFilePageDetailsActions({ path: props.filePath,
     kind: viewerKind.kind, kindLabel: t(viewerKind.labelKey as never) as string,
-    language: getFileLanguageFromPath(props.filePath), sizeBytes: props.sizeBytes });
+    language: getFileLanguageFromPath(props.filePath), sizeBytes });
   const header = (connectedEditors: readonly FilePageConnectedEditorReview[], savedInEditorAt: number | null = null) => <FilePagePluginHeaderChrome
     machineMenuAction={machineMenuAction}
-    {...props} connectedEditors={connectedEditors} savedInEditorAt={savedInEditorAt} share={share} edit={requestEdit} size={size}
+    {...props} sizeBytes={sizeBytes} connectedEditors={connectedEditors} savedInEditorAt={savedInEditorAt} share={share} edit={requestEdit} size={size}
     machineReachable={machineReachable} unavailableReason={unavailableReason} fileDetails={fileDetails} />;
   return props.renderPage
     ? <PluginMachineExecutionChipFitContext.Provider value={machineChipFit}>
@@ -168,18 +176,27 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
     { details: fileDetails, downloadBusy: share.busy, hostedHead, connectedEditors: props.connectedEditors },
   ), ...viewerMenu]);
   const fileName = props.filePath.split('/').pop() ?? props.filePath;
+  const attribution = useFilePageAttribution({
+    address: normalizeSessionAddress(props.scope.serverId, props.sessionId),
+    filePath: props.filePath,
+    workspaceRoot: props.scope.rootPath,
+    active: props.active ?? true,
+  });
   return (
     <FilePageHeader
       fileName={fileName}
       filePath={props.filePath}
-      onOpenFolder={props.onRevealInFilesTree}
+      breadcrumbRoot={props.breadcrumbRoot}
+      onOpenFolder={props.onOpenFolder ?? props.onRevealInFilesTree}
       activityFact={props.activityFact}
       summaryFacts={
         typeof props.sizeBytes === 'number'
           ? [formatFilePageBytes(props.sizeBytes)]
           : null
       }
-      attribution={props.savedInEditorAt === null ? null : { agentName: null, requesterName: null, updatedAt: props.savedInEditorAt, savedInEditor: true }}
+      savedInEditorAt={props.savedInEditorAt}
+      writing={props.activityFact ? null : attribution.writing}
+      attribution={props.activityFact ? null : resolveFilePageSettledAttribution(attribution)}
       modes={[]}
       displayMode="file"
       onDisplayMode={noop}

@@ -64,7 +64,7 @@ import { FileEditorNoticeLine } from '@/components/workspaces/files/file/editor/
 import { buildEditorChangeMarkers } from '@/components/ui/code/editor/editorChangeMarkers';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { FileEditorCompareBody } from '@/components/workspaces/files/file/editor/FileEditorCompareBody';
-import { useFilePageAttribution } from '@/components/workspaces/files/file/useFilePageAttribution';
+import { resolveFilePageSettledAttribution, useFilePageAttribution } from '@/components/workspaces/files/file/useFilePageAttribution';
 import { FileBlameNote, useFileBlameRegion } from '@/components/workspaces/files/file/blame/FileBlameRegion';
 import type { FileFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -431,6 +431,8 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     scope: WorkspaceScopeBase | null;
     filePath: string;
     fileRootPath?: string;
+    breadcrumbRoot?: string | null;
+    onOpenFolder?: (folderPath: string) => void;
     sessionId?: string | null;
     workspaceRefId?: string | null;
     host: WorkspaceFileOpenableContentViewerHost | undefined;
@@ -529,15 +531,16 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     ), [filePosition, host?.projection, metadataSource, pathMatches, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
     const scope = props.scope;
     const textContent = stat?.status === 'ready' && stat.contentClass === 'text';
-    const sizeBytes = stat?.status === 'ready' ? stat.sizeBytes : null;
-    const { requestEdit, onRevealInFilesTree, filePath, fileRootPath } = props;
+    const { requestEdit, onRevealInFilesTree, filePath, fileRootPath, breadcrumbRoot, onOpenFolder } = props;
     const renderFrame = React.useCallback((context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>,
         selected: WorkspaceFileViewerMatch, render: PluginDetailsFilePageRender) => {
         if (!scope) return render.frame(null, render.viewer());
         const office = selected.identity.pluginId === OFFICE_ACTION_REFS.inspect.pluginId;
         const connectedOffice = office && selected.match.selector !== 'relativePath';
         const renderPage = (activityFact?: React.ReactNode) => (
-            <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
+            <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath}
+            breadcrumbRoot={breadcrumbRoot} onOpenFolder={onOpenFolder}
+            knownSize={binding?.knownSize} active={context.details.active}
             activityFact={activityFact} head={render.head}
             viewerChoiceMenu={render.viewerChoiceMenu}
             renderPage={chrome => connectedOffice && binding && host ? <WorkspaceConnectedEditor
@@ -562,8 +565,8 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         return office && host?.targetKind === 'session' && props.sessionId
             ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath}>{renderPage}</OfficeFileActivity>
             : renderPage();
-    }, [binding, scope, filePath, fileRootPath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
-        props.sessionId, props.workspaceRefId, host]);
+    }, [binding, scope, filePath, fileRootPath, breadcrumbRoot, onOpenFolder, textContent, requestEdit, onRevealInFilesTree,
+        originalBuiltinTab, originalBuiltinTabState, props.sessionId, props.workspaceRefId, host]);
 
     const selectCandidate = React.useCallback(async (
         candidateId: string,
@@ -1502,7 +1505,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     }, [displayMode, isActive, isEditorSelected, readyEditorHandle, trackPresence?.reveal?.behavior, trackRevealLine, trackRevealSeq]);
     const [liveMomentAt, setLiveMomentAt] = React.useState<number | null>(null);
     React.useEffect(() => { if (liveMoment) setLiveMomentAt(Date.now()); }, [liveMoment]);
-    const attributionUpdatedAt = Math.max(editorAttribution.updatedAt ?? 0, liveMomentAt ?? 0) || null;
 
     // ── The page's chrome: one header, one `⋯` list, one share owner (P3 §3.2, §3.3) ──
     const phonePage = surfaceSize === 'phone';
@@ -1968,11 +1970,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             breadcrumbRoot={props.breadcrumbRoot}
             onOpenFolder={openFolder}
             writing={deleted ? null : editorAttribution.writing}
-            attribution={deleted ? null : editorAttribution.agentName || attributionUpdatedAt !== null ? {
-                agentName: editorAttribution.agentName,
-                requesterName: editorAttribution.requesterName,
-                updatedAt: attributionUpdatedAt,
-            } : null}
+            attribution={deleted ? null : resolveFilePageSettledAttribution(editorAttribution, liveMomentAt)}
             deletion={deleted ? {
                 agentName: editorAttribution.agentName,
                 at: editorAttribution.updatedAt,
@@ -2047,6 +2045,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         scope={scope}
                         filePath={filePath}
                         fileRootPath={props.initialView?.rootPath}
+                        breadcrumbRoot={props.breadcrumbRoot}
+                        onOpenFolder={openFolder}
                         host={props.openableContentViewer}
                         writable={!evidenceOnly}
                         builtinViewer={builtinViewer}

@@ -46,3 +46,14 @@ export function useFilePageAttribution(input: Readonly<{
         writing,
     }), [authorship.hasOtherNamedCollaborator, authorship.viewerScope, derived.turnRequestersById, turn, writing]);
 }
+
+/** Project the settled fact used by every File header. The built-in viewer can also observe a live disk change. */
+export function resolveFilePageSettledAttribution(
+    attribution: Pick<ReturnType<typeof useFilePageAttribution>, 'agentName' | 'requesterName' | 'updatedAt'>,
+    observedChangeAt?: number | null,
+) {
+    const updatedAt = Math.max(attribution.updatedAt ?? 0, observedChangeAt ?? 0) || null;
+    return attribution.agentName || updatedAt !== null
+        ? { agentName: attribution.agentName, requesterName: attribution.requesterName, updatedAt }
+        : null;
+}

@@ -79,7 +79,7 @@ export function OfficeFileActivity({ scope, sessionId, path, children }: Readonl
 }
 
 const styles = StyleSheet.create((theme) => ({
-    fact: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 },
+    fact: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 0, maxWidth: '100%' },
     /** It takes the seat of the selection bar and of the answer under the file. */
     bar: {
         flexDirection: 'row',

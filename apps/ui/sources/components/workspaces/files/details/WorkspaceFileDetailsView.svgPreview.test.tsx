@@ -3,7 +3,7 @@ import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contribut
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
-import { flushHookEffects, installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit';
+import { createSessionMessagesFixture, createToolCallMessageFixture, flushHookEffects, installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -62,15 +62,16 @@ let settingsWrites: Array<{ expectedVersion: number; viewer: unknown }>;
 await prepareSessionFilesViewTestkit();
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+const { FilePagePluginViewerHeader } = await import('../file/FilePagePluginViewerHeader');
 const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
 const { ImageWell } = await import('@/components/ui/media/ImageWell');
 const { Modal, ModalProvider } = await import('@/modal');
 const { PluginDetailsDestinationLaunchScope, createPluginDetailsDestinationSurfaceRenderer } = await import('@/components/appShell/panes/details/surfaces/pluginDetailsDestination');
 
-function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePathPattern?: string) {
+function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePathPattern?: string, extensionDefault?: '.txt') {
     const installedPackagesById: Record<string, unknown> = {};
     const entriesById: Record<string, unknown> = {};
-    for (let index = 1; index <= 11; index += 1) {
+    for (let index = 1; index <= (extensionDefault ? 1 : 11); index += 1) {
         const suffix = String(index).padStart(2, '0');
         const pluginId = `com.external.viewer-${suffix}`;
         const occurrenceId = `${pluginId}#1`;
@@ -87,7 +88,7 @@ function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePath
         const viewerId = `openableContentViewer:${pluginId}:text`;
         entriesById[viewerId] = { id: viewerId, pluginId, occurrenceId, executionOrigin,
             contributionKind: 'openableContentViewer', descriptorId: 'text', identity: { pluginId, localId: 'text' },
-            viewer: { contentClasses: ['text'], ...(relativePathPattern ? { relativePathPattern } : { mimeTypes: ['text/plain'] }) }, destination: { pluginId, localId: 'text-viewer' } };
+            viewer: { contentClasses: ['text'], ...(relativePathPattern ? { relativePathPattern } : extensionDefault ? { extensions: [extensionDefault], defaultForExtensions: true } : { mimeTypes: ['text/plain'] }) }, destination: { pluginId, localId: 'text-viewer' } };
         const placementId = `surfacePlacement:${pluginId}:text-viewer`;
         entriesById[placementId] = { id: placementId, pluginId, occurrenceId, executionOrigin,
             contributionKind: 'surfacePlacement', descriptorId: 'text-viewer', binding, target: binding.target,
@@ -102,12 +103,15 @@ function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePath
         installedPackagesById, actionsById: {}, familiesById: { pluginUi: { family: 'pluginUi', entriesById } } }), platform);
 }
 
-function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectionModel; platform: 'web' | 'ios'; formFactor: 'phone' | 'tablet'; initialView?: import('@/utils/url/sessionFileDeepLink').WorkspaceFileLinkView; launchTab?: import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab }>) {
+function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectionModel; platform: 'web' | 'ios'; formFactor: 'phone' | 'tablet'; initialView?: import('@/utils/url/sessionFileDeepLink').WorkspaceFileLinkView; launchTab?: import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab;
+    filePath?: string; breadcrumbRoot?: string; sessionId?: string;
+}>) {
+    const filePath = props.filePath ?? 'notes.txt';
     const pane = useAppPaneScope('project:installed-viewers');
     React.useEffect(() => {
-        pane.openDetailsTab(props.launchTab ?? { key: 'file:notes.txt', kind: 'workspace-file',
-            title: 'notes.txt', resource: { filePath: 'notes.txt' } }, { intent: 'pinned' });
-    }, [pane.openDetailsTab, props.launchTab]);
+        pane.openDetailsTab(props.launchTab ?? { key: `file:${filePath}`, kind: 'workspace-file',
+            title: filePath.split('/').at(-1) ?? filePath, resource: { filePath } }, { intent: 'pinned' });
+    }, [pane.openDetailsTab, props.launchTab, filePath]);
     const tab = pane.scopeState?.details.tabs.find(candidate => candidate.key === pane.scopeState?.details.activeTabKey);
     if (!tab) return null;
     const scope = { ...fixture.scope, kind: 'project' as const, workspaceRefId: 'project:installed-viewers' };
@@ -119,7 +123,8 @@ function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectio
             projectionPhase: 'current', projectionInteractionEnabled: true } });
     return <SurfaceStateSizeProvider size={props.formFactor === 'phone' ? 'phone' : 'details'}><PluginDetailsDestinationLaunchScope>{renderer.canRender(details) ? renderer.render(details) : (
         <WorkspaceFileDetailsView targetKind="project" workspaceRefId={scope.workspaceRefId}
-            scopeId="project:installed-viewers" scope={fixture.scope} filePath="notes.txt" sessionIdForAugmentation={null} initialView={props.launchTab ? readWorkspaceFileLinkView(tab.resource) : props.initialView}
+            scopeId="project:installed-viewers" scope={fixture.scope} filePath={filePath} breadcrumbRoot={props.breadcrumbRoot}
+            sessionIdForAugmentation={props.sessionId ?? null} initialView={props.launchTab ? readWorkspaceFileLinkView(tab.resource) : props.initialView}
             openableContentViewer={{ targetKind: 'project', projection: props.projection, platform: props.platform,
                 scopedLaunchFacts: { ...fixture.scope, interactionEnabled: true }, details }} />
     )}</PluginDetailsDestinationLaunchScope></SurfaceStateSizeProvider>;
@@ -538,6 +543,109 @@ describe('SVG File page preview dispatch', () => {
             await openViewerChoices();
             expect(screen.findHostByTestId(choiceTestId('builtin'))?.props.accessibilityState)
                 .toMatchObject({ checked: true });
+        } finally { await screen.unmount(); }
+    });
+
+
+
+    it('shows the Project root and containing folders above a hosted file', async () => {
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const path = 'suppliers/notes.txt';
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={installedViewerProjection('web', path)} platform="web"
+                formFactor="tablet" filePath={path} breadcrumbRoot="shop" />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(FilePagePluginViewerHeader)).toBeDefined());
+            const breadcrumb = screen.findHostByTestId('file-details-dir');
+            expect(breadcrumb).not.toBeNull();
+            expect(screen.getTextContent(breadcrumb!)).toMatch(/shop.*suppliers/);
+        } finally { await screen.unmount(); }
+    });
+
+    it('uses the size the hosted viewer learns and omits the fact before it is known', async () => {
+        viewerStatBytes = new Uint8Array(31 * 1024).fill(65);
+        transfer.setPayload(viewerStatBytes, 'notes.txt');
+        const { formatFilePageBytes } = await import('../file/FilePageStates');
+        const expectedSize = formatFilePageBytes(viewerStatBytes.byteLength);
+        const accountScope = (await import('@/sync/domains/scope/activeServerAccountScope')).getActiveServerAccountScope();
+        if (!accountScope) throw new Error('Viewer admission requires the restored Account');
+        await fixture.storage.getState().activateSettingsScope(accountScope);
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={installedViewerProjection('web', undefined, '.txt')}
+                platform="web" formFactor="tablet" />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(FilePagePluginViewerHeader)).toBeDefined());
+            const getFacts = () => screen.getTextContent();
+            expect(getFacts()).not.toContain(expectedSize);
+            const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces');
+            const binding = screen.findByType(PluginSurfacePlacementHost).props.binding?.openableContent;
+            if (!binding) throw new Error('Expected the mounted viewer to hold an openable file');
+            await act(async () => {
+                expect(await binding.stat()).toMatchObject({ status: 'ready', sizeBytes: viewerStatBytes?.byteLength });
+            });
+            const priorReads = readInputs.length;
+            await flushHookEffects({ cycles: 4 });
+            await vi.waitFor(() => expect(getFacts()).toContain(expectedSize));
+            expect(readInputs).toHaveLength(priorReads);
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows the agent writing the hosted file, then the settled agent and age', async () => {
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const path = 'suppliers/notes.txt';
+        const now = Date.now();
+        const writing = createToolCallMessageFixture({ id: 'writing-hosted-file', createdAt: now,
+            tool: { id: 'writing-hosted-file', name: 'Patch', state: 'running',
+                input: { changes: [{ path: `${fixture.scope.rootPath}/${path}`, kind: { type: 'update' },
+                    diff: '@@ -1 +1 @@\n-before\n+after' }] },
+                createdAt: now, startedAt: now, completedAt: null, description: null } });
+        const session = { ...fixture.session, active: true, activeAt: now, thinking: true, thinkingAt: now,
+            latestTurnId: 'hosted-file-turn', latestTurnStatus: 'in_progress' as const };
+        fixture.storage.getState().applySessions([session]);
+        const putMessages = (messages: readonly ReturnType<typeof createToolCallMessageFixture>[], messagesVersion: number) => {
+            fixture.storage.setState({ sessionMessages: { [session.id]: createSessionMessagesFixture({
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                messageIdsOldestFirst: messages.map(message => message.id), isLoaded: true, messagesVersion,
+            }) } });
+        };
+        putMessages([writing], 1);
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={installedViewerProjection('web', path)} platform="web"
+                formFactor="tablet" filePath={path} sessionId={session.id} />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(FilePagePluginViewerHeader)).toBeDefined());
+            const completed = createToolCallMessageFixture({ id: 'finished-hosted-file', createdAt: now,
+                tool: { name: 'Diff', state: 'completed', createdAt: now - 1, startedAt: now - 1,
+                    completedAt: now, description: null, result: { status: 'completed' },
+                    input: { files: [{ file_path: path, oldText: 'before', newText: 'after',
+                        unified_diff: '@@ -1 +1 @@\n-before\n+after' }],
+                        _happier: { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'CodexDiff',
+                            canonicalToolName: 'Diff', sessionChangeScope: 'turn', turnId: session.latestTurnId,
+                            sessionId: session.id, source: 'provider_native', confidence: 'exact',
+                            turnStatus: 'completed', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 } } } } });
+            const { t } = await import('@/text');
+            await act(async () => {
+                putMessages([writing, completed], 2);
+            });
+            await flushHookEffects({ cycles: 4 });
+            expect.soft(screen.findHostByTestId('file-page-writing')).not.toBeNull();
+            expect(screen.findHostByTestId('file-page-attribution')).toBeNull();
+            await act(async () => {
+                fixture.storage.getState().applySessions([{ ...session, active: false, thinking: false, latestTurnStatus: 'completed' }]);
+            });
+            await vi.waitFor(() => {
+                const attribution = screen.findHostByTestId('file-page-attribution');
+                expect(attribution).not.toBeNull();
+                expect(screen.getTextContent(attribution!)).toBe(t('files.pane.page.updatedByJustNow', { agent: 'Codex' }));
+                expect(screen.findHostByTestId('file-page-writing')).toBeNull();
+            });
         } finally { await screen.unmount(); }
     });
 

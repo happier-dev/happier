@@ -182,7 +182,8 @@ export type FilePageHeaderProps = Readonly<{
     /** Facts other owners supply for this file (P7's "3 problems"); the header owns where they sit. */
     providerFacts?: readonly DetailsTabHeaderMetaFact[] | null;
     /** Who last changed the file and when (the facts line's last fact). */
-    attribution?: Readonly<{ agentName: string | null; requesterName: string | null; updatedAt: number | null; savedInEditor?: boolean }> | null;
+    attribution?: Readonly<{ agentName: string | null; requesterName: string | null; updatedAt: number | null }> | null;
+    savedInEditorAt?: number | null;
     activityFact?: React.ReactNode;
     /** The lifecycle-admitted current write replaces settled attribution, independently of Track. */
     writing?: Readonly<{ agentName: string; line: number | null }> | null;
@@ -515,10 +516,15 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     ) : null;
     // On a phone the header itself parts the path from who wrote the file, on one row or two.
     const separated = meta.length > 0 || (breadcrumb !== null && !phoneBand);
-    const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={separated} />
+    const savedInEditor = props.savedInEditorAt != null
+        ? <FilePageAttributionFact agentName={null} requesterName={null} updatedAt={props.savedInEditorAt}
+            savedInEditor separated={separated} testID="file-page-connected-editor-saved" />
+        : null;
+    const trailingSeparated = separated || savedInEditor !== null;
+    const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={trailingSeparated} />
         : props.writing ? <FilePageAttributionFact agentName={props.writing.agentName} requesterName={null} updatedAt={null}
-            writing={props.writing} separated={separated} />
-        : props.attribution ? <FilePageAttributionFact {...props.attribution} separated={separated} /> : null;
+            writing={props.writing} separated={trailingSeparated} />
+        : props.attribution ? <FilePageAttributionFact {...props.attribution} separated={trailingSeparated} /> : null;
 
     return (
         <View testID="file-action-toolbar">
@@ -537,7 +543,7 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
                 metaLeading={props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
                 metaLeadingText={breadcrumb && !props.activityFact ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
                 meta={meta}
-                metaTrailing={attribution}
+                metaTrailing={savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
                 actions={bandControls}
                 actionsFit={hosted ? 'compact' : undefined}
                 buttons={buttons}
