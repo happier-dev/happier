@@ -2069,7 +2069,7 @@ describe('production workflow coordinator', () => {
     }
   });
 
-  it.each(['first', 'check', 'pause', 'restart', 'refusal', 'policy-refusal', 'holder-refusal', 'clone-refusal', 'agent'] as const)('runs a saved configured-Sandbox Code step (%s)', async event => {
+  it.each(['first', 'check', 'pause', 'restart', 'refusal', 'authorship', 'policy-refusal', 'holder-refusal', 'clone-refusal', 'agent'] as const)('runs a saved configured-Sandbox Code step (%s)', async event => {
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const { spawn } = await import('node:child_process');
     const { mkdtemp, rm } = await import('node:fs/promises');
@@ -2077,6 +2077,9 @@ describe('production workflow coordinator', () => {
     const { join } = await import('node:path');
     const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
     const { ManagedMachineControllerError } = await import('@/machines/managed/controllerErrors');
+    const { SAVED_CONTENT_AUTHORSHIP_REQUIRED } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const failureCause = { phase: 'machines.managed.acquire', errorClass: 'Error', httpStatus: null,
+      errorCode: SAVED_CONTENT_AUTHORSHIP_REQUIRED, details: { savedContentKind: 'preset' } } as const;
     const directory = process.cwd();
     const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
     const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } });
@@ -2163,6 +2166,11 @@ describe('production workflow coordinator', () => {
             if (!request.managedCreationId) {
               installations.push(request.runId);
               if (event === 'refusal') throw new ManagedMachineControllerError('native_provider_refused');
+              if (event === 'authorship') {
+                throw ManagedMachineControllerError.fromActionFailure({
+                  ok: false, errorCode: failureCause.errorCode, error: 'Save the Preset again.', failureCause,
+                }, 'machines.managed.acquire');
+              }
               if (event === 'holder-refusal') {
                 throw new PluginError({ code: 'session_holder_unavailable', retryable: false, message: 'No Session holder' });
               }
@@ -2211,6 +2219,15 @@ describe('production workflow coordinator', () => {
         });
       const first = createCoordinator();
       const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness, acceptedEnvelope };
+      if (event === 'authorship') {
+        await expect(first(claim)).resolves.toMatchObject({ state: 'failed', reason: failureCause.errorCode });
+        const { index, contentEnvelope } = boundary.rows().find(row => row.index.parentRecordId === null)!;
+        expect(openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
+            sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+        })).toMatchObject({ kind: 'available', content: { reason: { code: failureCause.errorCode, failureCause } } });
+        return;
+      }
       if (event === 'clone-refusal') {
         await expect(first(claim)).resolves.toMatchObject({ state: 'failed' });
         const storedRun = boundary.run();

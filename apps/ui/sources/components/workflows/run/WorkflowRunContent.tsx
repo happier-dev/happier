@@ -365,6 +365,7 @@ export type WorkflowRunContentProps = Readonly<{
     firstFailedInvocationResolution: 'loading' | 'resolved' | 'error';
     /** Same exact cause, step identity and recovery facts consumed by See failures. */
     failurePresentation?: WorkflowRunFailurePresentation | null;
+    failureCause?: WorkflowRunGetResultV1['failureCause'];
     /** The open step stopped because its control wasn't found, in a test that can be repaired. */
     locatorRepair?: React.ReactNode;
     selectedInvocationProgress?: WorkflowProgressEnvelopeV1 | null;
@@ -1219,7 +1220,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // See failures (FIN-DESIGN-C4 R5), once: not again beside the card that says it (WAVE-ACCEPT-1118D c1).
     // An interrupted Run parked on a failed step says the same retained cause under its status.
     const runProblem = failurePresentation == null
-        ? resolveWorkflowRunProblemPresentation(props.run, undefined, props.machineName) : null;
+        ? resolveWorkflowRunProblemPresentation(props.run, props.failureCause, props.machineName) : null;
     const stoppedOrigin = props.run.state === 'paused' && failurePresentation?.recovery.failureCause?.kind === 'reported_failure'
         && failurePresentation.recovery.failureCause.code === 'held_by_person';
     // The service and address an app asked for with no prepared answer stands on the Run itself, not on a test.

@@ -44,7 +44,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
-import { createActionExecuteFailureError, parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
   resolveWorkflowApprovalProfileSelectionV1,
@@ -2364,6 +2364,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   stage?: 'preview_source';
   /** No accepted snapshot or coordinator effects were committed by this claim. */
   admission: 'refused';
+  failureCause?: ActionFailureCauseV1;
 }>;
 export type WorkflowClaimFollowUps = Readonly<{ followUps?: Promise<void> }>;
 
@@ -2675,7 +2676,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     // Admission happens once. A reclaim/Continue uses the same immutable
     // snapshot and recipient key custody as a direct Run, not the live source.
     if (claim.definitionEnvelope !== undefined && resolvedAcceptedEnvelope === undefined) {
-      const refuse = (stage: string, reason: string, blockId?: string, ownerDetails?: unknown): WorkflowTriggerAdmissionRefusal => {
+      const refuse = (stage: string, reason: string, blockId?: string, ownerDetails?: unknown, failure?: ActionExecuteFailure | null): WorkflowTriggerAdmissionRefusal => {
         const details = ownerDetails && typeof ownerDetails === 'object' && !Array.isArray(ownerDetails) ? asRecord(ownerDetails) : {};
         const nested = details.diagnostic && typeof details.diagnostic === 'object' && !Array.isArray(details.diagnostic)
           ? asRecord(details.diagnostic) : {};
@@ -2699,6 +2700,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(diagnostic?.reason === 'agent_not_installed' && typeof details.errorCode === 'string'
             ? { agentInstallErrorCode: details.errorCode } : {}),
           ...(diagnostic?.agentId === undefined ? {} : { targetUnavailableAgentId: diagnostic.agentId }),
+          ...(failure?.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? {
+            message: failure.error,
+            ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
+          } : {}),
         };
       };
       const refuseSourceRead = (stage: string, error: unknown) => {
@@ -2712,7 +2717,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           cause: redactDoctorDiagnosticText(cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)) });
         // Only a failed read of the Workflow itself says that the Workflow is unavailable.
         return refuse(stage, known ? code : stage === 'source' ? 'source_unavailable' : 'admission_unavailable',
-          undefined, thrown.details);
+          undefined, thrown.details, code === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? parseActionExecuteFailure(error) : undefined);
       };
       if (!claim.automationId || !claim.automationCause) return refuse('claim', 'content_unavailable');
       const { definitionEnvelope } = claim;
@@ -3175,10 +3180,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       } catch (error) {
         claim.signal?.throwIfAborted();
         const previewFailure = savedPreview ? parseActionExecuteFailure(error) : null;
-        if (previewFailure) return {
-          ...refuse('preview_source', previewFailure.errorCode, undefined, previewFailure.details),
-          ...(previewFailure.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? { message: previewFailure.error } : {}),
-        };
+        if (previewFailure) return refuse('preview_source', previewFailure.errorCode, undefined, previewFailure.details, previewFailure);
         return repositoryWorkflow
           ? refuseRepositorySource(error)
           : refuseSourceRead('source', error);
@@ -4287,12 +4289,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       } catch (error) {
         signal.throwIfAborted();
+        const failure = parseActionExecuteFailure(error)
+          ?? (error instanceof Error ? parseActionExecuteFailure(error.cause) : null);
+        if (failure?.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED) {
+          return await settleCoordinatorResult({ state: 'failed', reason: failure.errorCode,
+            reasonMessage: failure.error, failureCause: failure.failureCause });
+        }
         // Claiming the Run again can't change a refusal its owner marks as final.
         if (error instanceof ManagedMachineControllerError || (isPluginError(error) && !error.retryable)) {
           return await settleCoordinatorResult({ state: 'failed', reason: error.code });
         }
-        const failure = parseActionExecuteFailure(error)
-          ?? (error instanceof Error ? parseActionExecuteFailure(error.cause) : null);
         if (!failure) throw error;
         return await settleCoordinatorResult({ state: 'failed', reason: failure.failureCause?.errorCode ?? failure.errorCode });
       }
@@ -5072,7 +5078,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const skippedErrorCode = terminalState === 'skipped' ? (result.skippedReason ?? result.reason) : undefined;
       const terminalReasonMessage = terminalState === 'skipped' ? result.skippedSummary : result.reasonMessage;
       if (((terminalState === 'skipped' || terminalState === 'failed')
-        && (skippedErrorCode !== undefined || terminalReasonMessage !== undefined))
+        && (skippedErrorCode !== undefined || terminalReasonMessage !== undefined || result.failureCause !== undefined))
         || (terminalState === 'cancelled' && accepted.definition.purpose && result.reason !== undefined)) {
         const terminalReason = skippedErrorCode ?? result.reason;
         const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
@@ -5082,6 +5088,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             lifecycle: terminalState,
             ...(terminalReason !== undefined ? { reason: terminalReason } : {}),
             ...(terminalReasonMessage !== undefined ? { reasonMessage: terminalReasonMessage } : {}),
+            ...(result.failureCause !== undefined ? { failureCause: result.failureCause } : {}),
             ...(result.observedAgentTurns !== undefined ? { observedAgentTurns: result.observedAgentTurns } : {}),
           });
         }

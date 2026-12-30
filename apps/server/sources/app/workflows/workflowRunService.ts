@@ -40,7 +40,7 @@ import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelop
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { isAutomationRunPreExecutionFailureDetailCodeV1, parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
-    type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
+    type AutomationRunPreExecutionFailureDetailCodeV1, type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 }
     from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
@@ -130,7 +130,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "feature_disabled" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | "home_sign_in_address_missing" | PressedWorkflowSignInsRefusal | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
+    constructor(readonly code: AutomationRunPreExecutionFailureDetailCodeV1 | "feature_disabled" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | "home_sign_in_address_missing" | PressedWorkflowSignInsRefusal | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";

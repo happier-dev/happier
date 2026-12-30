@@ -22,7 +22,7 @@ import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipie
 import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
 import { readActionWorkflowInvocationContextV1 } from './workflowSessionScope.js';
-import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '../actionExecutionResult.js';
+import { readActionFailureCauseV1, projectActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ActionInputIssueSchema, actionInputValidationFailure, projectActionInputIssues } from './actionInputValidation.js';
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1 } from './actionAutomationAdmission.js';
@@ -168,6 +168,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
+    || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'
     || result.errorCode === 'plugin_account_execution_artifact_unavailable' || result.errorCode === 'session_data_key_unavailable'
     || result.errorCode === 'permission_denied' || result.errorCode === 'review_not_found') return result;

@@ -28,7 +28,7 @@ import { t } from '@/text';
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
 import { WorkflowLifecycleStatus } from '../../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowInvocationAttempt } from '../../presentation/workflowLifecyclePresentation';
-import { describeKnownWorkflowRunFailure, describeWorkflowResultContractFailure } from '../../presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowResultContractFailure, describeWorkflowSavedContentAuthorshipProblem } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
 import { serializeWorkflowReviewValue, WorkflowReviewValue } from '../../run/WorkflowReviewCard';
 import { useWorkflowRunStepOutput } from '../useWorkflowTestRunPresentation';
@@ -222,7 +222,8 @@ export function WorkflowStepIoOutputPane(
   const reason = run.state === 'ready' ? run.reason : undefined;
   const specificReason = describeWorkflowResultContractFailure(reason?.code) ?? run.actionInputFailure ?? null;
   const knownReason = specificReason ?? (reason
-    ? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? null : null);
+    ? describeWorkflowSavedContentAuthorshipProblem(reason.code, reason.failureCause, 'step')?.message
+      ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? null : null);
   // An occurrence that ended other than by finishing (failed, stopped, skipped, superseded) is said through its
   // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'

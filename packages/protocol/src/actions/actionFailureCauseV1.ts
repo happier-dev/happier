@@ -169,6 +169,8 @@ type KnownActionFailureCauseV1 = Readonly<{
   diagnostic?: WorkflowTargetUnavailableDiagnosticV1;
   /** Workflow-owned issue code, without authored data or schema paths. */
   workflowInputReason?: WorkflowValidationIssueCode;
+  /** Content-free repair facts declared by the saved item authorship refusal. */
+  details?: z.infer<typeof SavedContentAuthorshipDetailsV1Schema>;
 }>;
 export const UNKNOWN_ACTION_FAILURE_CAUSE_V1 = Object.freeze({
   kind: 'unknown', phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: 'unknown_failure_cause', httpStatus: null,
@@ -178,6 +180,14 @@ export const ActionFailurePhaseV1Schema = lazyZodSchema(() => z.union([z.literal
   z.string().check(z.regex(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/u))]));
 
 const ActionNativeErrorCodeV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_.:-]+$/u)));
+
+export const SAVED_CONTENT_AUTHORSHIP_REQUIRED = 'saved_content_authorship_required';
+export const SavedContentAuthorshipKindSchema = lazyZodSchema(() => z.enum(['workflow', 'environment', 'domain', 'preset', 'pluginArchive']));
+export type SavedContentAuthorshipKind = z.infer<typeof SavedContentAuthorshipKindSchema>;
+export const SavedContentAuthorshipDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  savedContentKind: SavedContentAuthorshipKindSchema,
+  finishDeviceUpdate: z.optional(z.literal(true)),
+}));
 
 export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = lazyZodSchema(() => z.union([z.strictObject({
   phase: ActionFailurePhaseV1Schema,
@@ -190,9 +200,11 @@ export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = l
   reasoningEffort: z.optional(TeamReasoningEffortRefusalV1Schema),
   diagnostic: z.optional(WorkflowTargetUnavailableDiagnosticV1Schema),
   workflowInputReason: z.optional(WorkflowValidationIssueV1Schema.shape.code),
+  details: z.optional(SavedContentAuthorshipDetailsV1Schema),
   httpStatus: z.nullable(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
 }).check(z.refine(value => value.reasoningEffort === undefined || value.errorCode === REASONING_EFFORT_NOT_ALLOWED),
   z.refine(value => value.diagnostic === undefined || value.errorCode === 'target_unavailable'),
+  z.refine(value => value.details === undefined || value.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED),
   z.refine(value => value.workflowInputReason === undefined
     || (value.errorCode === 'invalid_input' && value.phase === 'workflow.trigger_admission')),
   z.refine(value => value.codexLaunchPathIdentity === undefined || value.phase === 'codex.app_server_initialize'),

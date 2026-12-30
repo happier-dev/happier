@@ -5016,24 +5016,26 @@ describe("workflowRunService (integration)", () => {
         await expect(db.automationRun.findUnique({ where: { id: rejectedRunId } })).resolves.toBeNull();
     });
 
-    it("returns a failed Run’s private refusal before its start only to its requester", async () => {
+    it.each(["target_unavailable", "saved_content_authorship_required"] as const)(
+        "returns a failed Run’s private pre-start refusal (%s) only to its requester", async (code) => {
         const seeded = await seedPendingAdmission();
         const stranger = await seed();
         const automation = await db.automation.create({ data: { accountId: seeded.accountId,
             name: "Refused workflow", targetType: null, templateCiphertext: workflowDefinitionEnvelope() } });
         const envelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: "plain",
             correspondence: { automationId: automation.id, runId: seeded.runId }, detail: "Private detail",
-            failureCause: { phase: "workflow.trigger_admission", errorClass: "Error", errorCode: "target_unavailable",
-                httpStatus: null, diagnostic: { reason: "session_unavailable" } } }));
+            failureCause: { phase: "workflow.trigger_admission", errorClass: "Error", errorCode: code, httpStatus: null,
+                ...(code === "saved_content_authorship_required" ? { details: { savedContentKind: "preset" as const } }
+                    : { diagnostic: { reason: "session_unavailable" as const } }) } }));
         await db.automationRun.update({ where: { id: seeded.runId }, data: { originKind: "automation", automationId: automation.id,
             causeKind: "manual", causeOccurredAt: new Date(), executionInputEnvelope: workflowDefinitionEnvelope(),
-            workflowAcceptedSnapshotEnvelope: null, state: "failed", errorCode: "target_unavailable", errorMessage: envelope } });
+            workflowAcceptedSnapshotEnvelope: null, state: "failed", errorCode: code, errorMessage: envelope } });
         const reads = (accountId: string) => [
             () => getWorkflowRun({ accountId, runId: seeded.runId }),
             () => getWorkflowRunInvocation({ accountId, runId: seeded.runId, invocationId: seeded.invocationId }),
             () => listWorkflowRunInvocations({ accountId, runId: seeded.runId, progressEnvelopes: true, pageByteLimit: 4096 }),
         ];
-        for (const read of reads(seeded.accountId)) await expect(read()).rejects.toMatchObject({ code: "target_unavailable",
+        for (const read of reads(seeded.accountId)) await expect(read()).rejects.toMatchObject({ code,
             preExecutionFailure: { automationId: automation.id, envelope } });
         for (const read of reads(stranger.accountId)) await expect(read()).rejects.toMatchObject({ code: "run_not_found" });
     });

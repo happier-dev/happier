@@ -386,7 +386,7 @@ export async function executeClaimedRun(params: {
                     : 'Open the Trigger and save it.'
                   : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}${issueFields}`
             );
-          const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
+          const failureCause: ActionFailureCauseV1 | undefined = result.failureCause ?? (result.targetUnavailableReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
             ...(result.agentInstallErrorCode === undefined ? {} : { nativeErrorReason: result.agentInstallErrorCode }),
             diagnostic: { reason: result.targetUnavailableReason,
@@ -398,7 +398,7 @@ export async function executeClaimedRun(params: {
             workflowInputReason: result.workflowInputReason,
           } : previewSaveRequired ? {
             phase: WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, errorClass: 'Error', errorCode: result.reason, httpStatus: null,
-          } : undefined;
+          } : undefined);
           await failV3ClaimedRunBeforeStart({
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,

@@ -2880,6 +2880,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                         source={{ kind: 'workflow_run', runId: summary.id }}
                         serverId={activeAccountScope.serverId} /> : undefined}
                 run={summary}
+                failureCause={contentBelongsToActiveScope ? detail?.failureCause : undefined}
                 replay={visibleReplay}
                 onOpenSourceRun={(sourceRunId) => router.push(createWorkflowRunRoute(sourceRunId, activeAccountScope?.serverId) as never)}
                 machineName={runMachineName}

@@ -4307,6 +4307,21 @@ describe('WorkflowRunContent', () => {
     }
   });
 
+  it('names the Preset in the Run headline when no step was admitted', async () => {
+    const errorCode = 'saved_content_authorship_required';
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'failed', errorCode }),
+      firstFailedInvocationResolution: 'resolved',
+      failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode, httpStatus: null,
+        details: { savedContentKind: 'preset' } },
+    });
+    try {
+      expect(screen.findByTestId('workflow-run-failure-reason')?.props.children).toContain('errors.presetAuthorshipRequired');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it.each([1440, 390])('gives a private Workflow content failure a readable reason at width %i', async (width) => {
     viewport.window = { width, height: 900 };
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', lifecycle: 'failed' });

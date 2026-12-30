@@ -1,5 +1,6 @@
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionFailureCauseV1.js';
 import { WorkflowLocatorRepairAcceptV1Schema, WorkflowLocatorRepairSearchV1Schema, WorkflowLocatorV1Schema } from './workflowLocatorRepairV1.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actions/actionIds.js';
 // These names come first: the imports below can load this file again, and a star export then reads every name here.
@@ -902,6 +903,7 @@ export const WorkflowRunReplayV1Schema = lazyZodSchema(() => z.strictObject({
 export type WorkflowRunReplayV1 = z.infer<typeof WorkflowRunReplayV1Schema>;
 export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     run: typeof WorkflowRunSummaryV1Schema;
+    failureCause: zMini.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
     replay: zMini.ZodMiniOptional<typeof WorkflowRunReplayV1Schema>;
     testStep: zMini.ZodMiniOptional<typeof WorkflowRunTestStepCutV1Schema>;
     callerAccess: typeof WorkflowRunCallerAccessV1Schema;
@@ -920,6 +922,7 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     }, z.core.$strict>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
+  failureCause: z.optional(ActionFailureCauseV1Schema),
   replay: z.optional(WorkflowRunReplayV1Schema),
   /** The exact cut and original attempt of an admitted private test. */
   testStep: z.optional(WorkflowRunTestStepCutV1Schema),

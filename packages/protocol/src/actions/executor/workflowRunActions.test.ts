@@ -59,7 +59,7 @@ import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settin
 import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
-import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../../workflows/workflowRunKeyV1.js';
 import { WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedSnapshotV1 } from '../../workflows/workflowDefinitionV1.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
@@ -428,6 +428,30 @@ it.each([true, false])('opens the typed input refusal only for the matching Run 
   expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_input' });
   if (matchingRun) expect(outcome).toMatchObject({ failureCause });
   else expect(outcome).not.toMatchObject({ failureCause: { workflowInputReason: expect.anything() } });
+});
+
+it.each([true, false])('opens the saved item refusal only for the matching Run (%s)', async (matchingRun) => {
+  const automationId = 'automation-1';
+  const errorCode = SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+  const details = { savedContentKind: 'preset' } as const;
+  const failureCause = { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode, httpStatus: null, details } as const;
+  const detail = 'Private detail from the saved item';
+  const envelope = sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain', detail,
+    correspondence: { automationId, runId: matchingRun ? runId : `${runId}-other` }, failureCause });
+  const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => {
+    throw Object.assign(new Error('HTTP 422'), { response: { status: 422, data: { error: errorCode,
+      preExecutionFailure: { automationId, envelope: JSON.stringify(envelope) } } } });
+  } }));
+  const outcome = await createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner })({
+    actionId: 'workflow.run.get', input: { runId }, context: { surface: 'cli' },
+  });
+  expect(outcome).toMatchObject({ ok: false, errorCode });
+  if (matchingRun) expect(outcome).toMatchObject({ error: detail, details, failureCause });
+  else {
+    expect(outcome).not.toHaveProperty('failureCause.details');
+    expect(outcome).not.toHaveProperty('details');
+    expect(outcome).not.toHaveProperty('error', detail);
+  }
 });
 
 it.each([
@@ -8833,6 +8857,27 @@ definition:
     const detail = await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} });
     expect(detail.run.stepProgress).toEqual(result.runs[0]?.stepProgress);
     expect(detail.run.stepProgressCurrentness).toEqual(result.runs[0]?.stepProgressCurrentness);
+  });
+
+  it('returns a failed Run’s saved item cause from its existing root read', async () => {
+    const snapshot = runSnapshot();
+    const root = storedRootInvocation(snapshot);
+    const errorCode = SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+    const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode, httpStatus: null,
+      details: { savedContentKind: 'preset' } } as const;
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, reason: { code: errorCode, failureCause } });
+    const rootProgress = { index: { ...root.index, lifecycle: 'failed' }, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+      sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
+        v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+        recordId: root.index.id, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+      }, progress })) };
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation !== 'get') throw new Error('unexpected_storage_read');
+      return { ...snapshot, run: { ...snapshot.run, state: 'failed', errorCode, finishedAt: snapshot.run.updatedAt }, rootProgress };
+    } }));
+    const read = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner });
+    await expect(read({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context: { surface: 'cli' } }))
+      .resolves.toMatchObject({ run: { state: 'failed', errorCode }, failureCause });
   });
 
   it.each(['plain', 'e2ee'] as const)('projects only the no-work summary from the existing %s root read', async mode => {

@@ -58,7 +58,7 @@ import { NotificationsNotifyMeInputV1Schema, NotificationsNotifyMeResultV1Schema
 import type { HealthCheckAlertChannelV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { prepareActionCompletionV1, projectSettledActionReadingV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionRunObservation, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionApprovalRequestCreatedResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { answersTriggeringAttentionRequest, isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -509,6 +509,7 @@ export type WorkflowCoordinatorResult = Readonly<{
   finalResult?: WorkflowFinalResultV1;
   reason?: string;
   reasonMessage?: string;
+  failureCause?: ActionFailureCauseV1;
   skippedReason?: WorkflowSkippedReasonV1;
   skippedSummary?: string;
   observedAgentTurns?: number;
@@ -546,6 +547,7 @@ class WorkflowLeafFailure extends Error {
     readonly collectable = false,
     readonly resultFailureReason?: Extract<ExecutionRunResultDecodeResult, { ok: false }>['reason'],
     readonly reasonMessage?: string,
+    readonly failureCause?: ActionFailureCauseV1,
   ) {
     super(code);
   }
@@ -1184,12 +1186,14 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         : record.execution !== undefined;
       return new WorkflowLeafFailure(recoverable ? 'interrupted' : 'outcome_uncertain', code);
     }
-    case 'failed':
+    case 'failed': {
+      const savedItemFailure = code === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? record.failureCause : undefined;
+      const savedItemMessage = savedItemFailure === undefined ? undefined : record.reasonMessage;
       // Before-Action checks settle one admitted observation. Ordinary Workflows
       // retain the failed invocation for a person's explicit recovery instead.
       if (automationCause?.kind === 'trigger' && automationCause.triggerKind === 'action'
         && automationCause.evidence.phase === 'before') {
-        return new WorkflowLeafFailure('failed', code, true);
+        return new WorkflowLeafFailure('failed', code, true, undefined, savedItemMessage, savedItemFailure);
       }
       // A scheduled database refusal proves the provider was never invoked.
       if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run' || code === 'workflow_input_too_large'
@@ -1233,10 +1237,12 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       // A persisted definitive leaf failure remains collectable after process
       // reconstruction. The authored parent policy decides whether that fact
       // is collected or fail-stops; the leaf row does not encode that policy.
-      return new WorkflowLeafFailure(record.blockKind === 'step'
+      const state = record.blockKind === 'step'
         && (code === 'workflow_startup_owner_absent' || code === 'workflow_startup_discovery_unavailable'
           || hasDefinitiveFailedSessionStartup(record.execution))
-        ? 'failed' : 'interrupted', code, true);
+        ? 'failed' : 'interrupted';
+      return new WorkflowLeafFailure(state, code, true, undefined, savedItemMessage, savedItemFailure);
+    }
     default:
       return undefined;
   }
@@ -1716,7 +1722,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (error instanceof WorkflowControlBoundary) return { state: error.state,
           ...(error.code ? { reason: error.code } : {}),
           ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
-        if (error instanceof WorkflowLeafFailure) return { state: error.state, reason: error.code };
+        if (error instanceof WorkflowLeafFailure) return { state: error.state, reason: error.code,
+          ...(error.code === SAVED_CONTENT_AUTHORSHIP_REQUIRED && error.failureCause !== undefined
+            ? { reasonMessage: error.reasonMessage, failureCause: error.failureCause } : {}) };
         if (error instanceof WorkflowInvocationSettlementFailure && error.terminal) return { state: 'failed', reason: error.code };
         if (error instanceof WorkflowInputResolutionError || error instanceof WorkflowExecutionSeedError) return { state: 'failed', reason: error.code };
         if (error instanceof WorkflowStepSelectionErrorV1) return { state: 'failed', reason: error.code };
@@ -2403,7 +2411,7 @@ function isWorkflowBlockUnstarted(current: WorkflowCoordinatorInvocation | undef
 
 function workflowHandlerFailure(error: unknown): WorkflowLeafFailure | undefined {
   if (error instanceof WorkflowLeafFailure && (error.state === 'failed' || error.collectable)) {
-    return new WorkflowLeafFailure('failed', error.code, true, error.resultFailureReason, error.reasonMessage);
+    return new WorkflowLeafFailure('failed', error.code, true, error.resultFailureReason, error.reasonMessage, error.failureCause);
   }
   if (error instanceof WorkflowInputResolutionError
     || (error instanceof WorkflowInvocationSettlementFailure && error.terminal)) {
@@ -2738,7 +2746,9 @@ async function executeBlockWithFailureHandler(
       if (!isLeaf || !context.deps.cannotBeContinued || context.signal?.aborted) throw error;
       if (error instanceof WorkflowLeafFailure) {
         if (error.state !== 'interrupted') throw error;
-        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, { reason: error.code });
+        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
+          { reason: error.code, ...(error.code === SAVED_CONTENT_AUTHORSHIP_REQUIRED
+            ? { reasonMessage: error.reasonMessage, failureCause: error.failureCause } : {}) });
       }
       const refusal = parseActionExecuteFailure(error);
       if (!refusal) throw error;
@@ -2785,7 +2795,7 @@ async function recordFailedLeaf(
   if (!isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) {
     await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', ...failure });
   }
-  return new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
+  return new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage, failure.failureCause);
 }
 
 function runsAfterWorkflowFailure(block: WorkflowBlock | undefined): boolean {
@@ -4234,9 +4244,9 @@ async function executeActionBlock(
     if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
     // An admitted Action keeps its failed/uncertain leaf for exact invocation recovery,
     // just like an admitted Session step; terminal Run failure forbids retry.
-    const parentState = row.execution?.kind === 'action'
-      ? persistedFailure(row, context.automationCause)!.state : state;
-    throw new WorkflowLeafFailure(parentState, code, collectable);
+    const parentState = row.execution?.kind === 'action' ? persistedFailure(row, context.automationCause)!.state : state;
+    const savedItemFailure = code === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? failureCause : undefined;
+    throw new WorkflowLeafFailure(parentState, code, collectable, undefined, savedItemFailure ? message : undefined, savedItemFailure);
   };
   let completionState: ActionCompletionStateV1 | undefined = row.execution?.kind === 'action'
     && (row.execution.awaitedRuns || row.execution.awaitedOperations || row.execution.awaitedWorkflows) && row.execution.output !== undefined
@@ -6113,10 +6123,12 @@ async function executeStepBlock(
     if (context.signal?.aborted && context.signal.reason instanceof WorkflowLeafFailure) {
       throw context.signal.reason;
     }
+    const retainedFailure = persistedFailure(failed, context.automationCause);
     throw new WorkflowLeafFailure(
-      persistedFailure(failed, context.automationCause)?.state ?? 'interrupted',
+      retainedFailure?.state ?? 'interrupted',
       execution.code ?? execution.kind,
       execution.kind === 'failed',
+      undefined, retainedFailure?.reasonMessage, retainedFailure?.failureCause,
     );
   } catch (error) {
     if (executionTarget.kind === 'detached_run' && !nativeTerminalCommitted) {

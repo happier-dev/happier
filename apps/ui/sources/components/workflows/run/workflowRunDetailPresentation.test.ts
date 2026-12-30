@@ -27,7 +27,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -429,6 +429,38 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline: t('machineAgents.agentNotReady') });
         expect(recovery.canRunWithAnotherAgent).toBe(true);
     });
+    it.each([
+        ['preset', 'errors.presetAuthorshipRequired'],
+        ['workflow', 'errors.workflowAuthorshipRequired'],
+        ['environment', 'errors.environmentAuthorshipRequired'],
+        ['domain', 'errors.domainAuthorshipRequired'],
+        ['pluginArchive', 'errors.pluginArchiveAuthorshipRequired'],
+    ] as const)('names the saved %s on a failed Run and its step', (savedContentKind, messageKey) => {
+        const code = SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const cause = { phase: 'workflow.trigger_admission', errorClass: 'Error' as const, errorCode: code,
+            httpStatus: null, details: { savedContentKind } };
+        expect(resolveWorkflowRunProblemPresentation(run, cause)?.message).toBe(t(messageKey));
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'prepare', scope: [] }, reason: { code, failureCause: cause } });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ headline: t(messageKey) });
+    });
+
+    it('uses the Workflow sentence for the source refusal and a general sentence for an unclassified step', () => {
+        const code = SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'prepare', scope: [] }, reason: { code } });
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('errors.workflowAuthorshipRequired'));
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ headline: t('common.requestFailed') });
+    });
+
     it('explains a refused Deploy using only the visible Run Machine name', () => {
         const code = 'deployment_unavailable';
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code, machineId: 'opaque-runner' });

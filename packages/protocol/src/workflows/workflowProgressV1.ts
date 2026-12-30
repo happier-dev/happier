@@ -25,7 +25,7 @@ import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/session
 import { z } from '../zodRuntimePolicy.js';
 import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
 import { ActionCompletionStateV1Schema, readActionCompletionPendingObservationCodeV1 } from '../actions/actionCompletion.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema } from '../actions/actionExecutionResult.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -1675,6 +1675,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('artifact_encryption_material_unavailable'),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal(SAVED_CONTENT_AUTHORSHIP_REQUIRED),
+    details: z.optional(SavedContentAuthorshipDetailsV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('workflow_http_error'),

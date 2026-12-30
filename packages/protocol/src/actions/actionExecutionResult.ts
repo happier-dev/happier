@@ -15,17 +15,17 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineSetupRetryV1Schema } from '../machines/setup/machineSetupOperationV1.js';
 import { WorkflowDefinitionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { ActionFailureCauseV1Schema, ActionFailurePhaseV1Schema, readActionFailureCauseV1,
-  readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
+  readUnexpectedActionErrorDiagnosticV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema,
+  type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
 export { ActionFailureCauseV1ProtocolSchema, ActionFailureCauseV1Schema, readActionFailureCauseV1,
   readUnexpectedActionErrorDiagnosticV1, UNKNOWN_ACTION_FAILURE_CAUSE_V1, type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
+export { SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema, SavedContentAuthorshipKindSchema,
+  type SavedContentAuthorshipKind } from './actionFailureCauseV1.js';
 export { readActionErrorCodeV1 } from './actionErrorClassV1.js';
 export { readActionFailurePresentationV1, projectActionFailureForAgentV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
 /** An older requester admission needs to be issued again before it can create an Ask. */
 export const REQUESTER_READMISSION_REQUIRED_REASON_V1 = 'requester_readmission_required';
-export const SAVED_CONTENT_AUTHORSHIP_REQUIRED = 'saved_content_authorship_required';
-export const SavedContentAuthorshipKindSchema = lazyZodSchema(() => z.enum(['workflow', 'environment', 'domain', 'preset', 'pluginArchive']));
-export type SavedContentAuthorshipKind = z.infer<typeof SavedContentAuthorshipKindSchema>;
 
 export const RequesterAccountMaterialUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   requirement: z.enum(['requester_actions_policy', 'requester_account_settings', 'saved_secret']),
@@ -448,7 +448,11 @@ export function createActionExecuteFailureError(
   result: ActionExecuteFailure,
   fallbackRequestId?: string,
 ): Error & ActionExecuteFailure & Readonly<{ code: string }> {
-  const failure = projectActionExecuteFailure(result, fallbackRequestId);
+  const details = result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && result.failureCause === undefined
+    ? SavedContentAuthorshipDetailsV1Schema.safeParse(result.details).data : undefined;
+  const failure = projectActionExecuteFailure(details === undefined ? result : {
+    ...result, failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: result.errorCode, httpStatus: null, details },
+  }, fallbackRequestId);
   return Object.assign(new Error(failure.error), failure, { code: failure.errorCode });
 }
 

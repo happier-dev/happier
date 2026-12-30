@@ -141,7 +141,7 @@ import type { WorkflowPluginSourceReaderV1 } from '../../workflows/workflowPlugi
 import { resolveInputTypeOptions, readInputFieldOptionsConstraint, validateInputFieldSchema, validateInputFieldValue } from '../../inputs/inputTypeRuntime.js';
 import type { InputOption } from '../../inputs/inputFields.js';
 import { usesAgentApprovalDefault } from '../actionApprovalPolicy.js';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1 } from '../actionExecutionResult.js';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
   projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1, readWorkflowTestSettlementV1 } from '../../workflows/workflowProgressV1.js';
@@ -826,6 +826,10 @@ function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWr
   const response = (error as { response?: { status?: unknown; data?: { error?: unknown } } })?.response;
   const status = (error as { status?: unknown })?.status;
   const responseError = response?.data?.error;
+  if (response?.status === 422 && responseError === SAVED_CONTENT_AUTHORSHIP_REQUIRED) {
+    throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: responseError, error: responseError }),
+      { cause: error, response });
+  }
   const typedCode = WorkflowOperationErrorCodeV1Schema.safeParse(responseError ?? code);
   if (typedCode.success && code === typedCode.data) {
     if (parseActionExecuteFailure(error)) throw error;
@@ -1404,6 +1408,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       || opened.correspondence.automationId !== failure.data.automationId
       || opened.failureCause?.errorCode !== data.error) return;
     const failureCause = opened.failureCause;
+    if (data.error === SAVED_CONTENT_AUTHORSHIP_REQUIRED) {
+      const details = 'details' in failureCause ? failureCause.details : undefined;
+      throw createActionExecuteFailureError({ ok: false, errorCode: data.error, error: opened.detail, failureCause,
+        ...(details === undefined ? {} : { details }) });
+    }
     if (data.error === 'invalid_input') {
       if (!('workflowInputReason' in failureCause) || failureCause.workflowInputReason === undefined) return;
       throw createActionExecuteFailureError({ ok: false, errorCode: data.error, error: data.error, failureCause });
@@ -1513,7 +1522,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   // Read the worker's current root facts. Neither list nor detail recounts invocations or infers a wait.
-  const openRootProgress = (run: Pick<WorkflowRunSummaryV1, 'id' | 'state'>, raw: unknown, enc: WorkflowRunEncryptionV1 | undefined, accountId: string) => {
+  const openRootProgress = (run: Pick<WorkflowRunSummaryV1, 'id' | 'state'>, raw: unknown, enc: WorkflowRunEncryptionV1 | undefined, accountId: string, errorCode?: string | null) => {
     const runId = run.id;
     // A storage read may omit the root observation. Omission does
     // not revoke an already-opened count; an observed invalid/unreadable root
@@ -1529,6 +1538,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let startWaitReason: WorkflowRunSummaryV1['startWaitReason'] = null;
     let observedAgentTurns: WorkflowRunSummaryV1['observedAgentTurns'];
     let skippedSummary: WorkflowRunSummaryV1['skippedSummary'];
+    let failureCause: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
     if (parsed.success) {
       const index = parsed.data;
       if (index.runId === runId && index.parentRecordId === null && index.sequence === '0'
@@ -1546,6 +1556,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           stepProgress = opened.content.stepProgress ?? null;
           resultProvenance = opened.content.resultProvenance;
           observedAgentTurns = opened.content.observedAgentTurns;
+          const reason = opened.content.reason;
+          if (errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && reason?.code === errorCode
+            && reason.failureCause?.errorCode === errorCode) failureCause = reason.failureCause;
           if (run.state === 'skipped' && index.lifecycle === 'skipped' && opened.content.reason?.code === 'no_work') {
             skippedSummary = opened.content.reason.message?.trim() || undefined;
           }
@@ -1555,7 +1568,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
     }
-    return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns, skippedSummary };
+    return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns, skippedSummary, failureCause };
   };
 
   const assertWaitDoesNotOccupyTargetConversation = async (
@@ -5811,7 +5824,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           : args.context.workflowRunUsageMode === 'summary_only'
             ? undefined
             : await readRunUsage(args.input.runId, { accountId, enc }, args.context.signal, historyOnly ? true : undefined);
-      const { stepProgress, stepProgressCurrentness, startWaitReason, observedAgentTurns, skippedSummary } = openRootProgress({ id: args.input.runId, state: snapshot.run.state }, snapshot.rootProgress, enc, accountId);
+      const { stepProgress, stepProgressCurrentness, startWaitReason, observedAgentTurns, skippedSummary, failureCause } = openRootProgress(
+        { id: args.input.runId, state: snapshot.run.state }, snapshot.rootProgress, enc, accountId, snapshot.run.errorCode);
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
       const executionSeed = 'executionSeed' in accepted ? accepted.executionSeed : undefined;
@@ -5849,6 +5863,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           skippedSummary,
           ...(heldStep === undefined ? {} : { heldStep }) },
         callerAccess: projectRunCallerAccess(snapshot.keyCensus, historyOnly),
+        ...(failureCause === undefined ? {} : { failureCause }),
         definition: accepted.definition,
         authoredDefinition: accepted.authoredDefinition,
         acceptedContext: {

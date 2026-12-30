@@ -130,7 +130,8 @@ it('admits an older encrypted Preset after the owner saves it once with current 
         let starts = 0;
         await expect(hydrator.withPresetDefinition(preset, execute, undefined, { requireAccountAuthorship: true }))
             .rejects.toMatchObject({ errorCode: 'saved_content_authorship_required',
-                details: { savedContentKind: 'preset' }, effectAttempted: false });
+                details: { savedContentKind: 'preset' }, effectAttempted: false,
+                failureCause: { errorCode: 'saved_content_authorship_required', details: { savedContentKind: 'preset' } } });
         expect(starts).toBe(0);
         await hydrator.withPresetDefinition(preset, execute);
         expect(starts).toBe(1);

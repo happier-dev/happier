@@ -37,7 +37,7 @@ import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WORKFLOW_TRIGGER_PROJECT_REQUIRED, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
-import { readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { describeSavedContentAuthorshipRefusal, readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { WorkflowValidationIssueV1Schema, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -796,6 +796,18 @@ const GENERIC_RUN_FAILURE: WorkflowProblemShape = {
     messageKey: 'errors.operationFailed', repair: 'none', accessibilitySemantics: 'alert',
 };
 
+export function describeWorkflowSavedContentAuthorshipProblem(
+    code: string, cause?: ActionFailureCauseV1, scope: 'run' | 'step' = 'run',
+): WorkflowProblemPresentation | null {
+    if (code !== SAVED_CONTENT_AUTHORSHIP_REQUIRED) return null;
+    const details = cause?.errorCode === code && 'details' in cause ? cause.details : undefined;
+    const message = describeSavedContentAuthorshipRefusal(code, details);
+    if (message !== null) return { ...present(null, GENERIC_RUN_FAILURE), message };
+    return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: scope === 'step' ? 'common.requestFailed' : 'errors.workflowAuthorshipRequired',
+    });
+}
+
 /** A Run can fail before it has an invocation that could carry its cause. */
 export function resolveWorkflowRunProblemPresentation(
     run: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>,
@@ -818,7 +830,8 @@ export function resolveWorkflowRunProblemPresentation(
             return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined);
         }
     }
-    return describeKnownWorkflowRunFailure(code, undefined, machineLabel) ?? present(null, GENERIC_RUN_FAILURE);
+    return describeWorkflowSavedContentAuthorshipProblem(code, cause)
+        ?? describeKnownWorkflowRunFailure(code, undefined, machineLabel) ?? present(null, GENERIC_RUN_FAILURE);
 }
 
 /** Why the account, Provider connection or key a step uses stopped it, by its name; for a missing Allow, also where the person gives it. */
@@ -923,9 +936,8 @@ export function describeKnownWorkflowRunFailure(
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
     });
-    if (code === SAVED_CONTENT_AUTHORSHIP_REQUIRED) return present(null, {
-        ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowAuthorshipRequired',
-    });
+    const authorship = describeWorkflowSavedContentAuthorshipProblem(code);
+    if (authorship !== null) return authorship;
     if (code === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) return {
         ...present(null, GENERIC_RUN_FAILURE),
         message: t('workflows.waiting.projectMissing', { machine: machineLabel ?? t('machine.thisMachineInSentence') }),
