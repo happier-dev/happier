@@ -282,7 +282,7 @@ export function seedNewSessionDraftV1(input: Readonly<{
 }>): string | null {
     // Credited pending attachments are a complete intent even when the public
     // seed has no prompt or placement. Their mounted admission stays separate.
-    const hasComposerItems = input.composerItems?.some(item => 'draft' in item || item.text.trim().length > 0) === true;
+    const hasComposerItems = input.composerItems?.some(item => !('text' in item) || item.text.trim().length > 0) === true;
     const hasComposerContent = hasComposerItems || (input.hostAttachments?.length ?? 0) > 0;
     if ((!newSessionDraftSeedDeclaresChangeV1(input.seed) && (input.attachmentSeeds?.length ?? 0) === 0 && !hasComposerContent) || !input.scope) return null;
     const scope = input.scope;

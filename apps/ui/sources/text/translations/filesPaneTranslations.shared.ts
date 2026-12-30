@@ -175,6 +175,12 @@ export type FilesPaneTranslations = Readonly<{
         computerOff: (params: { machine: string }) => string;
         computerOffRead: string;
         computerOffWaits: string;
+        chooseComputerToChange: string;
+        chooseComputerTitle: string;
+        chooseComputerAnother: (params: { machine: string }) => string;
+        chooseComputerOn: string;
+        computerOffSince: (params: { machine: string; when: string }) => string;
+        chooseComputerUse: string;
         connectedEditorSend: string;
         connectedEditorFrame: (params: Readonly<{ name: string; editor: string }>) => string;
         connectedEditorOpening: (params: Readonly<{ editor: string }>) => string;
@@ -462,6 +468,12 @@ export const filesPaneTranslationsEnglish = { en: {
             computerOff: ({ machine }) => machine + " is off.",
             computerOffRead: "You can read, share and download.",
             computerOffWaits: "The file is on that computer. It opens here by itself when the computer is back.",
+            chooseComputerToChange: "Choose a computer to change it",
+            chooseComputerTitle: "Where should it be changed?",
+            chooseComputerAnother: ({ machine }) => machine + " is off. Another computer can do it.",
+            chooseComputerOn: "On now. It gets this file and gives it back.",
+            computerOffSince: ({ machine, when }) => machine + " is off since " + when,
+            chooseComputerUse: "Use this one",
             connectedEditorSend: "Send it and open",
             connectedEditorFrame: ({ name, editor }) => name + ", open in " + editor,
             connectedEditorOpening: ({ editor }) => "Opening in " + editor + "…",

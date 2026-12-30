@@ -216,3 +216,16 @@ describe('seedNewSessionDraftV1', () => {
         expect(writeDraft.mock.calls[0]?.[0].draft).not.toHaveProperty('composerAttachments');
     });
 });
+
+it('seeds a plain draft from an Artifact reference alone', async () => {
+    const { buildComposerEntityReferenceSelection } = await import('@/sync/domains/input/composerReferenceSelection');
+    const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const scope = { serverId: 'reference-seed-home', accountId: 'reference-seed-account' };
+    const selection = buildComposerEntityReferenceSelection('artifact', 'kept-result', 'Prices.xlsx');
+    const draftId = seedNewSessionDraftV1({
+        seed: {}, scope,
+        composerItems: [{ reference: { ...selection.payload, payload: selection.payload } }],
+    });
+    expect(draftId).not.toBeNull();
+    expect(readNewSessionDraftFromRepository({ scope, draftId: draftId! })?.input.trimEnd()).toBe(selection.token);
+});

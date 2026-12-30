@@ -54,6 +54,7 @@ it('keeps the same open viewer while its computer is off and when it comes back'
     try {
         await act(async () => { await presence(false); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('office-computer-off')).toBeTruthy());
+        expect(screen.findByTestId('office-choose-computer')).toBeNull();
         await act(async () => { await presence(true); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('office-computer-off')).toBeNull());
         expect(screen.findByTestId('viewer')).toBeTruthy();

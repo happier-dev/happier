@@ -30,6 +30,7 @@ import { t } from '@/text';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { artifactEditRoute, artifactViewRoute } from './artifactViewRoute';
+import { ArtifactOfficeComputerAway } from './ArtifactOfficeComputerAway';
 import { ArtifactBodyReadFailure, readArtifactSignInTeamId } from './ArtifactBodyReadFailure';
 import { ArtifactNotFound } from './ArtifactNotFound';
 
@@ -374,14 +375,18 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         activeScope: useActiveFileSource ? activeFileSourceScope : null,
         lifetime: fileSourceLifetime,
     };
+    const officeScope = fileSourceLifetime?.scope ?? activeFileSourceScope;
+    const computerAway = officeScope && !earlier && operations.canEdit && body.state === 'ready'
+        ? <ArtifactOfficeComputerAway artifact={body.result?.artifact ?? artifact} scope={officeScope} /> : null;
     const unreachable = <>
         <DocHomeUnreachable serverId={addressedScope?.serverId} />
+        {computerAway}
     </>;
     const actions = { artifact, earlier, operations, collaboration, threadMenuOpen, onThreadMenuOpenChange, addressedScope, bodyActions, askForChange };
     const facts = { artifact, collaboration, provenanceAddress, fileFacts: bodyActions?.facts };
     // An opened result reads as one, wherever it stands: the work, what can be done with it, what it is, and who made it.
     const result = openedVersion === undefined ? null : <>
-        <DocHomeUnreachable serverId={addressedScope?.serverId} />
+        {unreachable}
         {content}
         {body.state === 'loading' ? null : <View style={Platform.OS === 'web' && !phone ? styles.resultFoot : null}>
             <ArtifactActions {...actions} presentation="result" />

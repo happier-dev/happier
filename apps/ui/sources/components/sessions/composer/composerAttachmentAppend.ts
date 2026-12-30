@@ -2,10 +2,19 @@ import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/compos
 import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
-import { planComposerReferenceInsertion } from './composerReferenceInsertion';
+import { planComposerReferenceInsertion, type ComposerReferenceInsertion } from './composerReferenceInsertion';
 
 /** Upload drafts live outside the portable document; their references belong to it. */
-export type ComposerAttachmentInsertionItem = Readonly<{ draft: AttachmentDraft; note?: string }> | Readonly<{ text: string }>;
+export type ComposerAttachmentInsertionItem = Readonly<{ draft: AttachmentDraft; note?: string }> | Readonly<{ text: string }>
+    /** Something that is kept already, named as "@" names it. */
+    | Readonly<{ reference: ComposerReferenceInsertion; note?: undefined }>;
+
+export function readComposerInsertionReference(item: Exclude<ComposerAttachmentInsertionItem, Readonly<{ text: string }>>): ComposerReferenceInsertion {
+    if ('reference' in item) return item.reference;
+    const { draft } = item;
+    return { kind: INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, draft.id),
+        label: draft.source.kind === 'web' ? draft.source.file.name : draft.source.name };
+}
 
 /** Append-only placement shared by existing and not-yet-created Session drafts. */
 export function planComposerAttachmentAppend(input: Readonly<{
@@ -21,12 +30,9 @@ export function planComposerAttachmentAppend(input: Readonly<{
             if (item.text && index < input.items.length - 1) text += '\n\n';
             continue;
         }
-        const { draft } = item;
         const [edit, insertion] = planComposerReferenceInsertion({
             snapshot: { text, references, selection: { start: text.length, end: text.length } },
-            at: { kind: 'caret' }, reference: { kind: INLINE_REFERENCE_ATTACHMENT_SCHEME_V1,
-                ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, draft.id),
-                label: draft.source.kind === 'web' ? draft.source.file.name : draft.source.name },
+            at: { kind: 'caret' }, reference: readComposerInsertionReference(item),
         });
         // The selected range is the end of this document, so no existing range is rebased.
         text += edit.text;

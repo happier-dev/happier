@@ -5,6 +5,7 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -18,8 +19,11 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import type { SurfaceStateAction } from './SurfaceStateCard';
 import { presentMachineUnreachable } from './presentMachineUnreachable';
 
-/** A recovery on the line; `primary` marks the one forward step when the line offers more than one. */
-export type SurfaceFreshnessAction = SurfaceStateAction & Readonly<{ emphasis?: 'primary' }>;
+/**
+ * A recovery on the line; `primary` marks the one forward step when the line offers more than one.
+ * `look: 'button'` draws a bordered button: the way on that opens a choice of its own, not a quick retry.
+ */
+export type SurfaceFreshnessAction = SurfaceStateAction & Readonly<{ emphasis?: 'primary'; look?: 'button' }>;
 
 export type SurfaceMachineUnreachable = Readonly<{
     name?: string | null;
@@ -117,7 +121,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
             colors={{ background: props.tone === 'warning' ? theme.colors.state.warning.background : theme.colors.surface.inset,
                 border: theme.colors.border.default }}
             presentation={props.presentation ?? 'line'}
-            actionsBeneath={phone && actions.length > 1}
+            actionsBeneath={phone && (actions.length > 1 || actions[0]?.look === 'button')}
             lead={chip && props.lead ? (
                 <Text testID={props.testID ? `${props.testID}-lead` : undefined} style={[stylesheet.text, stylesheet.lead]} numberOfLines={1}>{props.lead}</Text>
             ) : undefined}
@@ -145,10 +149,15 @@ export function SurfaceFreshnessLine(props: Readonly<{
                 <View style={stylesheet.actions}>
                 {/* A chip reads as one phrase, "As of 10:42 · Retry" (lab `.rs-live`); the strip ends with its link instead. */}
                 {(chip || inline) && text ? <Text style={stylesheet.text} aria-hidden accessibilityElementsHidden importantForAccessibility="no">·</Text> : null}
-                {actions.map((action, index) => (
+                {actions.map((action, index) => {
+                    const testID = action.testID ?? (props.testID ? `${props.testID}-action${index === 0 ? '' : `-${index}`}` : undefined);
+                    return action.look === 'button' ? (
+                    <RoundButton key={testID ?? action.label} testID={testID} size="small" display="secondary" title={action.label}
+                        disabled={action.disabled} loading={action.busy} onPress={action.onPress} />
+                    ) : (
                     <HappierPressable
-                        key={action.testID ?? action.label}
-                        testID={action.testID ?? (props.testID ? `${props.testID}-action${index === 0 ? '' : `-${index}`}` : undefined)}
+                        key={testID ?? action.label}
+                        testID={testID}
                         accessibilityRole="button"
                         accessibilityLabel={action.label}
                         hitTarget={HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE}
@@ -161,7 +170,8 @@ export function SurfaceFreshnessLine(props: Readonly<{
                         <Text style={[stylesheet.linkLabel, action.emphasis === 'primary' ? stylesheet.primaryLabel : null,
                             action.disabled ? stylesheet.disabledLabel : null]}>{action.label}</Text>
                     </HappierPressable>
-                ))}
+                    );
+                })}
                 </View>
             ) : null}
         >

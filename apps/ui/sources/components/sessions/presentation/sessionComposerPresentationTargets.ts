@@ -42,7 +42,7 @@ import {
 import { projectComposerDocumentSnapshot } from '@/components/sessions/composer/composerSnapshotProjection';
 import { planComposerAttachmentReferenceRemoval } from '@/components/sessions/composer/composerAttachmentReferences';
 import { planComposerReferenceInsertion, recordComposerReferencePublication, snapComposerReferenceOffset } from '@/components/sessions/composer/composerReferenceInsertion';
-import { planComposerAttachmentAppend, type ComposerAttachmentInsertionItem } from '@/components/sessions/composer/composerAttachmentAppend';
+import { planComposerAttachmentAppend, readComposerInsertionReference, type ComposerAttachmentInsertionItem } from '@/components/sessions/composer/composerAttachmentAppend';
 export type { ComposerAttachmentInsertionItem } from '@/components/sessions/composer/composerAttachmentAppend';
 import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
@@ -2120,11 +2120,8 @@ export function insertComposerAttachmentReferences(input: Readonly<{
             }
             continue;
         }
-        const draft = item.draft;
         const operations = planComposerReferenceInsertion({ snapshot: working, at: { kind: 'caret' },
-            reference: { kind: INLINE_REFERENCE_ATTACHMENT_SCHEME_V1,
-                ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, draft.id),
-                label: draft.source.kind === 'web' ? draft.source.file.name : draft.source.name } });
+            reference: readComposerInsertionReference(item) });
         const text = resolveTextMutation({ snapshot: working, operations });
         if (!text.ok) return text.result;
         const references = resolveReferences({ snapshot: working, operations, nextText: text.text, edits: text.edits });
