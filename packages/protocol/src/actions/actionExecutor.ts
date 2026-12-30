@@ -3054,14 +3054,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         };
       }
       if (isActionFamilyId(replayedActionId, WidgetInstanceActionIdV1Schema)) {
-        // The Home layout is addressed by the Account. Other surfaces can carry
-        // their server label in a persisted layout identity; a new Board page has none yet.
+        // The Home layout is addressed by the Account and a Board by its id. Other
+        // surfaces can carry their server label in a persisted layout identity.
         const surface = readWidgetActionSurfaceV1(input);
         const destination = readWidgetActionDestinationV1(input);
-        const addsToBoard = surface?.owner.kind === 'workBoard' && replayedActionId === 'widgets.item.add';
-        const replaySurface = (surface?.owner.kind === 'home' || addsToBoard) && surface?.serverId === originServerId
+        const isAddressedById = (kind?: string) => kind === 'home' || kind === 'workBoard';
+        const replaySurface = isAddressedById(surface?.owner.kind) && surface?.serverId === originServerId
           ? replayAddress(surface) : null;
-        const replayDestination = destination?.owner.kind === 'home' && destination.serverId === originServerId
+        const replayDestination = isAddressedById(destination?.owner.kind) && destination?.serverId === originServerId
           ? replayAddress(destination) : null;
         if (!replaySurface && !replayDestination) return input;
         return {
