@@ -14,6 +14,7 @@ import {
 import { StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { useOptionalHappierUiTheme, useOptionalHappierUiTypography } from '../../environment/context.js';
+import type { HappierUiTheme } from '../../environment/types.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { useHappierCollectionDetailWidth } from '../collection/collectionLayout.js';
 import { HappierText } from '../text/Text.js';
@@ -130,8 +131,14 @@ export type HappierPageSectionHeaderProps = Readonly<{
  * A section title or description in the page-text step and its ink. The children may be rich: a
  * localized sentence around an inline code chip is set in the same description text.
  */
-export function HappierPageSectionText(props: Readonly<{ role: 'sectionTitle' | 'sectionDescription'; children: ReactNode }>) {
-  const theme = useOptionalHappierUiTheme();
+export function HappierPageSectionText(props: Readonly<{
+  role: 'sectionTitle' | 'sectionDescription';
+  children: ReactNode;
+  /** The caller's explicit theme, for a component that is handed one; omitted, the environment's. */
+  theme?: HappierUiTheme;
+}>) {
+  const environmentTheme = useOptionalHappierUiTheme();
+  const theme = props.theme ?? environmentTheme;
   const typography = useOptionalHappierUiTypography();
   const title = props.role === 'sectionTitle';
   const color = theme ? (title ? theme.colors.text : theme.colors.secondaryText) : undefined;

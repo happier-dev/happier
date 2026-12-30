@@ -1,7 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import { View } from 'react-native';
 
-import { HappierHeading } from '../presentation/content/Foundation.js';
 import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { HappierSectionContentContext } from '../presentation/layout/sectionContent.js';
@@ -9,6 +8,7 @@ import { HAPPIER_PRESS_FEEDBACK_V1 } from '../presentation/interaction/pressFeed
 import {
   HAPPIER_STEP_STATE_TONE,
   HappierStep,
+  HappierStepTitle,
   type HappierStepMarker,
   type HappierStepState,
 } from '../presentation/content/Step.js';
@@ -73,7 +73,7 @@ export function Step(props: StepProps): ReactElement {
       })}
     >
       <View style={{ flexShrink: 1, minWidth: 0 }}>
-        <HappierHeading level={marker === undefined ? 2 : 3} theme={theme}>{title}</HappierHeading>
+        <HappierStepTitle marked={marker !== undefined} theme={theme}>{title}</HappierStepTitle>
       </View>
       <Icon name="forward" size="small" tone="secondary" />
     </HappierPressable>

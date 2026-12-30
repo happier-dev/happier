@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierSpinner } from '../feedback/Spinner.js';
@@ -7,9 +7,10 @@ import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { HappierHeading } from './Foundation.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { HappierPageSectionText } from '../layout/PageSection.js';
+import { HAPPIER_PAGE_TEXT } from '../layout/pageText.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { useHappierTypeRoleStyle } from '../text/typeRole.js';
-import { resolveHappierTypeScale } from '../text/typeScale.js';
 import { softenHappierWorkColor } from '../work/workStatus.js';
 
 /**
@@ -109,6 +110,16 @@ export function HappierStepCancelledMark(props: Readonly<{ color: string; width?
   return <View style={{ width: props.width ?? 8, height: 1.5, borderRadius: 1, backgroundColor: props.color }} />;
 }
 
+/**
+ * A step's title: a step of a count or a check is a heading under its story; without a marker the step is a section of
+ * its page and takes the one page-section title, the size of the host's sections beside it (a Task's Workflow runs).
+ */
+export function HappierStepTitle(props: Readonly<{ marked: boolean; theme: HappierUiTheme; children: ReactNode }>) {
+  return props.marked
+    ? <HappierHeading level={3} theme={props.theme}>{props.children}</HappierHeading>
+    : <HappierPageSectionText role="sectionTitle" theme={props.theme}>{props.children}</HappierPageSectionText>;
+}
+
 export function HappierStep(props: Readonly<{
   /**
    * The step's count or settled state. Omit it for an unordered story (a task's Notes, Blocked by, Activity): the
@@ -143,17 +154,17 @@ export function HappierStep(props: Readonly<{
   const markerView = marker === undefined ? null : <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel}
     stateGlyph={props.stateGlyph} numberState={props.numberState} theme={theme} testID={markerId} />;
   // An unordered story's section header (a task's Notes, Blocked by) is a section title of its page, not a step of a
-  // count: the page's own heading (as the host's Workflow runs beside it). It is its words' own line, 4 over its body: the
+  // count (`HappierStepTitle`). It is its words' own line, 4 over its body: the
   // shared section-heading rhythm (round 2; delta check 33). A control in it (Notes' edit) centres on that line and
   // reaches past it, so the header is never taller than its words.
   const trailingOverhang = marker === undefined
-    ? Math.max(0, (HAPPIER_PAGE_METRICS.smallControlHeightPx - resolveHappierTypeScale('heading', Platform.OS).lineHeight) / 2) : 0;
+    ? Math.max(0, (HAPPIER_PAGE_METRICS.smallControlHeightPx - HAPPIER_PAGE_TEXT.sectionTitle.lineHeight) / 2) : 0;
   const titleLine = (
     <View testID={props.testID === undefined ? undefined : `${props.testID}:heading`}
       style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small,
         ...(marker === undefined ? {} : { minHeight: MARKER_SIZE }) }}>
       <View style={{ flex: 1, minWidth: 0 }}>
-        {props.titleContent ?? <HappierHeading level={marker === undefined ? 2 : 3} theme={theme}>{props.title}</HappierHeading>}
+        {props.titleContent ?? <HappierStepTitle marked={marker !== undefined} theme={theme}>{props.title}</HappierStepTitle>}
       </View>
       {props.trailing === undefined || props.trailing === null ? null : (
         <View style={{ flexShrink: 1, alignItems: 'flex-end', marginVertical: -trailingOverhang }}>{props.trailing}</View>
