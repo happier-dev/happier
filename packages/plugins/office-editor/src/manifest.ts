@@ -11,6 +11,8 @@ import { readConnectedRecovery, discardConnectedRecovery } from './workspaceDocu
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     ...officeConnectedAccounts,
+    brand: { iconResourceId: 'brand-icon', monochrome: true },
+    resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
     hostAccess: { required: [...officeConnectedAccounts.hostAccess.required, {
         id: 'office-open-workspace', capability: 'filesystem', reason: 'Edit the admitted Office document.',
         scope: { locations: [{ root: 'workspace' }], access: ['read', 'write'] },
