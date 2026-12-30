@@ -17883,7 +17883,7 @@ const sessionBoardTranslations = { ca: {
                 reason: 'El contingut es conserva. Obre’l en un dispositiu compatible o actualitza el Happier.',
             },
             notCopied: { title: 'Visual no copiat', reason: 'Aquest visual no s’ha pogut copiar a aquesta bifurcació.' },
-            runningElsewhere: { title: 'Funciona en un altre lloc', reason: 'Aquest visual només funciona en directe en un lloc alhora.' },
+            runningElsewhere: { title: 'Es mostra en un altre lloc', reason: 'Aquest visual només es mostra en un lloc alhora.' },
             missing: {
                 title: 'No es troba aquest giny',
                 reason: 'El tauler encara hi apunta, però el contingut no és en aquest Home.',

@@ -17884,7 +17884,7 @@ const sessionBoardTranslations = { de: {
                 reason: 'Der Inhalt bleibt erhalten. Öffne es auf einem unterstützten Gerät oder aktualisiere Happier.',
             },
             notCopied: { title: 'Visual nicht kopiert', reason: 'Dieses Visual konnte nicht in diese Verzweigung kopiert werden.' },
-            runningElsewhere: { title: 'Läuft an anderer Stelle', reason: 'Dieses Visual läuft jeweils nur an einer Stelle live.' },
+            runningElsewhere: { title: 'An anderer Stelle zu sehen', reason: 'Dieses Visual ist jeweils nur an einer Stelle zu sehen.' },
             missing: {
                 title: 'Dieses Widget fehlt',
                 reason: 'Das Board verweist noch darauf, aber der Inhalt liegt nicht auf diesem Home.',

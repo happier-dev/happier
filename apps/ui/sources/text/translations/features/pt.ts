@@ -17877,7 +17877,7 @@ const sessionBoardTranslations = { pt: {
                 reason: 'O conteúdo fica preservado. Abre-o num dispositivo compatível ou atualiza o Happier.',
             },
             notCopied: { title: 'Visual não copiado', reason: 'Não foi possível copiar este visual para esta ramificação.' },
-            runningElsewhere: { title: 'Em execução noutro lugar', reason: 'Este visual só é executado ao vivo num lugar de cada vez.' },
+            runningElsewhere: { title: 'Mostrado noutro lugar', reason: 'Este visual só é mostrado num lugar de cada vez.' },
             missing: {
                 title: 'Este widget não foi encontrado',
                 reason: 'O quadro ainda aponta para ele, mas o conteúdo não está neste Home.',

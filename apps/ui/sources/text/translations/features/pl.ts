@@ -17914,7 +17914,7 @@ const sessionBoardTranslations = { pl: {
                 reason: 'Treść jest zachowana. Otwórz go na obsługiwanym urządzeniu lub zaktualizuj Happiera.',
             },
             notCopied: { title: 'Wizualizacja nie została skopiowana', reason: 'Nie udało się skopiować tej wizualizacji do tego rozwidlenia.' },
-            runningElsewhere: { title: 'Działa w innym miejscu', reason: 'Ta wizualizacja działa na żywo tylko w jednym miejscu naraz.' },
+            runningElsewhere: { title: 'Widoczne w innym miejscu', reason: 'Ta wizualizacja jest pokazywana tylko w jednym miejscu naraz.' },
             missing: {
                 title: 'Nie znaleziono tego widżetu',
                 reason: 'Tablica wciąż na niego wskazuje, ale treści nie ma na tym Home.',

@@ -377,7 +377,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 reason: 'Its content is preserved. Open it on a supported device or update Happier.',
             },
             notCopied: { title: 'Visual not copied', reason: 'This visual could not be copied into this fork.' },
-            runningElsewhere: { title: 'Running elsewhere', reason: 'This visual runs live in one place at a time.' },
+            runningElsewhere: { title: 'Shown elsewhere', reason: 'This visual is shown in one place at a time.' },
             missing: {
                 title: 'This widget is missing',
                 reason: 'The board still points at it, but its content is not on this Home.',

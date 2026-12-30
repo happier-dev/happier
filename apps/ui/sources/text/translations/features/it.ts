@@ -17891,7 +17891,7 @@ const sessionBoardTranslations = { it: {
                 reason: 'Il contenuto è conservato. Aprilo su un dispositivo compatibile o aggiorna Happier.',
             },
             notCopied: { title: 'Visuale non copiato', reason: 'Non è stato possibile copiare questo visuale in questa diramazione.' },
-            runningElsewhere: { title: 'In esecuzione altrove', reason: 'Questo visuale è attivo in un solo punto alla volta.' },
+            runningElsewhere: { title: 'Mostrato altrove', reason: 'Questo visuale viene mostrato in un solo punto alla volta.' },
             missing: {
                 title: 'Widget non trovato',
                 reason: 'La bacheca lo indica ancora, ma il contenuto non è su questo Home.',

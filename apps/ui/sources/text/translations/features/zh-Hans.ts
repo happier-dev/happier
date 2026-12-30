@@ -17772,7 +17772,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 reason: '内容已保留。请在受支持的设备上打开，或更新 Happier。',
             },
             notCopied: { title: '未复制可视内容', reason: '无法将此可视内容复制到此分支。' },
-            runningElsewhere: { title: '正在其他位置运行', reason: '此可视内容一次只在一个位置实时运行。' },
+            runningElsewhere: { title: '正在其他位置显示', reason: '此可视内容一次只在一个位置显示。' },
             missing: {
                 title: '找不到此组件',
                 reason: '看板仍然指向它，但内容不在这个 Home 上。',

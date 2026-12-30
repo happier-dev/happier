@@ -17919,7 +17919,7 @@ const sessionBoardTranslations = { fr: {
                 reason: 'Son contenu est conservé. Ouvre-le sur un appareil compatible ou mets Happier à jour.',
             },
             notCopied: { title: 'Visuel non copié', reason: 'Ce visuel n’a pas pu être copié dans cette bifurcation.' },
-            runningElsewhere: { title: 'Affiché ailleurs', reason: 'Ce visuel ne s’exécute en direct qu’à un seul endroit à la fois.' },
+            runningElsewhere: { title: 'Affiché ailleurs', reason: 'Ce visuel ne s’affiche qu’à un seul endroit à la fois.' },
             missing: {
                 title: 'Ce widget est introuvable',
                 reason: 'Le tableau y renvoie encore, mais son contenu n’est pas sur ce Home.',

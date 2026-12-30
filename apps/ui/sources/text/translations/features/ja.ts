@@ -17832,7 +17832,7 @@ const sessionBoardTranslations = { ja: {
                 reason: '内容は残っています。対応した端末で開くか、Happier を更新してください。',
             },
             notCopied: { title: 'ビジュアルはコピーされませんでした', reason: 'このビジュアルをこの分岐にコピーできませんでした。' },
-            runningElsewhere: { title: '別の場所で表示中', reason: 'このビジュアルは一度に1か所でのみライブ表示されます。' },
+            runningElsewhere: { title: '別の場所で表示中', reason: 'このビジュアルは一度に1か所でのみ表示されます。' },
             missing: {
                 title: 'このウィジェットが見つかりません',
                 reason: 'ボードはまだ参照していますが、内容はこの Home にありません。',

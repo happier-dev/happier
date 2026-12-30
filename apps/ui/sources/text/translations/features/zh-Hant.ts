@@ -17793,7 +17793,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 reason: '內容已保留。請在支援的裝置上開啟，或更新 Happier。',
             },
             notCopied: { title: '未複製視覺內容', reason: '無法將此視覺內容複製到此分支。' },
-            runningElsewhere: { title: '正在其他位置執行', reason: '此視覺內容一次只會在一個位置即時執行。' },
+            runningElsewhere: { title: '正在其他位置顯示', reason: '此視覺內容一次只會在一個位置顯示。' },
             missing: {
                 title: '找不到這個小工具',
                 reason: '看板仍指向它，但內容不在這個 Home 上。',
