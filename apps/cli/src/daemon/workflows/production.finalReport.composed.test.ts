@@ -279,7 +279,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       expect(readArtifactReturnedV1(header())).toBeNull();
       expect(read.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/artifacts'))).toEqual([]);
     } else if (scenario === 'foreign' || scenario === 'wrong sign-in') {
-      expect(persisted.content.result).toEqual({ kind: 'text', value: 'Finished\nThe document: It couldn’t be added to the results.' });
+      expect(persisted.content.result).toEqual({ kind: 'text', value: `Finished\nThe document, version 1 (Artifact ${artifactId}): It couldn’t be added to the results.` });
       expect(readArtifactReturnedV1(header())).toBeFalsy();
       expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', {
         code: scenario === 'foreign' ? 'not_found' : 'requester_account_context_unavailable',

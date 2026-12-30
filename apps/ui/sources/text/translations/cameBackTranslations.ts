@@ -74,7 +74,7 @@ type CameBackCopy = Readonly<{
         failed: (facts: Pick<CheckedFacts, 'name'>) => string; skipped: (facts: Pick<CheckedFacts, 'name'>) => string }>;
     /** A file an older worker only named: it opens while that computer answers. */
     onWorkersComputer: string;
-    notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; tooLarge: string; other: string }>;
+    notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; tooLarge: string; other: string; viewOnly: string; notListed: string }>;
     /** A Task given to a person: they are asked, answer, and give it back. */
     person: Readonly<typeof personInEnglish>;
     /** Somebody Responsible for a colleague's Task works on their own and gives one version back to it. */
@@ -110,6 +110,8 @@ export const cameBackTranslations = {
             locked: 'Not kept. It couldn’t be encrypted for your account. Ask the worker to send it again.',
             tooLarge: 'Not kept. It’s too large to send back. It’s still on the worker’s computer.',
             other: 'Not kept. Ask the worker to send it again.',
+            viewOnly: 'Not added to this Session’s results, because the worker can only view it.',
+            notListed: 'Not added to this Session’s results.',
         },
         person: personInEnglish,
         toTask: {
@@ -143,6 +145,8 @@ export const cameBackTranslations = {
             locked: 'Nicht aufbewahrt. Es konnte nicht für dein Konto verschlüsselt werden. Bitte den Worker, es noch einmal zu senden.',
             tooLarge: 'Nicht aufbewahrt. Zu groß zum Zurückschicken. Liegt noch auf dem Computer des Workers.',
             other: 'Nicht aufbewahrt. Bitte den Worker, es noch einmal zu senden.',
+            viewOnly: 'Nicht zu den Ergebnissen dieser Session hinzugefügt, weil der Worker es nur ansehen kann.',
+            notListed: 'Nicht zu den Ergebnissen dieser Session hinzugefügt.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} fragt dich`, lineFor: ({ name }: { name: string }) => `Eine Zeile für ${name}`, ifYouLike: 'Wenn du magst',
@@ -236,6 +240,8 @@ export const cameBackTranslations = {
             locked: 'No se guardó. No se pudo cifrar para tu cuenta. Pide al worker que lo envíe de nuevo.',
             tooLarge: 'No se guardó. Es demasiado grande para enviarlo. Sigue en el ordenador del worker.',
             other: 'No se guardó. Pide al worker que lo envíe de nuevo.',
+            viewOnly: 'No se añadió a los resultados de esta sesión porque el worker solo puede verlo.',
+            notListed: 'No se añadió a los resultados de esta sesión.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} te lo pide`, lineFor: ({ name }: { name: string }) => `Unas palabras para ${name}`, ifYouLike: 'Si quieres',
@@ -327,6 +333,8 @@ export const cameBackTranslations = {
             locked: 'Non conservé. Il n’a pas pu être chiffré pour ton compte. Demande au worker de le renvoyer.',
             tooLarge: 'Non conservé. Trop volumineux pour être renvoyé. Il est toujours sur l’ordinateur du worker.',
             other: 'Non conservé. Demande au worker de le renvoyer.',
+            viewOnly: 'Non ajouté aux résultats de cette session, car le worker peut seulement le consulter.',
+            notListed: 'Non ajouté aux résultats de cette session.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} vous le demande`, lineFor: ({ name }: { name: string }) => `Un mot pour ${name}`, ifYouLike: 'Si vous voulez',
@@ -419,6 +427,8 @@ export const cameBackTranslations = {
             locked: 'Non conservato. Non è stato possibile cifrarlo per il tuo account. Chiedi al worker di inviarlo di nuovo.',
             tooLarge: 'Non conservato. È troppo grande da inviare. È ancora sul computer del worker.',
             other: 'Non conservato. Chiedi al worker di inviarlo di nuovo.',
+            viewOnly: 'Non aggiunto ai risultati di questa sessione, perché il worker può solo vederlo.',
+            notListed: 'Non aggiunto ai risultati di questa sessione.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} te lo chiede`, lineFor: ({ name }: { name: string }) => `Due parole per ${name}`, ifYouLike: 'Se vuoi',
@@ -510,6 +520,8 @@ export const cameBackTranslations = {
             locked: 'Não foi guardado. Não foi possível criptografá-lo para a sua conta. Peça ao worker para enviá-lo de novo.',
             tooLarge: 'Não foi guardado. É grande demais para enviar. Continua no computador do worker.',
             other: 'Não foi guardado. Peça ao worker para enviá-lo de novo.',
+            viewOnly: 'Não foi adicionado aos resultados desta sessão, porque o worker só o pode ver.',
+            notListed: 'Não foi adicionado aos resultados desta sessão.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} pede isso a você`, lineFor: ({ name }: { name: string }) => `Umas palavras para ${name}`, ifYouLike: 'Se quiser',
@@ -602,6 +614,8 @@ export const cameBackTranslations = {
             locked: 'No s’ha desat. No s’ha pogut xifrar per al teu compte. Demana al worker que el torni a enviar.',
             tooLarge: 'No s’ha desat. És massa gran per enviar-lo. Encara és a l’ordinador del worker.',
             other: 'No s’ha desat. Demana al worker que el torni a enviar.',
+            viewOnly: 'No s’ha afegit als resultats d’aquesta sessió, perquè el worker només el pot veure.',
+            notListed: 'No s’ha afegit als resultats d’aquesta sessió.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} t’ho demana`, lineFor: ({ name }: { name: string }) => `Unes paraules per a ${name}`, ifYouLike: 'Si vols',
@@ -694,6 +708,8 @@ export const cameBackTranslations = {
             locked: 'Nie zachowano. Nie udało się zaszyfrować go dla twojego konta. Poproś workera, aby wysłał go ponownie.',
             tooLarge: 'Nie zachowano. Zbyt duże, aby odesłać. Nadal jest na komputerze workera.',
             other: 'Nie zachowano. Poproś workera, aby wysłał to ponownie.',
+            viewOnly: 'Nie dodano do wyników tej sesji, bo worker może to tylko wyświetlać.',
+            notListed: 'Nie dodano do wyników tej sesji.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `Prośba od: ${name}`, lineFor: ({ name }: { name: string }) => `Kilka słów dla: ${name}`, ifYouLike: 'Jeśli chcesz',
@@ -786,6 +802,8 @@ export const cameBackTranslations = {
             locked: 'Не сохранено. Не удалось зашифровать это для вашего аккаунта. Попросите исполнителя отправить снова.',
             tooLarge: 'Не сохранено. Слишком большой размер для отправки. Файл остался на компьютере исполнителя.',
             other: 'Не сохранено. Попросите исполнителя отправить снова.',
+            viewOnly: 'Не добавлено в результаты этой сессии: исполнитель может только просматривать.',
+            notListed: 'Не добавлено в результаты этой сессии.',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} просит вас`, lineFor: ({ name }: { name: string }) => `Пара слов для: ${name}`, ifYouLike: 'Если хотите',
@@ -878,6 +896,8 @@ export const cameBackTranslations = {
             locked: '保存されませんでした。あなたのアカウント用に暗号化できませんでした。もう一度送るようワーカーに頼んでください。',
             tooLarge: '保存されませんでした。大きすぎて送れません。ワーカーのコンピューターにはまだあります。',
             other: '保存されませんでした。もう一度送るようワーカーに頼んでください。',
+            viewOnly: 'ワーカーは閲覧しかできないため、このセッションの結果には追加されませんでした。',
+            notListed: 'このセッションの結果に追加されませんでした。',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} さんからの依頼`, lineFor: ({ name }: { name: string }) => `${name} さんへひとこと`, ifYouLike: 'なくてもかまいません',
@@ -967,6 +987,8 @@ export const cameBackTranslations = {
             locked: '未保存。无法为你的账户加密。请让工作会话再发送一次。',
             tooLarge: '未保存。文件太大，无法发回。它仍在工作会话的电脑上。',
             other: '未保存。请让工作会话再发送一次。',
+            viewOnly: '未添加到此会话的结果，因为工作会话只能查看它。',
+            notListed: '未添加到此会话的结果。',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} 请你来做`, lineFor: ({ name }: { name: string }) => `给 ${name} 留句话`, ifYouLike: '可以不写',
@@ -1056,6 +1078,8 @@ export const cameBackTranslations = {
             locked: '未保存。無法為你的帳戶加密。請讓工作階段再傳送一次。',
             tooLarge: '未保存。檔案太大，無法傳回。它仍在工作階段的電腦上。',
             other: '未保存。請讓工作階段再傳送一次。',
+            viewOnly: '未加入此工作階段的結果，因為它只能檢視這個項目。',
+            notListed: '未加入此工作階段的結果。',
         },
         person: {
             asksYou: ({ name }: { name: string }) => `${name} 請你來做`, lineFor: ({ name }: { name: string }) => `給 ${name} 留句話`, ifYouLike: '可以不寫',

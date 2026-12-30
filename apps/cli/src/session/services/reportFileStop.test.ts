@@ -343,6 +343,31 @@ describe('Stop while keeping a worker report', () => {
     }
   });
 
+  it('keeps the existing edition openable when Home refuses to record a return', async () => {
+    const store = createAccountArtifactStore({ credentials: home.credentials, serverIdentityId: homeId,
+      getAccountEncryptionMode: async () => 'plain' });
+    const { artifactId } = await runWithServerHttpBaseUrl(homeUrl, () =>
+      store.create({ header: { title: 'The result' }, body: 'Already saved', savedBy: { kind: 'person', accountId } }));
+    const edition = { kind: 'artifact' as const, artifactId, bodyVersion: 1, title: 'The result' };
+    home.writes.mockImplementation((url, input, config) =>
+      new URL(url).pathname === `/v1/artifacts/${artifactId}`
+        ? Promise.resolve({ status: 403, data: { error: 'artifact_view_only' } })
+        : originalPost(url, input, config));
+
+    await createCliActionDeps(sessionActionParams()).sessionUpdatePost!({ ...report, deliverables: [edition],
+      context: { surface: 'agent', actionRequestId: 'refused-return', defaultSessionId: sessionId,
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+    });
+
+    expect(committed.map(({ report }) => report.deliverables)).toEqual([
+      [{ ...edition, notKept: { code: 'artifact_view_only' } }],
+    ]);
+    const saved = await runWithServerHttpBaseUrl(homeUrl, () =>
+      store.read(artifactId, { includeSharedAudience: false, prepareRecipients: false }));
+    expect(saved).toMatchObject({ body: 'Already saved', revision: { headerVersion: 1, bodyVersion: 1 } });
+    expect(readArtifactReturnedV1(saved?.header)).toBeNull();
+  });
+
   it('stops an attached Run while recording an existing edition', async () => {
     const store = createAccountArtifactStore({ credentials: home.credentials, serverIdentityId: homeId,
       getAccountEncryptionMode: async () => 'plain' });

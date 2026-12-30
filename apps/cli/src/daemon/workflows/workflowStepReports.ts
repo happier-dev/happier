@@ -63,7 +63,6 @@ function notKeptReason(code?: string): string {
 
 function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
   failureCode?: string;
-  artifactReturnFailures?: ReadonlyMap<number, string>;
   incomplete?: boolean;
 }>): string {
   const artifacts: string[] = [];
@@ -71,14 +70,15 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
   const pullRequests: string[] = [];
   const previews: string[] = [];
   const checks: string[] = [];
-  for (const [index, item] of (report.deliverables ?? []).entries()) {
+  for (const item of report.deliverables ?? []) {
     switch (item.kind) {
       case 'artifact':
       case 'screenshot': {
         const label = item.title ?? item.sourcePath ?? (item.kind === 'artifact' ? 'Artifact' : 'Picture');
         const version = item.bodyVersion === undefined ? '' : `, version ${item.bodyVersion}`;
-        artifacts.push(options?.artifactReturnFailures?.has(index)
-          ? `${label}: It couldn’t be added to the results.` : `${label}${version} (Artifact ${item.artifactId})`);
+        const address = `${label}${version} (Artifact ${item.artifactId})`;
+        artifacts.push(item.kind === 'artifact' && item.bodyVersion !== undefined && item.notKept
+          ? `${address}: It couldn’t be added to the results.` : address);
         break;
       }
       case 'workspace_file': {
@@ -141,7 +141,7 @@ async function settleReport(report: SessionUpdatePostInputV1,
     eventId: JSON.stringify([runId, recordId]),
     publicationSignal: signal,
   });
-  return renderReport(kept.report, { artifactReturnFailures: kept.artifactReturnFailures });
+  return renderReport(kept.report);
 }
 
 type PublicationAccount = Readonly<{

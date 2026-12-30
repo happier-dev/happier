@@ -49,7 +49,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   publish: (file: Readonly<{ path: string; title?: string; checks?: ReturnedCheckV1[] }>, returnPublication: ArtifactReturnPublicationV1,
     signal?: AbortSignal) => Promise<unknown>;
   recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; checks?: readonly ReturnedCheckV1[]; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
-}>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[]; artifactReturnFailures?: ReadonlyMap<number, string> }>> {
+}>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[] }>> {
   const { report } = params;
   const { deliverables } = report;
   if (!reportHasFilesToKeep(deliverables)) return { report, eventId: params.eventId };
@@ -106,20 +106,19 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     if (code) logger.infoFile('[Artifacts] Could not record return', { code });
     return code;
   };
-  const artifactReturnFailures = new Map<number, string>();
   const kept = await Promise.all(deliverables.map(async (item, outputIndex): Promise<KeptReference> => {
     if (item.kind === 'workspace_file' && eventId !== undefined) return keep(item, { returned, eventId, outputIndex, ...project });
     if (isVersionedArtifact(item)) {
-      const code = await record(item);
-      if (code) artifactReturnFailures.set(outputIndex, code);
+      const { notKept: _earlier, ...reference } = item;
+      const code = await record(reference);
+      return { reference: code ? { ...reference, notKept: { code } } : reference };
     }
     return { reference: item };
   }));
   const filesNotKept = kept.flatMap(item => item.failure ? [item.failure] : []);
   return {
-    report: hasFiles ? { ...report, deliverables: kept.map(item => item.reference) } : report,
+    report: { ...report, deliverables: kept.map(item => item.reference) },
     eventId,
     ...(filesNotKept.length > 0 ? { filesNotKept } : {}),
-    ...(artifactReturnFailures.size ? { artifactReturnFailures } : {}),
   };
 }

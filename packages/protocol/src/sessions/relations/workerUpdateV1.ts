@@ -41,6 +41,8 @@ const KeptDeliverableFields = {
 };
 /** What the worker checked on this one thing. */
 const DeliverableChecks = z.optional(z.array(ReturnedCheckV1Schema));
+/** A refusal from the host that tried to keep or record this result. */
+const DeliverableNotKept = z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) }));
 const WorkerReportNote = z.optional(z.string().check(z.maxLength(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** Paths are portable workspace-relative wire paths, not arbitrary machine paths. */
@@ -53,11 +55,11 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
       && path.split('/').every(part => part !== '' && part !== '.' && part !== '..'))),
     title: KeptDeliverableFields.title,
     checks: DeliverableChecks,
-    /** Set by the host when the file could not be kept: the owner's own code. The path is then all there is. */
-    notKept: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) })),
+    notKept: DeliverableNotKept,
   }),
   // The containing report supplies the Home. A ref cannot select a foreign Account.
-  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields, checks: DeliverableChecks }),
+  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields,
+    checks: DeliverableChecks, notKept: DeliverableNotKept }),
   z.strictObject({ kind: z.literal('screenshot'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
   z.strictObject({ kind: z.literal('check_outcome'), ...ReturnedCheckV1Schema.shape }),
   z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),

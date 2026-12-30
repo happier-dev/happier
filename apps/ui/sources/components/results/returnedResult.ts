@@ -61,6 +61,11 @@ function describeNotKept(code: string): string {
     }
 }
 
+/** The document itself is kept. Only its return couldn’t be recorded on it. */
+function describeNotListed(code: string): string {
+    return t(code === 'artifact_view_only' ? 'sessionWork.cameBack.notKept.viewOnly' : 'sessionWork.cameBack.notKept.notListed');
+}
+
 function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonly<{ title: string; repository: string }> | null }> {
     try {
         const { host, pathname } = new URL(url);
@@ -79,7 +84,9 @@ export function presentReturnedResult(reference: ReturnedResultReference): Retur
             const kind = reference.kind === 'screenshot' && !reference.mime ? 'picture' : readResultKind(reference.mime, reference.sourcePath);
             const label = t(`sessionWork.cameBack.kind.${kind}`);
             const title = reference.title ?? readPathTitle(reference.sourcePath);
-            return { icon: KIND_ICONS[kind], title: title ?? label, fact: title ? label : null, open: t(`sessionWork.cameBack.open.${kind}`), problem: null,
+            const refusal = reference.kind === 'artifact' && reference.bodyVersion !== undefined ? reference.notKept : undefined;
+            return { icon: KIND_ICONS[kind], title: title ?? label, fact: title ? label : null, open: t(`sessionWork.cameBack.open.${kind}`),
+                problem: refusal ? describeNotListed(refusal.code) : null,
                 kept: { artifactId: reference.artifactId, bodyVersion: reference.bodyVersion } };
         }
         case 'workspace_file': {

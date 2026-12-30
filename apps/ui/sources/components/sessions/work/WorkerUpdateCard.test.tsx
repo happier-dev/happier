@@ -3,7 +3,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WorkerDeliverableReferenceV1Schema, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
@@ -150,7 +150,10 @@ describe('WorkerUpdateCard deliverable readers', () => {
             headline: 'Worker report', result: 'Ready for review', canInspect: true,
             deliverables: [
                 { kind: 'artifact', artifactId: 'page', bodyVersion: 1, title: 'Sale page', mime: 'text/html', sourcePath: 'sale/index.html' },
-                { kind: 'artifact', artifactId: 'prices', bodyVersion: 3, mime: 'text/plain', sourcePath: 'out/prices.csv' },
+                WorkerDeliverableReferenceV1Schema.parse({
+                    kind: 'artifact', artifactId: 'prices', bodyVersion: 3, mime: 'text/plain', sourcePath: 'out/prices.csv',
+                    notKept: { code: 'artifact_view_only' },
+                }),
                 { kind: 'workspace_file', sessionId: 'worker', path: '../private.txt', notKept: { code: 'permission_denied' } },
                 { kind: 'workspace_file', sessionId: 'worker', path: 'film.mp4', notKept: { code: 'download_too_large' } },
             ],
@@ -167,6 +170,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
         expect(screen.getTextContent()).toContain('prices.csv');
         expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.somebodyElse'));
         expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.tooLarge'));
+        expect(screen.findHostByTestId('worker-deliverable:1:problem')?.props.children).toBe(t('sessionWork.cameBack.notKept.viewOnly'));
 
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:0'));
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:1'));
