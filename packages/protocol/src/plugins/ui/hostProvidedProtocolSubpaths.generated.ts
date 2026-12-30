@@ -3923,6 +3923,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workflows/workflowRunKeyV1',
     '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1',
     '@happier-dev/protocol/workflows/workflowRunProvidersV1',
+    '@happier-dev/protocol/workflows/workflowRunReadingsV1',
     '@happier-dev/protocol/workflows/workflowRunRouteV1',
     '@happier-dev/protocol/workflows/workflowRunSignInsV1',
     '@happier-dev/protocol/workflows/workflowRunSourcesV1',
