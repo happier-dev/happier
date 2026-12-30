@@ -3456,6 +3456,7 @@
 | `./protocol` | `readDeploymentTargetLinkArtifactV1` | value | any |
 | `./protocol` | `readDiscussionMessageExpressionV1` | value | any |
 | `./protocol` | `readDiscussionMessagePartsV1` | value | any |
+| `./protocol` | `readDiscussionPublicReviewPinsV1` | value | any |
 | `./protocol` | `readOwnedAccountNoticeHeaderV1` | value | any |
 | `./protocol` | `readOwnedNoticeArtifactV1` | value | any |
 | `./protocol` | `readPaddedBase64DecodedLength` | value | any |
