@@ -14,7 +14,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { StoreGet, StoreSet } from './_shared';
 import type { ServerAccountScope } from '../../domains/scope/serverAccountScope';
 import { reconcileFailedApprovalDismissals, retireFailedApprovalDismissals } from '../../domains/state/failedApprovalUiState';
-import { hasOpenApprovalInboxCandidate, readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFact, readOpenApprovalInboxAdmission,
+import { hasOpenApprovalInboxCandidate, isFailedApprovalReceiptCandidate, readFailedApprovalReceiptPlace, readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFact, readOpenApprovalInboxAdmission,
   readWorkflowPublicationApprovalRunId } from '../../domains/artifacts/approvalArtifactAdmission';
 import { projectArtifactInventoryIndex, selectArtifactInventoryRows, type ArtifactInventoryIndex } from './artifactInventoryIndex';
 import { projectWidgetAreaLayoutPublications, type WidgetAreaLayoutPublications } from './widgetAreaLayoutPublications';
@@ -578,6 +578,8 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
             const approval = readOpenApprovalInboxAdmission(artifact);
             evictedOpenApprovalAdmission = approval.disposition === 'unreadable' ? 'unreadable'
               : approval.disposition === 'not_presented' ? approval.reason : undefined;
+          } else if (artifact.body !== undefined && isFailedApprovalReceiptCandidate(artifact)) {
+            evictedOpenApprovalAdmission = readFailedApprovalReceiptPlace(artifact) ?? undefined;
           }
           artifacts[id] = { ...artifact, body: undefined, provenance: undefined, evictedOpenApprovalAdmission };
           actuallyEvicted.push(id);

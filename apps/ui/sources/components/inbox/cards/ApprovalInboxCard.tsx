@@ -35,6 +35,11 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
+import { InboxDismissRowMenu } from '../InboxRowMenu';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { canShowApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
 import { readActionApprovalReview, type ActionApprovalReview } from '@/components/approvals/actionApprovalReview';
@@ -120,6 +125,8 @@ export const ApprovalInboxCard = React.memo(
     props: Readonly<{
       artifact: DecryptedArtifact;
       onPress: () => void;
+      /** Puts away a step that failed after its yes. Only the Inbox's Updates draw one of those. */
+      onDismissFailure?: () => void;
       /** Testable awareness-projection time. */
       nowMs?: number;
       showDivider?: boolean;
@@ -257,6 +264,7 @@ export const ApprovalInboxCard = React.memo(
     const projectCommand = parsedApproval?.family === 'built_in' ? readProjectCommandApproval(parsedApproval.request) : null;
     const asksToRemember = projectCommand?.kind === 'setup' && projectCommand.remembersConsent
       ? t('projects.scripts.setup.agentAsksRememberedRow') : null;
+    const homeFact = homeName && requester !== describeUnnamedApprovalSession(homeName) ? homeName : null;
     const distinguishingFacts = [
       computerNotice?.text,
       // The row has no room under its buttons: it says once, calmly, what its destructive verb means.
@@ -275,7 +283,7 @@ export const ApprovalInboxCard = React.memo(
       actionTitle && actionTitle !== title && !proposalFacts && !draft?.firstLine
         ? actionTitle
         : null,
-      homeName && requester !== describeUnnamedApprovalSession(homeName) ? homeName : null,
+      homeFact,
     ].filter(isFact);
     const quickActions = React.useMemo(
       () =>
@@ -300,11 +308,19 @@ export const ApprovalInboxCard = React.memo(
           serverId={serverId}
         />
       ) : null;
+    const failed = props.artifact.header?.approvalStatus === 'failed';
+    const failureReason = React.useMemo(() => failed && parsedApproval ? readFailedApprovalReason(parsedApproval) : undefined,
+      [failed, parsedApproval]);
     const waitingForApp = executorRequest && readApprovedRequestContinuation(executorRequest) === 'app';
-    const statusLabel = waitingForApp ? t('approvals.approvedNotStarted') : viewerDecision.statusLabel;
-    const facts = waitingForApp ? [statusLabel, ...distinguishingFacts] : distinguishingFacts;
+    const statusLabel = waitingForApp ? t('approvals.approvedNotStarted')
+      : failed ? formatApprovalStatusLabel('failed') : viewerDecision.statusLabel;
+    // A failed step says why (or that it failed, when no reason was recorded), what it was about and who asked.
+    // What helps a decision (which kind of step, whether it can be undone) is over.
+    const failedAbout = [lead !== title ? lead : null, source, homeFact].filter(isFact);
+    const facts = waitingForApp ? [statusLabel, ...distinguishingFacts]
+      : failed ? [(failureReason ?? statusLabel).replace(/\.\s*$/u, ''), ...failedAbout] : distinguishingFacts;
     const accessibilityLabel = joinHappierFacts(
-      ...[title, statusLabel, ...distinguishingFacts].filter(isFact),
+      ...[title, statusLabel, ...(failed ? [failureReason, ...failedAbout] : distinguishingFacts)].filter(isFact),
     );
 
     return (
@@ -315,24 +331,31 @@ export const ApprovalInboxCard = React.memo(
         time={
           props.artifact.createdAt > 0 ? (
             <InboxRelativeTime
-              timestamp={props.artifact.createdAt}
+              // A failed step is news from when it failed, not from when it was asked.
+              timestamp={failed ? props.artifact.updatedAt : props.artifact.createdAt}
               nowMs={props.nowMs}
             />
           ) : null
         }
         // The same leading column as the session and run rows it sits between.
-        mark={
-          <Icon
+        mark={failed ? (
+            <WorkStatusRowMark status={resolveWorkStatusTone({ kind: 'action_operation', facts: { state: 'failed', observation: 'available', word: statusLabel } })}
+              testIDSuffix={`inbox.approval.${props.artifact.id}`} />
+          ) : <Icon
             name="shield-check"
             size={18}
             color={theme.colors.text.secondary}
           />
         }
+        phase={failed ? 'finished' : undefined}
+        wrapNoticeCopy={failed ? true : undefined}
         accessibilityLabel={accessibilityLabel}
         onPress={props.onPress}
         belowAccessory={quickDecision && props.decideBelow ? quickDecision : undefined}
         trailingAccessory={
-          quickDecision && !props.decideBelow ? (
+          props.onDismissFailure ? (
+            <InboxDismissRowMenu testID={`inbox.approval.${props.artifact.id}.dismiss`} onDismiss={props.onDismissFailure} />
+          ) : quickDecision && !props.decideBelow ? (
             quickDecision
           ) : props.inlineActionLabel ? (
             <RoundButton

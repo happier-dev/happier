@@ -55,6 +55,10 @@ export function createInboxItemTriageActions(item: InboxItem | undefined, model:
         return { settle: () => run('settle'), snooze,
             'read.toggle': () => run('toggleRead'), archive: () => run('archive') };
     }
+    if (item.source.kind === 'approval_receipt') {
+        const dismiss = async () => { model.dismissFailedReceipt(item.source.id); return true; };
+        return { settle: dismiss, archive: dismiss };
+    }
     if (item.producer !== 'notice') return {};
     const entry = model.accountNotices.find(entry => entry.artifact.id === item.source.id);
     if (!entry) return {};

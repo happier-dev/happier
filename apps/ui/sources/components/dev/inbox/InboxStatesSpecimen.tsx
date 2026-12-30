@@ -10,6 +10,8 @@ import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
 import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createQuestionAttentionFixture } from './questionAttentionFixtures';
@@ -20,7 +22,7 @@ import { createQuestionAttentionFixture } from './questionAttentionFixtures';
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'questions' | 'questionsOldest';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'failedStep' | 'questions' | 'questionsOldest';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -99,6 +101,18 @@ function confirmFor(scene: InboxStatesSpecimenScene): InboxModel['confirmMachine
     setTimeout(() => resolve(scene === 'signInFailed'
       ? { ok: false, errorCode: 'auth_request_expired', error: 'auth_request_expired' } : { ok: true, result: { ok: true } }), 1_200);
   });
+}
+
+/** A request the person approved whose effect then failed, as its receipt is stored. */
+function failedStep(id: string, at: number, sessionId: string | null, facts: Readonly<Record<string, unknown>>) {
+  const actionId = facts.actionId;
+  const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'failed', createdAtMs: at - MINUTE, updatedAtMs: at,
+    createdBy: { surface: 'agent', ...(sessionId ? { sessionId } : {}) }, requestedSurface: 'agent',
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' }, serverId: SERVER,
+      accountId: 'account-you', actionId, requestId: id, ...(sessionId ? { sessionId } : {}) },
+    decision: { kind: 'approve', decidedAtMs: at, authority: 'present_user' }, ...facts });
+  return { id, isDecrypted: true as const, title: request.summary, header: buildApprovalRequestArtifactHeaderV1(request),
+    body: JSON.stringify(request), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: at - MINUTE, updatedAt: at };
 }
 
 function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
@@ -188,6 +202,25 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
       managedComputerNoticeNames: new Map([[notice, 'Workshop'], [repeatedNotice, 'Studio'], [repairedNotice, 'hetzner-vps']]),
     }));
   }
+  if (scene === 'failedStep') {
+    const refused = (at: number, errorCode: string, error: string) => ({ executedAtMs: at, ok: false, errorCode, error });
+    const friendAt = now - 3 * MINUTE;
+    const fileAt = now - 48 * MINUTE;
+    const messageAt = now - 27 * 60 * MINUTE;
+    items.splice(0, items.length, ...buildInboxItems({
+      sessionPresentation, workGroups: [], workflowServerId: null, accountServerId: SERVER, notices: [],
+      failedReceipts: [
+        failedStep('failed-friend', friendAt, 'specimen-session', { actionId: 'friends.add', actionArgs: { uid: 'account-ben' },
+          summary: 'Send Ben Ortiz a friend request', execution: refused(friendAt, 'provider-required', 'provider-required') }),
+        failedStep('failed-target', fileAt, 'specimen-session', { actionId: 'session.message.send',
+          actionArgs: { sessionId: 'specimen-worker', message: 'Ship it' },
+          summary: 'Tell the checkout Session to ship version 5 with the new retry cap',
+          execution: { ...refused(fileAt, 'approval_stale', 'approval_stale'), effectAttempted: false } }),
+        failedStep('failed-unworded', messageAt, 'specimen-session', { actionId: 'friends.add', actionArgs: { uid: 'account-mei' },
+          summary: 'Send Mei Kato a friend request', execution: refused(messageAt, 'action_failed', 'action_failed') }),
+      ],
+    }));
+  }
   // A dev specimen: the screen reads only these fields for the Mentions view, so the rest of the model is omitted.
   return {
     ...attention,
@@ -200,6 +233,7 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
       retry: () => {},
     },
     openApprovals: [],
+    dismissFailedReceipt: () => {},
     openUsageNotices: [],
     friendRequests: [],
     actionOperationEntries: [],
@@ -230,5 +264,5 @@ export function InboxStatesSpecimen(
   if (props.scene === 'questions' || props.scene === 'questionsOldest') {
     return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;
   }
-  return <InboxContent model={model} view={props.scene === 'managedComputer' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} />;
+  return <InboxContent model={model} view={props.scene === 'managedComputer' || props.scene === 'failedStep' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} />;
 }

@@ -48,6 +48,8 @@ import { UserCard } from '@/components/ui/cards/UserCard';
 import { Typography } from '@/constants/Typography';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { type InboxItemFocus } from './inboxItemFocus';
+import { ApprovalInboxCard } from './cards/ApprovalInboxCard';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { InboxPluginAvailability } from './InboxPluginAvailability';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -222,6 +224,25 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
                 testID={`inbox.item.${item.key}.recovery`} />
         ) : undefined}
         onPress={open} />;
+});
+
+/** An approved step that failed: the approval's own row, saying why, with the Dismiss every settled Inbox row carries. */
+const InboxFailedReceiptRow = React.memo(function InboxFailedReceiptRow(props: Readonly<{
+    item: InboxItem; artifact: DecryptedArtifact; selected: boolean; narrow: boolean; showHome: boolean; showDivider?: boolean;
+    navigate: (route: string) => void; onSelectItem?: (focus: InboxItemFocus) => void;
+    markOpened: InboxModel['markItemOpened']; dismiss: InboxModel['dismissFailedReceipt'];
+}>) {
+    const { item, navigate, onSelectItem, markOpened, dismiss } = props;
+    const open = React.useCallback(async () => {
+        if (onSelectItem) onSelectItem(item.focus);
+        else {
+            await markOpened(item);
+            navigate(item.pageRoute);
+        }
+    }, [item, navigate, onSelectItem, markOpened]);
+    const onDismiss = React.useCallback(() => dismiss(item.source.id), [dismiss, item.source.id]);
+    return <ApprovalInboxCard artifact={props.artifact} selected={props.selected} showDivider={props.showDivider}
+        narrow={props.narrow} showHome={props.showHome} onPress={open} onDismissFailure={onDismiss} />;
 });
 
 /** A worker row names its lead and its latest update from the Inbox item the model already projected. */
@@ -415,6 +436,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 />
             );
         }
+        if (item.failedReceipt) {
+            return <InboxFailedReceiptRow key={item.key} item={item} artifact={item.failedReceipt} showHome={model.spansHomes}
+                narrow={narrow} selected={selected} showDivider={showDivider} navigate={navigate}
+                onSelectItem={props.onSelectItem} markOpened={model.markItemOpened} dismiss={model.dismissFailedReceipt} />;
+        }
         return (
             <InboxItemRow key={item.key} item={item} narrow={narrow} showDivider={showDivider}
                 selected={selected}
@@ -432,6 +458,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         identityDisplay,
         model.automationAttention.serverId,
         model.confirmMachineSignIn,
+        model.dismissFailedReceipt,
         model.invokePluginSessionControl,
         model.markItemOpened,
         model.markRead,

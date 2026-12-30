@@ -20,6 +20,7 @@ import { formatReviewRequesterByline, reviewRequesterPrincipal } from '@/compone
 import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { PersonalFollowOnceOccurrenceV1, PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -179,6 +180,8 @@ export type InboxItem = Readonly<{
     pluginSessionRows?: readonly InboxPluginSessionRow[];
     /** A pending machine sign-in's exact occurrence: the row answers this task, never a replacement. */
     machineSignIn?: InboxMachineSignInTarget;
+    /** An approved step that failed: the receipt its row reads the title and the reason from. */
+    failedReceipt?: DecryptedArtifact;
     /** The immediate lead; an unavailable or unreadable lead has no display title. */
     reportsTo?: Readonly<{ address: SessionAddress; title: string | null }>;
     /** Latest matching WorkerUpdate already held in the lead's readable transcript. */
@@ -218,6 +221,8 @@ export type InboxItemsInput = Readonly<{
     pluginDisplayNames?: ReadonlyMap<string, string>;
     reviewRequesterNames?: ReadonlyMap<string, string> | null;
     viewerAccountId?: string | null;
+    /** Approved steps that failed and no Run's own row tells. */
+    failedReceipts?: readonly DecryptedArtifact[];
     /** Loaded exact-Home requester names, keyed by their owning approval Artifact. */
     approvalSourceDisplayNames?: ReadonlyMap<string, string | null>;
     discussions?: InboxDiscussionSource | null;
@@ -229,6 +234,13 @@ export type InboxItemsInput = Readonly<{
     attentionStandings?: Readonly<Record<string, SessionAttentionStanding>>;
 }>;
 
+
+/** The Session a failed receipt's request came from: the one that asked, else the one it was made in. */
+export function readFailedReceiptSession(artifact: DecryptedArtifact): SessionAddress | null {
+    const header = artifact.header;
+    const sessionId = [header?.askingSessionId, header?.sessionId].find((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    return normalizeSessionAddress(resolveApprovalHomeServerId(header, artifact.sourceServerId), sessionId ?? null);
+}
 
 /** One transient row projection over live owners and private Account notice Artifacts. */
 function readApprovalRequesterSession(source: Readonly<Record<string, unknown>>): Readonly<{ session?: SessionAddress }> {
@@ -255,6 +267,17 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             title: t('machineSignIn.inboxTitle'), context: null, sourceLabel: name ?? t('common.machine'),
             createdAt: 0, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus), machineSignIn: item.openTarget,
             source: { kind: 'managed_machine_sign_in', serverId, id: item.key } });
+    }
+    for (const artifact of input.failedReceipts ?? []) {
+        const session = readFailedReceiptSession(artifact);
+        const focus = { kind: 'approval', id: artifact.id,
+            serverId: resolveApprovalHomeServerId(artifact.header, artifact.sourceServerId ?? input.accountServerId) } as const;
+        rows.push({ key: `approval-receipt:${JSON.stringify([focus.serverId, artifact.id])}`, producer: 'live', type: 'update', view: 'updates',
+            title: artifact.title ?? '', failedReceipt: artifact, context: t('approvals.status.failed'), createdAt: artifact.updatedAt, read: false, focus,
+            // It opens where the request came from; a request no Session made opens itself.
+            pageRoute: resolveInboxItemPageRoute(session ? { kind: 'session', id: session.sessionId, serverId: session.serverId } : focus),
+            source: { kind: 'approval_receipt', id: artifact.id, serverId: focus.serverId,
+                displayName: input.approvalSourceDisplayNames?.get(artifact.id) ?? null, ...(session ? { session } : {}) } });
     }
     // Resolve each Home once within this projection through the existing relation reader.
     const relationRecordsByHome = new Map<string, Readonly<Record<string, SessionRelationRecord>>>();
@@ -665,7 +688,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && sameAuthor(left.author, right.author) && shallow(left.producerSession, right.producerSession)
         && sameQuestion(left.question, right.question)
         && sameDiscussion(left.discussion, right.discussion)
-        && left.machineSignIn === right.machineSignIn
+        && left.machineSignIn === right.machineSignIn && left.failedReceipt === right.failedReceipt
         && (left.pluginSessionRows?.length ?? 0) === (right.pluginSessionRows?.length ?? 0)
         && (left.pluginSessionRows ?? []).every((row, index) => row === right.pluginSessionRows?.[index]);
 }

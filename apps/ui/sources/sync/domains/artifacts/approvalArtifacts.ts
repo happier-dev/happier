@@ -11,7 +11,7 @@ import { hasOpenApprovalInboxCandidate, readAdmittedApprovalArtifactBody, readOp
     type SessionReferenceFact, type OpenApprovalSessionReference, type OpenApprovalInboxEntry,
     readDiscussionRequesterApprovalFact, type ApprovalDiscussionAddress, type DiscussionRequesterApproval,
     type OpenApprovalArtifactForSession, type OpenApprovalAttentionArtifactForSession } from './approvalArtifactAdmission';
-export { isOpenApprovalInboxArtifact, listOpenApprovalInboxArtifactHydrationRequests,
+export { isInboxApprovalRowCandidate, isOpenApprovalInboxArtifact, listOpenApprovalInboxArtifactHydrationRequests,
     readOpenApprovalDiscussionAttention, type OpenApprovalDiscussionAttention, type OpenApprovalSessionReference,
     type OpenApprovalArtifactForSession, type OpenApprovalAttentionArtifactForSession,
     type ApprovalDiscussionAddress, type DiscussionRequesterApproval } from './approvalArtifactAdmission';

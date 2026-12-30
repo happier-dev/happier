@@ -16,6 +16,7 @@ import { PluginProjectedResourceV2Schema } from '@happier-dev/protocol/daemon/co
 import { PluginDynamicResourceContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RpcError, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { createAgentApprovalRequest, decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -84,7 +85,8 @@ import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { useInboxItemNavigation } from './useInboxItemNavigation';
 import { createInboxItemTriageActions } from '@/components/inbox/inboxItemTriage';
 import { useInboxItemResolved } from './useInboxItemResolved';
-import { createInboxItemRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { createInboxItemRoute, resolveInboxItemPageRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { readAccountNoticeArtifactHeader } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
@@ -141,6 +143,7 @@ type FailureSeenRequest = Readonly<{ runId: string; revision: number; failedAt: 
 let writeWorkflowFailureState: ((input: FailureSeenRequest) => Response | Promise<Response>) | undefined;
 let attentionConflict = false;
 let accountSignInRows: readonly AccountSignIn[] = [];
+let friendRequestRefusal: Response | undefined;
 const accountSignInListQueries: string[] = [];
 let advertiseSignInChangeFeed = false;
 let refuseAccountSignInList = false;
@@ -1441,6 +1444,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         attentionConflict = false;
         accountSignInRows = [];
         accountSignInListQueries.length = 0;
+        friendRequestRefusal = undefined;
         advertiseSignInChangeFeed = false;
         refuseAccountSignInList = false;
         listRuns.mockReset();
@@ -1517,6 +1521,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     ...(advertiseSignInChangeFeed ? { signInsChangeFeed: { enabled: true } } : {}),
                 } },
             });
+            if (path.startsWith('/v1/friends/') && friendRequestRefusal) return friendRequestRefusal.clone();
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
@@ -4094,6 +4099,112 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await act(async () => { model?.workflowAttention.retry(); });
         expect(model?.workflowAttention.refreshFailed).toBe(true);
         expect(model?.showCaughtUp).toBe(false);
+    });
+
+    describe('an approved step that failed (S419)', () => {
+        /** The person says yes through the shipped executor, and the Home refuses the effect itself. */
+        async function approveRefusedFriendRequest(requestId: string, sessionId?: string) {
+            const { serverId } = appliedSnapshot();
+            friendRequestRefusal = Response.json({ error: 'provider-required', provider: 'github' }, { status: 400 });
+            const artifactId = await createAgentApprovalRequest({ serverId, actionId: 'friends.add',
+                actionInput: { uid: 'friend-1' }, actionRequestId: requestId, ...(sessionId ? { defaultSessionId: sessionId } : {}) });
+            expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true, result: { status: 'failed' } });
+            return artifactId;
+        }
+        /** The same failure as another caller's own step would have recorded it. */
+        function storeCopyAskedBy(artifactId: string, id: string, origin: Record<string, unknown>) {
+            const stored = artifactStore.read(artifactId)!;
+            const failed = ApprovalRequestV2Schema.parse(JSON.parse(artifactStore.readPlainBody(artifactId)!));
+            const request = ApprovalRequestV2Schema.parse({ ...failed, executionOriginV1: { ...failed.executionOriginV1, ...origin } });
+            artifactStore.replaceStoredRow(createPlainArtifactHttpFixture({ id, isDecrypted: true, title: request.summary,
+                header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request), headerVersion: 1, bodyVersion: 1,
+                seq: stored.seq, createdAt: stored.createdAt, updatedAt: stored.updatedAt }, 'account-a'));
+        }
+        /** What a reloaded App starts from: no Artifact read yet. */
+        async function reload() {
+            const initial = Object.fromEntries(Object.entries(storage.getInitialState())
+                .filter(([key, value]) => key.startsWith('artifact') && typeof value !== 'function'));
+            await act(async () => storage.setState(initial));
+        }
+        const receipts = () => model!.items.filter(item => item.focus.kind === 'approval');
+        let badge: number | null = null;
+        function Badge() { badge = useInboxArtifactOpenCount(); return null; }
+        const openUpdates = () => renderModel(<><MountedInboxContent view="updates" /><Badge /></>);
+
+        beforeEach(() => listRuns.mockResolvedValue(page([])));
+
+        it('is one Updates row after a fresh load, says why, opens the asking Session and clears with Mark all read', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-in-session', 'run-session');
+            await reload();
+            let screen = await openUpdates();
+
+            await vi.waitFor(() => expect(receipts()).toHaveLength(1));
+            expect(receipts()[0]).toMatchObject({ view: 'updates', read: false, title: 'Request or accept friendship.',
+                focus: { kind: 'approval', id: artifactId } });
+            expect(badge).toBe(1);
+            const row = `inbox.approval.${artifactId}`;
+            await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId(row)!)).toContain(t('friends.bothMustHaveGithub')));
+
+            const push = vi.mocked((await import('expo-router')).router.push);
+            push.mockClear();
+            await screen.pressByTestIdAsync(row);
+            expect(push).toHaveBeenCalledExactlyOnceWith(createActivitySurfaceSessionRoute('run-session', receipts()[0]!.focus.serverId));
+            // The Session keeps the whole card until it is dismissed, so arriving there does not take it away.
+            expect(receipts()).toHaveLength(1);
+
+            await screen.pressByTestIdAsync('inbox.ready.mark_all_read');
+            await vi.waitFor(() => expect(receipts()).toEqual([]));
+            expect(badge).toBe(0);
+            await screen.unmount();
+            await reload();
+            screen = await openUpdates();
+            await vi.waitFor(() => expect(storage.getState().artifacts[artifactId]).toBeDefined());
+            expect(receipts()).toEqual([]);
+            expect(badge).toBe(0);
+        });
+
+        it('opens the request itself and is read by that when no Session asked', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-elsewhere');
+            await reload();
+            const screen = await openUpdates();
+            await vi.waitFor(() => expect(receipts()).toHaveLength(1));
+            const { focus } = receipts()[0]!;
+            const push = vi.mocked((await import('expo-router')).router.push);
+            push.mockClear();
+            await screen.pressByTestIdAsync(`inbox.approval.${artifactId}`);
+            expect(push).toHaveBeenCalledExactlyOnceWith(resolveInboxItemPageRoute(focus));
+            await vi.waitFor(() => expect(receipts()).toEqual([]));
+        });
+
+        it('says that the step failed when no reason was recorded', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-in-session', 'run-session');
+            const failed = ApprovalRequestV2Schema.parse(JSON.parse(artifactStore.readPlainBody(artifactId)!));
+            const unexplained = ApprovalRequestV2Schema.parse({ ...failed,
+                execution: { executedAtMs: failed.updatedAtMs, ok: false, errorCode: 'action_failed', error: 'action_failed' } });
+            const stored = artifactStore.read(artifactId)!;
+            artifactStore.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'unexplained', isDecrypted: true, title: unexplained.summary,
+                header: buildApprovalRequestArtifactHeaderV1(unexplained), body: JSON.stringify(unexplained), headerVersion: 1, bodyVersion: 1,
+                seq: stored.seq, createdAt: stored.createdAt, updatedAt: stored.updatedAt }, 'account-a'));
+            await reload();
+            const screen = await openUpdates();
+            await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId('inbox.approval.unexplained')!)).toContain(t('approvals.status.failed')));
+        });
+
+        it('leaves a failed step to the Automation or Workflow Run that asked', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-in-session', 'run-session');
+            storeCopyAskedBy(artifactId, 'asked-by-automation', { runId: 'automation-run-1', caller: { kind: 'automationRun',
+                runId: 'automation-run-1', automationId: 'automation-1', cause: { kind: 'manual', invokedAt: 1 } } });
+            storeCopyAskedBy(artifactId, 'asked-by-workflow', { runId: 'workflow-run-1', caller: { kind: 'workflowRun',
+                runId: 'workflow-run-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } });
+            await reload();
+            await openUpdates();
+            await vi.waitFor(() => expect(storage.getState().artifacts['asked-by-workflow']?.body).toBeDefined());
+            expect(receipts().map(item => item.focus.id)).toEqual([artifactId]);
+            expect(badge).toBe(1);
+            // Its body is dropped again when nothing shows it: the row must not come back with it.
+            await act(async () => storage.getState().evictArtifactContent(['asked-by-workflow']));
+            expect(receipts().map(item => item.focus.id)).toEqual([artifactId]);
+        });
     });
 
     it('snoozes with remindAt and clears it with null through the same Action', async () => {

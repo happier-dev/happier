@@ -6,6 +6,8 @@ import { readDeploymentComputerNotShared } from '@/components/projects/deploymen
 import { readDeploymentFailureRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DaemonLocalServiceLauncherStartResponseV1Schema,
     type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -395,6 +397,15 @@ function readUnwordedFailureReason(failure: ActionExecuteFailure, message: strin
     if (phase === 'execution_authorization') return t('approvals.failureNotAuthorized');
     if (phase === 'dispatch') return t('approvals.failureDispatchRefused');
     return message !== null ? t('approvals.failureUnworded') : null;
+}
+
+/** Why a failed request failed, for a list row; undefined when no worded reason was recorded. */
+export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1): string | undefined {
+    const failure = readApprovalExecutionFailure(parsed.request);
+    if (!failure) return undefined;
+    if (parsed.family === 'built_in') return presentApprovalFailureOutcome(parsed.request, failure).reason ?? undefined;
+    const { reason } = presentRecordedApprovalFailure(failure);
+    return reason === t('approvals.failureNoReason') ? undefined : reason;
 }
 
 /**

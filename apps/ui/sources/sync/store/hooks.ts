@@ -94,6 +94,7 @@ import {
   listOpenApprovalArtifactsForSession,
   listApprovalArtifactIdsNeedingHydrationForSession,
   listOpenApprovalInboxArtifactHydrationRequests,
+  isInboxApprovalRowCandidate,
   listDiscussionRequesterApprovals,
   listTranscriptApprovalArtifactsForSession,
   type ApprovalSettledPresentation,
@@ -4706,7 +4707,7 @@ export function readOpenApprovalIdsForSession(state: StorageState, target: Sessi
 }
 
 /**
- * A mounted approval row reads its own body (quick actions, requester, review). The Inbox list itself
+ * A mounted approval row reads its own body (quick actions, requester, review, why it failed). The Inbox list itself
  * groups and counts from header facts, so only rows a person can see read bodies.
  */
 export function useOpenApprovalArtifactBodyDemand(
@@ -4714,7 +4715,8 @@ export function useOpenApprovalArtifactBodyDemand(
   requestedServerId?: string,
 ): void {
   const serverId = useStorage(state => state.isDataReady ? state.profileScope?.serverId ?? null : null);
-  const request = artifact && (requestedServerId === undefined || areServerProfileIdentifiersEquivalent(serverId, requestedServerId)) ? listOpenApprovalInboxArtifactHydrationRequests([artifact], serverId, true)[0] ?? null : null;
+  const request = artifact && (requestedServerId === undefined || areServerProfileIdentifiersEquivalent(serverId, requestedServerId))
+    ? listOpenApprovalInboxArtifactHydrationRequests([artifact], serverId, true, isInboxApprovalRowCandidate)[0] ?? null : null;
   const requestServerId = request?.serverId ?? null;
   const artifactId = request?.artifactId ?? null;
   const needsBody = artifact?.body === undefined;

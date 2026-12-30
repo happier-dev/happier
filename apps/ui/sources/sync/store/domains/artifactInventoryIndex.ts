@@ -3,7 +3,7 @@ import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactSubjectIndexedKin
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deploymentNoticeEnvironmentIndexedKindV1, readDeploymentNoticeIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import type { DecryptedArtifact } from '../../domains/artifacts/artifactTypes';
-import { doesArtifactInventorySelectionMatchHeader, isApprovalSessionInventorySelection,
+import { doesArtifactInventorySelectionMatchHeader, INBOX_APPROVAL_STATES, isApprovalSessionInventorySelection,
   isApprovalStateInventorySelection, readArtifactBrowserMembership,
   type ArtifactInventorySelection } from '../../domains/artifacts/artifactInventory';
 
@@ -107,7 +107,7 @@ const EMPTY_IDS: readonly string[] = Object.freeze([]);
 
 function selectionMembershipKeys(selection: ArtifactInventorySelection): readonly string[] {
   return selection === 'browserListed' ? [browserKey]
-    : selection === 'inboxOpen' ? [key('state', 'open'), key('kind', ACCOUNT_NOTICE_ARTIFACT_KIND_V1), key('kind', USAGE_NOTICE_ARTIFACT_KIND_V1)]
+    : selection === 'inboxOpen' ? [...INBOX_APPROVAL_STATES.map(state => key('state', state)), key('kind', ACCOUNT_NOTICE_ARTIFACT_KIND_V1), key('kind', USAGE_NOTICE_ARTIFACT_KIND_V1)]
     : isApprovalSessionInventorySelection(selection) ? selection.approvalSessionIds.map(id => key('session', id))
     : isApprovalStateInventorySelection(selection) ? selection.kinds.every(isApprovalArtifactSubjectIndexedKindV1)
       ? selection.kinds.map(kind => key('subject', kind)) : selection.approvalStates.map(state => key('state', state))

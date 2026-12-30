@@ -13,7 +13,7 @@ import type { InboxSessionPresentation } from '@/activity/presentation/buildInbo
 import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
     type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { buildInboxItems, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
+import { buildInboxItems, readFailedReceiptSession, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
 import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
 import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
@@ -53,6 +53,7 @@ import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { registerMountedInboxReadOwner, type InboxActionReadSnapshot } from '@/sync/ops/actions/mountedWorkReadAction';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/failedApprovalDismissal';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -112,6 +113,8 @@ export type InboxModel = Readonly<{
     invokePluginSessionControl: InboxPluginSessionControlInvoker;
     source: ReturnType<typeof useActivityOverview>['source'];
     openApprovals: readonly DecryptedArtifact[];
+    /** Puts one failed step's row away on this device, and its card in the Session that asked. */
+    dismissFailedReceipt: (artifactId: string) => void;
     openUsageNotices: readonly AccountNoticeArtifact[];
     dismissUsageNotice: (entry: AccountNoticeArtifact) => Promise<void>;
     /** Includes resolved records so an already-open detail can report its owner's current state. */
@@ -316,7 +319,8 @@ function useCreateInboxModel(
         executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns,
         attentionStandings, sessionsById, sessionListLoading, retrySessionList, sessionListHasMore } = projection;
     const friends = useInboxFriendRequests();
-    const { openApprovals, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
+    const { dismiss: dismissFailedReceipt } = useFailedApprovalDismissal();
+    const { openApprovals, failedReceipts, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
     const openNoticeSignInIds = React.useMemo(() => storedAccountNotices.flatMap(({ header }) =>
         header.signInId && isOpenAccountNotice(header) ? [header.signInId] : []), [storedAccountNotices]);
     const { signIns, loadFailure: signInsFailure, ready: signInsReady, refresh, signOut } = useAccountSignIns(
@@ -386,11 +390,14 @@ function useCreateInboxModel(
         ? openInboxMachineSignInTarget({ target, binding: signInLifetime })
         : { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }, [signInLifetime]);
 
-    const approvalSourceAddresses = React.useMemo(() => openApprovalEntries.flatMap(entry => {
+    const approvalSourceAddresses = React.useMemo(() => [...openApprovalEntries.flatMap(entry => {
         const serverId = resolveApprovalHomeServerId(entry.source);
         const sessionId = entry.source.sessionId;
         return serverId && sessionId ? [{ serverId, sessionId, artifactId: entry.artifact.id }] : [];
-    }), [openApprovalEntries, profilesGeneration]);
+    }), ...failedReceipts.flatMap(artifact => {
+        const session = readFailedReceiptSession(artifact);
+        return session ? [{ ...session, artifactId: artifact.id }] : [];
+    })], [openApprovalEntries, failedReceipts, profilesGeneration]);
     // An approval names its source Session from encrypted content. Only the row that shows it demands that
     // content (InboxItemRow, ApprovalInboxCard); the whole backlog is never hydrated for a list.
     const approvalSourceTitles = useSessionDisplayNameProjections(approvalSourceAddresses, readableSessionDisplayTitle);
@@ -441,7 +448,7 @@ function useCreateInboxModel(
             workflowRunOnceDeliveries, automationPresentation,
             accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, managedComputerNoticeNames, signInDescriptions: signInPresentation.descriptions,
             executionRuns: executionRuns.entries,
-            machineDeletionEntries, machineSignIns,
+            machineDeletionEntries, machineSignIns, failedReceipts,
             pluginSessionRows: pluginSessionInbox.rows,
             sessionsById, sessionListRowsByServerId: source.sessionListRowsByServerId,
             sessionMessagesById: source.sessionMessagesById, attentionStandings,
@@ -449,7 +456,7 @@ function useCreateInboxModel(
             reviewRequesterNames, viewerAccountId: profileScope?.accountId ?? null }, previousItems.current);
         previousItems.current = next;
         return next;
-    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
+    }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const spansHomes = React.useMemo(
         () => new Set([
@@ -577,6 +584,9 @@ function useCreateInboxModel(
             if (item.producer === 'notice') {
                 const entry = accountNotices.find(entry => entry.artifact.id === item.source.id);
                 if (entry) await updateNotice(entry, 'read');
+            } else if (item.source.kind === 'approval_receipt') {
+                // Its Session keeps the failed card until that is dismissed: opening the Session must not take it away.
+                if (intent === 'mark_all' || !item.source.session) dismissFailedReceipt(item.source.id);
             } else if (item.source.kind === 'discussion') {
                 await discussionAttention.markOpened(item);
             } else if (item.source.onceDeliveries?.length && (item.focus.kind === 'execution_run' || item.focus.kind === 'workflow_run' || item.focus.kind === 'automation_run')) {
@@ -610,7 +620,7 @@ function useCreateInboxModel(
                 else Modal.alert(t('common.error'), fallbackMessage);
             }
         }
-    }, [accountNotices, markRead, targetBySessionAddress, updateNotice, discussionAttention.markOpened, executionRuns.markOpened, profileScope]);
+    }, [accountNotices, markRead, targetBySessionAddress, updateNotice, discussionAttention.markOpened, executionRuns.markOpened, dismissFailedReceipt, profileScope]);
 
     const settle = React.useCallback(async (session: Pick<Session, 'id' | 'serverId'>) => {
         const serverId = session.serverId ?? null;
@@ -640,6 +650,7 @@ function useCreateInboxModel(
         invokePluginSessionControl: pluginSessionInbox.invokeControl,
         source,
         openApprovals,
+        dismissFailedReceipt,
         openUsageNotices,
         dismissUsageNotice,
         accountNotices,
@@ -704,6 +715,7 @@ function useCreateInboxModel(
         markAllReadUnavailableReason,
         resolveActionOperation,
         openApprovals,
+        dismissFailedReceipt,
         openUsageNotices,
         dismissUsageNotice,
         accountNotices,

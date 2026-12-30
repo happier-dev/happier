@@ -90,6 +90,10 @@ Your answer is saved as soon as you give it, but the agent may not have been tol
 - **It was approved but hasn't started yet**: choose **Retry** to start it. The request keeps the approval profile from when the Agent asked. A profile inherited from a Team or Group can only make Account rules stricter.
 - **This runs in the app that approved it**: the Action may still be running there. If you closed that app, no result appears here, but the Action may have taken effect.
 
+### If an approved step fails
+
+A step can fail after you said yes. **Updates** then shows one row for it: what was to happen and why it didn't, even after you reload the app. Open the row to go to the Session that asked, or to the request itself when no Session asked. To put the row away on this device, dismiss it or choose **Mark all as read**. Dismissing the failed step in its Session puts the row away too. When an Automation or a Workflow asked, the row of its Run tells you instead.
+
 ### Send a secret to Session commands
 
 When an agent requests a secret for commands in its Session, open the request in the composer or in **Inbox**. Review the purpose and the variable name. Choose **Type once** or select a **Saved secret**, then confirm that commands in the Session may read the value and choose **Send privately**. You can also choose **Deny**, which tells the agent it won't get the secret. If secure entry isn't available, the request says why, for example that the Machine is offline. Choose **Retry** once that is fixed, or **Deny** so the agent stops waiting. When typing a new value, **Save for next time** saves it after the private delivery succeeds.
