@@ -929,24 +929,11 @@ it.each(modes)('replies to chat from a kept guest Workflow on a Restricted compu
     expect(imported.status, JSON.stringify(imported.data)).toBe(200);
     QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(imported.data);
 
+    const { machineId } = eventHost.target;
     const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
       accountSecret: guest.auth.accountSigningSeed, ...(mode === 'plain' ? { accountEncryptionMode: 'plain' } : {}) });
+    let providerSelection: ReturnType<typeof PluginTargetedContributionSelectionV1Schema.parse> | undefined;
     try {
-      const { machineId } = eventHost.target;
-      const invoke = async (localId: string, input: unknown) => {
-        const result = await ui.executeConfirmed('action.invoke', { action: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId }, input }, {
-          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-          serverId: ui.serverId, serverIdentityId: eventHost.target.serverId, actionRequestId: randomUUID(),
-          externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: eventHost.workspaceDir } },
-        });
-        if (!result.ok) throw new Error(`Channel setup ${localId} refused: ${result.errorCode}`);
-        const outcome = result.result;
-        if (outcome && typeof outcome === 'object' && 'kind' in outcome && outcome.kind === 'approval_request_created') {
-          throw new Error(`Channel setup ${localId} is still waiting for the guest’s approval`);
-        }
-        return outcome;
-      };
-      let providerSelection: ReturnType<typeof PluginTargetedContributionSelectionV1Schema.parse> | undefined;
       await waitFor(async () => {
         if (!ui.isMachineActive(machineId)) return false;
         const projection = await readUiTargetedPluginProjection(machineId, { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, serverId: ui.serverId });
@@ -963,24 +950,34 @@ it.each(modes)('replies to chat from a kept guest Workflow on a Restricted compu
         });
         return true;
       }, { timeoutMs: 60_000, context: 'the guest’s event host admits Slack setup' });
-      const connection = ConversationConnectionCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate,
-        { providerSelection, providerSetupInput: { credentialRef: ref }, credentialRef: ref, selectedTransport: 'socket' }));
-      if (connection.kind !== 'created') throw new Error(`Slack connection refused: ${connection.kind}`);
-      const connections = ConversationConnectionListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList, {}));
-      const current = connections.connections.find(item => item.connectionId === connection.connectionId);
-      if (!current) throw new Error('The new Slack connection is missing from the guest’s Account');
-      const resolved = ConversationBindingResolveResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve,
-        { kind: 'endpoint', connectionId: connection.connectionId, expectedConnectionRevision: current.revision, query: 'C1' }));
-      if (resolved.kind !== 'endpointCandidates' || !resolved.candidates[0]) throw new Error(`Slack lookup refused: ${resolved.kind}`);
-      const { kind, audience, id } = resolved.candidates[0];
-      const binding = ConversationBindingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
-        { connectionId: connection.connectionId, expectedConnectionRevision: current.revision,
-          endpointSelection: { query: 'C1', selected: { kind, audience, id } },
-          principalSelection: { query: 'U1', selected: [{ id: 'slack:T1:user:U1', kind: 'human' }] },
-          target: { kind: 'automation', automationId: saved.set.automationId, policy: { resultDelivery: 'finalResult' } },
-          inputMode: 'allAllowedMessages', enabled: true }));
-      expect(binding, 'Save the message binding to the kept guest Workflow').toMatchObject({ kind: 'created' });
     } finally { await ui.close(); }
+
+    const cli = await guest.actionsFromEnrolledCli(eventHost);
+    const invoke = async (localId: string, input: unknown) => {
+      const result = await cli.executeReviewed('action.invoke', { action: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId }, input }, {
+        presentUserConfirmation: { actionId: 'action.invoke' },
+        externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: eventHost.workspaceDir } },
+      });
+      if (!result.ok) throw new Error(`Channel setup ${localId} refused: ${result.errorCode}`);
+      return result.result;
+    };
+    const connection = ConversationConnectionCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate,
+      { providerSelection, providerSetupInput: { credentialRef: ref }, credentialRef: ref, selectedTransport: 'socket' }));
+    if (connection.kind !== 'created') throw new Error(`Slack connection refused: ${connection.kind}`);
+    const connections = ConversationConnectionListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList, {}));
+    const current = connections.connections.find(item => item.connectionId === connection.connectionId);
+    if (!current) throw new Error('The new Slack connection is missing from the guest’s Account');
+    const resolved = ConversationBindingResolveResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve,
+      { kind: 'endpoint', connectionId: connection.connectionId, expectedConnectionRevision: current.revision, query: 'C1' }));
+    if (resolved.kind !== 'endpointCandidates' || !resolved.candidates[0]) throw new Error(`Slack lookup refused: ${resolved.kind}`);
+    const { kind, audience, id } = resolved.candidates[0];
+    const binding = ConversationBindingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
+      { connectionId: connection.connectionId, expectedConnectionRevision: current.revision,
+        endpointSelection: { query: 'C1', selected: { kind, audience, id } },
+        principalSelection: { query: 'U1', selected: [{ id: 'slack:T1:user:U1', kind: 'human' }] },
+        target: { kind: 'automation', automationId: saved.set.automationId, policy: { resultDelivery: 'finalResult' } },
+        inputMode: 'allAllowedMessages', enabled: true }));
+    expect(binding, 'Save the message binding to the kept guest Workflow').toMatchObject({ kind: 'created' });
 
     const readReply = async (prompt: string, alreadySeen?: string) => {
       const message = `Incoming Slack message ${randomUUID()}`;

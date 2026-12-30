@@ -550,7 +550,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const claudeConfigDir = join(homeDir, '.claude');
         await Promise.all([mkdir(workspaceDir, { recursive: true }), mkdir(claudeConfigDir, { recursive: true })]);
         const enrollment = await (async () => {
-          if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId, accountToken: account.auth.token });
+          if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId,
+            cliServerId: options.pairedHome.serverId, accountToken: account.auth.token });
           if (params.daemonAuthentication === 'unconfirmed-terminal'
             || (params.daemonAuthentication && account.terminalProofSuite !== 'ml-dsa-65')) {
             const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth, account.terminalProofSuite);
