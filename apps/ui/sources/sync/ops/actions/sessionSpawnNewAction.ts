@@ -2,6 +2,8 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionLookupByTagsResponseV2Schema, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { SessionPendingPreparedFirstWaitingV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { isSessionStartOutcomeUnknownV1, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
@@ -545,6 +547,34 @@ export async function findManualSessionCreation(account: LazyActionAccountContex
     return (await lookupManualSession(account, buildManualSessionCreationKey(userAttemptId)))?.id ?? null;
 }
 
+async function readPreparedFirstReceipt(account: LazyActionAccountContext, sessionId: string, localId: string) {
+    const response = await account.request(
+        `/v2/sessions/${encodeURIComponent(sessionId)}/pending?activationRequestId=${encodeURIComponent(localId)}`,
+        undefined, { retry: 'none' },
+    );
+    if (!response.ok) throw new Error('session_pending_lookup_unavailable');
+    const body: unknown = await response.json();
+    account.assertCurrent();
+    if (!body || typeof body !== 'object') throw new Error('session_pending_lookup_unavailable');
+    const waiting = 'waiting' in body ? SessionPendingPreparedFirstWaitingV1Schema.parse(body.waiting) : null;
+    return {
+        waiting,
+        admitted: 'preparedFirstInput' in body && body.preparedFirstInput === true,
+        withdrawn: 'preparedFirstWithdrawn' in body && body.preparedFirstWithdrawn === true,
+    };
+}
+
+export async function findManualPreparedBotStart(account: LazyActionAccountContext, userAttemptId: string) {
+    const creationKey = buildManualSessionCreationKey(userAttemptId);
+    const session = await lookupManualSession(account, creationKey);
+    if (!session) return null;
+    const localId = buildSessionSpawnInitialInputLocalIdV1({
+        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+    });
+    const receipt = await readPreparedFirstReceipt(account, session.id, localId);
+    return { sessionId: session.id, localId, ...receipt, archived: session.archivedAt != null };
+}
+
 /**
  * Reconcile an acknowledgement, never create or re-admit input. The authenticated
  * owner lookup proves this attempt's committed Session; its first-input
@@ -553,7 +583,8 @@ export async function findManualSessionCreation(account: LazyActionAccountContex
 async function reconcileManualSessionCreation(
     input: StrictSessionSpawnNewInput,
     custody: Pick<PersistedSpawnAttempt, 'scope' | 'firstTurnLocalId'>,
-    options?: Readonly<{ sourceAccountLifetime?: Pick<ServerAccountScopeLifetime, 'isCurrent'>; sessionId?: string; signal?: AbortSignal }>,
+    options?: Readonly<{ sourceAccountLifetime?: Pick<ServerAccountScopeLifetime, 'isCurrent'>; sessionId?: string;
+        preparedBotFirstInput?: true; signal?: AbortSignal }>,
 ): Promise<SessionSpawnNewActionResult | null> {
     let account: LazyActionAccountContext | undefined;
     const isSourceCurrent = () => options?.sourceAccountLifetime?.isCurrent() !== false;
@@ -568,21 +599,30 @@ async function reconcileManualSessionCreation(
             sessionId = session.id;
         }
         if (!isSourceCurrent()) return null;
+        const prepared = options?.preparedBotFirstInput && input.initialInput
+            ? await readPreparedFirstReceipt(account, sessionId, custody.firstTurnLocalId) : null;
+        const waiting = prepared?.waiting;
         let initialInput: SessionSpawnNewInitialInputDispositionV1 = { status: 'notRequested' };
         if (input.initialInput) {
             initialInput = { status: 'outcomeUnknown', localId: custody.firstTurnLocalId, code: 'session_input_admission_outcome_unknown' };
-            try {
-                const receipt = await account.request(`/v2/sessions/${encodeURIComponent(sessionId)}/messages/by-local-id/${encodeURIComponent(custody.firstTurnLocalId)}`,
-                    undefined, { retry: 'none' });
-                if (receipt.ok) {
-                    const body: unknown = await receipt.json();
-                    const message = SessionMessageV1Schema.safeParse(body && typeof body === 'object' && 'message' in body ? body.message : null);
-                    if (message.success && message.data.localId === custody.firstTurnLocalId && message.data.messageRole === 'user') {
-                        initialInput = { status: 'alreadyAccepted', localId: custody.firstTurnLocalId };
-                    }
+            if (prepared) {
+                if (prepared.admitted && !prepared.withdrawn) {
+                    initialInput = { status: 'alreadyAccepted', localId: custody.firstTurnLocalId };
                 }
-            } catch {
-                // A first-input read cannot undo the independently proven create.
+            } else {
+                try {
+                    const receipt = await account.request(`/v2/sessions/${encodeURIComponent(sessionId)}/messages/by-local-id/${encodeURIComponent(custody.firstTurnLocalId)}`,
+                        undefined, { retry: 'none' });
+                    if (receipt.ok) {
+                        const body: unknown = await receipt.json();
+                        const message = SessionMessageV1Schema.safeParse(body && typeof body === 'object' && 'message' in body ? body.message : null);
+                        if (message.success && message.data.localId === custody.firstTurnLocalId && message.data.messageRole === 'user') {
+                            initialInput = { status: 'alreadyAccepted', localId: custody.firstTurnLocalId };
+                        }
+                    }
+                } catch {
+                    // A first-input read cannot undo the independently proven create.
+                }
             }
         }
         account.assertCurrent();
@@ -591,7 +631,7 @@ async function reconcileManualSessionCreation(
             type: 'success', disposition: 'rejoined', sessionId,
             executionTarget: input.executionTarget,
             organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(input.organizationPlacement),
-            initialInput,
+            initialInput, ...(waiting ? { waiting } : {}),
         }) };
     } catch {
         return null;
@@ -615,6 +655,7 @@ export async function executeManualSessionSpawnNewAction(
         seedNonce?: string | null;
         sourceAccountLifetime?: Pick<ServerAccountScopeLifetime, 'isCurrent'>;
         authoringOriginPersistence?: PersistedSpawnAttempt['authoringOriginPersistence'];
+        preparedBotFirstInput?: true;
         executeAction?: SessionSpawnNewActionExecutor;
         observation?: SessionSpawnNewActionObservation;
     }>,
@@ -677,8 +718,10 @@ export async function executeManualSessionSpawnNewAction(
     // operation. Inventory existence cannot replace that operation's verdict.
     const mayRecover = !observed && submitted.createdSessionId === null && acquired.reused && acquired.previousSubmissionState === 'submitted';
     const isOfflineRetry = (code: string) => mayRecover && code === 'target_unavailable';
-    const reconciled = mayRecover && !needsPublication
-        ? await reconcileManualSessionCreation(input, submitted, { sourceAccountLifetime: params.sourceAccountLifetime, signal: context.signal }) : null;
+    const recoveryOptions = { sourceAccountLifetime: params.sourceAccountLifetime, signal: context.signal,
+        preparedBotFirstInput: params.preparedBotFirstInput };
+    const reconciled = (mayRecover || params.preparedBotFirstInput && submitted.createdSessionId !== null) && !needsPublication
+        ? await reconcileManualSessionCreation(input, submitted, recoveryOptions) : null;
     // An explicit Start can retry a refusal or rejoin an unconfirmed first
     // input through the same creation key. Inventory alone proves only birth.
     const observedForReplay = readSessionSpawnNewFailure(observed)?.retryable ? null : observed;
@@ -733,6 +776,12 @@ export async function executeManualSessionSpawnNewAction(
         }
     }
     action = qualifySessionSpawnNewActionResult(action, input.executionTarget);
+    if (params.preparedBotFirstInput && action.ok && action.result.type === 'success'
+        && action.result.initialInput?.status === 'outcomeUnknown') {
+        action = await reconcileManualSessionCreation(input, submitted, {
+            ...recoveryOptions, sessionId: action.result.sessionId,
+        }) ?? action;
+    }
     if (!action.ok && ((action.effectAttempted !== false && isSessionStartOutcomeUnknownV1(action.errorCode))
         || isOfflineRetry(action.errorCode))) {
         // An offline retry says nothing about the earlier submission.
@@ -749,7 +798,7 @@ export async function executeManualSessionSpawnNewAction(
                 context.signal ? { signal: context.signal } : undefined).catch(() => null);
             if (result) action = projectManualSessionSpawnOperationResult(result, input.executionTarget);
         } else if (submitted.createdSessionId === null) {
-            action = await reconcileManualSessionCreation(input, submitted, { sourceAccountLifetime: params.sourceAccountLifetime, signal: context.signal }) ?? action;
+            action = await reconcileManualSessionCreation(input, submitted, recoveryOptions) ?? action;
         }
     }
     const custody = await settleManualSessionSpawnNewActionCustody({ acquired: { ...acquired, record: submitted }, action,

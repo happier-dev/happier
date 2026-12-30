@@ -45,10 +45,12 @@ import { useManagedMachineInventory } from '@/components/settings/machines/manag
 import { matchesManagedCreationRequest, readManagedHomeCreationProgress, usesManagedHomeCreationRow } from '@/components/settings/machines/managed/managedMachineCreation';
 import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { settleStartedWorkSuggestion } from '@/sync/ops/actions/workSuggestionStart';
-import { findManualSessionCreation } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { findManualPreparedBotStart, findManualSessionCreation } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, readSessionDraftLaunchCapture } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+
+export { usePreparedBotStartReceipt } from '@/components/sessions/bots/draft/usePreparedBotStartReceipt';
 
 type NewSessionReentryRouter = Readonly<{
     replace(path: unknown, options?: unknown): void;
@@ -287,6 +289,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
     const askedRequestId = acquisition ? makerIsDone ? acquisition.requestId : null
         : operation || draft?.managedMachineSelection ? null : params.requestId;
     const settlementRequestId = React.useRef<string | null>(null);
+    const recoversTemplateFirstTurn = Boolean(draft?.botTemplate);
 
     React.useEffect(() => {
         const draftScope = params.draftScope;
@@ -302,22 +305,31 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         let running = false;
         let wakeReceived = false;
         let sessionId = acquired?.domainRef?.kind === 'managedMachine' ? acquired.domainRef.childSessionId : undefined;
+        let preparedFirstInput = false;
         const reconcile = async () => {
             if (!isStillActive() || settlementRequestId.current === requestId) return;
             if (running) { wakeReceived = true; return; }
             running = true;
             let account: LazyActionAccountContext | null = null;
             try {
-                if (!sessionId) {
+                if (!sessionId || (recoversTemplateFirstTurn && !preparedFirstInput && !acquisition)) {
                     account = await captureLazyActionAccountContext(executionScope.serverId, retired.signal);
                     if (!isStillActive() || account.accountId !== executionScope.accountId) return;
-                    sessionId = await findManualSessionCreation(account, requestId) ?? undefined;
+                    if (recoversTemplateFirstTurn) {
+                        const found = await findManualPreparedBotStart(account, requestId);
+                        if (!found || found.archived) return;
+                        sessionId = found.sessionId;
+                        preparedFirstInput = found.admitted;
+                    } else {
+                        sessionId = await findManualSessionCreation(account, requestId) ?? undefined;
+                    }
                     if (!isStillActive()) return;
                 }
                 if (!sessionId) return;
                 // A created Session doesn't say whether it got the message, so its Home is asked.
                 const text = readCapturedNewSessionFirstTurnText({ scope: draftScope, draftId: params.draftId, launchUserAttemptId: requestId });
-                const arrived = await hasManualNewSessionFirstTurnArrived({ sessionId, authorScope: executionScope, requestId });
+                const arrived = await hasManualNewSessionFirstTurnArrived({ sessionId, authorScope: executionScope, requestId,
+                    ...(preparedFirstInput ? { deliveredOnly: true } : {}) });
                 if (!isStillActive()) return;
                 // That computer may still be handing it over, so what it has not said stays on the draft.
                 if ((!acquisition || runtime && !acquired) && !arrived) return;
@@ -346,7 +358,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
             retired.abort();
         };
     }, [acquired, acquisition?.requestId, askedRequestId, params.draftId, params.draftScope,
-        params.localCreationInFlight, executionScope, targetAccount, crossHome, ownsRecovery, readSurface, runtime]);
+        params.localCreationInFlight, executionScope, targetAccount, crossHome, ownsRecovery, readSurface, runtime, recoversTemplateFirstTurn]);
 
     React.useLayoutEffect(() => {
         const attempt = params.requestId ?? params.managedMachineAcquisition?.requestId;

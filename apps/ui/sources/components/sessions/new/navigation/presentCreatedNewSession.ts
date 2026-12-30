@@ -7,7 +7,7 @@ import { actionOperationPresentationCoordinator } from '@/components/inbox/actio
 import { getSessionInputFailureLabelKey, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
-import { hasSessionInputAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
+import { hasSessionInputAtHome, hasSessionMessageAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildOutgoingUserTextRecord,
@@ -22,7 +22,8 @@ import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/q
 import { sync } from '@/sync/sync';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { requireSpawnedSessionVisibleForRoute } from '@/sync/runtime/orchestration/serverScopedRpc/localSessionRouteReadiness';
+import { isCreatedSessionUnavailableLocally, requireLocalSessionVisibleForRoute,
+    requireSpawnedSessionVisibleForRoute } from '@/sync/runtime/orchestration/serverScopedRpc/localSessionRouteReadiness';
 import { sessionScreenSingular } from '@/components/navigation/root/sessionScreenSingular';
 import { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import { resolveSessionOpenDestinationRoute } from '@/sync/ops/actions/sessionOpenDestinationRoute';
@@ -104,8 +105,14 @@ export function getFirstTurnRefusalLabelKey(result: SessionSpawnNewInitialInputD
         ? getSessionInputFailureLabelKey({ code: result.code }) : null;
 }
 
-async function ensureCreatedSessionVisible(params: Readonly<{ sessionId: string; serverId: string }>): Promise<void> {
-    await requireSpawnedSessionVisibleForRoute({
+async function ensureCreatedSessionVisible(params: Readonly<{
+    sessionId: string;
+    serverId: string;
+    keepSourceIfUnavailable?: true;
+}>): Promise<void> {
+    const requireVisible = params.keepSourceIfUnavailable ? requireLocalSessionVisibleForRoute : requireSpawnedSessionVisibleForRoute;
+    await requireVisible({
+        forceRefresh: false,
         sessionId: params.sessionId,
         serverId: params.serverId,
         getStoredSession: (sessionId) => storage.getState().sessions[sessionId] ?? null,
@@ -128,6 +135,7 @@ export function hasManualNewSessionFirstTurnArrived(params: Readonly<{
     sessionId: string;
     authorScope: ServerAccountScope;
     requestId: string;
+    deliveredOnly?: true;
 }>): Promise<boolean> {
     const localId = buildSessionSpawnInitialInputLocalIdV1({
         sessionCreationTag: deriveSessionCreationTagV1({
@@ -135,7 +143,9 @@ export function hasManualNewSessionFirstTurnArrived(params: Readonly<{
             creationKey: buildManualSessionCreationKey(params.requestId),
         }),
     });
-    return hasSessionInputAtHome({ scope: params.authorScope, sessionId: params.sessionId, localId }).catch(() => false);
+    const message = { scope: params.authorScope, sessionId: params.sessionId, localId };
+    return (params.deliveredOnly ? hasSessionMessageAtHome({ ...message, isCurrent: () => true })
+        : hasSessionInputAtHome(message)).catch(() => false);
 }
 
 /** Confirm an uncertain first input against the content Home holds under its original id. */
@@ -267,9 +277,16 @@ export async function presentCreatedNewSession(params: Readonly<{
     isStillActive?: () => boolean;
     prepareDestination?: () => void;
     operation?: QualifiedActionOperation;
+    /** A prepared Bot draft can display its confirmed wait while the chat is unavailable. */
+    keepSourceIfUnavailable?: true;
 }>): Promise<PresentCreatedNewSessionResult> {
     const accountCurrentness = captureActiveServerAccountScopeCurrentness();
-    await ensureCreatedSessionVisible(params);
+    try {
+        await ensureCreatedSessionVisible(params);
+    } catch (error) {
+        if (params.keepSourceIfUnavailable && isCreatedSessionUnavailableLocally(error)) return 'unavailable';
+        throw error;
+    }
 
     if (!accountCurrentness.isCurrent() || (params.isStillActive && !params.isStillActive())) {
         return 'inactive';

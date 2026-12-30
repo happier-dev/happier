@@ -13,7 +13,7 @@ import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
 import { registerSessionArchiveRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionArchiveRoutes';
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { zstdCompressSync } from 'node:zlib';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -26,10 +26,11 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { projectSessionSharedMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -43,7 +44,11 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
-import { enqueuePendingExecutionRunMessageViaHttp, enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
+import {
+  enqueuePendingExecutionRunMessageViaHttp,
+  enqueuePendingQueueV2MessageViaHttp,
+  readPendingQueueV2ActivationCandidateFromServer,
+} from '@/api/session/pendingQueueV2Transport';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encrypt, getRandomBytes } from '@/api/encryption';
 import * as installationStore from '@/daemon/identity/store';
@@ -95,6 +100,7 @@ import { resolveWorkflowSessionConversation } from '../workflows/invocationRecov
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 import { enqueueSessionOpenRequest } from '@/session/services/enqueueSessionOpenRequest';
+import { deriveSessionInputEqualityTagV1, openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -127,6 +133,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'holds a message under a replaced Session key although the real local conversation exists', source: 'swapped-key' },
     { name: 'wakes the first input still waiting after a start that stopped before taking it', source: 'first' },
     { name: 'opens a prepared no-folder Session for its first queued input', source: 'first-no-folder' },
+    { name: 'recovers one prepared authored Bot input after the App closes on a plain Account', source: 'prepared-authored-plain' },
+    { name: 'recovers one prepared authored Bot input after the App closes on an encrypted Account', source: 'prepared-authored-e2ee' },
     { name: 'wakes an own stopped encrypted Session created before recovery replacement', source: 'historical' },
     { name: 'wakes a released App message by resuming its exact compressed Codex conversation', source: 'released' },
     { name: 'wakes a released App message after the daemon settled the runner that died with the old version', source: 'released-dead-runner' },
@@ -150,7 +158,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
   ] as const)('$name', async ({ source, ...row }) => {
     const computerIsStarting = 'computerIsStarting' in row;
     const guestOpen = source === 'guest-open';
-    const firstNoFolder = source === 'first-no-folder';
+    const plainAccount = source === 'prepared-authored-plain';
+    const preparedAuthored = plainAccount || source === 'prepared-authored-e2ee';
+    const firstNoFolder = source === 'first-no-folder' || preparedAuthored;
     const templateBirth = source === 'first' || firstNoFolder;
     const directory = await mkdtemp(join(tmpdir(), 'own-encrypted-pending-'));
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -163,15 +173,15 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     let restore: (() => void) | undefined;
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     try {
-      const seed = firstNoFolder ? 87 : source === 'first' ? 85 : 86;
+      const seed = preparedAuthored ? 88 : firstNoFolder ? 87 : source === 'first' ? 85 : 86;
       const oldEncryption = { type: 'legacy' as const, secret: source === 'historical'
         ? new Uint8Array(32).fill(seed) : getRandomBytes(32) };
       const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(oldEncryption)).publicKey;
-      const rotated = templateBirth || source === 'historical' ? await createRotatedE2eeAccount({ seed }) : null;
-      const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: {
-        ...createSignedAccountContentBinding(contentPublicKey, tweetnacl.sign.keyPair.fromSeed(oldEncryption.secret)),
-        encryptionMode: 'e2ee',
-      } });
+      const rotated = !plainAccount && (templateBirth || source === 'historical') ? await createRotatedE2eeAccount({ seed }) : null;
+      const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: plainAccount
+        ? { encryptionMode: 'plain' }
+        : { ...createSignedAccountContentBinding(contentPublicKey, tweetnacl.sign.keyPair.fromSeed(oldEncryption.secret)),
+          encryptionMode: 'e2ee' } });
       const encryption = rotated ? { type: 'rotatedContent' as const, contentRoot: rotated.rotatedRoot,
         recoveryLocator: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seed)).publicKey } : oldEncryption;
       const authoringEncryption = source === 'historical' ? oldEncryption : encryption;
@@ -184,7 +194,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       } }) : null;
       const token = await auth.createToken(guest?.id ?? owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
       const daemonToken = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
-      const credentials = { token: daemonToken, encryption };
+      const credentials = { token: daemonToken, encryption: plainAccount ? null : encryption };
       const homeId = await getOrCreateServerIdentityId();
       const machineId = randomUUID();
       const sessionId = randomUUID();
@@ -192,13 +202,13 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const machineKey = createMachineDataEncryptionKeyV1({
         material: oldEncryption, randomBytes: getRandomBytes,
       });
+      const machineMetadata = { host: 'own-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory };
       await db.machine.create({ data: {
-        id: machineId, accountId: owner.id, active: true, installationId: identity.installationId,
+        id: machineId, accountId: owner.id, active: !preparedAuthored, installationId: identity.installationId,
         installationPublicKey: decodeBase64(identity.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(identity.publicKey, 'base64url')),
-        metadata: encodeBase64(encrypt(machineKey.encryptionKey, machineKey.encryptionVariant, {
-          host: 'own-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory,
-        }), 'base64'),
-        dataEncryptionKey: machineKey.dataEncryptionKey,
+        metadata: plainAccount ? encodePlainMachineStoredContent(machineMetadata)
+          : encodeBase64(encrypt(machineKey.encryptionKey, machineKey.encryptionVariant, machineMetadata), 'base64'),
+        dataEncryptionKey: plainAccount ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') : machineKey.dataEncryptionKey,
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: 'recoversRun' in row ? [1, 2, 3] : [1, 2] } },
         operationProtocolCapabilitiesRevision: 1,
       } });
@@ -219,12 +229,12 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         desired: 'stop', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
         observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
       } }) : null;
-      const plain = source.startsWith('plain-');
+      const plain = plainAccount || source.startsWith('plain-');
       const pressed = source === 'pressed' || source === 'pressed-renamed';
       const agentId = pressed ? 'opencode' as const : 'codex' as const;
       const beforeKey = source === 'proof-before-key' || source === 'proof-layout-0-before-key' || source === 'released-before-key';
       const layout0 = beforeKey && source !== 'proof-before-key' || source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0' || source === 'pressed'
-        || plain && source !== 'plain-proof-migrated';
+        || plain && !plainAccount && source !== 'plain-proof-migrated';
       const localConversation = source === 'released-before-key' || source === 'plain-unproved' || source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'swapped-key';
       const migratedOwner = source === 'pressed-renamed' || source === 'proof' || source === 'proof-before-key' || source === 'plain-proof-migrated' || source === 'unnamed' || source === 'unnamed-proof';
       const olderKey = layout0 && source !== 'own-key-layout-0' || source === 'plain-proof-migrated' || source === 'pressed-renamed' || source === 'proof' || source === 'proof-before-key' || source === 'other-session';
@@ -243,6 +253,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         identity: { callerCreationNamespace: 'user', creationKey: randomUUID() },
         recipe: { execution: { machineId, directory: firstNoFolder ? { kind: 'managed' } : { kind: 'path', path: directory } },
           organization: { folderId: null, tagIds: [] }, requestedPermissionMode: 'read-only',
+          ...(preparedAuthored ? { approvalProfileId: 'owner-selected-profile' } : {}),
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       }) : null;
       const released02Metadata = { machineId, path: directory, host: 'own-host', flavor: agentId, ...nativeSession,
@@ -262,7 +273,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         ...((source === 'guest' || ownComputerGuest) && guest ? { teamShareStatementV1: { v: 1, teamIds: [], accountIds: [guest.id] } } : {}) } });
       const openedView = layout0 ? released02Metadata
         : projectSessionOwnerCompatibilityViewV1({ sharedMetadata: sharedView, ownerMetadata: ownerView });
-      const sealOwnerView = (view: SessionOwnerMetadataV1) => sealSessionOwnerMetadataEnvelopeV1({
+      const sealOwnerView = (view: SessionOwnerMetadataV1) => plainAccount
+        ? createPlainSessionOwnerMetadataEnvelopeV1(view)
+        : sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee',
           accountScopedWriteV2At: authoringEncryption.type === 'rotatedContent' || source === 'historical' || source === 'proof-before-key' ? 1 : null }),
         material: authoringEncryption.type === 'rotatedContent' ? { type: 'contentRoot', contentRoot: authoringEncryption.contentRoot }
@@ -306,16 +319,18 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         } });
       }
       expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
-        accountId: owner.id, sessionId, machineId, data: served.dataEncryptionKey,
+        accountId: owner.id, sessionId, machineId, data: plainAccount ? MACHINE_PLAIN_DATA_KEY_MARKER : served.dataEncryptionKey,
       }))).toMatchObject({ ok: true });
       registerSessionListingRoutes(app); registerSessionReadBatchRoute(app); sessionPendingRoutes(app); registerAccountEncryptionRoutes(app);
       registerSessionDataKeyEnvelopeRoutes(app); registerSessionPatchRoute(app); registerSessionAccessGrantRoutes(app); featuresRoutes(app);
       await app.ready();
-      const serverUrl = source === 'historical' ? await app.listen({ host: '127.0.0.1', port: 0 }) : resolveServerHttpBaseUrl();
-      if (source !== 'historical') restore = installAxiosFastifyAdapter({ app, origin: new URL(serverUrl).origin });
+      const useRealHttp = source === 'historical' || preparedAuthored;
+      const serverUrl = useRealHttp ? await app.listen({ host: '127.0.0.1', port: 0 }) : resolveServerHttpBaseUrl();
+      if (!useRealHttp) restore = installAxiosFastifyAdapter({ app, origin: new URL(serverUrl).origin });
       const localId = creation ? buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creation.sessionCreationTag }) : guestOpen ? `execution.run.start:${randomUUID()}` : randomUUID();
       const messageKey = source === 'unreadable' ? getRandomBytes(32) : served.dataKey;
-      const record = { role: 'user' as const, content: { type: 'text', text: 'Reply after reconnect.' }, meta: {} };
+      const prompt = preparedAuthored ? 'Read my quarterly notes after reconnect.' : 'Reply after reconnect.';
+      const record = { role: 'user' as const, content: { type: 'text', text: prompt }, meta: {} };
       const proved = source.includes('proof') || source === 'other-session' || source === 'plain-text'
         || source === 'plain-folder' || source === 'plain-mode' ? withPendingSessionWakeProofV1(record, buildPendingSessionWakeBindingV1({
         target, localId, launch: projectSessionWakeLaunchFromMetadata(openedView),
@@ -326,7 +341,49 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         : { ciphertext: encodeBase64(encrypt(messageKey, 'dataKey', proved), 'base64') };
       const requestedAction = 'recoversRun' in row ? { v: 2, kind: 'recover_execution_run' } as const
         : { v: 1, kind: source === 'away' || source === 'queue-only' || computerIsStarting ? 'enqueue' : 'send_now' } as const;
-      if (creation) {
+      if (creation && preparedAuthored) {
+        const ctx = { encryptionKey: messageKey, encryptionVariant: 'dataKey' as const };
+        const requestEqualityEvidenceV1 = plainAccount ? undefined : {
+          kind: 'e2eeTag',
+          tag: deriveSessionInputEqualityTagV1({ ctx, sessionId, requestEnvelope: record, requestedAction }),
+        };
+        const requesterBootstrap = plainAccount ? sealSessionRequesterBootstrapRpcRequestV1({
+          request: {
+            kind: 'requester_session_bootstrap_v1',
+            input: { executionTarget: { serverId: homeId, machineId }, directory: { kind: 'managed' },
+              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token }, sessionId,
+              sessionCreationDisposition: 'created' },
+          }, installationId: identity.installationId,
+          ...installationRecipientFixture({ publicKey: decodeBase64(identity.publicKey, 'base64url'),
+            secretKey: decodeBase64(identity.privateKey, 'base64url') }, identity.installationId),
+          randomBytes: getRandomBytes,
+        }).requesterBootstrap : { v: 1, kind: 'own_content_root_v1', installationId: identity.installationId };
+        const authHeaders = { authorization: `Bearer ${token}` };
+        async function sendFromApp(content: { t: 'plain'; v: typeof record } | { t: 'encrypted'; c: string }) {
+          return await fetch(`${serverUrl}/v2/sessions/${sessionId}/pending/template-onboarding`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'content-type': 'application/json' },
+            body: JSON.stringify({ request: { v: 1, sessionId, targetMachineId: machineId, localId, content,
+              requestedAction, preparedFirstMessage: true, requestEqualityEvidenceV1, requesterBootstrap } }),
+          });
+        }
+        const content = plainAccount ? { t: 'plain' as const, v: record }
+          : { t: 'encrypted' as const, c: encodeBase64(encrypt(messageKey, 'dataKey', record), 'base64') };
+        // The initial request reached Home, but the App retries after losing its reply.
+        const first = await sendFromApp(content);
+        expect(await first.json()).toMatchObject({ result: { status: 'accepted', localId }, waiting: { machineId } });
+        expect(first.status).toBe(200);
+        const replayContent = content.t === 'plain' ? content
+          : { t: 'encrypted' as const, c: encodeBase64(encrypt(messageKey, 'dataKey', record), 'base64') };
+        const replay = await sendFromApp(replayContent);
+        expect(await replay.json()).toMatchObject({ result: { status: 'alreadyAccepted', localId }, waiting: { machineId } });
+        expect(replay.status).toBe(200);
+        const persisted = await db.sessionPendingMessage.findMany({ where: { sessionId } });
+        expect(persisted).toMatchObject([{ localId, authorAccountId: owner.id, content }]);
+        if (!plainAccount) expect(JSON.stringify(persisted)).not.toContain(prompt);
+        // No App work is performed after this point. Only the daemon credential reaches Home on reconnect.
+      } else if (creation) {
         const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/template-onboarding`,
           headers: { authorization: `Bearer ${token}` },
           payload: { request: { v: 1, sessionId, targetMachineId: machineId, localId, content: { t: 'encrypted', c: stored.ciphertext },
@@ -361,6 +418,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       }
       const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
       expect(pending.inputAdmissionReceipt).toMatchObject({ admittedTarget: target });
+      if (preparedAuthored) expect(pending.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
       if (source === 'guest-run' || guestOpen) expect(pending.authorAccountId).toBe(guest?.id);
       const stamp = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
         pendingActivationRequestId: true, pendingActivationStatus: true,
@@ -372,7 +430,19 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       } });
       let workflowDirectory = directory;
       const spawn = vi.fn(async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
-        expect(options.admittedPendingSessionAttach).toBeDefined();
+        if (!plainAccount) expect(options.admittedPendingSessionAttach).toBeDefined();
+        if (preparedAuthored) {
+          expect(options).toMatchObject({ sessionCreationCorrespondence: { recipe: { approvalProfileId: 'owner-selected-profile' } } });
+          const candidate = await readPendingQueueV2ActivationCandidateFromServer({
+            token: daemonToken, sessionId, requestId: localId,
+          });
+          expect(candidate).toMatchObject({ status: 'eligible', authorAccountId: owner.id, personMessageAt: undefined });
+          if (candidate.status !== 'eligible' || !candidate.content) throw new Error('Expected the authored input at daemon reconnect');
+          expect(openSessionMessageContent({ content: candidate.content, ...(plainAccount ? { mode: 'plain', ctx: null } as const
+            : { mode: 'e2ee', ctx: { encryptionKey: messageKey, encryptionVariant: 'dataKey' } } as const) })).toEqual(record);
+          expect(selectPendingProviderInvocation({ rows: [pending], foregroundState: 'ready', deliveryTiming: 'after_runtime_idle',
+            readRuntimeActivity: () => 'idle' })).toEqual({ localId, providerAction: 'send' });
+        }
         if (firstNoFolder) {
           const prepared = await prepareExecuteSpawnSessionRequest({ request: { credentials, options }, validateEnvVarRecordStrict });
           if ('type' in prepared) return prepared;
@@ -454,6 +524,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         await runWithServerHttpBaseUrl(serverUrl, () => retireOrphanedTerminalControlServiceability({ credentials,
           marker: { trackingKey: legacyPidSessionTrackingKey(999_312_859), sessionId, pid: 999_312_859, processStartTimeMs: 123 } }));
       }
+      if (preparedAuthored) {
+        await db.machine.update({ where: { id: machineId }, data: { active: true } });
+      }
       await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
       if (source === 'starting') {
         await secondCheck;
@@ -500,7 +573,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           ...(guest || olderKey || migratedOwner ? { permissionMode: 'read-only' } : {}),
           ...(creation ? { permissionMode: 'read-only', sessionCreationTag: creation.sessionCreationTag } : {}) }),
           expect.objectContaining({ requestId: localId }));
-        if (templateBirth) {
+        if (templateBirth && !preparedAuthored) {
           const onUnavailable = vi.fn();
           const conversation = await runWithServerHttpBaseUrl(serverUrl, () => resolveWorkflowSessionConversation({
             credentials: { token, encryption }, sessionId, machineId, onUnavailable,

@@ -1564,6 +1564,8 @@ export type ActionExecutorContext = Readonly<{
   /** Home's original model slot identity for the host's nested Session start. */
   reservedDiscussionParticipantLaunch?: import('../../discussions/modelParticipantLaunch.js').DiscussionReservedParticipantLaunchV1;
 
+  /** Authored first input supplied by the mounted Bot composer and sealed by the prepared birth owner. */
+  botTemplatePreparedFirstInput?: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewInitialInputV1;
   /** Invocation-local executor port; never decoded from Action input or transport. */
   hostReviewedChild?: HostReviewedChildPortV1;
   /** Closed sending-host facts, consumed only by the authenticated admitted client continuation. */
@@ -2006,6 +2008,8 @@ export type HostReviewedChildInvocationServicesV1 = Readonly<{
 
 export type SessionCreationHostContinuationV1 = Readonly<{
   beforeLaunch(birth: Readonly<{ sessionId: string; disposition: 'created' | 'rejoined'; metadataRevision?: number }>): Promise<void>;
+  /** Local to the preparing host until its Pending envelope is sealed. */
+  preparedFirstInput?: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewInitialInputV1;
   hostOnboarding?: Readonly<{ botName?: string; templateName: string; templateVersion: string; authorDisplayName?: string; firstTask?: string }>;
   machineSetup?: import('../../machines/managed/machineSetupV1.js').MachineSetupV1;
   /** Exact admitted setup request; recovery consumes the signed input without recomposition. */

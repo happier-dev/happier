@@ -1,3 +1,4 @@
+import { SessionPreparedBotStartNotice } from "@/components/sessions/bots/draft/SessionPreparedBotStartNotice";
 import { SessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -2787,6 +2788,9 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               )}
               {externalTranscriptSnapshotNotice}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
+              {!embedded && hasWriteAccess && sessionAccountLifetime && !isEncryptedSessionLocked ? (
+                  <SessionPreparedBotStartNotice sessionId={sessionId} account={sessionAccountLifetime} />
+              ) : null}
               {!embedded && hasWriteAccess && !session.active && !isEncryptedSessionLocked && sessionAccountScope ? (
                   <MissingRegistryAgentNotice
                       backendTarget={resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session }))}

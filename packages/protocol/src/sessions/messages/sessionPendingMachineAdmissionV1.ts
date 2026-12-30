@@ -5,6 +5,7 @@ import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { PendingMessageRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
+import { SessionPendingPreparedFirstWaitingV1Schema, SessionPendingTargetMachineIdV1Schema } from '../pending/preparedFirstWaitingV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../creation/sessionRequesterBootstrapSchemasV1.js';
 import {
   SessionInputEnqueueResultV1Schema,
@@ -20,10 +21,10 @@ import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.
 import { ExternalActionMachineRpcExecutionV1Schema } from '../../actions/externalActionApi.js';
 import { SessionMessageReplyAdmissionV1Schema } from './sessionMessageReplyV1.js';
 
+export { SessionPendingPreparedFirstWaitingV1Schema, type SessionPendingPreparedFirstWaitingV1 } from '../pending/preparedFirstWaitingV1.js';
+
 export const SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 =
   'session-pending-enqueue-by-machine-v1' as const;
-
-const SessionPendingTargetMachineIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 
 export const SessionPendingEnqueueByMachineFieldsV1 = {
   v: z.literal(1),
@@ -97,6 +98,8 @@ export const SessionPendingTemplateOnboardingInputV1Schema = lazyZodSchema(() =>
   requestEqualityEvidenceV1: SessionPendingEnqueueByMachineFieldsV1.requestEqualityEvidenceV1,
   /** Private birth custody; excluded from ordinary Pending and Session projections. */
   requesterBootstrap: z.optional(SessionPendingStartupCustodyV1Schema),
+  /** Retains the authored first input of an already prepared birth on its own computer. */
+  preparedFirstMessage: z.optional(z.literal(true)),
 }).check(z.superRefine(refineSessionPendingMachineEqualityEvidenceV1)));
 export type SessionPendingTemplateOnboardingInputV1 = z.infer<typeof SessionPendingTemplateOnboardingInputV1Schema>;
 
@@ -145,4 +148,13 @@ export const SessionPendingEnqueueByMachineResponseV1Schema = lazyZodSchema(() =
 }));
 export type SessionPendingEnqueueByMachineResponseV1 = z.infer<
   typeof SessionPendingEnqueueByMachineResponseV1Schema
+>;
+
+export const SessionPendingTemplateOnboardingResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  result: SessionInputEnqueueResultV1Schema,
+  waiting: z.optional(SessionPendingPreparedFirstWaitingV1Schema),
+}));
+export type SessionPendingTemplateOnboardingResponseV1 = z.infer<
+  typeof SessionPendingTemplateOnboardingResponseV1Schema
 >;

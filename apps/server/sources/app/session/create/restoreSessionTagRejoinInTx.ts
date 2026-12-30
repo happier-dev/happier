@@ -6,6 +6,8 @@ import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTrac
 import { transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 
+import { hasCancelledPreparedFirstInputInTx } from '@/app/session/pending/preparedFirstPendingInput';
+
 import type { CreatedSessionRow } from "./layout1SessionRowWrite";
 
 export type RestoredSessionTagRejoin = Readonly<{
@@ -22,7 +24,8 @@ export async function restoreSessionTagRejoinInTx(
     existing: CreatedSessionRow,
     isDatedExternalLinkReplay = false,
 ): Promise<TransactionResult<RestoredSessionTagRejoin> & Pick<RestoredSessionTagRejoin, "session">> {
-    if (isDatedExternalLinkReplay || (existing.active && existing.archivedAt === null)) {
+    if (isDatedExternalLinkReplay || (existing.active && existing.archivedAt === null)
+        || (existing.archivedAt !== null && await hasCancelledPreparedFirstInputInTx(tx, existing))) {
         return { ...transactionResult(() => ({ session: existing, publication: null })), session: existing };
     }
 

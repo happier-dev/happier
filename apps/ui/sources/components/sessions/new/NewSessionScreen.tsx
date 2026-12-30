@@ -194,7 +194,7 @@ function withBotDraftPresentation(
         ...panelProps,
         inputPlaceholder: t('bots.create.placeholder'),
         renderComposerHeader: (actions) => <NewBotDraftHeader botCreation={botCreation} actions={<><AllBotsAction />{actions}</>} />,
-        ...(botCreation.template ? { firstMessageRequiresSession: true } : {}),
+        ...(botCreation.template && !botCreation.start?.startsWhenOn ? { firstMessageRequiresSession: true } : {}),
         ...(cardNotice ? { composerCardNotice: cardNotice } : {}),
         ...(botCreation.template || botCreation.instructions ? {
             composerBottomContent: <>

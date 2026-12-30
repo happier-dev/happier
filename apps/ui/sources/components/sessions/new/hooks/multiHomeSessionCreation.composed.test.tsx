@@ -639,7 +639,7 @@ describe('multi-Home Session creation composition', () => {
         accountId?: string;
         targetServerId?: string;
         authoringOriginAtBirth?: boolean;
-        additionalMachine?: Readonly<{ id: string; host: string }>;
+        additionalMachine?: Readonly<{ id: string; host: string; overrides?: Partial<import('@/sync/domains/state/storageTypes').Machine> }>;
         routeMachineId?: string;
         operationProtocolCapabilities?: import('@/sync/domains/state/storageTypes').Machine['operationProtocolCapabilities'];
         managedInputRuntime?: import('@/sync/domains/state/storageTypes').Machine['managedInputRuntime'];
@@ -700,8 +700,8 @@ describe('multi-Home Session creation composition', () => {
                 machines.push(createHydratedPlainMachineFixture({
                     id: params.additionalMachine.id, accountId: parseToken(targetCredentials.token),
                     machine: createMachineFixture({
-                        ...machine, id: params.additionalMachine.id,
-                        metadata: { ...machine.metadata!, host: params.additionalMachine.host },
+                        ...machine, ...params.additionalMachine.overrides, id: params.additionalMachine.id,
+                        metadata: { ...machine.metadata!, host: params.additionalMachine.host, displayName: params.additionalMachine.host },
                     }),
                 }));
             }
@@ -4446,6 +4446,300 @@ describe('multi-Home Session creation composition', () => {
             const model = hook.getCurrent();
             expect((model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).connectionStatus).toBeUndefined();
         } finally { await hook.unmount(); }
+    });
+
+    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
+        const { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
+        const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { roleInstructionsFromTextV1 } = await import('@happier-dev/protocol/prompts/roles/roleInstructionsV1');
+        const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const { CURRENT_PENDING_INPUT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { SessionPendingTemplateOnboardingRequestV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1');
+        const { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
+            PROFILE_TRANSFER_ROUTE_V1, ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
+        const { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+        const { createPlainAccountEncryptionCurrentnessHttpResponse } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { machineRowKeysFixture } = await import('../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+        const { default: nacl } = await import('tweetnacl');
+        const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const metadata = createSessionMetadataHttpBoundary(() => ({}));
+        const firstText = 'Check the build output first.\nKeep this second line.';
+        const draftId = crypto.randomUUID();
+        const oldMachine = 'machine-b';
+        const newMachine = 'machine-c';
+        const preparedId = 'retargeting-old-session';
+        const replacementId = 'retargeting-new-session';
+        const oldInstallation = { installationId: 'offline-installation',
+            ...machineRowKeysFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)), 'offline-installation') };
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
+            content: { v: 1, identity: { name: 'Build helper', description: 'Read the build output' },
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'build-preset', name: 'Build',
+                    createdAt: 1, updatedAt: 1 }), role: { name: 'Build', instructions: roleInstructionsFromTextV1('Read build output.'),
+                    runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+        const artifact = { v: 1 as const, state: 'released' as const, release };
+        const artifactId = 'released-build-template';
+        artifacts.replaceStoredRow({ id: artifactId, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1 });
+        const presets = new Map<string, { id: string; revision: number; content: ReturnType<typeof ProfileRowMutationV1Schema.parse>['content'] }>();
+        const withdrawal = createDeferred<void>();
+        const initialRead = createDeferred<void>();
+        const delaysRead = outcome === 'read_delayed' || outcome === 'read_failed';
+        const removes = outcome === 'removed' || outcome === 'read_delayed';
+        const delivered = outcome === 'already_delivered' || outcome === 'delivery_unknown';
+        let pendingReads = 0;
+        const preparedBirths: string[] = [];
+        const replacementTurns: unknown[] = [];
+        const admitted: Array<ReturnType<typeof SessionPendingTemplateOnboardingRequestV1Schema.parse>['request']> = [];
+        const withdrawRequests: string[] = [];
+        let withdrawalSettled = false;
+        let oldTag: string | null = null;
+        let bound = false;
+        let createdReplacement = false;
+        sessionHttpBoundary = async (url, init) => {
+            const { origin, pathname, searchParams } = new URL(url);
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') {
+                const features = buildServerFeaturesResponse();
+                return Response.json({
+                    features: { ...features.features, bots: { enabled: true } },
+                    capabilities: {
+                        ...features.capabilities,
+                        serverIdentity: { serverIdentityId: 'srv_home_a_bot_retarget' },
+                        accountStoredContentCompatibility: {
+                            v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                            currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                            declarationTransport: 'http-header-and-socket-auth-v1',
+                        },
+                        session: { ...features.capabilities.session, pendingInput: { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION } },
+                    },
+                });
+            }
+            if (pathname === '/v1/machines/read-batch' || pathname === `/v1/machines/${oldMachine}` || pathname === `/v1/machines/${newMachine}`) {
+                const machineRow = (id: string) => {
+                    const machine = machineHttpSnapshots.get(origin)?.find(row => row.id === id);
+                    if (!machine) return null;
+                    if (id === newMachine) return sessionCreationHttpBoundaries.get(origin)?.projectMachineRow(init) ?? null;
+                    const row = createPlainMachineRowFixture({ id, machine, accountId: 'account-a' });
+                    return { ...row, accessClass: 'full', ...oldInstallation };
+                };
+                if (pathname.endsWith('/read-batch')) return createMachineReadBatchResponseFixture(init?.body, machineRow);
+                return Response.json({ machine: machineRow(pathname.split('/').at(-1)!) });
+            }
+            if (pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) return Response.json({ status: 'absent' });
+            if (pathname === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [...presets.values()],
+                nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: presets.size, transferControl: { status: 'absent' } });
+            if (pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: presets.size });
+            if (pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+            if (pathname === PROFILE_RECORD_READ_ROUTE_V1) {
+                const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const row = presets.get(id);
+                const read = row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' };
+                return Response.json(includeTransferControl ? { row: read, transferControl: { status: 'absent' } } : read);
+            }
+            if (pathname === PROFILE_RECORDS_ROUTE_V1) {
+                const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                const existing = presets.get(mutation.id);
+                if (existing) return Response.json({ status: 'conflict', revision: existing.revision });
+                presets.set(mutation.id, { id: mutation.id, revision: 1, content: mutation.content });
+                return Response.json({ status: 'updated', revision: 1, cursor: presets.size, referenceGuardRevision: presets.size });
+            }
+            if (pathname === '/v1/sessions' && init?.method === 'POST') {
+                const { tag } = JSON.parse(String(init.body)) as { tag: string };
+                oldTag ??= tag;
+                preparedBirths.push(tag);
+                return metadata.createSessionFromPost(preparedId, init);
+            }
+            if (pathname === '/v2/sessions/lookup-by-tags') {
+                const { tags } = JSON.parse(String(init?.body)) as { tags: string[] };
+                const row = oldTag && tags.includes(oldTag) ? await metadata.handle(new URL(`/v2/sessions/${preparedId}`, url))?.json() : null;
+                return Response.json({ sessions: row ? [row.session] : [] });
+            }
+            if (outcome !== 'opens' && admitted.length > 0 && (init?.method ?? 'GET') === 'GET'
+                && pathname === `/v2/sessions/${preparedId}`) {
+                return Response.json({ error: 'Session not found' }, { status: 404 });
+            }
+            if (pathname === `/v1/access-keys/${preparedId}/${oldMachine}`) {
+                if (init?.method !== 'POST') return Response.json({ accessKey: bound ? { data: 'bound-key' } : null });
+                bound = true;
+                return Response.json({ success: true, accessKey: { data: JSON.parse(String(init.body)).data } });
+            }
+            if (pathname.endsWith('/data-key/envelopes')) return Response.json({ status: 'required', items: [], nextCursor: null,
+                summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 } });
+            if (pathname.endsWith('/pending/template-onboarding')) {
+                const { request } = SessionPendingTemplateOnboardingRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                admitted.push(request);
+                return Response.json({ v: 1, result: { status: 'accepted', localId: request.localId },
+                    ...(request.preparedFirstMessage ? { waiting: { machineId: request.targetMachineId } } : {}) });
+            }
+            if (pathname === `/v2/sessions/${preparedId}/pending`) {
+                const pending = admitted.find(row => row.sessionId === preparedId && row.localId === searchParams.get('activationRequestId'));
+                if (!pending) return Response.json({ pending: [] });
+                pendingReads += 1;
+                if (delaysRead) await initialRead.promise;
+                if (outcome === 'read_failed') return Response.json({ error: 'unavailable' }, { status: 503 });
+                if (withdrawalSettled && removes) {
+                    return Response.json({ pending: [], preparedFirstInput: true, preparedFirstWithdrawn: true });
+                }
+                if (withdrawalSettled && delivered) {
+                    return Response.json({ pending: [], preparedFirstInput: true });
+                }
+                return Response.json({ pending: [], preparedFirstInput: true, waiting: { machineId: oldMachine } });
+            }
+            if (pathname.endsWith('/withdraw')) {
+                withdrawRequests.push(pathname);
+                await withdrawal.promise;
+                withdrawalSettled = true;
+                return outcome === 'failed' ? Response.json({ error: 'unavailable' }, { status: 503 })
+                    : Response.json({ ok: true, outcome: removes ? 'removed' : outcome });
+            }
+            // The real receiving start boundary has committed the Session before it returns success.
+            if (!createdReplacement && sessionSpawnCalls().length > 0) {
+                metadata.replaceSession(replacementId, createPlainSessionCurrentProjectionRecordFixture({
+                    id: replacementId, active: true,
+                    metadata: { path: '/workspace/build-bot', host: 'Other computer', machineId: newMachine },
+                }));
+                createdReplacement = true;
+            }
+            if (pathname === `/v2/sessions/${replacementId}/pending`) {
+                if (init?.method !== 'POST') return Response.json({ pending: [] });
+                const body = JSON.parse(String(init.body)) as { localId: string; content: unknown; requestedAction: unknown };
+                replacementTurns.push(body);
+                return Response.json({ didWrite: true, requestedAction: body.requestedAction,
+                    pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+                    pending: { localId: body.localId, content: body.content, requestedAction: body.requestedAction,
+                        status: 'queued', deliveryStatus: { status: 'queued' }, position: 0,
+                        createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null, authorAccountId: 'account-a', accountActor: null } });
+            }
+            return createPlainAccountEncryptionCurrentnessHttpResponse(pathname) ?? coreHttp(pathname) ?? metadata.handle(url, init);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('bot-retarget', { applyConnectionManager: true }));
+        artifactHttpBoundary = (url, init) => {
+            const request = new URL(url);
+            return request.origin === new URL(homeA.serverUrl).origin ? artifacts.handle(`${request.pathname}${request.search}`, init) : null;
+        };
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        await arrangeProductionCreateBoundary({ activeServerId: scope.serverId, targetServerId: scope.serverId,
+            routeMachineId: newMachine, additionalMachine: { id: oldMachine, host: 'Offline computer',
+                overrides: { active: false, activeAt: Date.now() - 10 * 60_000, presenceProtocolVersion: 1 } } });
+        const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+        if (!receiver) throw new Error('Expected the receiving Session creation boundary');
+        socketBoundary.result = { type: 'success', disposition: 'created', sessionId: replacementId,
+            executionTarget: { serverId: scope.serverId, machineId: newMachine },
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: firstText, sessionName: 'Build helper', botTemplate: { source: { kind: 'artifact', serverId: scope.serverId, artifactId },
+                version: release.version }, initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true },
+            selectedMachineId: oldMachine, selectedPath: null, directoryKind: 'managed', targetServerId: scope.serverId,
+            selectedProfileId: null, selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
+            permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+        } });
+        routeBoundary.params = { draftId, machineId: oldMachine, directoryKind: 'managed', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewBotDraftHeader } = await import('@/components/sessions/bots/NewBotDraftHeader');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}><NewSessionScreen presentation="screen" /></InjectedAuthProvider>);
+        const readBot = (): React.ComponentProps<typeof NewBotDraftHeader>['botCreation'] =>
+            screen.findByType(NewBotDraftHeader).props.botCreation;
+        const readStart = () => readBot().start;
+        const readDraft = () => readNewSessionDraftFromRepository({ scope, draftId });
+        try {
+            await vi.waitFor(() => {
+                const { template, start } = readBot();
+                expect({ template: template && { status: template.status, refusal: template.refusal?.reason,
+                    computer: template.computer }, startsWhenOn: start?.startsWhenOn }).toMatchObject({
+                    template: { status: 'ready', computer: { state: 'offline', name: 'Offline computer' } }, startsWhenOn: true,
+                });
+            });
+            await screen.pressByTestIdAsync('new-session-composer-send');
+            await vi.waitFor(() => expect(preparedBirths).toHaveLength(1));
+            await vi.waitFor(() => expect(metadata.writes).toContain(preparedId));
+            await vi.waitFor(() => expect(admitted).toHaveLength(1));
+            const first = admitted[0];
+            expect(first).toMatchObject({ targetMachineId: oldMachine, preparedFirstMessage: true, content: { t: 'plain',
+                v: { role: 'user', content: { type: 'text', text: firstText } } } });
+            expect(preparedBirths).toHaveLength(1);
+            if (outcome === 'opens') {
+                await vi.waitFor(() => expect(routeBoundary.replace).toHaveBeenCalledTimes(1));
+                const href = new URL(String(routeBoundary.replace.mock.calls[0]?.[0]), homeA.serverUrl);
+                expect(href.pathname).toBe(`/session/${preparedId}`);
+                expect(href.searchParams.get('serverId')).toBe(scope.serverId);
+                expect(href.searchParams.get('preparedBotDraftId')).toBe(draftId);
+                expect(readDraft()).toMatchObject({ input: firstText, launchUserAttemptId: expect.any(String) });
+                expect(withdrawRequests).toEqual([]);
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
+            if (delaysRead) {
+                await vi.waitFor(() => expect(pendingReads).toBeGreaterThan(0));
+                expect(readStart()?.waiting).toBeUndefined();
+            } else {
+                await vi.waitFor(() => expect(readStart()?.waiting?.machineId).toBe(oldMachine));
+            }
+            await vi.waitFor(() => expect(readStart()?.computers.find(({ key }) => key === newMachine)).toBeDefined());
+            await screen.pressByTestIdAsync(outcome === 'delivery_unknown' ? 'bot-draft-start-withdraw' : `bot-draft-start-use-${newMachine}`);
+            if (delaysRead) {
+                expect(withdrawRequests).toEqual([]);
+                await act(async () => { initialRead.resolve(); });
+            }
+            if (outcome === 'read_failed') {
+                await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledWith(
+                    'common.error', 'settingsPlugins.targetSelection.unreachableThisHome'));
+                expect(withdrawRequests).toEqual([]);
+                expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
+            await vi.waitFor(() => expect(withdrawRequests).toEqual([`/v2/sessions/${preparedId}/pending/${encodeURIComponent(first!.localId)}/withdraw`]));
+            expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+            expect(preparedBirths).toHaveLength(1);
+            expect(receiver.requests).toHaveLength(0);
+            expect(replacementTurns).toEqual([]);
+            const readsBeforeWithdrawal = pendingReads;
+            await act(async () => { withdrawal.resolve(); });
+            if (removes) {
+                await vi.waitFor(() => expect(sessionSpawnCalls()).toMatchObject([
+                    { input: { executionTarget: { machineId: newMachine } } },
+                ]));
+                await vi.waitFor(() => expect(replacementTurns).toEqual([expect.objectContaining({ content: { t: 'plain',
+                    v: expect.objectContaining({ role: 'user', content: { type: 'text', text: firstText } }) } })]));
+                await flushHookEffects();
+                expect(receiver.requests).toHaveLength(1);
+                expect(sessionSpawnCalls()).toHaveLength(1);
+                expect(replacementTurns).toHaveLength(1);
+                expect(withdrawRequests).toHaveLength(1);
+                expect(preparedBirths).toHaveLength(1);
+                expect(admitted).toHaveLength(1);
+            } else {
+                await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledWith(
+                    'common.error', 'session.pendingMessages.errors.updateFailed'));
+                await vi.waitFor(() => expect(pendingReads).toBeGreaterThan(readsBeforeWithdrawal));
+                if (delivered) {
+                    await vi.waitFor(() => expect(readStart()?.waiting).toBeUndefined());
+                } else {
+                    expect(readStart()?.waiting?.machineId).toBe(oldMachine);
+                }
+                expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+                expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                expect(preparedBirths).toHaveLength(1);
+                expect(admitted).toHaveLength(1);
+                expect(receiver.requests).toHaveLength(0);
+                expect(replacementTurns).toEqual([]);
+            }
+        } finally {
+            initialRead.resolve();
+            withdrawal.resolve();
+            await screen.unmount();
+        }
     });
 
     it('refuses captured Bot Instructions Send after the Account changes during ordinary launch custody', async () => {

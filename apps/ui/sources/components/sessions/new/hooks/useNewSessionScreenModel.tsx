@@ -331,7 +331,8 @@ import type { SessionModelPicker } from '@/components/sessions/modelPicker/Sessi
 import { findModelOptionForEffectiveModelId, resolveCanonicalModelOptionId, supportsFreeformModelSelectionForSession } from '@/sync/domains/models/modelOptions';
 import { notifyComposerPresentationTargetChanged } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useAtmosphereComposerText, useAtmosphereSendSignal } from '@/components/atmosphere/atmosphereStage';
-import { useNewSessionActionOperationReconciliation } from '@/components/sessions/new/hooks/screenModel/useNewSessionActionOperationReconciliation';
+import { readCapturedNewSessionFirstTurnText } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
+import { useNewSessionActionOperationReconciliation, usePreparedBotStartReceipt } from '@/components/sessions/new/hooks/screenModel/useNewSessionActionOperationReconciliation';
 import { useNewSessionLaunchRecoveryProvided } from '@/components/sessions/new/navigation/newSessionEntry';
 import { resolveSessionSpawnNewOperationFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { readSessionSpawnFailureTechnicalDetails } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -705,6 +706,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const hostSuggestedPrompt = embeddedHost?.params.suggestedPrompt;
     const hostSuggestedDirectory = embeddedHost?.params.suggestedDirectory;
     const releaseFailedCreationThenRef = React.useRef<(apply: () => void) => Promise<void>>(async (apply) => apply());
+    const replacePreparedBotComputerRef = React.useRef<(target: { serverId: string; machineId: string | null }, commit: () => void) => void>(
+        (_target, commit) => commit(),
+    );
+    const preservePreparedBotAttemptRef = React.useRef(false);
     const managedDraftTouchedRef = React.useRef(false);
     const markPlacementChosen = React.useCallback(() => { managedDraftTouchedRef.current = true; }, []);
     const { params: routeParams, tempSessionData } = useNewSessionTargetRequest(
@@ -3608,21 +3613,23 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }> | ResolvedMachinePoolTarget) => {
         const serverId = target.serverId;
         if (!serverId) return;
-        releaseFailedCreationThenRef.current(() => {
-            if (serverId === targetServerId) {
-                markPlacementChosen();
-                setSelectedMachineTarget({
-                    machineId: target.machineId,
-                    selectionOrigin: target.poolId ? { kind: 'machine_pool', poolId: target.poolId } : null,
+        replacePreparedBotComputerRef.current({ serverId, machineId: target.machineId }, () => {
+            void releaseFailedCreationThenRef.current(() => {
+                if (serverId === targetServerId) {
+                    markPlacementChosen();
+                    setSelectedMachineTarget({
+                        machineId: target.machineId,
+                        selectionOrigin: target.poolId ? { kind: 'machine_pool', poolId: target.poolId } : null,
+                    });
+                }
+                router.setParams({
+                    machineId: target.machineId ?? undefined,
+                    machinePoolId: target.poolId,
+                    machinePoolOverfull: target.overfull ? 'true' : undefined,
+                    spawnServerId: serverId,
+                    directory: undefined,
+                    path: undefined,
                 });
-            }
-            router.setParams({
-                machineId: target.machineId ?? undefined,
-                machinePoolId: target.poolId,
-                machinePoolOverfull: target.overfull ? 'true' : undefined,
-                spawnServerId: serverId,
-                directory: undefined,
-                path: undefined,
             });
         });
     }, [markPlacementChosen, router, setSelectedMachineTarget, targetServerId]);
@@ -4354,7 +4361,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     React.useEffect(() => {
         if (isCreating || previousLaunchIntentSignatureRef.current === launchIntentSignature) return;
         previousLaunchIntentSignatureRef.current = launchIntentSignature;
-        if (launchUserAttemptId) onLaunchUserAttemptIdChange(null);
+        if (launchUserAttemptId && !preservePreparedBotAttemptRef.current) onLaunchUserAttemptIdChange(null);
     }, [isCreating, launchIntentSignature, launchUserAttemptId, onLaunchUserAttemptIdChange]);
     const spawnBackendTarget = operationalBackendTarget;
     const existingTemporaryComputerActivationRef = temporaryComputerTargetScope !== null
@@ -5265,12 +5272,56 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const templateDraft = useBotTemplateDraft({
         address: isBotDraft ? persistedDraft?.botTemplate : undefined,
-        draftId, scope: draftScope, serverId: targetServerId, machineId: selectedMachineId,
+        draftId, scope: draftScope, serverId: targetServerId, machineId: selectedMachineId, directoryKind: launchDirectoryKind,
         computer: {
             state: selectedMachineReachability === 'unknown' ? 'checking' : selectedMachineOnline ? 'ready' : 'offline',
             ...(selectedMachine?.metadata?.displayName ? { name: selectedMachine.metadata.displayName } : {}),
         },
     });
+    const botCanPrepareFirstTurn = templateDraft.startsWhenOn && newSessionComposerDocument.attachments.length === 0;
+    const preparedBot = usePreparedBotStartReceipt(temporaryComputerTargetScope,
+        isBotDraft && persistedDraft?.botTemplate ? launchUserAttemptId : null, isCreatingLocally);
+    const botWaiting = preparedBot.start?.waiting;
+    const holdsBotStart = isBotDraft && Boolean(persistedDraft?.botTemplate) && Boolean(launchUserAttemptId)
+        && (!preparedBot.resolved || preparedBot.start !== null || preparedBot.withdrawn);
+    preservePreparedBotAttemptRef.current = holdsBotStart;
+    React.useEffect(() => {
+        if (preparedBot.withdrawn) onLaunchUserAttemptIdChange(null);
+    }, [onLaunchUserAttemptIdChange, preparedBot.withdrawn]);
+    const botWithdrawalRef = React.useRef(false);
+    const [retargetedBot, setRetargetedBot] = React.useState<{ serverId: string; machineId: string; composer: string } | null>(null);
+    const withdrawBotStart = async (start = preparedBot.start) => {
+        if (botWithdrawalRef.current) return false;
+        botWithdrawalRef.current = true;
+        try {
+            const removed = await preparedBot.withdraw(start);
+            if (removed) onLaunchUserAttemptIdChange(null);
+            return removed;
+        } finally {
+            botWithdrawalRef.current = false;
+        }
+    };
+    replacePreparedBotComputerRef.current = (target, commit) => {
+        if (!holdsBotStart) { setRetargetedBot(null); commit(); return; }
+        if (!target.machineId || (target.serverId === targetServerId && target.machineId === selectedMachineId)
+            || isCreating) return;
+        const snapshot = newSessionComposerDocument.readCurrentDocumentSnapshot();
+        const submittedText = draftScope && launchUserAttemptId
+            ? readCapturedNewSessionFirstTurnText({ scope: draftScope, draftId, launchUserAttemptId, requireExactComposer: true }) : null;
+        const submittedComposer = submittedText && snapshot?.text.trim() === submittedText
+            ? stableJsonStringify({ text: snapshot.text, references: snapshot.references, attachments: snapshot.attachments })
+            : null;
+        const next = { serverId: target.serverId, machineId: target.machineId };
+        void preparedBot.readCurrent().then(async receipt => {
+            if (receipt.kind !== 'ready' || !newSessionComposerDocument.isCurrent()) return;
+            if (receipt.start) {
+                const removed = await withdrawBotStart(receipt.start);
+                if (!removed || !newSessionComposerDocument.isCurrent()) return;
+            }
+            commit();
+            if (receipt.start && submittedComposer) setRetargetedBot({ ...next, composer: submittedComposer });
+        }).catch(error => captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'replace_prepared_bot_computer' } }));
+    };
     const {
         handleCreateSession,
         launchPreparationFailure,
@@ -5431,7 +5482,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     releaseFailedCreationThenRef.current = releaseFailedCreationThen;
     const selectedComputerOffline = selectedMachineReachability !== 'unknown' && !selectedMachineOnline && !selectedMachineStartsOnSend;
     const botDraftOffline = isBotDraft && selectedMachineId !== null && selectedComputerOffline;
-    const botDraftStartNotice = isBotDraft && (botDraftOffline || Boolean(botStartRefusal));
+    const botDraftStartNotice = isBotDraft && (botDraftOffline || botCanPrepareFirstTurn || Boolean(botStartRefusal) || Boolean(botWaiting));
     const botStartComputers = useBotDraftComputerChoices({
         account: newSessionLayoutPresented && newSessionRouteIsFocused && botDraftStartNotice
             && (!persistedDraft?.botTemplate || templateDraft.requiredSoftware !== undefined) ? temporaryComputerTargetBinding ?? null : null,
@@ -5497,7 +5548,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !profileLaunchFailure, reason: profileLaunchFailure?.message ?? null },
         teamCredentialModelRequirement,
         resolveNewSessionTargetRequirement({
-            ready: canCreateFromAuthoring || cloudUsesHome,
+            ready: canCreateFromAuthoring || cloudUsesHome
+                || botCanPrepareFirstTurn && (launchDirectoryKind === 'managed' || Boolean(selectedPath.trim())),
             hasTarget: Boolean(selectedMachineId || managedMachineSelection),
             hasMachine,
             needsFolder: launchDirectoryKind !== 'managed' && !selectedPath.trim(),
@@ -5567,19 +5619,38 @@ export function useNewSessionScreenModel(input?: Readonly<{
         taskComposer ? promptStore.subscribe(listener) : () => {}, [promptStore, taskComposer]);
     const readRequiredTaskText = React.useCallback(() => !taskComposer || promptStore.getHasText(), [promptStore, taskComposer]);
     const hasRequiredTaskText = React.useSyncExternalStore(subscribeTaskText, readRequiredTaskText, readRequiredTaskText);
-    const canSend = hasRequiredTaskText && (canCreate || requestMachineForSend !== undefined || awaitsAgent || asksForModel);
+    const canSend = !holdsBotStart && hasRequiredTaskText && (canCreate || requestMachineForSend !== undefined || awaitsAgent || asksForModel);
+    React.useEffect(() => {
+        if (!retargetedBot || !canSend || launchUserAttemptId || targetServerId !== retargetedBot.serverId
+            || selectedMachineId !== retargetedBot.machineId) return;
+        setRetargetedBot(null);
+        const snapshot = newSessionComposerDocument.readCurrentDocumentSnapshot();
+        if (snapshot && retargetedBot.composer === stableJsonStringify({
+            text: snapshot.text, references: snapshot.references, attachments: snapshot.attachments,
+        })) requestComposerSend();
+    }, [canSend, launchUserAttemptId, newSessionComposerDocument.readCurrentDocumentSnapshot, requestComposerSend,
+        retargetedBot, selectedMachineId, targetServerId]);
     const openRequiredModelPicker = React.useCallback(() => requestComposerPicker('model'), [requestComposerPicker]);
     const [heldSubmission, setHeldSubmission] = React.useState<Readonly<{ options: Parameters<typeof handleCreateSession>[0] }> | null>(null);
     const submitSession = React.useCallback<typeof handleCreateSession>(async (options) => {
+        if (holdsBotStart || botCanPrepareFirstTurn && options?.initialInputReviewComments) {
+            options?.onAfterCreatedSettled?.({ status: 'rejected' });
+            return;
+        }
         if (awaitsAgent) return setHeldSubmission({ options });
         if (asksForModel) openRequiredModelPicker();
         else if (requestMachineForSend) requestMachineForSend();
         else return templateDraft.requestSend(
-            leaveRequiredNeedsOpen => handleCreateSession(leaveRequiredNeedsOpen ? { ...options, botTemplateLeaveNeedsOpen: leaveRequiredNeedsOpen } : options),
+            leaveRequiredNeedsOpen => handleCreateSession({
+                ...options,
+                ...(leaveRequiredNeedsOpen ? { botTemplateLeaveNeedsOpen: leaveRequiredNeedsOpen } : {}),
+                ...(botCanPrepareFirstTurn ? { botTemplatePreparedFirstInput: true } : {}),
+            }),
             () => options?.onAfterCreatedSettled?.({ status: 'rejected' }),
         );
         options?.onAfterCreatedSettled?.({ status: 'rejected' });
-    }, [asksForModel, awaitsAgent, handleCreateSession, openRequiredModelPicker, requestMachineForSend, templateDraft.requestSend]);
+    }, [asksForModel, awaitsAgent, botCanPrepareFirstTurn, handleCreateSession, holdsBotStart,
+        openRequiredModelPicker, requestMachineForSend, templateDraft.requestSend]);
     React.useEffect(() => {
         // The Agent is known now: the existing creation owner consumes this press once, or the line above the card says why not.
         if (!heldSubmission || awaitsAgent || (!canCreate && createAdmission.disabledReason === null)) return;
@@ -6341,7 +6412,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             favoriteMachineItems,
             useMachinePickerSearch,
             refreshMachineData,
-            setSelectedMachineId,
+            setSelectedMachineId: machineId => {
+                if (!targetServerId) return setSelectedMachineId(machineId);
+                replacePreparedBotComputerRef.current({ serverId: targetServerId, machineId }, () => setSelectedMachineId(machineId));
+            },
             getBestPathForMachine,
             setSelectedPath: setDraftPathWithAction,
             setDraftSelectedPath,
@@ -6570,6 +6644,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ...(botDraftStartNotice ? { start: {
                     computerName: composerMachineName,
                     ...(botDraftOffline ? { offline: true as const } : {}),
+                    ...(botCanPrepareFirstTurn ? { startsWhenOn: true as const } : {}),
+                    ...(botWaiting ? { waiting: { machineId: botWaiting.machineId, withdraw: () => { void withdrawBotStart(); } } } : {}),
                     ...(botStartRefusal ? { refusal: botStartRefusal } : {}),
                     computers: botStartComputers,
                 } } : {}),

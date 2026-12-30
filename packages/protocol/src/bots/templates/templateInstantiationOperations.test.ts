@@ -100,6 +100,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   let birthInput: unknown;
   let admittedWorkflows: SessionInitialTriggerAdmissionV1[] = [];
   let onboarding: unknown;
+  let preparedFirstInput: unknown;
   const catalogState = copy?.catalog ?? { value: { v: 1 as const, servers: [], bindings: [] } satisfies McpServerCatalogV1, revision: 0 };
   const events: string[] = [];
   const confirmations: Parameters<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>[0][] = [];
@@ -267,6 +268,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       spawnContext = input.context;
       birthInput = input;
       onboarding = continuation?.hostOnboarding;
+      preparedFirstInput = continuation?.preparedFirstInput;
       if (refuseNextBirth) {
         refuseNextBirth = false;
         return { type: 'error', code: 'permission_denied', retryable: false, effectAttempted: false };
@@ -350,7 +352,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
       if (typeof child.action !== 'string') throw new Error('Unexpected contributed preparation');
       return executor.execute(child.action, child.input, executionContextFor());
     } }), reject: () => decide('reject'), approve: () => decide('approve'),
-    approval: () => approval, confirmations, selectedRelease, input: actionInput, events, docs, boundary, get roleArtifactId() { if (!installedRoleId) throw new Error('Role was not installed'); return installedRoleId; }, presetRows, catalog: () => catalogState.value, metadata: () => metadata, counts: () => ({ births, launches }), spawnContext: () => spawnContext, birthInput: () => birthInput, onboarding: () => onboarding, admittedWorkflows: () => admittedWorkflows };
+    approval: () => approval, confirmations, selectedRelease, input: actionInput, events, docs, boundary, get roleArtifactId() { if (!installedRoleId) throw new Error('Role was not installed'); return installedRoleId; }, presetRows, catalog: () => catalogState.value, metadata: () => metadata, counts: () => ({ births, launches }), spawnContext: () => spawnContext, birthInput: () => birthInput, onboarding: () => onboarding, preparedFirstInput: () => preparedFirstInput, admittedWorkflows: () => admittedWorkflows };
 }
 
 describe('template instantiation through ordinary creation', () => {
@@ -362,6 +364,15 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.birthInput()).not.toHaveProperty('initialInput');
     expect(f.onboarding()).toBeUndefined();
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
+  });
+
+  it('carries authored first input beside the public child operands for a prepared Bot birth', async () => {
+    const firstInput = { text: 'Start with my exact words' };
+    const f = fixture(false, false, false, false, false, false, false, { botTemplatePreparedFirstInput: firstInput });
+    expect(await f.run(true, false, { ...f.input, personWillSendFirstInput: true })).toMatchObject({ ok: true });
+    expect(f.birthInput()).not.toHaveProperty('initialInput');
+    expect(f.onboarding()).toBeUndefined();
+    expect(f.preparedFirstInput()).toEqual(firstInput);
   });
 
   it('aaw-ao-keeps the greeting and starter task for a copy with no authored input', async () => {

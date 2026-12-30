@@ -131,6 +131,7 @@ export function readCapturedNewSessionFirstTurnText(params: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
     launchUserAttemptId: string;
+    requireExactComposer?: true;
 }>): string | null {
     const address = addressFor(params.draftId);
     const captured = readSessionDraftLaunchCurrentness({
@@ -141,9 +142,11 @@ export function readCapturedNewSessionFirstTurnText(params: Readonly<{
     const capturedTextMutationId = captured?.mutationIds['composer.text'] ?? null;
     if (!capturedTextMutationId) return null;
     const current = captureSessionDraftCurrentness({ scope: params.scope, address });
-    if (current.mutationIds['composer.text'] !== capturedTextMutationId) {
-        return null;
-    }
+    if (current.mutationIds['composer.text'] !== capturedTextMutationId) return null;
+    if (params.requireExactComposer && (
+        current.mutationIds['composer.mentions'] !== captured?.mutationIds['composer.mentions']
+        || current.mutationIds['composer.attachments'] !== captured?.mutationIds['composer.attachments']
+    )) return null;
     const textValue = getSessionComposerDraftSnapshot(params.scope, address)?.composer.text?.value;
     if (typeof textValue !== 'string') return null;
     const text = textValue.trim();

@@ -3,6 +3,7 @@ import { RegistryFetchErrorV1 } from '../../registries/registryListV1.js';
 import { readActionFailureEnvelope } from '../../actions/executor/actionFailureEnvelope.js';
 import type { HomeHubArtifactTransportV1, HomeHubArtifactV1 } from '../../home/homeHubArtifactV1.js';
 import type { ArtifactAccessGrantSetInputV1 } from '../../artifacts/artifactAccessV1.js';
+export { projectBotTemplateInitialTriggersV1 } from './templateSetupV1.js';
 export { bestEffortReportBotTemplateAcceptedVersionV1 } from './templateAcceptedVersionsV1.js';
 import type { ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';

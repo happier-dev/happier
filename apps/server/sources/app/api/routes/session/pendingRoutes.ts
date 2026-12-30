@@ -81,7 +81,7 @@ import { publishBlockedPendingDelivery, publishEnqueuedPendingMessage } from "@/
 import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/session/pending/autonomousExchangeControl';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { SessionPendingTemplateOnboardingResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
 import { UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -468,7 +468,7 @@ export function sessionPendingRoutes(app: Fastify) {
         preHandler: app.authenticate,
         schema: { params: z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
             body: SessionPendingTemplateOnboardingRequestV1Schema,
-            response: { 200: SessionPendingEnqueueByMachineResponseV1Schema,
+            response: { 200: SessionPendingTemplateOnboardingResponseV1Schema,
                 403: z.union([
                     z.strictObject({ error: z.literal('machine_reach_denied'), details: MachineReachDenialDetailsV1Schema }),
                     z.strictObject({ error: z.string() }),
@@ -480,7 +480,7 @@ export function sessionPendingRoutes(app: Fastify) {
         if (request.params.sessionId !== request.body.request.sessionId) {
             return reply.code(403).send({ error: 'forbidden' });
         }
-        const result = await enqueuePendingTemplateOnboarding({ accountId: request.userId,
+        const { waiting, ...result } = await enqueuePendingTemplateOnboarding({ accountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             driveReach: readRequestMachineDriveCaller(request) ?? null,
             request: request.body.request });
@@ -490,7 +490,7 @@ export function sessionPendingRoutes(app: Fastify) {
             }
             return reply.code(403).send({ error: 'forbidden' });
         }
-        return reply.send({ v: 1 as const, result });
+        return reply.send({ v: 1 as const, result, ...(waiting ? { waiting } : {}) });
     });
     const exchangePath = '/v2/sessions/:sessionId/exchanges/:originInputLocalId';
     const exchangeParams = z.strictObject({ sessionId: z.string().check(z.minLength(1)),
@@ -665,6 +665,9 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             }
             const pendingJson = fullRows ? fullRows.map(toPendingJson) : res.pending.map(row => ({ localId: row.localId }));
             return sendJsonWithHttpEntityTag(request, reply, { pending: pendingJson,
+                ...('preparedFirstInput' in res && res.preparedFirstInput ? { preparedFirstInput: res.preparedFirstInput } : {}),
+                ...('preparedFirstWithdrawn' in res && res.preparedFirstWithdrawn ? { preparedFirstWithdrawn: res.preparedFirstWithdrawn } : {}),
+                ...('waiting' in res && res.waiting ? { waiting: res.waiting } : {}),
                 ...(!request.params.runId && typeof res.pendingVersion === "number" ? { pendingVersion: res.pendingVersion } : {}),
                 ...(request.params.runId ? {
                 recipient: { kind: "execution_run", runId: request.params.runId },

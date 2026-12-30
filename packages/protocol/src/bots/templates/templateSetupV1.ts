@@ -6,6 +6,8 @@ import { readBuiltInLegacyConnectedAccountServiceKeyIngress,
 import { mergeMachineSetupsV1, type MachineSetupV1 } from '../../machines/managed/machineSetupV1.js';
 import type { MachineSetupObservationV1 } from '../../machines/setup/machineSetupObservationV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { buildBotMemoryUpkeepInitialTriggerV1 } from '../../workflows/builtins/examples.js';
+import type { SessionInitialTriggerV1 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import type { BotTemplateContentV1 } from './botTemplateV1.js';
 import { bindBotTemplateMcpDefinitionV1 } from '../../mcp/servers/portableMcpDefinitionV1.js';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '../../mcp/servers/actionSchemasV1.js';
@@ -23,6 +25,18 @@ const refuse = (code: string): never => { throw createActionExecuteFailureError(
 export function buildBotTemplateMachineSetupPlanInputV1(target: Readonly<{ homeId: string; machineId: string }>,
   machineSetup: MachineSetupV1): MachineSetupPlanInputV1 {
   return { ...target, mode: 'effects', sources: [{ kind: 'direct', setup: machineSetup }] };
+}
+
+export function projectBotTemplateInitialTriggersV1(workflows: BotTemplateContentV1['pausedWorkflows']) {
+  return (workflows ?? []).flatMap((workflow): SessionInitialTriggerV1[] => {
+    if (workflow.kind === 'sourceBound') return [];
+    if (workflow.kind === 'memoryUpkeep') return [buildBotMemoryUpkeepInitialTriggerV1(false)];
+    return [{
+      target: { kind: 'inline', definition: workflow.definition },
+      executionTarget: { kind: 'session' },
+      trigger: { ...workflow.trigger, enabled: false },
+    }];
+  });
 }
 
 /** Setup intents that get their concrete sources on the recipient Session. */

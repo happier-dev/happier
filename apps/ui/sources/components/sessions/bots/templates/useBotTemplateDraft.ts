@@ -5,7 +5,7 @@ import { BotTemplateInstantiateResultV1Schema,
     type BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/catalog';
-import { prepareBotTemplateSetupV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
+import { prepareBotTemplateSetupV1, projectBotTemplateInitialTriggersV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -21,6 +21,9 @@ import type { BotDraftInstructions, BotDraftNeed, BotDraftNeedInputs, BotTemplat
 import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
+import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { canPrepareBotStartWhileOffline, readUiPreparedBirthTarget } from '@/sync/ops/actions/preparedSessionBirth';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
 import { EMPTY_BOT_TEMPLATE_SETUP, useBotTemplateNeeds } from './useBotTemplateNeeds';
 import { parseRecipeInputEdit, recipeInputEditor, recipeInputs, useBotTemplateSoftwareSetup } from './useBotTemplateSoftwareSetup';
@@ -33,12 +36,13 @@ type HeldSend = Readonly<{ send: ResumeSend; reject(): void }>;
 type NeedValue = BotDraftNeedInputs['value'];
 type SetupNeed = BotDraftNeed & Readonly<{ needKey: string }>;
 
-export function useBotTemplateDraft({ address: openedAddress, draftId, scope, serverId, machineId, computer }: Readonly<{
+export function useBotTemplateDraft({ address: openedAddress, draftId, scope, serverId, machineId, computer, directoryKind = 'managed' }: Readonly<{
     address?: NewSessionDraftBotTemplateV1;
     draftId: string;
     scope?: ServerAccountScope | null;
     serverId?: string | null;
     machineId: string | null;
+    directoryKind?: 'managed' | 'path';
     computer: BotTemplateDraftModel['computer'];
 }>) {
     const draftServerId = scope?.serverId;
@@ -85,6 +89,37 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     const petsAvailable = Boolean(serverId) && petDecisions['pets.companion']?.state === 'enabled'
         && petDecisions['pets.sync']?.state === 'enabled';
     const content = preview?.release.content;
+    const canPrepareSetup = React.useMemo(() => {
+        if (!content) return false;
+        try {
+            return prepareBotTemplateSetupV1(content.needs, setup, true).machineSetup === undefined;
+        } catch {
+            return false;
+        }
+    }, [content, setup]);
+    const hasInitialTriggers = React.useMemo(() =>
+        projectBotTemplateInitialTriggersV1(content?.pausedWorkflows).length > 0, [content?.pausedWorkflows]);
+    const recipientAccountId = execution.binding?.scope.accountId;
+    const offlineTarget = canPrepareSetup && computer.state === 'offline' && serverId && machineId && recipientAccountId
+        ? JSON.stringify([serverId, recipientAccountId, machineId, directoryKind, hasInitialTriggers]) : null;
+    const [preparedTarget, setPreparedTarget] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        if (!offlineTarget || !serverId || !machineId || !recipientAccountId) return;
+        const controller = new AbortController();
+        const read = async () => {
+            const account = await captureLazyActionAccountContext(serverId, controller.signal, undefined, { serverId, accountId: recipientAccountId });
+            try {
+                const target = await readUiPreparedBirthTarget(account, machineId, controller.signal);
+                if (!controller.signal.aborted) {
+                    setPreparedTarget(canPrepareBotStartWhileOffline(target, { directoryKind, hasInitialTriggers }) ? offlineTarget : null);
+                }
+            } finally {
+                account.dispose();
+            }
+        };
+        void read().catch(() => { if (!controller.signal.aborted) setPreparedTarget(null); });
+        return () => controller.abort();
+    }, [directoryKind, hasInitialTriggers, machineId, offlineTarget, recipientAccountId, serverId]);
     const hasUpkeep = content?.pausedWorkflows?.some(workflow => workflow.kind === 'memoryUpkeep');
     const scopedStart = useServerScopedMachine(serverId, hasUpkeep ? machineId : null,
         machine => machine?.access?.sessionStart === 'scoped');
@@ -203,7 +238,8 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             setSendHeld(true);
         });
     };
-    const execute = (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true): SessionSpawnNewActionExecutor => async (creation, context) => {
+    const execute = (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true,
+        preparedFirstInput?: SessionSpawnNewInitialInputV1): SessionSpawnNewActionExecutor => async (creation, context) => {
         if (!address || !preview || !execution.binding || !execution.isCurrent()
             || execution.binding.scope.accountId !== context.expectedAccountId) {
             return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed', effectAttempted: false };
@@ -213,10 +249,11 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         const saved = savedSetup.current?.key === key ? savedSetup.current.value : undefined;
         const overrideInstructions = instructions !== undefined && (saved !== undefined
             || instructions !== readRoleInlineInstructionsV1(preview.release.content.startsAs.role.instructions));
-        const result = await execution.execute(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, {
+        const { initialInput: _privateFirstInput, ...creationWithoutMessage } = creation;
+        const actionInput = {
             source: address.source, expectedVersion: address.version,
             ...(address.revision ? { expectedRevision: address.revision } : {}),
-            creation: projectSessionSpawnNewActionAuthoringInputV2(creation),
+            creation: projectSessionSpawnNewActionAuthoringInputV2(preparedFirstInput ? creationWithoutMessage : creation),
             ...(personWillSendFirstInput ? { personWillSendFirstInput } : {}),
             ...(leaveRequiredNeedsOpen ? { leaveRequiredNeedsOpen } : {}),
             ...(overrideInstructions ? { instructions } : {}),
@@ -224,7 +261,14 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             ...(saved ? { savedSetup: saved } : {}),
             ...(creation.title ? { name: creation.title } : {}),
             ...(creation.identity?.botFace ? { face: creation.identity.botFace } : {}),
-        }, { confirmed: true, actionRequestId: context.actionRequestId, signal: context.signal });
+        };
+        const operation = { confirmed: true, actionRequestId: context.actionRequestId, signal: context.signal };
+        const result = preparedFirstInput
+            ? await execution.executeForCaller(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, actionInput, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                botTemplatePreparedFirstInput: preparedFirstInput,
+            }, operation)
+            : await execution.execute(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, actionInput, operation);
         if (!result.ok) {
             const partial = BotTemplateStartRefusalDetailsV1Schema.safeParse(result.details);
             if (partial.success) {
@@ -286,6 +330,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     } : undefined;
     return {
         model, requestSend,
+        startsWhenOn: offlineTarget !== null && preparedTarget === offlineTarget,
         requiredSoftware: content?.needs.software.filter(need => need.requirement === 'required'),
         execute: address ? execute : undefined,
         instructions,

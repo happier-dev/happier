@@ -88,11 +88,12 @@ export function projectSessionInputAdmissionReceipt(
     if (typeof value === 'object' && !Array.isArray(value)) {
         const record = value as Record<string, unknown>;
         if ('followSources' in record || 'followRelations' in record || 'verifiedPresentUser' in record
-            || 'embedVisitorMayStartComputer' in record || 'startAskedByOwner' in record) {
+            || 'embedVisitorMayStartComputer' in record || 'startAskedByOwner' in record || 'preparedFirstMessageState' in record) {
             // Only the current publisher receives the sender fact. Follow custody and
             // who may start a computer for an input remain private to Home even in that reply.
             const { followSources: _privateFollowSources, followRelations: _privateFollowRelations,
-                embedVisitorMayStartComputer: _privateEmbedChoice, startAskedByOwner: _privateStartAsk, verifiedPresentUser, ...attribution } = record;
+                embedVisitorMayStartComputer: _privateEmbedChoice, startAskedByOwner: _privateStartAsk,
+                preparedFirstMessageState: _privatePreparedBirth, verifiedPresentUser, ...attribution } = record;
             if (options?.nativeAdmission && 'verifiedPresentUser' in record) {
                 publicReceipt = { ...attribution, verifiedPresentUser };
             } else if (record.issuer === 'authenticatedMachine' && 'verifiedPresentUser' in record) {

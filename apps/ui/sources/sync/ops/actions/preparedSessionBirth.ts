@@ -13,14 +13,17 @@ import type { SessionPreparedBirthV1 } from '@happier-dev/protocol/sessions/crea
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, SessionCreationHostContinuationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
+    sanitizeSessionStructuredInputMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { SessionSpawnNewInitialInputDispositionV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema,
-    type SessionPendingTemplateOnboardingInputV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { SessionPendingTemplateOnboardingResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema,
+    type SessionPendingPreparedFirstWaitingV1, type SessionPendingTemplateOnboardingInputV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { serializeSessionInputRequestEqualityIntentV1, SESSION_INPUT_REQUEST_META_KEY,
     SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { countSessionStructuredInputAttachmentsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
+import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -65,6 +68,8 @@ import { withActionAccountRequestSignal, type LazyActionAccountContext } from '.
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
 type SpawnInput = NonNullable<SpawnArgs['admittedInput']>;
+type PreparedFirstInput = NonNullable<SessionCreationHostContinuationV1['preparedFirstInput']>;
+type PreparedPendingInput = Readonly<{ record: JsonValue; preparedFirstMessage?: true }>;
 type InitialTriggerActionId = typeof WORKFLOW_TRIGGER_ADD_ACTION_ID | typeof WORKFLOW_TRIGGER_LIST_ACTION_ID;
 type TriggerSessionBirth = Pick<SessionPreparedBirthV1<unknown>, 'sessionId' | 'disposition'>;
 
@@ -163,30 +168,63 @@ export async function readUiPreparedBirthTarget(account: LazyActionAccountContex
     if (!recipient) return null;
     if (machine.access?.sessionStart === 'scoped') return 'scoped';
     // The person's own encrypted Full Cloud Machine holds the Account content root, like an ordinary paired Machine.
-    const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
-        && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.deploymentApp
+    const ownMachine = machine.access?.custodian.accountId === account.accountId;
+    const ownContentRootTarget = ownMachine && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.deploymentApp
         && (!machine.managedMachineRef || machine.accessClass === 'full');
     const writesSessionSelf = accountMode === 'e2ee'
         && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
     if (!writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
-    return { machine, recipient, accountEncryption, ownContentRootTarget, writesSessionSelf };
+    const ownsDurableMachine = ownMachine && machine.kind === 'persistent' && !machine.deploymentApp
+        && machine.accessClass === 'full' && machine.access?.accessState === 'ready' && machine.access.sessionStart !== 'run_only';
+    const preparedFirstExecutorPin = ownsDurableMachine && !writesSessionSelf
+        ? readPreparedBirthExecutorKeyPin(account, accountMode, machine) : undefined;
+    const canPrepareWhileOffline = ownsDurableMachine && (writesSessionSelf || accountMode === 'plain' || !!preparedFirstExecutorPin);
+    return { machine, recipient, accountEncryption, ownMachine, ownContentRootTarget, writesSessionSelf,
+        preparedFirstExecutorPin, canPrepareWhileOffline };
 }
 
-/** The template's own first words, admitted by the ordinary Pending owner once for this start. */
-async function submitHostOnboarding(
+export function canPrepareBotStartWhileOffline(
+    target: Awaited<ReturnType<typeof readUiPreparedBirthTarget>>,
+    plan: Readonly<{ directoryKind: SpawnInput['directory']['kind']; hasInitialTriggers: boolean }>,
+): boolean {
+    if (!target || target === 'scoped' || !target.canPrepareWhileOffline) return false;
+    // Pending resumes the committed Session. The App can add these triggers before admission only when it already owns the Session folder.
+    return !plan.hasInitialTriggers || (plan.directoryKind === 'path' && target.writesSessionSelf);
+}
+
+function buildHostOnboardingRecord(hostOnboarding: NonNullable<SessionCreationHostContinuationV1['hostOnboarding']>) {
+    const onboarding = buildSessionHostOnboardingInputV1(hostOnboarding);
+    return StrictJsonValueSchema.parse({ role: 'user', content: { type: 'text', text: onboarding.initialInput.text },
+        meta: { ...onboarding.meta, source: 'ui', [SESSION_MESSAGE_PROVENANCE_META_KEY]: onboarding.inputAdmission.provenance,
+            [SESSION_INPUT_REQUEST_META_KEY]: onboarding.inputAdmission.request } });
+}
+
+/** The composer can prepare its words and references before any Machine attachment transfer. */
+export function canPrepareBotFirstInputWhileOffline(input: PreparedFirstInput): input is PreparedFirstInput & { text: string } {
+    return Boolean(input.text?.trim()) && !input.attachments?.length && !input.reviewComments
+        && !input.structuredInput?.imageInputs?.length && !input.structuredInput?.reviewComments
+        && countSessionStructuredInputAttachmentsV1(input.structuredInput) === 0;
+}
+
+function buildAuthoredFirstInputRecord(input: PreparedFirstInput & { text: string }) {
+    return StrictJsonValueSchema.parse({ role: 'user', content: { type: 'text', text: input.text },
+        meta: sanitizeSessionStructuredInputMeta({ source: 'ui',
+            ...(input.structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: input.structuredInput } : {}),
+        }, { text: input.text }) });
+}
+
+/** Both prepared first inputs use the Session's ordinary Pending admission and storage. */
+async function submitPreparedFirstInput(
     account: LazyActionAccountContext,
     args: Pick<SpawnArgs, 'sessionCreationTag' | 'signal'>,
-    hostOnboarding: NonNullable<SessionCreationHostContinuationV1['hostOnboarding']>,
+    input: PreparedPendingInput,
     { accountMode, encryption }: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>>,
     session: Readonly<{ sessionId: string; dataEncryptionKey?: string | null }>,
     targetMachineId: string,
     /** Omitted where this computer runs the Session without the person's sign-in. */
     prepareRequesterBootstrap?: () => Promise<NonNullable<SessionPendingTemplateOnboardingInputV1['requesterBootstrap']>>,
-): Promise<SessionSpawnNewInitialInputDispositionV1> {
-    const onboarding = buildSessionHostOnboardingInputV1(hostOnboarding);
-    const record = StrictJsonValueSchema.parse({ role: 'user', content: { type: 'text', text: onboarding.initialInput.text },
-        meta: { ...onboarding.meta, source: 'ui', [SESSION_MESSAGE_PROVENANCE_META_KEY]: onboarding.inputAdmission.provenance,
-            [SESSION_INPUT_REQUEST_META_KEY]: onboarding.inputAdmission.request } });
+): Promise<Readonly<{ result: SessionSpawnNewInitialInputDispositionV1; waiting?: SessionPendingPreparedFirstWaitingV1 }>> {
+    const { record, preparedFirstMessage } = input;
     const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: args.sessionCreationTag });
     const usageTimingV1 = projectUsageSessionMessageTimingV1({ sessionId: session.sessionId,
         message: { id: localId, localId, content: record } });
@@ -217,6 +255,7 @@ async function submitHostOnboarding(
     const body = SessionPendingTemplateOnboardingRequestV1Schema.parse({
         request: { v: 1, sessionId: session.sessionId,
             targetMachineId, localId, content: content.content, usageTimingV1,
+            ...(preparedFirstMessage ? { preparedFirstMessage } : {}),
             ...(requesterBootstrap ? { requesterBootstrap } : {}),
             requestedAction, ...(requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1 } : {}) } });
     account.assertCurrent();
@@ -225,8 +264,8 @@ async function submitHostOnboarding(
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: args.signal,
         });
         const rawJson = await response.json().catch(() => null);
-        const parsedResponse = SessionPendingEnqueueByMachineResponseV1Schema.safeParse(rawJson);
-        if (parsedResponse.success) return parsedResponse.data.result;
+        const parsedResponse = SessionPendingTemplateOnboardingResponseV1Schema.safeParse(rawJson);
+        if (parsedResponse.success) return parsedResponse.data;
         if (!response.ok) {
             const obj = rawJson && typeof rawJson === 'object' ? rawJson as Record<string, unknown> : null;
             const typedCode = typeof obj?.errorCode === 'string' && obj.errorCode.trim()
@@ -234,13 +273,13 @@ async function submitHostOnboarding(
                 : typeof obj?.error === 'string' && obj.error.trim()
                     ? obj.error.trim()
                     : null;
-            if (typedCode) return { status: 'outcomeUnknown', localId, code: typedCode };
+            if (typedCode) return { result: { status: 'outcomeUnknown', localId, code: typedCode } };
             throw new Error(`Session input admission failed (${response.status})`);
         }
-        return SessionPendingEnqueueByMachineResponseV1Schema.parse(rawJson).result;
+        return SessionPendingTemplateOnboardingResponseV1Schema.parse(rawJson);
     } catch {
         // A lost input response cannot undo the ordinary committed Session birth.
-        return { status: 'outcomeUnknown', localId, code: 'session_input_action_execution_failed' };
+        return { result: { status: 'outcomeUnknown', localId, code: 'session_input_action_execution_failed' } };
     }
 }
 
@@ -280,8 +319,9 @@ async function startOrdinaryTemplateSession<TStarted>(
             await attachPreparedSessionTriggers(birth, initialTriggers, ordinary.workflowAction);
         },
         submitInitialInput: async birth => hostOnboarding
-            ? submitHostOnboarding(account, args, hostOnboarding, await account.resolveAccountEncryption(args.signal),
-                { sessionId, dataEncryptionKey: birth.value }, input.executionTarget.machineId)
+            ? (await submitPreparedFirstInput(account, args, { record: buildHostOnboardingRecord(hostOnboarding) },
+                await account.resolveAccountEncryption(args.signal), { sessionId, dataEncryptionKey: birth.value },
+                input.executionTarget.machineId)).result
             : started.initialInput,
     });
     return { ...started, initialInput };
@@ -378,22 +418,42 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
     ordinary?: UiOrdinarySessionStartV1<TStarted>,
 ): Promise<SessionSpawnNewResultV1 | TStarted> {
     const input = args.admittedInput;
-    const { hostOnboarding } = continuation;
+    const { hostOnboarding, preparedFirstInput } = continuation;
     if (!input) {
         return { type: 'error', code: 'permission_denied', retryable: false };
     }
     const target = await readUiPreparedBirthTarget(account, input.executionTarget.machineId, args.signal);
-    if (target && ordinary && (target === 'scoped' || !hostOnboarding)) {
+    if (preparedFirstInput && !canPrepareBotStartWhileOffline(target, {
+        directoryKind: input.directory.kind, hasInitialTriggers: Boolean(input.initialTriggers?.length),
+    })) {
+        return { type: 'error', code: 'target_unavailable', retryable: true };
+    }
+    if (target && ordinary && !preparedFirstInput && (target === 'scoped' || !hostOnboarding)) {
         return startOrdinaryTemplateSession(account, args, input, continuation, hostOnboarding, ordinary);
     }
-    if (!target || target === 'scoped' || !hostOnboarding) return { type: 'error', code: 'target_unavailable', retryable: true };
-    const { machine, recipient, accountEncryption, ownContentRootTarget, writesSessionSelf } = target;
+    if (!target || target === 'scoped') return { type: 'error', code: 'target_unavailable', retryable: true };
+    let firstInput: PreparedPendingInput;
+    if (preparedFirstInput) {
+        if (hostOnboarding || input.initialInput || !canPrepareBotFirstInputWhileOffline(preparedFirstInput)) {
+            return { type: 'error', code: 'invalid_input', retryable: false };
+        }
+        firstInput = { record: buildAuthoredFirstInputRecord(preparedFirstInput), preparedFirstMessage: true };
+    } else if (hostOnboarding) {
+        firstInput = { record: buildHostOnboardingRecord(hostOnboarding) };
+    } else {
+        return { type: 'error', code: 'target_unavailable', retryable: true };
+    }
+    const { machine, recipient, accountEncryption, ownMachine, ownContentRootTarget, writesSessionSelf, preparedFirstExecutorPin } = target;
     const { installationId } = recipient;
     const { accountMode, encryption } = accountEncryption;
-    const prepareSealer = () => prepareInstalledRequestSealerV1({ ...recipient, machineId: machine.id, randomBytes,
-        executorKeyPin: readPreparedBirthExecutorKeyPin(account, accountMode, machine) });
-    const foreign = machine.access && machine.access.custodian.accountId !== account.accountId;
-    const checkedSealer = foreign ? prepareSealer() : undefined;
+    const prepareSealer = () => {
+        const executorKeyPin = preparedFirstInput && !writesSessionSelf ? preparedFirstExecutorPin
+            : readPreparedBirthExecutorKeyPin(account, accountMode, machine);
+        return prepareInstalledRequestSealerV1({ ...recipient, machineId: machine.id, randomBytes,
+            executorKeyPin: preparedFirstInput && accountMode === 'e2ee' ? executorKeyPin ?? null : executorKeyPin });
+    };
+    const foreign = machine.access && !ownMachine;
+    const checkedSealer = foreign || (preparedFirstInput && !writesSessionSelf) ? prepareSealer() : undefined;
     const nativeSandbox = await resolvePreparedBirthNativeSandbox(account, input, machine, accountEncryption, args.signal);
     const modelSelection = readAuthoredSessionModelSelection(input) ?? undefined;
     const modelBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'
@@ -445,6 +505,7 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
         materializationIdentity: generateConnectedServiceMaterializationIdentityV1({ randomBytes }) });
     const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: account.credentials,
         identity: accountEncryption.identity ?? { mode: accountMode }, encryption, serverId: account.serverId });
+    let waiting: SessionPendingPreparedFirstWaitingV1 | undefined;
     const result = await commitPreparedSessionBirthV1({
         commit: async () => {
             const created = await createSessionCreateOrLoad({ credentials: account.credentials, accountMode, encryption,
@@ -533,11 +594,11 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                 return { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false };
             }
             if (!usesOwnRoot && writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
-            return submitHostOnboarding(account, args, hostOnboarding, accountEncryption, { sessionId: birth.sessionId,
+            const submitted = await submitPreparedFirstInput(account, args, firstInput, accountEncryption, { sessionId: birth.sessionId,
                 dataEncryptionKey: birth.value.dataEncryptionKey }, input.executionTarget.machineId, async () => {
                 const seal = usesOwnRoot ? undefined : checkedSealer ?? prepareSealer();
                 const requesterCredentials = !seal ? undefined : await prepareRequesterAccountCredentials(account, {
-                    machineId: machine.id, ownMachine: machine.access?.custodian.accountId === account.accountId }, args.signal);
+                    machineId: machine.id, ownMachine }, args.signal);
                 account.assertCurrent();
                 return !seal || !requesterCredentials
                     ? { v: 1 as const, kind: 'own_content_root_v1' as const, installationId }
@@ -551,6 +612,8 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                             .requesterBootstrap;
                     })();
             });
+            waiting = submitted.waiting;
+            return submitted.result;
         },
     }).finally(() => accountOwnerContent.release?.());
     if (ordinary && input.directory.kind === 'managed' && input.initialTriggers?.length
@@ -561,5 +624,5 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
     }
     return { type: 'success' as const, sessionId: result.birth.sessionId, executionTarget: input.executionTarget,
         organizationPlacement: correspondence.recipe.organization,
-        disposition: result.birth.disposition, initialInput: result.initialInput };
+        disposition: result.birth.disposition, initialInput: result.initialInput, ...(waiting ? { waiting } : {}) };
 }

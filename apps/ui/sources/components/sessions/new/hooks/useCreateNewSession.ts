@@ -311,6 +311,7 @@ export type HandleCreateSessionOptions = Readonly<{
     managedMachineSetupRecovery?: 'retry' | 'skip' | 'delete';
     initialMessage?: 'send' | 'skip';
     botTemplateLeaveNeedsOpen?: true;
+    botTemplatePreparedFirstInput?: true;
     inputTextOverride?: string;
     initialInputStructuredInput?: RawIngressStructuredInputV1;
     initialInputReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
@@ -542,7 +543,8 @@ export function useCreateNewSession(params: Readonly<{
 
     selectedMachineId: string | null;
     botDraftConfigurationKey?: string;
-    executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true) => SessionSpawnNewActionExecutor;
+    executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true,
+        preparedFirstInput?: SessionSpawnNewInitialInputV1) => SessionSpawnNewActionExecutor;
     /** The authored folder; with `directoryKind: 'managed'` it is only remembered, never launched in. */
     selectedPath: string;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
@@ -3069,7 +3071,7 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 // A committed Session can open with a pending first turn when no launcher follow-up
                 // is needed. A docked or background "Session started" receipt waits for terminal success.
-                const presentsAtCommit = !hostSpawnExecutorRef.current
+                const presentsAtCommit = !opts?.botTemplatePreparedFirstInput && !hostSpawnExecutorRef.current
                     && !opts?.afterCreated && !current.authoringOrigin && !managedCreation
                     && !hasSeededPostCreateAction && resolvedInitialMessage?.kind !== 'action';
                 const canOpenCommittedSession = () => isLaunchScopeStillActive()
@@ -3153,6 +3155,7 @@ export function useCreateNewSession(params: Readonly<{
                                 ? current.selectedMachine.metadata.homeDir
                                 : '',
                             userAttemptId: launchAttempt.attemptId,
+                            preparedBotFirstInput: opts?.botTemplatePreparedFirstInput,
                             seedNonce: launchAttempt.spawnNonce,
                             ...(current.authoringOrigin ? { authoringOriginPersistence: spawnInput.authoringOrigin
                                 ? 'daemon-birth' as const : 'legacy-checkpoint' as const } : {}),
@@ -3176,8 +3179,14 @@ export function useCreateNewSession(params: Readonly<{
                             },
                             executeAction: async (input, context, observation) => {
                                 try {
+                                    const preparedFirstInput = opts?.botTemplatePreparedFirstInput ? input.initialInput : undefined;
+                                    if (opts?.botTemplatePreparedFirstInput && !preparedFirstInput) {
+                                        return { ok: false, error: 'invalid_input', errorCode: 'invalid_input', effectAttempted: false };
+                                    }
                                     const templateStart = current.executeBotTemplateStart?.(
-                                        opts?.botTemplateLeaveNeedsOpen, opts?.deferredTemplateFirstMessage ? true : undefined,
+                                        opts?.botTemplateLeaveNeedsOpen,
+                                        opts?.deferredTemplateFirstMessage || preparedFirstInput ? true : undefined,
+                                        preparedFirstInput,
                                     );
                                     if (templateStart) return await templateStart(input, context, observation);
                                     const hostSpawnExecutor = hostSpawnExecutorRef.current;
@@ -3676,6 +3685,38 @@ export function useCreateNewSession(params: Readonly<{
                 }
 
                 if (actionResult.result.type === 'success') {
+                    if (opts?.botTemplatePreparedFirstInput && (actionResult.result.waiting
+                        || actionResult.result.initialInput.status === 'outcomeUnknown'
+                        || actionResult.result.initialInput.status === 'rejected')) {
+                        // The source draft keeps the text and creation key so the Home can return it on withdrawal.
+                        if (actionResult.result.waiting && current.draftId && current.draftScope && canOpenCommittedSession()) {
+                            const sessionId = actionResult.result.sessionId;
+                            current.flushComposerInput?.();
+                            await presentCreatedNewSession({
+                                sessionId,
+                                serverId: resolvedTargetServerId,
+                                accountId: executionAccountScope.accountId,
+                                requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                                    ?? launchAttempt.attemptId,
+                                router: launchRouter,
+                                href: buildScopedSessionRouteHref({
+                                    sessionId,
+                                    serverId: resolvedTargetServerId,
+                                    query: {
+                                        preparedBotDraftId: current.draftId,
+                                        ...(current.draftScope.serverId !== resolvedTargetServerId ? {
+                                            preparedBotDraftServerId: current.draftScope.serverId,
+                                            preparedBotDraftAccountId: current.draftScope.accountId,
+                                        } : {}),
+                                    },
+                                }),
+                                isStillActive: canOpenCommittedSession,
+                                keepSourceIfUnavailable: true,
+                            });
+                        }
+                        current.setIsCreating(false);
+                        return;
+                    }
                     createdSessionId = actionResult.result.sessionId;
                     const includeSummary = formatWorktreeIncludeSummary(actionResult.result.worktreeInclude);
                     if (includeSummary && isLaunchScopeStillCurrent()) {

@@ -8,6 +8,7 @@ import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '../../providers/refusalTextV1.js';
 import { TerminalHostUnavailableSpawnErrorDetailSchema } from '../spawnSession.js';
 
+import { SessionPendingPreparedFirstWaitingV1Schema } from '../pending/preparedFirstWaitingV1.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../messages/sessionInputAdmissionRejectionV1.js';
 import { SessionAccessErrorCodeV1Schema } from '../access/sessionAccessErrorCodeV1.js';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
@@ -161,6 +162,8 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     executionTarget: SessionExecutionTargetV1Schema,
     organizationPlacement: SessionOrganizationPlacementV1Schema,
     initialInput: SessionSpawnNewInitialInputDispositionV1Schema,
+    /** The Home confirms the first input is queued on this prepared Machine. */
+    waiting: z.optional(SessionPendingPreparedFirstWaitingV1Schema),
     /** Persisted birth facts, including when a creation key rejoins an existing Session. */
     attestedContext: z.optional(SessionAttestedContextV1Schema),
     filesNotCopied: z.optional(SessionForkFilesNotCopiedV1Schema),
