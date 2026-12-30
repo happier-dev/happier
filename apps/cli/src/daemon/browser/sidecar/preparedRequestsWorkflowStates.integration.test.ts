@@ -109,6 +109,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         } }),
     })({ machineId: 'machine' });
     let beforeSaveRecording: (() => void) | undefined;
+    let finishFilm: (() => Promise<{ kind: 'unavailable'; reason: 'capture_unavailable' }>) | undefined;
     let retainedRecording: Recording | undefined;
     let observeRecording = false;
     const start = async () => {
@@ -121,7 +122,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           beforeSaveRecording?.();
           return writeReviewedHar({ ...review, rootPath: root, signal: context.signal });
         } });
-      return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} } }) };
+      return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} },
+        resolveRunFilmRecorder: () => finishFilm && (async () => ({ finish: finishFilm! })) }) };
     };
     let { runtime, execute } = await start();
     const rules = { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'answers', origins: [address], answers: [
@@ -180,6 +182,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     let verifyMiss = false;
     const agentInputs: string[] = [];
     const coordinator = (s: WorkflowCoordinatorStore = store, rootInvocationRecordId?: string, observeApproval?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeApproval'], retainAnswerRecording?: (recording: Recording) => void) => createWorkflowCoordinator({
+      ...(finishFilm ? { publishTestFilm: async () => {} } : {}),
       store: s, rootInvocationRecordId, retainAnswerRecording, browserAccountId: approvalDeps ? 'account' : 'workflow-requester',
       onInvocationSettled: async ({ invocation }) => {
         if (verifyMiss && invocation.blockId === 'firstOpen') {
@@ -242,6 +245,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       beforeSaveRecording: (before: () => void) => { beforeSaveRecording = before; },
       observeRecording: () => { observeRecording = true; },
       recording: () => retainedRecording,
+      recordFilms: (finish: NonNullable<typeof finishFilm>) => { finishFilm = finish; },
       beforeOpenView: (inspect: NonNullable<typeof beforeOpen>) => { beforeOpen = inspect; }, inspectOpenView: (inspect: NonNullable<typeof inspectView>) => { inspectView = inspect; }, requestMissing, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
       restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
       close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
@@ -1134,7 +1138,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     },
   );
 
-  it.each(['inherited', 'override', 'cleared', 'own Browser', 'restart', 'deleted', 'other requester', 'prepared', 'prepared deleted', 'prepared other requester'] as const)(
+  it.each(['inherited', 'filmed', 'override', 'cleared', 'own Browser', 'restart', 'deleted', 'other requester', 'prepared', 'prepared deleted', 'prepared other requester'] as const)(
     'opens each saved test with its effective suite sign-in (%s)', async scenario => {
       const prepared = scenario.startsWith('prepared');
       const foreign = scenario.endsWith('other requester');
@@ -1144,6 +1148,15 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         machineId: 'machine', installationId: 'installation', encryptionMode: 'plain',
       } : undefined);
       try {
+        const finishedFilms: string[] = [];
+        if (scenario === 'filmed') {
+          // Saving the last frames takes a moment, and the Browser has to stay open for it.
+          t.recordFilms(async () => {
+            await new Promise(resolve => setTimeout(resolve, 1_000));
+            finishedFilms.push('film');
+            return { kind: 'unavailable', reason: 'capture_unavailable' };
+          });
+        }
         const open = t.open();
         const target = (path: string) => ({ ...open.target, url: t.address + '/profile/' + path });
         async function signIn(profileId: 'member' | 'admin') {
@@ -1234,6 +1247,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         } else {
           expect(result.state).toBe('succeeded');
         }
+        if (scenario === 'filmed') expect(finishedFilms).toHaveLength(2);
         if (prepared) expect(t.leaked).toEqual([]);
       } finally { await t.close(); }
     });

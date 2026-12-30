@@ -1966,8 +1966,10 @@ async function settlePreparedBrowsers(browser: ExecutionContext['browserRun']) {
     if (browser.film.finish) {
       // The capture source stays alive until Recorder has saved its final frames.
       browser.film.capture = Promise.resolve().then(browser.film.finish).catch(() => unavailableTestFilm);
-      void browser.film.capture.then(close);
-    } else await close();
+      await browser.film.capture;
+    }
+    // The next test can need this sign-in or this Browser place. Only the film's upload may outlast the test.
+    await close();
   }
   return settlePreparedBrowserRules(browser.rulesFinishes);
 }
