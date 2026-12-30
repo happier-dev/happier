@@ -297,6 +297,12 @@ details; this list is the overview.
   can't be used this way. In 0.3 the Broker publishes no posts. A Search Console schedule can move to a private
   Broker instead: the isolated worker then holds the Google sign-in and the Home receives only the result
   for that Site ([setup](encryption-server.md#move-a-cloud-search-console-schedule-to-the-private-broker)).
+- **Visitor tests and feature flags: the Home reads what it has to hand out.** It decides per visitor which
+  version of a page or app they get, often while your computers are off. So it can read the published values,
+  the rules (named people, group ids and shares), the names your app gives its groups, the test's dates, and
+  who published when. This holds for encrypted Accounts too. A change's title, its description and drafts you
+  haven't published stay in a sealed Artifact. The Home can't read the name of an encrypted Domain, so the
+  person who publishes names the allowed address.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
   states it needs to route work, including an Agent's own conversation id in
   diagnostics. In 0.2, remote diagnostics enabled by the person could include
