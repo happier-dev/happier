@@ -7,6 +7,7 @@ import type {
 import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SessionWorkTimelineLocatorV1, SessionWorkTimelinePageV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
+import { readSessionTurnHaltCause } from '../presentation/sessionRuntimeIssuePresentation';
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
 import type { WorkItem, WorkProjection } from './workProjection';
 
@@ -76,7 +77,14 @@ export function projectSessionWorkTimeline(input: Readonly<{
         const turns = [...member.turns].sort((a, b) => a.startedAt - b.startedAt);
         const firstAgent = turns.find(turn => turn.agentId !== null)?.agentId ?? null;
         let lastAgent = firstAgent;
-        for (const turn of turns) {
+        for (const [index, turn] of turns.entries()) {
+            // A Home that doesn't say why a turn failed gets no cause made up for it.
+            if (turn.endedAt !== null && (turn.status === 'cancelled' || turn.status === 'failed' && turn.lastRuntimeIssue)) {
+                events.push({ kind: 'interruption', key: `halt:${key}:${turn.turnId}`, atMs: turn.endedAt, branchKey: key,
+                    cause: turn.lastRuntimeIssue ? readSessionTurnHaltCause(turn.lastRuntimeIssue) : 'stopped' });
+                const next = turns[index + 1];
+                if (next) events.push({ kind: 'resumed', key: `resumed:${key}:${next.turnId}`, atMs: next.startedAt, branchKey: key });
+            }
             if (!turn.agentId || (lastAgent && areSameAgentRoutingIdentityV1(lastAgent, turn.agentId))) continue;
             lastAgent = turn.agentId;
             events.push({ kind: 'agent_changed', key: `agent:${key}:${turn.turnId}`, atMs: turn.startedAt,

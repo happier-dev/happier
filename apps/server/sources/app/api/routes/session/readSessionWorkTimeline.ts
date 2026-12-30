@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, isRunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { SessionWorkTimelinePageV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -60,6 +61,18 @@ async function readTimelineTurns(tx: Tx, input: Parameters<typeof readSessionTur
         if (result.value.status === 200) turns.set(id, result.value.body.turns);
     }
     return turns;
+}
+
+function timelineTurn(turn: SessionTurnV1): SessionWorkTimelinePageV1['members'][number]['turns'][number] {
+    const issue = turn.lastRuntimeIssue;
+    return {
+        turnId: turn.turnId, agentId: turn.agentId ?? null, initiator: turn.initiator ?? null,
+        status: turn.status, startedAt: turn.startedAt, endedAt: turn.terminalAt ?? null,
+        ...(issue ? { lastRuntimeIssue: {
+            source: issue.source, occurredAt: issue.occurredAt,
+            ...(issue.code === 'usage_limit' || issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? { code: issue.code } : {}),
+        } } : {}),
+    };
 }
 
 export async function readSessionWorkTimeline(input: TimelineInput) {
@@ -242,10 +255,7 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
                     starterSessionId: member.originSessionId && allowed(member.originSessionId) ? member.originSessionId : null,
                     startedAt: member.createdAt.getTime(),
                     endedAt: member.archivedAt?.getTime() ?? null,
-                    turns: (turnsBySession.get(sessionId) ?? []).map(turn => ({
-                        turnId: turn.turnId, agentId: turn.agentId ?? null, initiator: turn.initiator ?? null,
-                        status: turn.status, startedAt: turn.startedAt, endedAt: turn.terminalAt ?? null,
-                    })),
+                    turns: (turnsBySession.get(sessionId) ?? []).map(timelineTurn),
                     models: bySessionModel.get(sessionId) ?? [],
                 };
             }),

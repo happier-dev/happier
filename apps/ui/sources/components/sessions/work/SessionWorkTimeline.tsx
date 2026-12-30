@@ -17,7 +17,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { isWorkStatusFailure } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
@@ -48,6 +48,15 @@ function readNames(sentence: string): HappierWorkTimelineWords['title'] {
     }).filter((part) => part !== '');
 }
 
+function describeHalt(cause: Extract<Extract<TimelineItem, { kind: 'event' }>['event'], { kind: 'interruption' }>['cause'], name: string): string {
+    switch (cause) {
+        case 'stopped': return t('sessionWork.timeline.wasStopped', { name });
+        case 'limit': return t('sessionWork.timeline.atLimit', { name });
+        case 'computer': return t('sessionWork.timeline.lostComputer', { name });
+        case 'failed': return t('sessionWork.timeline.noResult', { name });
+    }
+}
+
 function describeEvent(event: Extract<TimelineItem, { kind: 'event' }>['event'], nameOf: (key: string) => string): HappierWorkTimelineWords {
     switch (event.kind) {
         case 'exchange': {
@@ -62,9 +71,8 @@ function describeEvent(event: Extract<TimelineItem, { kind: 'event' }>['event'],
             return { title: readNames(t('sessionWork.timeline.changedTo', { name: marked(nameOf(event.branchKey)), agent: model ?? resolveAgentCatalogTitle(event.agentId) })) };
         }
         case 'person_step': return { title: readNames(t('sessionWork.timeline.personWrote', { name: marked(nameOf(event.branchKey)) })) };
-        // Nothing records these yet, so no Home sends them.
-        case 'interruption':
-        case 'resumed': return { title: [{ name: nameOf(event.branchKey) }] };
+        case 'interruption': return { title: readNames(describeHalt(event.cause, marked(nameOf(event.branchKey)))) };
+        case 'resumed': return { title: readNames(t('sessionWork.timeline.wentOn', { name: marked(nameOf(event.branchKey)) })) };
     }
 }
 
@@ -157,7 +165,8 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
             return locator ? () => onOpenMessage(locator) : undefined;
         }
         const line = item.kind === 'finished' || item.kind === 'now' ? item.line : item.kind === 'started' && item.lines.length === 1 ? item.lines[0]! : null;
-        const work = line?.members.length === 1 ? itemByKey.get(line.members[0]!.key) : undefined;
+        const work = item.kind === 'event' && (item.event.kind === 'interruption' || item.event.kind === 'resumed') ? itemByKey.get(item.event.branchKey)
+            : line?.members.length === 1 ? itemByKey.get(line.members[0]!.key) : undefined;
         return work && canOpenItem?.(work) !== false ? () => onOpenItem(work) : undefined;
     }, [canOpenItem, itemByKey, onOpenItem, onOpenMessage]);
     const renderMark = React.useCallback((agentId: string | null, size: number, actor: HappierWorkTimelineActor) => {
@@ -180,17 +189,14 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     return (
         <View onLayout={onLayout} style={styles.root} testID="session-work-timeline-scope">
             {names.length > 0 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} accessibilityLabel={t('sessionWork.timeline.follow')} contentContainerStyle={styles.names}>
-                    {names.map(({ key, members }) => (
-                        <SelectionListFilterChip key={key} filter={{
-                            id: key,
-                            label: nameOf(key),
-                            valueLabel: members.length > 1 ? `${nameOf(key)} +${members.length - 1}` : nameOf(key),
-                            selected: shownFollowed === key,
-                            onToggle: () => setFollowed((current) => (current === key ? null : key)),
-                            testID: `session-work-timeline-follow:${key}`,
-                        }} />
-                    ))}
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.names}>
+                    <SegmentedTabBar presentation="plain" segmentSizing="content" role="radiogroup"
+                        accessibilityLabel={t('sessionWork.timeline.follow')} testIDPrefix="session-work-timeline-follow"
+                        // Beside the chat the names stand alone; with more room, or alone on a phone, each has its Agent's mark.
+                        tabs={names.map(({ key, members }) => ({ id: key,
+                            label: members.length > 1 ? `${nameOf(key)} +${members.length - 1}` : nameOf(key),
+                            icon: props.size === 'pane' ? undefined : renderMark(members[0]!.agentId, 13, members[0]!) }))}
+                        activeTabId={shownFollowed} onSelectTab={(key) => setFollowed((current) => (current === key ? null : key))} />
                 </ScrollView>
             ) : null}
             {width > 0 ? (
@@ -217,6 +223,6 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
 
 const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s12 },
-    names: { gap: theme.space.s6, paddingHorizontal: theme.space.s12 },
+    names: { paddingHorizontal: theme.space.s8 },
     end: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
 }));

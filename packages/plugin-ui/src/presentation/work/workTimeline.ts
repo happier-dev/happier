@@ -21,7 +21,9 @@ export type HappierWorkTimelineEvent<TOpen> = HappierWorkTimelinePoint & (
     | Readonly<{ kind: 'agent_changed'; branchKey: string; agentId: string; modelId: string | null }>
     | Readonly<{ kind: 'exchange'; senderKey: string; recipientKey: string; open: TOpen | null }>
     | Readonly<{ kind: 'person_step'; branchKey: string; step: 'input' | 'approval' | 'answer' | 'pause' | 'resume' | 'handover' }>
-    | Readonly<{ kind: 'interruption' | 'resumed'; branchKey: string; cause: 'limit' | 'lost_machine' }>
+    /** Where a line stood still, and where it was seen going on. */
+    | Readonly<{ kind: 'interruption'; branchKey: string; cause: 'stopped' | 'limit' | 'computer' | 'failed' }>
+    | Readonly<{ kind: 'resumed'; branchKey: string }>
 );
 
 export type HappierWorkTimelineInput<TOpen> = Readonly<{

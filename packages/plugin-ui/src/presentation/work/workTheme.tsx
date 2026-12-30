@@ -140,6 +140,13 @@ export type HappierWorkTextRole =
   | 'rowLine'
   | 'rowState'
   | 'rowTime'
+  | 'timelineWords'
+  | 'timelineName'
+  | 'timelineTime'
+  | 'pageTimelineWords'
+  | 'pageTimelineName'
+  | 'pageTimelineTime'
+  | 'timelineDetail'
   | 'pageRowTitle'
   | 'pageRowLine'
   | 'pageRowState'
@@ -171,6 +178,14 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   rowLine: { weight: 'regular', fontSize: 12, lineHeight: 16 },
   rowState: { weight: 'regular', fontSize: 12, lineHeight: 18 },
   rowTime: { weight: 'regular', fontSize: 11.5, lineHeight: 18, tabular: true },
+  // The Timeline (agents-at-work lab, story 12 `.tlr`): names a step over the sentence around them.
+  timelineWords: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 20 },
+  timelineName: { weight: 'medium', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 20 },
+  timelineTime: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.meta.fontSize, lineHeight: 20, tabular: true },
+  timelineDetail: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 18 },
+  pageTimelineWords: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.label.fontSize, lineHeight: 20 },
+  pageTimelineName: { weight: 'medium', fontSize: HAPPIER_TYPE_SCALE.label.fontSize, lineHeight: 20 },
+  pageTimelineTime: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 20, tabular: true },
   // A Work row on a page of its own (the Inbox; lab `inbox-I1` `.uwr-ib-row`): the page row's steps, so
   // its rows read at the same scale as the page header and section titles around them.
   // Existing steps only (no new sizes): the page row's title and description, and the card's tabular meta.

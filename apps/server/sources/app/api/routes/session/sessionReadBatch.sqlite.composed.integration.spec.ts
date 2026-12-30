@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SessionReadBatchResponseV1Schema, SessionWorkTimelinePageV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { buildHappierWorkTimeline } from '@happier-dev/plugin-ui/presentation';
@@ -176,6 +176,42 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
             expect(requests).toHaveLength(4);
             const denied = await app.inject({ method: 'GET', url: `/v2/sessions/${hidden.id}/work-timeline`, headers });
             expect(denied.json()).toEqual({ error: 'Session not found' });
+        }, { authentication: 'real' });
+    });
+
+    it('publishes only the typed issue of a Timeline turn the reader may see', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const create = (accountId: string, originSessionId?: string) => db.session.create({ data: {
+            accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', originSessionId,
+        } });
+        const lead = await create(reader.id);
+        const hiddenHelper = await create(owner.id, lead.id);
+        const visibleHelper = await create(reader.id, lead.id);
+        const issue = {
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            occurredAt: 9, sanitizedPreview: 'private account and provider message',
+            usageLimit: {
+                v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'unknown',
+                connectedService: { serviceId: 'openai-codex', profileId: 'private-profile', groupId: null },
+            },
+        };
+        for (const helper of [hiddenHelper, visibleHelper]) {
+            await db.sessionTurn.create({ data: { sessionId: helper.id, turnId: 'limit', status: 'failed',
+                initiator: 'user', startedAt: 5n, updatedAt: 10n, terminalAt: 10n, lastRuntimeIssueJson: JSON.stringify(issue) } });
+        }
+        const token = await auth.createToken(reader.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            const response = await app.inject({ method: 'GET', url: `/v2/sessions/${lead.id}/work-timeline`,
+                headers: { authorization: `Bearer ${token}` } });
+            expect(response.statusCode, response.body).toBe(200);
+            const { members } = SessionWorkTimelinePageV1Schema.parse(response.json());
+            expect(members.map(member => member.sessionId)).not.toContain(hiddenHelper.id);
+            expect(members.find(member => member.sessionId === visibleHelper.id)?.turns).toEqual([{
+                turnId: 'limit', status: 'failed', agentId: null, initiator: 'user', startedAt: 5, endedAt: 10,
+                lastRuntimeIssue: { source: 'usage_limit', code: 'usage_limit', occurredAt: 9 },
+            }]);
+            expect(response.body).not.toContain('private');
         }, { authentication: 'real' });
     });
 

@@ -845,6 +845,12 @@ export function formatSessionFailureLine(parts: readonly (string | null | undefi
     return SENTENCE_END.test(line) ? line : `${line}${t('errors.sentenceEnd')}`;
 }
 
+/** What stopped a turn that Work history says failed. */
+export function readSessionTurnHaltCause(issue: Pick<Partial<SessionRuntimeIssueV1>, 'code' | 'source'>): 'computer' | 'limit' | 'failed' {
+    if (issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) return 'computer';
+    return isUsageLimitedRuntimeIssue(issue) ? 'limit' : 'failed';
+}
+
 /** Whether a runtime issue is a usage limit: the one rule the failure line and a failed task's route choice share. */
 export function isUsageLimitedRuntimeIssue<Issue extends Readonly<{ code?: string | null; source?: string | null }>>(
     issue: Issue | null | undefined,

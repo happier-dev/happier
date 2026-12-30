@@ -1,3 +1,5 @@
+import { SessionWorkTimelinePageV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { describe, expect, it, vi } from 'vitest';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -133,6 +135,38 @@ it('opens Work Timeline on existing facts and reads nothing from the projection 
         startFromKey: 'session:helper', returnToKey: null,
     });
     expect(projectSessionWorkTimeline(input)).toEqual(timeline);
+});
+
+it('projects Timeline halts until the same worker really begins another turn', () => {
+    const turn = (turnId: string, status: string, startedAt: number, endedAt: number | null) => ({
+        turnId, agentId: 'claude', initiator: null, status, startedAt, endedAt,
+    });
+    const member = (sessionId: string, turns: unknown[]) => ({
+        sessionId, starterSessionId: sessionId === 'lead' ? null : 'lead', startedAt: 0, endedAt: null, turns, models: [],
+    });
+    const page = SessionWorkTimelinePageV1Schema.parse({ nextCursor: null, exchanges: [], personInputs: [], members: [
+        member('lead', [
+            turn('other-worker-started', 'completed', 12, 14),
+            turn('stopped', 'cancelled', 23, 24),
+            turn('old-home-failure', 'failed', 30, 31),
+            { ...turn('unknown-failure', 'failed', 36, 38), lastRuntimeIssue: { source: 'stream_error', occurredAt: 37 } },
+        ]),
+        member('helper', [
+            turn('continued', 'completed', 20, 21),
+            { ...turn('account-limit', 'failed', 5, 10), lastRuntimeIssue: { source: 'usage_limit', occurredAt: 9 } },
+            { ...turn('computer-lost', 'failed', 40, 42), lastRuntimeIssue: {
+                source: 'stream_error', code: SESSION_HOST_LOST_TURN_ISSUE_CODE, occurredAt: 41,
+            } },
+        ]),
+    ] });
+    const timeline = projectSessionWorkTimeline({
+        active: true, lead, projection: projectWork(workFixture()), history: { kind: 'ready', pages: [page] },
+    });
+    const told = (branchKey: string) => timeline!.events.flatMap(event => (event.kind === 'interruption' || event.kind === 'resumed') && event.branchKey === branchKey
+        ? [[event.kind === 'interruption' ? event.cause : 'went on', event.atMs]] : []);
+    // A Home that doesn't say why a turn failed gets no cause made up for it.
+    expect(told('session:lead')).toEqual([['stopped', 24], ['went on', 30], ['failed', 38]]);
+    expect(told('session:helper')).toEqual([['limit', 10], ['went on', 20], ['computer', 42]]);
 });
 
 it('draws a helper of this lead that never worked and never wrote, with no starter it cannot prove', () => {

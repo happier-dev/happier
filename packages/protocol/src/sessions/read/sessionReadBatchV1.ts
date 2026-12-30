@@ -5,9 +5,10 @@ import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } fro
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
 import { SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
-import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '../turns/sessionTurnV1.js';
-import { SessionTurnInitiatorV1Schema } from '../turns/sessionTurnMutationV1.js';
-import { SessionTurnLifecycleStatusV1Schema } from '../turns/sessionTurnLifecycleStatusV1.js';
+import { SessionRuntimeIssueSourceV1Schema, type SessionRuntimeIssueSourceV1 } from '../control/runtimeIssueV1.js';
+import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1, type SessionTurnV1 } from '../turns/sessionTurnV1.js';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnInitiatorV1Schema } from '../turns/sessionTurnMutationV1.js';
+import { SessionTurnLifecycleStatusV1Schema, type SessionTurnLifecycleStatusV1 } from '../turns/sessionTurnLifecycleStatusV1.js';
 
 /** Old Homes ignore the query preference and send ordinary admitted Session detail. */
 export const SESSION_READ_BATCH_OWNER_METADATA_PROJECTION = 'owner-metadata';
@@ -129,7 +130,40 @@ export function sessionWorkTimelinePathV1(sessionId: string): string {
   return `/v2/sessions/${encodeURIComponent(sessionId)}/work-timeline`;
 }
 
-export const SessionWorkTimelinePageV1Schema = lazyZodSchema(() => {
+export type SessionWorkTimelineLocatorV1 = { sessionId: string; messageId: string; seq: number };
+
+/** A published turn's failure category and time. Only recognized cause codes are exposed. */
+type SessionWorkTimelineRuntimeIssueV1 = {
+  source: SessionRuntimeIssueSourceV1;
+  code?: 'usage_limit' | typeof SESSION_HOST_LOST_TURN_ISSUE_CODE;
+  occurredAt: number;
+};
+
+export type SessionWorkTimelinePageV1 = {
+  nextCursor: string | null;
+  members: {
+    sessionId: string;
+    starterSessionId: string | null;
+    startedAt: number;
+    endedAt: number | null;
+    turns: {
+      turnId: string;
+      agentId: string | null;
+      initiator: NonNullable<SessionTurnV1['initiator']> | null;
+      status: SessionTurnLifecycleStatusV1;
+      startedAt: number;
+      endedAt: number | null;
+      lastRuntimeIssue?: SessionWorkTimelineRuntimeIssueV1;
+    }[];
+    models: { modelId: string; agentId: string; observedAt: number }[];
+  }[];
+  exchanges: ({ kind: 'withheld'; sessionId: string } | {
+    kind: 'delivered'; senderSessionId: string; recipient: SessionWorkTimelineLocatorV1; observedAt: number; returned: boolean;
+  })[];
+  personInputs: { locator: SessionWorkTimelineLocatorV1; at: number }[];
+};
+
+export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelinePageV1> = lazyZodSchema(() => {
   const timestamp = z.number().check(z.int(), z.nonnegative());
   const locator = z.strictObject({
     sessionId: z.string(),
@@ -150,6 +184,11 @@ export const SessionWorkTimelinePageV1Schema = lazyZodSchema(() => {
         status: SessionTurnLifecycleStatusV1Schema,
         startedAt: timestamp,
         endedAt: z.nullable(timestamp),
+        lastRuntimeIssue: z.optional(z.strictObject({
+          source: SessionRuntimeIssueSourceV1Schema,
+          code: z.optional(z.enum(['usage_limit', SESSION_HOST_LOST_TURN_ISSUE_CODE])),
+          occurredAt: timestamp,
+        })),
       })),
       models: z.array(z.strictObject({ modelId: z.string(), agentId: z.string(), observedAt: timestamp })),
     })),
@@ -166,5 +205,3 @@ export const SessionWorkTimelinePageV1Schema = lazyZodSchema(() => {
     personInputs: z.array(z.strictObject({ locator, at: timestamp })),
   });
 });
-export type SessionWorkTimelinePageV1 = z.infer<typeof SessionWorkTimelinePageV1Schema>;
-export type SessionWorkTimelineLocatorV1 = Extract<SessionWorkTimelinePageV1['exchanges'][number], { kind: 'delivered' }>['recipient'];
