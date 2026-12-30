@@ -61,6 +61,7 @@ afterEach(async () => {
 function Surface(
   props: Readonly<{
     phonePresentation?: 'sheet';
+    phoneSheetHeightFraction?: number;
     onArgs: (args: AgentInputContentPopoverRenderArgs) => void;
     onRequestClose?: () => void;
   }>,
@@ -76,6 +77,7 @@ function Surface(
         {...(props.phonePresentation
           ? { phonePresentation: props.phonePresentation }
           : {})}
+        phoneSheetHeightFraction={props.phoneSheetHeightFraction}
         header={{ title: 'Side question', placement: 'label' }}
         scrollEnabled={false}
         onRequestClose={props.onRequestClose ?? (() => {})}
@@ -121,6 +123,18 @@ it('presents a reading surface on a phone as the undimmed sheet that leads with 
   expect(
     document.querySelector('[data-testid="popover-sheet.close"]'),
   ).toBeNull();
+});
+
+it('dims the screen behind a sheet that is chosen from and lets it hold its share of the phone', async () => {
+  let args: AgentInputContentPopoverRenderArgs | undefined;
+  await act(async () =>
+    root.render(<Surface phonePresentation="sheet" phoneSheetHeightFraction={0.86} onArgs={(next) => { args = next; }} />),
+  );
+  expect(args?.presentation).toBe('sheet');
+  expect(document.querySelector('[data-testid="modal-scrim"]')).not.toBeNull();
+  // Past half the screen and past the desktop cap (420), within its share.
+  expect(args?.maxHeight).toBeGreaterThan(viewport.height / 2);
+  expect(args?.maxHeight).toBeLessThanOrEqual(Math.round(viewport.height * 0.86));
 });
 
 it('keeps every other composer popover on its phone panel', async () => {

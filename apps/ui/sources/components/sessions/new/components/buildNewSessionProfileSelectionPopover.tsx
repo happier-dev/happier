@@ -69,6 +69,7 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
         onRequestClose: params.profilesProps.closeStartAs,
         // Who is in a Crew is a pushed step of the list, which a phone needs a sheet for.
         phonePresentation: 'sheet',
+        phoneSheetHeightFraction: 0.86,
         maxHeightCap: 560,
         maxWidthCap: 780,
         renderContent: ({ maxHeight, presentation, requestClose, inline }) => (

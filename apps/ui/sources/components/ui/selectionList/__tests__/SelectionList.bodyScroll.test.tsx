@@ -31,7 +31,8 @@ vi.mock('react-native', async () => {
             const [offset, setOffset] = React.useState(0);
             React.useImperativeHandle(ref, () => ({ getInnerViewNode: () => box(CONTENT_TOP, 1200), scrollTo: (args: { y: number; animated?: boolean }) => {
                 setOffset(args.y); scrollToSpy(args);
-            } }));
+            // One scroller keeps one handle across renders, as the real one does.
+            } }), []);
             return React.createElement('ScrollView', { ...props, ref, testScrollOffset: offset,
                 onScroll: (event: { nativeEvent: { contentOffset: { y: number } } }) => {
                     setOffset(event.nativeEvent.contentOffset.y);
@@ -367,6 +368,42 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         const lastScroll = scrollToSpy.mock.calls.at(-1)?.[0];
         expect(lastScroll).toBeDefined();
         expect(lastScroll!.y + 120).toBeGreaterThanOrEqual(1200);
+    });
+
+    it('keeps the row just chosen by a press in view when the list then gets shorter', async () => {
+        // Start as: choosing a Crew brings a row under the list, and the list jumped back to its first row.
+        rowRects.set('short-0', { y: 0, height: 40 });
+        rowRects.set('short-20', { y: 800, height: 40 });
+        const root: SelectionListStep = {
+            id: 'root',
+            inputPlaceholder: 'Search',
+            sections: [{ kind: 'static', id: 'shorty', title: 'SHORTY', options: makeOptions(30, 'short') }],
+        };
+        const Host = () => {
+            const [selected, setSelected] = React.useState('short-0');
+            return <SelectionList {...defaultProps(root, { maxHeight: 200, selectedOptionId: selected, onSelect: setSelected })} />;
+        };
+        const screen = await renderScreen(<Host />, { createNodeMock });
+        const layout = (height: number) => screen.findByTestId('sl:bodyScroll')?.props?.onLayout?.({ nativeEvent: { layout: { height } } });
+        await act(async () => {
+            layout(120);
+            screen.findByTestId('sl:bodyScroll')?.props?.onContentSizeChange?.(320, 1200);
+            for (const id of ['short-0', 'short-20']) {
+                screen.findByTestId(`sl:root:option-wrapper:${id}`)?.props?.onLayout?.({ nativeEvent: { layout: { y: 0, height: 40 } } });
+            }
+        });
+        await act(async () => screen.findByTestId('sl:bodyScroll')?.props?.onScroll({ nativeEvent: {
+            contentOffset: { x: 0, y: 760 }, layoutMeasurement: { width: 320, height: 120 }, contentSize: { width: 320, height: 1200 },
+        } }));
+        scrollToSpy.mockClear();
+        // The finger: the pointer reaches the row, presses it and leaves.
+        const list = screen.findAllByTestId('sl').find((node) => typeof node.props?.onMouseMove === 'function')!;
+        const row = screen.findAllByTestId('sl:root:option:short-20').find((node) => typeof node.props?.onHoverIn === 'function')!;
+        await act(async () => { list.props.onMouseMove(); });
+        await act(async () => { row.props.onHoverIn(); });
+        await screen.pressByTestIdAsync('sl:root:option:short-20');
+        await act(async () => { layout(100); });
+        expect(scrollToSpy.mock.calls.filter(([args]) => args.y < 700)).toEqual([]);
     });
 
     it('scrolls selected rows from later sections to their place in the whole list', async () => {
