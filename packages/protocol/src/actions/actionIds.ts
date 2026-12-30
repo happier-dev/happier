@@ -878,6 +878,8 @@ export function isSessionOrganizationTagDisplayActionIdV1(actionId: string): boo
     return actionId === 'session.tags.list' || actionId === 'session.tags.create' || actionId === 'session.tags.rename';
 }
 
+export const LOCAL_SERVICE_START_ACTION_ID_V1 = 'localServices.launcher.start' as const;
+
 export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   plugin_collection_sharing: PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1,
   deployments: [...DEPLOYMENT_ACTION_IDS_V1, ...DEPLOYMENT_VERSION_ACTION_IDS_V1, ...DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1, ...DEPLOYMENT_BROKER_CREDENTIAL_ACTION_IDS_V1],
@@ -1457,7 +1459,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   local_services_launcher: [
     'localServices.launcher.snapshot',
-    'localServices.launcher.start',
+    LOCAL_SERVICE_START_ACTION_ID_V1,
     'localServices.launcher.openPreview',
     'localServices.launcher.registerPreview',
     'localServices.launcher.history.clear',

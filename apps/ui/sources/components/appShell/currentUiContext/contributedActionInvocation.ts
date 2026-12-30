@@ -62,7 +62,9 @@ export async function executeCapturedScopeContributedAction(
         : readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
     const target = request.context.externalActionTarget;
     const machineId = target?.kind === 'machine' ? target.machineId : undefined;
-    const declaration = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(request.action);
+    const receivedProjection = readProjection();
+    const resolveReceivedAction = createPluginUiProjectedActionResolver(receivedProjection?.actionsById);
+    const declaration = resolveReceivedAction(request.action);
     const committed = resolveDeclaredContributedAction(declaration);
     let resolved = machineId && committed?.kind === 'machine' && committed.origin.machineId !== machineId ? null : committed;
     const parsedInput = PluginJsonValueV2Schema.safeParse(request.input ?? null);
@@ -103,17 +105,20 @@ export async function executeCapturedScopeContributedAction(
             }
         }
     }
-    if (resolved && mounted && !addressed) return mounted.invoke();
+    // Carry the addressed Machine's declaration through dispatch when the mounted view changes.
+    const useAddressedDaemon = machineId !== undefined && resolved?.kind === 'machine'
+        && resolved.action.execution.target === 'daemon';
+    if (resolved && mounted && !addressed && !useAddressedDaemon) return mounted.invoke();
     const followsAccountPublication = resolved?.action.execution.target === 'client'
         && !isPluginSurfaceClientActionOccurrencePinned({ hostAction,
             expectedContributorOccurrenceId: expectedOccurrenceId });
     const readCurrentAction = (identity: PluginContributionIdentityV1) =>
         createPluginUiProjectedActionResolver(readProjection()?.actionsById)(identity);
     const isCurrent = () => !request.signal?.aborted && accountLifetime.isCurrent()
-        && (resolved
+        && (useAddressedDaemon || (resolved
             ? followsAccountPublication || isResolvedContributedActionCurrent(readProjection, request.action, resolved)
             : !capturedClientDeclaration || resolvePluginUiExecutionDeclaration(
-                capturedClientDeclaration, { current: readCurrentAction(request.action) }) !== null);
+                capturedClientDeclaration, { current: readCurrentAction(request.action) }) !== null));
     // The fallback can find an Account declaration before AppShell publishes it,
     // or borrow the addressed Machine's declaration when the Account has none.
     const daemonMachineId = resolved
@@ -135,9 +140,12 @@ export async function executeCapturedScopeContributedAction(
         ...(request.context.actionRequestId ? { actionRequestId: request.context.actionRequestId } : {}),
         // Only the host runs a `requestDataFor` Action; people, Agents and commands never see it.
         ...(request.context.surface === 'plugin' && resolved?.action.execution.target === 'account' && resolved.action.execution.requestDataFor
-            ? { invocationSurface: 'plugin' as const, originSurface: 'ui' as const } : { invocationSurface: 'ui' as const }), hostAction, actionAccountLifetime: accountLifetime, pluginUiProjection: readProjection(),
+            ? { invocationSurface: 'plugin' as const, originSurface: 'ui' as const } : { invocationSurface: 'ui' as const }), hostAction, actionAccountLifetime: accountLifetime,
+        pluginUiProjection: useAddressedDaemon ? receivedProjection : readProjection(),
         ...(followsAccountPublication ? { readPluginUiProjection: readProjection } : {}),
-        ...(resolved || capturedClientDeclaration ? { resolveContributedAction: readCurrentAction } : {}),
+        ...(resolved || capturedClientDeclaration ? {
+            resolveContributedAction: useAddressedDaemon ? resolveReceivedAction : readCurrentAction,
+        } : {}),
         ...(followsAccountPublication || (!resolved && !capturedClientDeclaration) ? {
             settleAcquiredAccountClientAction: async expectedAction => {
                 await acquireCurrentContributedAction({ readProjection, identity: request.action, expectedAction, waitForExpectedDeclaration: true,

@@ -20,6 +20,7 @@ import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows'
 import { bindWorktreeCheckoutAdmission, type OpenWorktreeCheckout } from './invocation/services/worktreeCheckout';
 import { createDatabaseEnginesService } from './lifecycle/contributions/databaseEngines';
 import { readCliHasAfterActionAutomationsV1 } from '@/api/actionAutomations';
+import { getDaemonServiceDatabaseFindingPublisher } from '@/daemon/machineAdmissionTransport';
 import { prepareServiceLaunchEnvironments } from './lifecycle/contributions/targetServiceLaunchEnvironments';
 import { deploymentUnavailableDiagnostic } from '@/deployments/deploymentFailure';
 import { createAccountMachineSourceDeclarationReader } from './invocation/actions/accountMachineSourceDeclarations';
@@ -8313,6 +8314,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const admission = startContext?.machineAdmission;
             // Later observations use the Machine publisher. Only Start can bind an eligible member to it.
             const ownStart = admission && admission.actorAccountId === admission.custodianAccountId;
+            const authorization = startContext?.callerInputAuthorization;
+            const openFindingPublication = admission && !ownStart && !input.restoreDatabaseMembersOnly && authorization
+                ? getDaemonServiceDatabaseFindingPublisher(input.workspace.serverId)
+                : undefined;
             return prepareServiceLaunchEnvironments({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry,
                 ...(admission && startContext ? {
                     bindAccountKv(pluginId, occurrenceId) {
@@ -8327,6 +8332,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     async admitWorktreeDatabaseAutomation(target) {
                         const access = await readMachineLocalDatabaseAgentLevel(target, { ...startContext, authority: 'account_automation' });
                         return access !== undefined && !('ok' in access);
+                    },
+                } : openFindingPublication && authorization ? {
+                    async openWorktreeDatabaseFindingPublication(member, signal) {
+                        const report = await openFindingPublication({ kind: 'open', member,
+                            authorizationToken: authorization.token, requestId: authorization.binding.requestId }, signal);
+                        return report && (async finding => { await report(finding); });
                     },
                 } : {}) },
             });

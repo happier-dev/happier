@@ -1130,6 +1130,10 @@ export async function startDaemon(
     const releaseMachineAdmissionTransport = installDaemonMachineAdmissionTransport({
       serverId: configuration.activeServerId,
       transport: machineAdmissionTransport,
+      resolveServiceFindingHomeIdentity: () => resolveBoundHomeServerIdentityId(),
+      async openServiceDatabaseFinding(request, signal) {
+        return await apiMachineForSessions?.openServiceDatabaseFindingPublication(request, signal);
+      },
       clientActionExecute: createClientActionReverseDispatcher(() => apiMachineForSessions),
       confidentialSecretFill: async (args) => confidentialSecretFill
         ? await confidentialSecretFill(args) : { status: 'refused', code: 'target_unavailable' },

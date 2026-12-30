@@ -97,13 +97,20 @@ export function shouldRetryServerStart(params: {
   return isAddrInUseError(params.error);
 }
 
-function isHealthTimeoutDuringAuthInit(params: { error: unknown; stdoutTail: string }): boolean {
+function isHealthTimeoutDuringServerInit(params: { error: unknown; stdoutTail: string }): boolean {
   const message = params.error instanceof Error ? params.error.message : String(params.error ?? '');
-  if (!message.includes('Timed out waiting for /health')) {
-    return false;
-  }
+  if (!message.includes('Timed out waiting for /health')) return false;
+
   const stdoutTail = params.stdoutTail;
-  return stdoutTail.includes('Initializing auth module...') && !stdoutTail.includes('Auth module initialized');
+  if (stdoutTail.includes('Initializing auth module...') && !stdoutTail.includes('Auth module initialized')) {
+    return true;
+  }
+  // Source-loaded Home can spend the rest of the window importing API modules
+  // after metrics setup, before the HTTP listener exists.
+  const latestLog = stdoutTail.trimEnd().split(/\r?\n/).at(-1);
+  return message.includes('lastStatus=none')
+    && message.includes('lastError=fetch failed')
+    && latestLog?.split(' | ', 1)[0].endsWith('INFO: Metrics server disabled') === true;
 }
 
 function isSilentHealthTimeoutDuringStartup(params: { error: unknown; stderrTail: string; stdoutTail: string }): boolean {
@@ -262,7 +269,7 @@ export function shouldRetryServerStartFromFailureContext(params: {
   });
   if (
     params.attempt < params.maxAttempts
-    && isHealthTimeoutDuringAuthInit({ error: contextualError, stdoutTail: params.stdoutTail })
+    && isHealthTimeoutDuringServerInit({ error: contextualError, stdoutTail: params.stdoutTail })
   ) {
     return true;
   }

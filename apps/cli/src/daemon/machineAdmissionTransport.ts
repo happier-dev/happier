@@ -16,6 +16,8 @@ export class MachineAdmissionTransportUnavailableError extends Error {
 type DaemonMachineAdmissionBinding = Readonly<{
   serverId: string;
   transport: CliActionMachineAdmissionTransport;
+  resolveServiceFindingHomeIdentity?: () => string | null;
+  openServiceDatabaseFinding?: import('@/api/apiMachine').ApiMachineClient['openServiceDatabaseFindingPublication'];
   clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
   confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
   confidentialActionInputs?: RequesterConfidentialActionInputsExecutor;
@@ -36,6 +38,12 @@ export function installDaemonMachineAdmissionTransport(
 
 export function getDaemonMachineAdmissionTransport(serverId: string): CliActionMachineAdmissionTransport | null {
   return currentTransport?.serverId === serverId ? currentTransport.transport : null;
+}
+
+export function getDaemonServiceDatabaseFindingPublisher(homeIdentityId: string) {
+  return currentTransport?.resolveServiceFindingHomeIdentity?.() === homeIdentityId
+    ? currentTransport.openServiceDatabaseFinding
+    : undefined;
 }
 
 export function getDaemonClientActionExecutor(serverId: string): ActionExecutorDeps['clientActionExecute'] {

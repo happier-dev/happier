@@ -47,7 +47,15 @@ export interface ServerToDaemonEvents {
   error: (data: { message: string }) => void;
 }
 
+import { SERVICE_DATABASE_FINDING_SOCKET_EVENT } from '@happier-dev/database-protocol';
+
 export interface DaemonToServerEvents {
+    [SERVICE_DATABASE_FINDING_SOCKET_EVENT]: (
+        request: import('@happier-dev/database-protocol').ServiceDatabaseFindingPublicationRequest
+            | import('@happier-dev/database-protocol').OpenServiceDatabaseFindingPublication,
+        ack: (result: import('@happier-dev/database-protocol').ServiceDatabaseFindingPublicationResult
+            | { kind: 'opened'; id: string }) => void,
+    ) => void;
   [SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1]: (data: SessionPendingRequesterBootstrapRequestV1,
     cb: (answer: SessionPendingRequesterBootstrapResponseV1) => void) => void;
   [SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT]: (data: z.infer<typeof ScmDiffSummaryMachineResultUpdateSchema>) => void;

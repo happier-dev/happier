@@ -51,7 +51,7 @@ it('projects worktree findings in one summary read across healthy traces with no
             services: { events: { plugin: { emit } }, logger: { warn() {} } } });
         const start = fixture.statements.length;
         await publish({ source, sourceScope: { serverId: 'home', machineId: 'local' }, partition, traceIds: ids,
-            selectSubjects: trace => selectWorktreeFindingSubjects(trace, new Map([[member, async () => subject]])),
+            selectSubjects: trace => selectWorktreeFindingSubjects(trace, new Map([[member, async () => ({ subject })]])),
         });
         expect(emitted).toMatchObject([{ subject, observation: { kind: 'suspected_n_plus_one' } }]);
         const summaryReads = fixture.statements.slice(start).filter(sql => /SELECT[\s\S]+FROM captureSummaries/.test(sql));
@@ -420,9 +420,9 @@ it('preserves the original emission failure with no terminal checkpoint for queu
             source: { kind: 'environment', serverId: 'home', environmentId: 'assigned' },
             sourceScope: { serverId: 'home', machineId: 'collector' },
             partition, traceIds: [traceId],
-            selectSubjects: trace => new Map(trace.repeatedQueries.map(repetition => [repetition, {
+            selectSubjects: trace => new Map(trace.repeatedQueries.map(repetition => [repetition, { subject: {
                 kind: 'database', serverId: 'home', target: { kind: 'binding', bindingId: 'orders-link' },
-            }])),
+            } }])),
         });
         await expect(pending).rejects.toBe(emissionError);
         expect(attempted).toBe(2);

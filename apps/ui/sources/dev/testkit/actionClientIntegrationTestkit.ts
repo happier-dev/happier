@@ -32,6 +32,8 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createFrontDoorActionExecute, prepareFrontDoorDeploymentCreate, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable } from '@/sync/domains/plugins/ui/projection';
+import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { machinePluginStructuredMessageActionExecute } from '@/sync/ops/machineContributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -848,13 +850,11 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
         });
         unmount = shell.unmount;
         if (params.withAccountLifecycle !== false) await joinMountedUiAccountLifecycle(accountCredentials);
-        if (params.presentedMachineAction) {
-            const { action, target } = params.presentedMachineAction;
-            // Join the real projection reader before simulating the press. A
-            // Machine control can be ready before AppShell has acquired its Actions.
-            await readUiMachineProjection({ serverId: client.serverId,
-                machineId: target.machineId, sections: pluginUiSections(action.pluginId) });
-        }
+        const presented = params.presentedMachineAction;
+        const machineProjection = presented && { serverId: client.serverId, machineId: presented.target.machineId,
+            sections: pluginUiSections(presented.action.pluginId) };
+        const { readObservedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        if (machineProjection) await readUiMachineProjection(machineProjection);
         const waitForRegistry = async (actionId: string, input: unknown) => {
             if (REGISTRY_ACTION_IDS_V1.some(id => id === actionId)) {
                 // Foreground bootstrap need not acquire optional Availability;
@@ -879,13 +879,29 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
             await waitForRegistry(args[0], args[1]);
             return client.executePresented(...args);
         }, { prepare: client.executePresented.prepare, confirmed: client.executePresented.confirmed });
-        const isPresentedMachineActionReady = (): boolean => {
-            const presentation = params.presentedMachineAction;
-            if (!presentation || !scope) return false;
-            const action = resolveCurrentContributedAction(
-                () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }), presentation.action);
-            return action?.kind === 'machine' && action.origin.machineId === presentation.target.machineId;
+        const readPresentedMachineAction = () => {
+            if (!presented || !scope || !machineProjection) return null;
+            // A mounted daemon Action comes from the addressed Machine's projection.
+            // AppShell's addressed Action projection serves client Actions only.
+            const admitted = readObservedDaemonMergedProjectionCacheEntry(machineProjection);
+            const projection = admitted?.kind === 'ready' ? admitted.inputs.pluginUiProjection : null;
+            const declaration = createPluginUiProjectedActionResolver(projection?.actionsById)(presented.action);
+            if (declaration?.execution.target === 'daemon') {
+                const { executionOrigin, occurrenceId } = declaration;
+                const installed = projection?.installedPackagesById[presented.action.pluginId];
+                if (!isPluginProjectedActionExecutable(declaration) || !declaration.surfaces.includes('ui')
+                    || !executionOrigin || getPluginMachineExecutionOriginRef(executionOrigin).machineId !== machineProjection.machineId
+                    || installed?.occurrenceId !== occurrenceId || !installed.sourceCustody) return null;
+                return { occurrenceId, sourceCustody: installed.sourceCustody, executionOrigin };
+            }
+            const machineAction = { machineId: machineProjection.machineId, identity: presented.action };
+            const current = resolveCurrentContributedAction(
+                () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true, machineAction }), presented.action);
+            return current?.kind === 'machine'
+                ? readPluginUiContributionSupplies(current.action).find(supply => supply.machineId === machineAction.machineId) ?? null
+                : null;
         };
+        const isPresentedMachineActionReady = (): boolean => readPresentedMachineAction() !== null;
         return { ...client, execute, executeConfirmed, executePresented, isPresentedMachineActionReady,
             async readStoredApproval(artifactId: string) {
                 const { createApprovalArtifactAccess } = await import('@/sync/ops/actions/approvalReading');
@@ -897,13 +913,10 @@ export async function connectUiPersonActionClient(params: UiPersonSignIn & Reado
             async pressInOwnPage(pageLocalId: string, input: unknown): Promise<unknown> {
                 const presentation = params.presentedMachineAction;
                 const accountLifetime = captureActiveServerAccountScopeLifetime();
-                const current = presentation && scope ? resolveCurrentContributedAction(
-                    () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }), presentation.action) : null;
-                if (!presentation || !accountLifetime || !current) throw new Error('The page has no Action to press');
+                if (!presentation || !accountLifetime) throw new Error('The page has no Action to press');
                 const { pluginId, localId } = presentation.action;
-                // The page and its Action come from the same installed copy, so the page's caller facts are the Action's.
-                const supply = readPluginUiContributionSupplies(current.action)
-                    .find(item => item.machineId === presentation.target.machineId);
+                // The page and its Action come from the same installed copy.
+                const supply = readPresentedMachineAction();
                 if (!supply?.occurrenceId || !supply.sourceCustody || !supply.executionOrigin) throw new Error('The page has no installed copy');
                 const { occurrenceId, sourceCustody, executionOrigin } = supply;
                 const response = await machinePluginStructuredMessageActionExecute(presentation.target.machineId, {

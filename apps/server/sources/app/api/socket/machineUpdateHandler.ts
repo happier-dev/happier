@@ -1,8 +1,15 @@
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
+import { randomUUID } from 'node:crypto';
+import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
+import { LOCAL_SERVICE_START_ACTION_ID_V1 } from '@happier-dev/protocol';
+import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { CapturedDatabaseFindingV1Schema, SERVICE_DATABASE_FINDING_SOCKET_EVENT,
+    type ServiceDatabaseFindingPublicationResult } from '@happier-dev/database-protocol';
+import { createServiceDatabaseFindingAdmission } from '@/app/automations/automationEventAdmissionService';
 import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, MachineAutomaticRestartReportV1Schema } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { reportAutomaticMachineRestart } from '@/app/machines/machineAutomaticRestart';
 import { scheduleLocalAutomaticRestartDeadline } from '@/app/presence/timeout';
@@ -339,6 +346,65 @@ export function registerSessionPendingEnqueueHandler(
     });
 }
 
+function registerServiceDatabaseFindingPublication(userId: string, socket: Socket, isCurrent: () => Promise<boolean>) {
+    const machineId = readAuthenticatedMachineId(socket);
+    const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+    if (!machineId || !installationId) return;
+    const connection = new AbortController();
+    const reports = new Map<string, {
+        service: AbortController;
+        report: ReturnType<typeof createServiceDatabaseFindingAdmission>;
+    }>();
+    socket.once('disconnect', () => {
+        connection.abort();
+        reports.clear();
+    });
+    async function handle(raw: unknown): Promise<ServiceDatabaseFindingPublicationResult | { kind: 'opened'; id: string }> {
+        if (!await isCurrent() || connection.signal.aborted) return { kind: 'closed' };
+        if (!raw || typeof raw !== 'object' || !('kind' in raw)) return { kind: 'rejected' };
+        if (raw.kind === 'open') {
+            if (!('authorizationToken' in raw) || typeof raw.authorizationToken !== 'string'
+                || !('requestId' in raw) || typeof raw.requestId !== 'string' || !('member' in raw)) return { kind: 'rejected' };
+            const member = DatabaseWorktreeTargetV1Schema.safeParse(raw.member);
+            if (!member.success || member.data.source.kind !== 'service' || member.data.installationId !== installationId
+                || member.data.workspace.machineId !== machineId
+                || member.data.workspace.serverId !== await initializeServerIdentityCache()) return { kind: 'rejected' };
+            const accountId = await verifyExternalActionMachinePublicationRequester({
+                authorizationToken: raw.authorizationToken, requestId: raw.requestId, custodianAccountId: userId,
+                machineId, installationId, allowsAdmittedAction: actionId => actionId === LOCAL_SERVICE_START_ACTION_ID_V1,
+            });
+            if (!accountId || accountId === userId || accountId !== member.data.accountId
+                || connection.signal.aborted) return { kind: 'rejected' };
+            const service = new AbortController();
+            // The authenticated installation selects the member it discovered during this Start.
+            const id = randomUUID();
+            reports.set(id, { service, report: createServiceDatabaseFindingAdmission({
+                accountId, machineId, member: member.data,
+                serviceSignal: service.signal, connectionSignal: connection.signal,
+            }) });
+            return { kind: 'opened', id };
+        }
+        if (!('id' in raw) || typeof raw.id !== 'string') return { kind: 'rejected' };
+        const lease = reports.get(raw.id);
+        if (!lease) return { kind: 'closed' };
+        if (raw.kind === 'close') {
+            lease.service.abort();
+            reports.delete(raw.id);
+            return { kind: 'closed' };
+        }
+        if (raw.kind !== 'report' || !('finding' in raw)) return { kind: 'rejected' };
+        const parsed = CapturedDatabaseFindingV1Schema.safeParse(raw.finding);
+        if (!parsed.success) return { kind: 'rejected' };
+        const result = await lease.report(parsed.data);
+        if (result.kind === 'closed') reports.delete(raw.id);
+        return result;
+    }
+    socket.on(SERVICE_DATABASE_FINDING_SOCKET_EVENT, (raw: unknown, ack: unknown) => {
+        if (typeof ack !== 'function') return;
+        void handle(raw).then(ack, () => ack());
+    });
+}
+
 export function machineUpdateHandler(
     userId: string,
     socket: Socket,
@@ -369,6 +435,9 @@ export function machineUpdateHandler(
         socket.on(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, retireBrokerOperation);
     }
     if (!readAuthenticatedMachineId(socket)) return;
+    if (options.isMachineSocketCurrent) {
+        registerServiceDatabaseFindingPublication(userId, socket, options.isMachineSocketCurrent);
+    }
     registerMachineDaemonStateHandler(userId, socket);
     let receivedBeats = 0;
     socket.on('machine-alive', handleMachineAlive);

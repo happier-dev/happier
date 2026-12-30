@@ -881,6 +881,7 @@ function triggerDefinitionEnvelope(params: Readonly<{
     maximumObservationAgeMs?: number | null;
     sourceSelectorId?: AutomationSourceSelectorIdV1;
     sourceInstanceId?: string;
+    sourceConfig?: PluginJsonValueV2;
     webhookRoutingSourceInstanceId?: string;
     subject?: AutomationSubjectV1;
 }> = {}): string {
@@ -902,7 +903,7 @@ function triggerDefinitionEnvelope(params: Readonly<{
             ...(params.webhookRoutingSourceInstanceId === undefined
                 ? {}
                 : { webhookRoutingSourceInstanceId: params.webhookRoutingSourceInstanceId }),
-            sourceConfig: {},
+            sourceConfig: params.sourceConfig ?? {},
             displayLabel: "Repository happier/example",
             filter: params.filter ?? null,
             maximumObservationAgeMs: params.maximumObservationAgeMs ?? null,
@@ -1246,6 +1247,9 @@ describe("Automation Event admission", () => {
         payloadSchema?: PluginJsonSchemaV2;
         maximumObservationAgeMs?: number | null;
         sourceInstanceId?: string;
+        sourceConfig?: PluginJsonValueV2;
+        subject?: AutomationSubjectV1;
+        sourceContractVersion?: number;
         supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush")[];
     }> = {}): Promise<void> {
         const release = releaseFacts({
@@ -1253,6 +1257,7 @@ describe("Automation Event admission", () => {
             eventRef: params.eventRef,
             pluginSubject: params.pluginSubject,
             payloadSchema: params.payloadSchema,
+            sourceContractVersion: params.sourceContractVersion,
             supportedObservationTransports: params.supportedObservationTransports,
         });
         const eventRef = params.healthObservation
@@ -1329,7 +1334,7 @@ describe("Automation Event admission", () => {
                         eventPluginId: eventRef.pluginId,
                         eventLocalId: eventRef.localId,
                         sourceSelectorId: SOURCE_SELECTOR_ID,
-                        sourceContractVersion: 1,
+                        sourceContractVersion: params.sourceContractVersion ?? 1,
                         observationTransport: "checkpointedPull",
                         watcherMachineId: MACHINE_ID,
                         watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
@@ -2338,6 +2343,83 @@ describe("Automation Event admission", () => {
             results: [{ kind: "admitted", runId: expect.any(String), checkpointSafe: true }],
         });
     });
+
+    it.each(["stop", "exit", "revoke"] as const)(
+        "keeps a borrowed Service database finding in the starter's saved Workflow and closes reporting on %s",
+        async (end) => {
+            const admission = await import("./automationEventAdmissionService");
+            const database = await import("@happier-dev/database-protocol");
+            const { automationSubjectKeyV1, projectAutomationDatabaseFindingSubjectV1 } = await import("@happier-dev/protocol/automations/automationSubjectV1");
+            const member = {
+                kind: "worktree",
+                accountId: ACCOUNT_ID, installationId: "borrowed-installation", projectKey: "project",
+                workspace: { serverId: SERVER_IDENTITY_ID, machineId: "borrowed-machine", rootPath: "/checkout", workspaceId: "checkout" },
+                source: { kind: "service", serviceId: "app", variable: "DATABASE_URL" },
+            } as const;
+            const subject = projectAutomationDatabaseFindingSubjectV1(SERVER_IDENTITY_ID, member);
+            const sourceScope = { serverId: SERVER_IDENTITY_ID, machineId: "borrowed-machine" };
+            const eventRef = database.DATABASE_FINDING_EVENT_REF;
+            const sourceConfig = { v: 1, subject, sourceScope } as const;
+            const sourceInstanceId = await import("@happier-dev/plugin-sdk/protocol").then(protocol =>
+                protocol.computeCanonicalDomainSeparatedDigest("happier.database.finding-source.v1", [
+                    automationSubjectKeyV1(subject), protocol.createCanonicalJsonSigningInput(sourceScope),
+                ]));
+            await seed({
+                eventRef, sourceInstanceId, sourceConfig, sourceContractVersion: database.DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+                payloadSchema: { type: "object", additionalProperties: true },
+                subject, filter: { v: 1, all: [{ op: "eq", field: "/observation/kind", value: "suspected_n_plus_one" }] },
+            });
+            for (const id of ["borrowed-machine-owner", "other-account"]) {
+                await db.account.create({ data: { id, encryptionMode: "plain" } });
+                const automationId = id + "-workflow";
+                const triggerId = id + "-trigger";
+                await db.automation.create({ data: {
+                    id: automationId, accountId: id, name: "Same database", enabled: true,
+                    targetType: "new_session", templateVersion: 1, templateCiphertext: strictEventDefinitionRecipe({ prompt: "decoy" }),
+                    triggers: { create: {
+                        id: triggerId, kind: "pluginEvent", enabled: true, revision: 1, eventPluginId: eventRef.pluginId,
+                        eventLocalId: eventRef.localId, sourceSelectorId: SOURCE_SELECTOR_ID,
+                        sourceContractVersion: database.DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+                        observationTransport: "checkpointedPull", definitionEnvelope: triggerDefinitionEnvelope({
+                            automationId, triggerId, eventRef, sourceInstanceId, sourceConfig, subject,
+                        }),
+                    } },
+                } });
+            }
+            const machine = await db.machine.create({ data: { id: sourceScope.machineId, accountId: "borrowed-machine-owner",
+                installationId: "borrowed-installation", metadata: "{}" } });
+            const grant = await db.machineGrant.create({ data: { machineId: machine.id, accountId: ACCOUNT_ID,
+                principalKind: "account", accessLevel: "view", createdByAccountId: machine.accountId } });
+            const observedAt = Date.now();
+            const finding = (evidenceIdentity: string, kind: "suspected_n_plus_one" | "duplicate_work" = "suspected_n_plus_one") =>
+                database.CapturedDatabaseFindingV1Schema.parse({
+                    subject, observationReceivedAt: observedAt, observedDelta: 1,
+                    observation: { v: 1, sourceRef: database.CAPTURED_DATABASE_FINDING_EVENT_REF_V1,
+                        sourceScope, evidenceIdentity, kind, observedWindow: { fromMs: observedAt, toMs: observedAt },
+                        coverage: { status: "complete" }, summary: { records: 3 } },
+                });
+            const service = new AbortController();
+            const connection = new AbortController();
+            // The already authenticated Start and installation connection are the trust boundary for this owner.
+            expect(admission).toHaveProperty("createServiceDatabaseFindingAdmission");
+            if (!("createServiceDatabaseFindingAdmission" in admission)
+                || typeof admission.createServiceDatabaseFindingAdmission !== "function") return;
+            const report = admission.createServiceDatabaseFindingAdmission({
+                accountId: ACCOUNT_ID, machineId: machine.id,
+                member, serviceSignal: service.signal, connectionSignal: connection.signal,
+            });
+            await report(finding("filtered", "duplicate_work"));
+            await expect(db.automationRun.count()).resolves.toBe(0);
+            await report(finding("first"));
+            await expect(db.automationRun.findMany({ select: { accountId: true, automationId: true, triggerId: true } }))
+                .resolves.toEqual([{ accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID }]);
+            if (end === "revoke") await db.machineGrant.delete({ where: { id: grant.id } });
+            if (end === "stop") service.abort();
+            if (end === "exit") connection.abort();
+            await expect(report(finding("later"))).resolves.toEqual({ kind: "closed" });
+            await expect(db.automationRun.count()).resolves.toBe(1);
+        },
+    );
 
     it("refuses an unadopted definition at the signed plain Event route without publishing a Run", async () => {
         await seed();

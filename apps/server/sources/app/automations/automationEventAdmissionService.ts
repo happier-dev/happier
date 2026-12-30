@@ -1,11 +1,14 @@
 import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+    databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
+import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
-import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, projectAutomationDatabaseFindingSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -21,6 +24,7 @@ import { HOME_MONITOR_EVENT_REFS_V1, isHomeMonitorTransitionEventV1 } from '@hap
 import { buildHomeMonitorIncidentPayloadV1, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { Prisma } from "@prisma/client";
 
+import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { resolveWorkflowOverlapAdmissionV1, type WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowPreflightAndDedupe";
@@ -731,7 +735,7 @@ function selectedWatcherTargetMatchesCaller(
         watcherPluginId: string | null;
         watcherMaterializationId: string | null;
     }>,
-    caller: AutomationEventAdmissionCallerV1,
+    caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">,
 ): boolean {
     // Checkpointed-pull and session-socket triggers both observe through one
     // exact assigned watcher materialization; only durable push derives its
@@ -1564,6 +1568,82 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     return { kind: "skipped", reason: firstSkipReason ?? "filtered" };
 }
 
+type ServiceDatabaseFindingScope = Readonly<{
+    accountId: string;
+    machineId: string;
+    member: DatabaseWorktreeTargetV1;
+    serviceSignal: AbortSignal;
+    connectionSignal: AbortSignal;
+    io?: MachineDaemonPresenceSocketServer;
+}>;
+
+/** Created only by the authenticated installation connection while Start is admitted. */
+export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFindingScope) {
+    const { accountId, machineId, member, serviceSignal, connectionSignal } = scope;
+    const sourceScope = { serverId: member.workspace.serverId, machineId };
+    const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, member);
+    const exactSource = databaseFindingEventSourceInstanceId({ v: 1, subject, sourceScope });
+    const anyDatabaseSource = databaseFindingEventSourceInstanceId({ v: 1, sourceScope });
+    let withdrawn = false;
+    const active = () => !withdrawn && !serviceSignal.aborted && !connectionSignal.aborted;
+    return async (finding: CapturedDatabaseFindingV1) => {
+        if (!active()) return { kind: "closed" as const };
+        if (!await resolveEffectiveMachineRoleInTx(db, { machineId, actorAccountId: accountId })) {
+            withdrawn = true;
+            return { kind: "closed" as const };
+        }
+        if (finding.checkpointSource !== undefined
+            || databaseFindingEventSourceInstanceId({ v: 1, subject: finding.subject, sourceScope: finding.observation.sourceScope }) !== exactSource) {
+            return { kind: "rejected" as const };
+        }
+        const account = await db.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true, seq: true } });
+        if (account?.encryptionMode !== "plain") return { kind: "closed" as const };
+        const eventRef = DATABASE_FINDING_EVENT_REF;
+        const triggers = await db.automationTrigger.findMany({
+            where: { kind: "pluginEvent", eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+                observationTransport: "checkpointedPull", sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+                enabled: true, deletedAt: null, automation: { accountId, enabled: true, deletedAt: null } },
+            select: { id: true, automationId: true, revision: true, sourceSelectorId: true,
+                watcherMachineId: true, watcherMachineInstallationId: true, watcherMaterializationId: true },
+        });
+        const groups = new Map<string, {
+            caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">;
+            definitions: AutomationEventAdmitHttpInputV1["definitions"][number][];
+        }>();
+        for (const trigger of triggers) {
+            if (!trigger.watcherMachineId || !trigger.watcherMachineInstallationId || !trigger.watcherMaterializationId
+                || !trigger.sourceSelectorId) continue;
+            const key = trigger.watcherMaterializationId;
+            let group = groups.get(key);
+            if (!group) {
+                group = { caller: { pluginId: eventRef.pluginId, machineId: trigger.watcherMachineId,
+                    machineInstallationId: trigger.watcherMachineInstallationId, materializationId: key }, definitions: [] };
+                groups.set(key, group);
+            }
+            group.definitions.push({ automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId });
+        }
+        for (const { caller, definitions } of groups.values()) {
+            if (!active()) return { kind: "closed" as const };
+            try {
+                await admitPlainAutomationEventV1({ accountId, caller, io: scope.io,
+                    serverIdentityId: sourceScope.serverId, serviceFinding: { active, exactSource, anyDatabaseSource },
+                    hostEvidence: { v: 1, t: "plain", accountCurrentness: {
+                        mode: "plain", version: account.seq, contentKeyFingerprint: null,
+                    } },
+                    input: { eventRef, definitions, occurrenceId: databaseFindingEventOccurrenceId(finding.observation),
+                        occurredAt: finding.observation.observedWindow.toMs, observationReceivedAt: finding.observationReceivedAt,
+                        observedDelta: finding.observedDelta, payload: { subject, observation: finding.observation },
+                        subjectContexts: [{ role: "operand", subject }] },
+                });
+            } catch (error) {
+                if (!(error instanceof AutomationEventAdmissionError)) throw error;
+            }
+        }
+        return { kind: "reported" as const };
+    };
+}
+
 /**
  * Sole server writer for a plugin Event occurrence. It validates the current
  * host-stamped caller (or verified webhook/channel ingress delivery) and Event
@@ -1640,8 +1720,21 @@ export async function admitAutomationEventV1(
             presetPoolSelections,
         });
     }
-    const hostEvidence = admission.hostEvidence;
-    const input = admission.input;
+    return await admitPlainAutomationEventV1({
+        ...params, serverIdentityId, hostEvidence: admission.hostEvidence, input: admission.input,
+    });
+}
+
+async function admitPlainAutomationEventV1(params: Readonly<{
+    accountId: string;
+    caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">;
+    input: AutomationEventAdmitHttpInputV1;
+    hostEvidence: AutomationEventAdmitPlainHostEvidenceV1;
+    serverIdentityId: string;
+    io?: MachineDaemonPresenceSocketServer;
+    serviceFinding?: Readonly<{ active: () => boolean; exactSource: string; anyDatabaseSource: string }>;
+}>): Promise<AutomationEventAdmitHttpResultV1> {
+    const { input, hostEvidence, serverIdentityId, serviceFinding } = params;
     const groups = groupDefinitions(input);
     const occurrenceByGroupKey = new Map(groups.map((group) => {
         const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
@@ -1668,6 +1761,7 @@ export async function admitAutomationEventV1(
         let callerVersion: string;
         let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
+            if (serviceFinding && !serviceFinding.active()) throw new AutomationEventAdmissionError("caller_materialization_not_current");
             const currentCaller = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
                 accountId: params.accountId,
@@ -1987,6 +2081,13 @@ export async function admitAutomationEventV1(
                 : null;
             if (!triggerDefinition || !triggerDefinition.success) {
                 assignGroupResult(results, group, blocked("temporarilyUnavailable"));
+                continue;
+            }
+            if (serviceFinding
+                && triggerDefinition.data.sourceInstanceId !== serviceFinding.exactSource
+                && triggerDefinition.data.sourceInstanceId !== serviceFinding.anyDatabaseSource) {
+                evaluated.delete(group.indexes[0]!);
+                assignGroupResult(results, group, skipped("filtered"));
                 continue;
             }
             if (
