@@ -901,6 +901,67 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
     }
   }));
 
+  it.each(['approved', 'denied', 'read-only', 'cancelled'] as const)(
+    'handles a helper command after its foreground turn ends (%s)', decision => withCodexEngine(async engine => {
+      const { vendor } = engine;
+      const events: AgentSessionRuntimeEvent[] = [];
+      const observed = withRuntimeObserver(engine, event => { events.push(event); });
+      const prompt = 'Start a helper and reply immediately';
+      const session = surface === 'Session' ? await openSession(observed, decision === 'read-only' ? null : prompt) : undefined;
+      const conversation = session ?? await startRun(observed, prompt, {
+        attached: createRunParentSession(observed),
+        ...(decision === 'read-only' ? { permissionMode: 'read-only' } : {}),
+      });
+      try {
+        if (decision === 'read-only') await session?.send(prompt, 'read-only');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        const request = childApprovalRecording.beforeAnswer.find(frame => frame.method === 'item/commandExecution/requestApproval')!.params;
+        const { threadId, turnId, itemId } = request;
+        const child = vendor.openChildModelRequest(threadId!, turnId!, false);
+        await vendor.replay!(childApprovalRecording.beforeAnswer.filter(frame =>
+          frame.method === 'turn/started' || frame.params.item?.type === 'subAgentActivity'));
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+          kind: 'tool-call', toolName: 'SubAgent',
+        })));
+
+        if (decision === 'cancelled') {
+          await conversation.stop();
+          expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+          expect(child.receivedInterrupt()).toBe(true);
+        } else {
+          await vendor.finishTurn();
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        }
+        await vendor.replay!(childApprovalRecording.beforeAnswer.filter(frame => frame.params.item?.type === 'commandExecution'));
+        const reply = vendor.requestCommandApproval(request);
+        if (decision === 'approved' || decision === 'denied') {
+          await expect(Promise.race([
+            reply,
+            vi.waitFor(() => expect(conversation.openAsks).toBe(1)).then(() => 'asked'),
+          ])).resolves.toBe('asked');
+          await conversation.answer(decision);
+          expect(await reply).toBe(decision === 'approved' ? 'accept' : 'decline');
+          expect(conversation.asked).toBe(1);
+        } else {
+          expect(await reply).toBe('decline');
+          expect(conversation.asked).toBe(0);
+        }
+
+        if (decision === 'approved') {
+          await vendor.replay!(childApprovalRecording.afterAnswer.filter(frame => frame.params.item?.type === 'commandExecution'));
+          await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            kind: 'tool-result', toolCallId: itemId, sidechainId: threadId,
+            output: expect.objectContaining({ exitCode: 0 }),
+          })));
+        } else {
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: itemId }));
+        }
+      } finally {
+        await conversation.dispose();
+      }
+    }),
+  );
+
   it('shows an activity-only child and sends the person’s approval back to Codex', async () => {
     await withCodexEngine(async engine => {
       const { vendor } = engine;
@@ -2039,5 +2100,47 @@ it.each([
     const write = engine.vendor.askForTool({ name: 'Bash', input: { command: 'touch sample' } });
     await expect(write).resolves.toBe('refused');
     expect(session.asked).toBe(0);
+  } finally { await session.dispose(); }
+}));
+
+/** Each turn is limited on its own message; the latest launch of a helper decides who answers for it. */
+it.each([
+  { name: 'keeps the limit of the turn that launched it after a freer turn', turns: ['read-only', 'yolo'], launches: [0], asks: false },
+  { name: 'takes the stricter limit of the turn that launched it again', turns: ['default', 'read-only'], launches: [0, 1], asks: false },
+  { name: 'asks when a freer turn launched it again', turns: ['read-only', 'default'], launches: [0, 1], asks: true },
+] as const)('a Codex helper $name', testCase => withCodexEngine(async engine => {
+  const session = await openSession(engine, null);
+  const { vendor } = engine;
+  const request = childApprovalRecording.beforeAnswer.find(frame => frame.method === 'item/commandExecution/requestApproval')!.params;
+  const threadId = request.threadId!;
+  let turnId = request.turnId!;
+  try {
+    for (const [index, permission] of testCase.turns.entries()) {
+      await session.send(`Message ${index}`, permission);
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(index + 1));
+      if (index === 0) {
+        vendor.openChildModelRequest(threadId, turnId, false);
+        await vendor.replay!(childApprovalRecording.beforeAnswer.filter(frame =>
+          frame.method === 'turn/started' || frame.params.item?.type === 'subAgentActivity'));
+      } else if ((testCase.launches as readonly number[]).includes(index)) {
+        // A follow-up message gives the same child thread a new turn below the parent turn that sent it.
+        const previousTurnId = turnId;
+        turnId = `${turnId}-${index}`;
+        await vendor.replay!([
+          { method: 'turn/completed', params: { threadId, turn: { id: previousTurnId, status: 'completed' } } },
+          { method: 'turn/started', params: { threadId, turn: { id: turnId, rootTurnId: '$turn', status: 'inProgress' } } },
+        ]);
+      }
+      await vendor.say(`Answer ${index}`);
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    }
+    const reply = vendor.requestCommandApproval({ ...request, turnId });
+    const first = await Promise.race([reply, vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked')]);
+    expect(first).toBe(testCase.asks ? 'asked' : 'decline');
+    if (testCase.asks) {
+      await session.answer('approved');
+      expect(await reply).toBe('accept');
+    } else expect(session.asked).toBe(0);
   } finally { await session.dispose(); }
 }));

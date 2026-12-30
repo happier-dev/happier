@@ -15,9 +15,19 @@ type NativeChildEvent = Extract<CodexAppServerEventInput, Readonly<{
   kind: 'tool-call' | 'tool-progress' | 'tool-result' | 'message-delta' | 'transcript-agent-message-committed';
 }>>;
 
+type RequestApproval = AgentSessionRuntimeContext['services']['interactions']['requestApproval'];
+export type NativeChildApproval = Readonly<{ requestApproval: RequestApproval; signal: AbortSignal }>;
+
+type NativeChildLaunch = Readonly<{
+  rootTurnId: string;
+  requestApproval: RequestApproval;
+  lifetime: AbortController;
+}>;
+
 /** Translate provider-proven child execution into host custody and isolated transcript output. */
 export function createCodexNativeChildObserver(params: Readonly<{
   parentThreadId(): string | null;
+  bindRootApproval?(turnId: string): RequestApproval | undefined;
   subagents?: AgentSessionRuntimeContext['session']['services']['subagents'];
   logger: Readonly<{ warn(message: string, fields?: Readonly<Record<string, unknown>>): void }>;
   publish(event: NativeChildEvent): void;
@@ -26,7 +36,12 @@ export function createCodexNativeChildObserver(params: Readonly<{
 }>) {
   // Provider lineage admits a child. Foreign threads observed on a shared server do not.
   const nativeChildControl = { stop: true } as const;
-  const nativeChildren = new Map<string, { parentThreadId: string; nickname?: string }>();
+  const nativeChildren = new Map<string, {
+    parentThreadId: string;
+    nickname?: string;
+    turnId?: string;
+    launch?: NativeChildLaunch;
+  }>();
   // The model each child reports for itself, by child thread. It can precede or follow the child's first turn.
   const childModels = new Map<string, string>();
   type NativeChildTurn = {
@@ -89,50 +104,91 @@ export function createCodexNativeChildObserver(params: Readonly<{
       });
     });
   };
+  const bindLaunch = (rootTurnId: string): NativeChildLaunch | undefined => {
+    const requestApproval = params.bindRootApproval?.(rootTurnId);
+    return requestApproval ? { rootTurnId, requestApproval, lifetime: new AbortController() } : undefined;
+  };
+  const registerChild = (childThreadId: string, parentThreadId: string, launchTurnId: string | null, nickname?: string): boolean => {
+    if (childThreadId === parentThreadId) return false;
+    const parent = nativeChildren.get(parentThreadId);
+    if (parentThreadId !== params.parentThreadId() && !parent) return false;
+    const existing = nativeChildren.get(childThreadId);
+    if (existing && existing.parentThreadId !== parentThreadId) return false;
+    const child = existing ?? { parentThreadId };
+    if (nickname && !child.nickname && !nativeChildTurns.has(childThreadId)) child.nickname = nickname;
+    if (launchTurnId && !child.launch && !child.turnId) {
+      // Only a spawn on the exact native parent turn carries the launching authority.
+      if (parent) {
+        const launch = parent.launch;
+        if (parent.turnId === launchTurnId && launch && !launch.lifetime.signal.aborted) {
+          child.launch = { ...launch, lifetime: new AbortController() };
+        }
+      } else {
+        child.launch = bindLaunch(launchTurnId);
+      }
+    }
+    if (!existing) nativeChildren.set(childThreadId, child);
+    return true;
+  };
+
   const registerProvenance = (method: string, notificationParams: unknown): void => {
-    let childThreadId: string | null;
-    let parentThreadId: string | null;
-    let nickname = '';
-    let model: unknown;
+    const threadId = readThreadId(notificationParams);
     if (method === 'thread/started') {
       const nativeThread = readRecord(readRecord(notificationParams)?.thread);
-      childThreadId = readExactCodexProviderSessionId(nativeThread?.id);
+      const childId = readExactCodexProviderSessionId(nativeThread?.id);
       const source = readRecord(readRecord(nativeThread?.source)?.subAgent);
       const spawn = readRecord(source?.thread_spawn);
-      parentThreadId = readExactCodexProviderSessionId(nativeThread?.parentThreadId)
+      const parentId = readExactCodexProviderSessionId(nativeThread?.parentThreadId)
         ?? readExactCodexProviderSessionId(spawn?.parent_thread_id);
-      model = nativeThread?.model;
-      nickname = typeof nativeThread?.agentNickname === 'string' ? nativeThread.agentNickname.trim() : '';
-    } else if (method === 'item/started' || method === 'item/completed') {
+      const nickname = trimStringValue(nativeThread?.agentNickname);
+      if (childId && parentId && registerChild(childId, parentId, null, nickname ?? undefined)) {
+        observeChildModel(childId, nativeThread?.model);
+      }
+    } else if (method === 'turn/started' && threadId) {
+      const child = nativeChildren.get(threadId);
+      const turnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true }) ?? readTurnId(notificationParams);
+      if (!child || !turnId || child.turnId === turnId) return;
+      const rootTurnId = trimStringValue(readRecord(readRecord(notificationParams)?.turn)?.rootTurnId);
+      if (child.turnId || (rootTurnId && child.launch?.rootTurnId !== rootTurnId)) {
+        child.launch?.lifetime.abort();
+        child.launch = rootTurnId ? bindLaunch(rootTurnId) : undefined;
+      }
+      child.turnId = turnId;
+    } else if ((method === 'turn/completed' || method === 'turn/interrupted') && threadId) {
+      const child = nativeChildren.get(threadId);
+      const turnId = readProviderEventTurnId(notificationParams, { allowTopLevelId: true }) ?? readTurnId(notificationParams);
+      if (child && child.turnId === turnId) child.launch?.lifetime.abort();
+    } else if ((method === 'item/started' || method === 'item/completed') && threadId) {
       const item = readProviderEventItemRecord(notificationParams);
-      if (item?.type !== 'subAgentActivity' || item.kind !== 'started') return;
-      childThreadId = readExactCodexProviderSessionId(item.agentThreadId);
-      parentThreadId = readThreadId(notificationParams);
-    } else {
-      return;
-    }
-    if (!childThreadId || !parentThreadId || childThreadId === parentThreadId) return;
-    if (parentThreadId !== params.parentThreadId() && !nativeChildren.has(parentThreadId)) return;
-    if (method === 'thread/started') observeChildModel(childThreadId, model);
-    const existing = nativeChildren.get(childThreadId);
-    if (existing && (existing.parentThreadId !== parentThreadId || existing.nickname || !nickname || nativeChildTurns.has(childThreadId))) return;
-    nativeChildren.set(childThreadId, { parentThreadId, ...(nickname ? { nickname } : {}) });
-  };
-  const observe = (method: string, notificationParams: unknown): Promise<void> | null => {
-    const item = readProviderEventItemRecord(notificationParams);
-    if (item?.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') {
-      const sender = readExactCodexProviderSessionId(item.senderThreadId);
-      if (sender && (sender === params.parentThreadId() || nativeChildren.has(sender)) && Array.isArray(item.receiverThreadIds)) {
+      const turnId = readProviderEventTurnId(notificationParams);
+      if (item?.type === 'subAgentActivity' && item.kind === 'started') {
+        const childId = readExactCodexProviderSessionId(item.agentThreadId);
+        if (childId) registerChild(childId, threadId, turnId);
+      } else if (item?.type === 'collabAgentToolCall' && item.tool === 'spawnAgent'
+        && readExactCodexProviderSessionId(item.senderThreadId) === threadId && Array.isArray(item.receiverThreadIds)) {
         for (const receiver of item.receiverThreadIds) {
           const childId = readExactCodexProviderSessionId(receiver);
-          if (childId && childId !== sender && !nativeChildren.has(childId)) {
-            nativeChildren.set(childId, { parentThreadId: sender });
+          if (childId && registerChild(childId, threadId, turnId) && method === 'item/completed') {
+            // A completed spawn identifies the effective model; a started one only has the requested model.
+            observeChildModel(childId, item.model);
           }
-          // Codex completes a spawn with the child's effective model; a started spawn only has the requested one.
-          if (childId && childId !== sender && method === 'item/completed') observeChildModel(childId, item.model);
         }
       }
     }
+  };
+  const readApproval = (threadId: string, turnId: string): NativeChildApproval | undefined => {
+    const child = nativeChildren.get(threadId);
+    const launch = child?.launch;
+    if (!child || !launch || child.turnId !== turnId || launch.lifetime.signal.aborted) return undefined;
+    return { requestApproval: launch.requestApproval, signal: launch.lifetime.signal };
+  };
+  const stopApproval = (threadId: string): void => nativeChildren.get(threadId)?.launch?.lifetime.abort();
+  const stopApprovals = (): void => {
+    for (const child of nativeChildren.values()) child.launch?.lifetime.abort();
+  };
+
+  const observe = (method: string, notificationParams: unknown): Promise<void> | null => {
+    const item = readProviderEventItemRecord(notificationParams);
     const childThreadId = readThreadId(notificationParams);
     if (item?.type === 'subAgentActivity' && childThreadId
       && (childThreadId === params.parentThreadId() || nativeChildren.has(childThreadId))) {
@@ -228,5 +284,5 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return undefined;
   };
 
-  return { registerProvenance, observe, readRunningChild, readRunningChildren, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
+  return { registerProvenance, observe, readApproval, stopApproval, stopApprovals, readRunningChild, readRunningChildren, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
 }

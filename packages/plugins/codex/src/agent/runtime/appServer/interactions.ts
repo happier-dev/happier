@@ -31,6 +31,8 @@ import {
 } from '../core/requestUserInputQuestions.js';
 import { buildCodexPermissionChoices, readCodexFileChangeExtent, resolveCodexNativeCommandDecision } from '../core/permissionChoices.js';
 
+import type { NativeChildApproval } from './nativeChildren.js';
+
 type InteractionUi = Pick<AgentSessionRuntimeContext['services']['interactions'], 'requestApproval' | 'askQuestions'>;
 type SessionMcp = Pick<
   NonNullable<AgentSessionRuntimeContext['services']['sessions']['current']>['mcp'],
@@ -75,7 +77,7 @@ function mapApprovalDecision(
 }
 
 async function requestApproval(
-  ui: InteractionUi | undefined,
+  ask: InteractionUi['requestApproval'] | undefined,
   input: Readonly<{
     title: string;
     description?: string;
@@ -87,7 +89,7 @@ async function requestApproval(
   }>,
   signal?: AbortSignal,
 ): Promise<InteractionTransientApprovalResultV1> {
-  if (!ui) {
+  if (!ask) {
     return {
       requestId: randomUUID(),
       kind: 'approval',
@@ -96,7 +98,7 @@ async function requestApproval(
   }
   try {
     const nativeChoices = input.nativeChoices ?? buildCodexPermissionChoices(randomUUID());
-    return await ui.requestApproval({
+    return await ask({
       kind: 'approval',
       title: input.title,
       nativeChoices,
@@ -293,6 +295,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   onAsyncQuestionDeliveryError?: (error: unknown) => void;
   getThreadId(): string | null;
   isChildThread?(threadId: string): boolean;
+  readChildApproval?(threadId: string, turnId: string): NativeChildApproval | undefined;
   mcpServerKeys?: ReadonlyMap<string, string>;
 }>): (raw: unknown) => boolean {
   const matchesCurrentThread = (value: unknown): value is RecordLike => {
@@ -303,6 +306,16 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   const matchesOwnThread = (value: unknown): value is RecordLike => {
     const threadId = readString(readRecord(value)?.threadId);
     return threadId !== null && (threadId === params.getThreadId() || params.isChildThread?.(threadId) === true);
+  };
+  const requestOwnedApproval = (raw: RecordLike, input: Parameters<typeof requestApproval>[1], signal?: AbortSignal) => {
+    const threadId = readString(raw.threadId);
+    if ((threadId !== null && threadId === params.getThreadId()) || !params.readChildApproval) {
+      return requestApproval(params.ui?.requestApproval, input, signal);
+    }
+    const turnId = readString(raw.turnId);
+    const child = threadId && turnId ? params.readChildApproval(threadId, turnId) : undefined;
+    return requestApproval(child?.requestApproval, input,
+      child ? (signal ? AbortSignal.any([signal, child.signal]) : child.signal) : signal);
   };
   type RequestMessage = Readonly<{ id?: unknown }>;
   type TrackedRequestHandler = (
@@ -441,7 +454,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       const host = readString(network?.host);
       const protocol = readString(network?.protocol);
       const networkDestination = host && protocol ? `${host} (${protocol})` : host;
-      const result = await requestApproval(params.ui, {
+      const result = await requestOwnedApproval(raw, {
         title: 'Allow Codex command execution?',
         nativeChoices,
         ...(reason ? { description: reason } : {}),
@@ -473,7 +486,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       // A request for a whole folder is a different question than the files in it.
       const sessionExtent = grantRoot ? [] : readCodexFileChangeExtent(subjectInput.changes);
       const allowSessionPersistence = sessionExtent.length > 0;
-      const result = await requestApproval(params.ui, {
+      const result = await requestOwnedApproval(raw, {
         title: 'Allow Codex file changes?',
         nativeChoices: buildCodexPermissionChoices(randomUUID(), undefined, sessionExtent),
         ...(reason ? { description: reason } : {}),
@@ -501,7 +514,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         ...(requestedPermissions?.network ? { network: toJsonValue(requestedPermissions.network) } : {}),
         ...(requestedPermissions?.fileSystem ? { fileSystem: toJsonValue(requestedPermissions.fileSystem) } : {}),
       };
-      const result = await requestApproval(params.ui, {
+      const result = await requestOwnedApproval(raw, {
         title: 'Allow additional Codex permissions?',
         ...(readString(raw.reason) ? { description: readString(raw.reason)! } : {}),
         toolName: 'codex_permissions',
@@ -528,7 +541,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
           });
           return choice ? { answers: { [choice.questionId]: { answers: [choice.label] } } } : { answers: {} };
         };
-        const result = await requestApproval(params.ui, {
+        const result = await requestOwnedApproval(raw, {
           title: 'Codex needs your approval',
           nativeChoices: buildCodexApprovalQuestionChoices(randomUUID(), raw.questions),
           toolName: subject?.name ?? `codex_request_user_input_approval:${randomUUID()}`,

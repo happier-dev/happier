@@ -450,7 +450,7 @@ export type CodexAppServerRuntimeHost = Readonly<{
   }>): Promise<unknown>;
   accountUsage?: CodexAppServerAccountUsageService;
   subagents?: AgentSessionRuntimeContext['session']['services']['subagents'];
-  ui?: Pick<AgentSessionRuntimeContext['services']['interactions'], 'requestApproval' | 'askQuestions'>;
+  ui?: Pick<AgentSessionRuntimeContext['services']['interactions'], 'requestApproval' | 'askQuestions' | 'bindNativeChildApproval'>;
   sendUserMessage?(request: Readonly<{ idempotencyKey: string; text: string; toolCallId: string }>): Promise<void>;
   mcp?: Pick<
     NonNullable<AgentSessionRuntimeContext['services']['sessions']['current']>['mcp'],
@@ -2065,6 +2065,11 @@ export function createCodexAppServerRuntime(
 
   const nativeChildren = createCodexNativeChildObserver({
     parentThreadId: () => threadId,
+    bindRootApproval: (providerTurnId) => {
+      const activeTurn = pendingTurn;
+      if (disposed || !activeTurn || activeTurn.agentTurnId !== providerTurnId || activeTurn.interruptionReason) return undefined;
+      return params.host.ui?.bindNativeChildApproval?.(activeTurn.sessionTurnId);
+    },
     subagents: params.host.subagents,
     logger: params.host.logger,
     // Runs route live helper text through the active turn. Helper cards have an independent lifecycle.
@@ -2638,6 +2643,7 @@ export function createCodexAppServerRuntime(
       nativeChildren.registerProvenance(method, notificationParams);
     });
     nextClient.onExit((result) => {
+      nativeChildren.stopApprovals();
       if (disposed || unexpectedExitPublished) return;
       unexpectedExitPublished = true;
       const exitDescription = result.signal
@@ -2688,6 +2694,7 @@ export function createCodexAppServerRuntime(
       },
       getThreadId: () => threadId,
       isChildThread: nativeChildren.isChildThread,
+      ...(params.host.ui?.bindNativeChildApproval ? { readChildApproval: nativeChildren.readApproval } : {}),
       mcpServerKeys,
     });
     nextClient.registerNotificationHandler('account/rateLimits/updated', (notificationParams) => {
@@ -4009,6 +4016,7 @@ export function createCodexAppServerRuntime(
   };
 
   const cancelTurn = async (reason: CodexAppServerTurnCancelReason): Promise<void> => {
+    nativeChildren.stopApprovals();
     const activeTurn = pendingTurn;
     if (!activeTurn) {
       setActive(false);
@@ -4107,6 +4115,7 @@ export function createCodexAppServerRuntime(
 
   const resetOrDisposeRuntime = async (): Promise<void> => {
     disposed = true;
+    nativeChildren.stopApprovals();
     publishSteerAvailability();
     activeInputBinding?.dispose();
     modelsBinding?.dispose();
@@ -4366,6 +4375,7 @@ export function createCodexAppServerRuntime(
       const child = nativeChildren.readRunningChild(request.toolId);
       if (!child) return { status: 'not_running' };
       if (!client) return { status: 'unavailable' };
+      nativeChildren.stopApproval(child.threadId);
       try {
         await requestCodexTurnInterrupt({ client, logger: params.host.logger, threadId: child.threadId, turnId: child.turnId, signal: options?.signal });
         return { status: 'requested' };
