@@ -88,8 +88,7 @@ describe('pointing at what is counted', () => {
         await act(async () => page.press(pagePart('.buy')));
         expect(screen.findByTestId('page-event.counted')).not.toBeNull();
         expect(rules(page)).toEqual([]);
-        await screen.pressByTestIdAsync('page-event.anyway');
-        expect(rules(page)).toHaveLength(1);
+        expect(screen.findByTestId('page-event.confirm')).toBeNull();
     });
 
     it('stays open and says why when publishing was refused', async () => {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { BrowserDiagnosticsEvalRequestV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { chromium } from 'playwright';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { buildPageEditPreviewBundle } from '../../../../../scripts/buildPageEditPreviewBundle.mjs';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -79,6 +79,14 @@ it('reads the pressed part from Today, previews its edit, and keeps the original
             expect(pressed.part.rect).toEqual({ x: box!.x * imageScale, y: box!.y * imageScale,
                 width: box!.width * imageScale, height: box!.height * imageScale });
             expect(pressed.part.pageColors).toContain('rgb(20, 40, 60)');
+            void preview.picker.watchHover();
+            await page.locator('#link').hover();
+            await vi.waitFor(() => expect(preview.picker.hoveredPart.getSnapshot()).toMatchObject({ kind: 'link', words: 'Checkout' }));
+            preview.picker.pointer(false);
+            expect(preview.picker.hoveredPart.getSnapshot()).toBeNull();
+            preview.picker.pointer(true);
+            await page.locator('#buy').hover();
+            await vi.waitFor(() => expect(preview.picker.hoveredPart.getSnapshot()).toMatchObject({ words: 'Buy today' }));
             await page.locator('#email').fill('typed-private-value');
             await page.locator('#email').evaluate(element => Object.defineProperty(element, 'value', {
                 get() { throw new Error('Part facts read a live field value'); },

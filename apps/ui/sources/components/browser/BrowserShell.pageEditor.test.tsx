@@ -1,7 +1,8 @@
+import { BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import type { DeploymentReadTransportV1 } from '@happier-dev/deployments';
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen } from '@/dev/testkit';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
@@ -12,7 +13,9 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 
 import { BrowserShell } from './BrowserShell';
 import { BrowserViewHost } from './BrowserViewHost';
-import { openPageEditor } from './pageEditor/openPageEditor';
+import { createBrowserDiagnosticsUiStore } from '@/sync/domains/browser/diagnostics/store';
+import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
+import { openPageEditor, type OpenPageEditorRequest } from './pageEditor/openPageEditor';
 
 const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
 const transport = vi.hoisted(() => ({
@@ -41,26 +44,53 @@ function managedPage() {
     return events.reduce((state, event) => reducer.applyBrowserControlEvent(state, event), reducer.createBrowserControlState());
 }
 
-function Browser() {
+type BrowserProps = Partial<React.ComponentProps<typeof BrowserShell>>;
+
+function Browser(props: BrowserProps) {
     const [context, setContext] = React.useState(createBrowserContextState);
     const latest = React.useRef(context);
     latest.current = context;
     const capture = React.useMemo(() => createBrowserAnnotationCaptureProvider({ captureScreenshot: async () => ({ ok: true,
         snapshot: { bytes: new Uint8Array([1]), mimeType: 'image/png', width: 40, height: 30, sizeBytes: 1 } }) }), []);
-    return <BrowserShell browserSessionId="browser" platform="web" state={managedPage()} accountLifetime={lifetime} onCommand={() => {}} testID="browser-shell" browserContext={{
+    return <BrowserShell browserSessionId="browser" platform="web" state={managedPage()} accountLifetime={lifetime} onCommand={() => {}} testID="browser-shell" {...props} browserContext={{
         state: context, readState: () => latest.current, onStateChange: setContext, attachmentsUploadsEnabled: true, annotationCaptureProvider: capture, accountScope: lifetime.scope,
         contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserPageReference', 'browserAnnotation'], supportedAdapterKinds: ['chromiumSidecar'],
             screenshot: { supported: true, requiresAttachmentUploads: true }, text: { maxSelectionChars: 2048, maxSummaryChars: 8192 }, disabledReasons: [], policyDeniedReasons: [] },
         commitAnnotation: async () => ({ ok: false, reason: 'not_attached' }),
     }} />;
 }
-const browser = () => renderScreen(<Browser />);
-const openEditor = () => act(async () => { await openPageEditor({ projectSourceId: 'site', environmentId: 'production', address }, { lifetime, open: async (_target, { onOpened }) => {
+const browser = (props: BrowserProps = {}) => renderScreen(<Browser {...props} />);
+const openEditor = (more: Partial<OpenPageEditorRequest> = {}) => act(async () => { await openPageEditor({ projectSourceId: 'site', environmentId: 'production', address, ...more }, { lifetime, open: async (_target, { onOpened }) => {
     onOpened({ browserSessionId: 'browser', viewId: 'shop' });
     return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
 } }); });
 
+/** The computer's side of the page: a button that is pressed, and written into with the second press until `leave`. */
+function managedPageWithButton() {
+    const part = { kind: 'button', tag: 'button', partName: 'Buy', words: 'Buy', target: { kind: 'selector', selector: '#buy', matchCount: 1 }, styles: {},
+        rect: { x: 1, y: 2, width: 30, height: 20 }, fallback: null, matchCount: 1, parents: [], previous: null, next: null, pageColors: [], linkAddress: null, imageAddress: null, sameParts: 1 };
+    const written = Promise.withResolvers<unknown>(), nothingMore = new Promise<never>(() => {});
+    const answers: Record<string, unknown> = { pick: { kind: 'picked', part }, write: { kind: 'writing' }, awaitWriting: written.promise, follow: nothingMore, hover: nothingMore };
+    const execute = async (_id: string, raw: unknown) => {
+        const request = raw as BrowserDiagnosticsEvalRequestV1;
+        const command: { kind?: string } = JSON.parse(/document, (\{[^\n]*\})/u.exec(request.expression)?.[1] ?? '{}');
+        const reply = await (answers[command.kind ?? ''] ?? { kind: 'applied' });
+        return { ok: true as const, result: BrowserDiagnosticsEvalResultV1Schema.parse({ v: 1, evalRequestId: request.evalRequestId, viewId: request.viewId,
+            navigationGeneration: request.navigationGeneration, status: 'completed', tier: 'cdp', audited: true, result: { type: 'string', value: JSON.stringify(reply) } }) };
+    };
+    return {
+        leave: (text: string) => written.resolve({ kind: 'written', text }),
+        props: {
+            browserDiagnostics: { state: createBrowserDiagnosticsUiStore(), executeForManagedDocument: (_scope, ...args) => execute(args[0], args[1]),
+                requestEval: () => false, requestGetProperties: () => false, requestReleaseObjectGroup: () => false },
+            streamedBrowserRuntime: { machineName: null, playerState: null, input: { sourceId: 'source', streamId: 'stream', send: () => {},
+                viewport: { width: 1280, height: 800, deviceScaleFactor: 1, emulation: { kind: 'fitViewer' } } } },
+        } satisfies BrowserProps,
+    };
+}
+
 describe('changing a page in the Browser', () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
     beforeEach(() => {
         transport.readEnvironment.mockResolvedValue({ ok: false, failure: { code: 'not_found', retryable: false } });
         transport.listEnvironments.mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } });
@@ -87,6 +117,36 @@ describe('changing a page in the Browser', () => {
         await screen.pressByTestIdAsync('page-editor.close');
         expect(screen.findByTestId('page-editor.row')).toBeFalsy();
         expect(Boolean(screen.findByTestId('browser-shell-bottom-bar'))).toBe(width === 390);
+    });
+
+    it.each([390, 1440])('only shows who gets which page and leaves the page under the pointer at width %i', async (width) => {
+        windowSize.width = width;
+        const screen = await browser();
+        await openEditor({ look: { versionId: 'a', us: true, names: [], share: 0 } });
+        expect(screen.findByTestId('page-look')).toBeTruthy();
+        expect(screen.findByTestId('browser-shell-address')).toBeTruthy();
+        expect(screen.findByTestId('page-editor.row')).toBeFalsy();
+        expect(screen.findByTestId('page-editor.stage')).toBeFalsy();
+        expect(screen.root.findByType(BrowserViewHost).props.onPagePress).toBeUndefined();
+        await screen.pressByTestIdAsync('page-look.back');
+        expect(screen.findByTestId('page-look')).toBeFalsy();
+    });
+
+    it('says that somebody types on the page, so that the keys go to its own text', async () => {
+        windowSize.width = 1440;
+        // The number fields ask the browser's own element type, which this renderer lacks.
+        vi.stubGlobal('HTMLInputElement', class {});
+        const page = managedPageWithButton();
+        const screen = await browser(page.props);
+        await openEditor();
+        const press: PageEditorPress = screen.root.findByType(BrowserViewHost).props.onPagePress;
+        await act(async () => { await press({ x: 5, y: 5 }); });
+        await vi.waitFor(() => expect(screen.findByTestId('page-editor.selected')).toBeTruthy());
+        expect(press.writing).toBe(false);
+        await act(async () => { void press({ x: 5, y: 5 }); });
+        await vi.waitFor(() => expect(press.writing).toBe(true));
+        await act(async () => { page.leave('Buy now'); });
+        await vi.waitFor(() => expect(press.writing).toBe(false));
     });
 
     it('stops changing the page when somebody marks it up', async () => {

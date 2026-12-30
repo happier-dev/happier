@@ -38,6 +38,7 @@ import { BrowserSoftKeyboardButton } from '../streamed/BrowserSoftKeyboardButton
 import { useBrowserSoftKeyboard } from '../streamed/useBrowserSoftKeyboard';
 import { useBrowserViewerViewport } from '../streamed/useBrowserViewerViewport';
 import { buildBrowserStreamSidebandControl, buildBrowserViewerInput } from './browserStreamSidebandControl';
+import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
 import { mapLiveStreamPointToContent } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -300,7 +301,7 @@ function BrowserStreamInput(props: Readonly<{
     content: BrowserStreamedPageRect;
     /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
     probeEditable: boolean;
-    onPagePress?: ((point: LiveStreamPoint) => void) & Readonly<{ writing?: boolean }>;
+    onPagePress?: PageEditorPress;
     controls: RemoteViewerStageControls;
     keyboard?: RemoteViewerKeyboard;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
@@ -444,7 +445,7 @@ export function BrowserStreamedTarget(props: Readonly<{
      */
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     /** Takes presses in picture pixels while the page editor is picking. */
-    onPagePress?: ((point: LiveStreamPoint) => void) & Readonly<{ writing?: boolean }>;
+    onPagePress?: PageEditorPress;
     /** The page's host for the page's own dialogs ("localhost:5173 says"). */
     pageHost?: string | null;
     /** A person is driving the page; when that is not this viewer, another viewer answers the page. */
@@ -493,10 +494,12 @@ export function BrowserStreamedTarget(props: Readonly<{
     const phone = useSurfaceStateSize() === 'phone';
     const precisePrimaryPointer = useHappierPrecisePrimaryPointer(Platform.OS);
     const [mouseInPage, setMouseInPage] = React.useState(false);
+    const pagePointer = props.onPagePress?.pointer;
     const onPointerEnter = React.useCallback((event: PointerEvent) => {
         setMouseInPage(event.nativeEvent.pointerType === 'mouse');
-    }, []);
-    const onPointerLeave = React.useCallback(() => setMouseInPage(false), []);
+        pagePointer?.(true);
+    }, [pagePointer]);
+    const onPointerLeave = React.useCallback(() => { setMouseInPage(false); pagePointer?.(false); }, [pagePointer]);
     const canShowHoveredLink = !phone && precisePrimaryPointer && surfaceState === 'live';
     const hoveredLink = canShowHoveredLink && controlling && pageRect && pageShape && mouseInPage ? input?.hoveredLink : null;
     const viewerActions = React.useRef<RemoteViewerHostActions | null>(null);

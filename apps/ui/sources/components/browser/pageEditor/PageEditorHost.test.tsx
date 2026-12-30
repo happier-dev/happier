@@ -37,9 +37,9 @@ const view = {
 async function browser() {
     const slot = createPageEditorSlot();
     const handle = React.createRef<Handle>();
-    const reported: boolean[] = [];
+    const reported: unknown[] = [];
     const screen = await renderScreen(<>
-        <PageEditorMount slot={slot} handleRef={handle} onEditingChange={(editing) => reported.push(editing)} view={view} lifetime={lifetime} title="Shop" compact={false} />
+        <PageEditorMount slot={slot} handleRef={handle} onEditingChange={(mode) => reported.push(mode)} view={view} lifetime={lifetime} title="Shop" compact={false} />
         <PageEditorChrome slot={slot} address={null} />
         <PageEditorOverPage slot={slot} />
     </>);
@@ -53,7 +53,7 @@ describe('changing a page in the Browser', () => {
         expect(screen.findByTestId('page-editor.unavailable')).not.toBeNull();
         await screen.pressByTestIdAsync('page-editor.not-ready.close');
         expect(screen.findByTestId('page-editor.unavailable')).toBeNull();
-        expect(reported).not.toContain(true);
+        expect(reported).not.toContain('change');
     });
 
     it('puts the editor over the page that was opened for it and takes it away on close', async () => {
@@ -63,9 +63,9 @@ describe('changing a page in the Browser', () => {
             return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
         } }); });
         expect(screen.findByTestId('page-editor.stage')).not.toBeNull();
-        expect(reported.at(-1)).toBe(true);
+        expect(reported.at(-1)).toBe('change');
         await screen.pressByTestIdAsync('page-editor.close');
         expect(screen.findByTestId('page-editor.stage')).toBeNull();
-        expect(reported.at(-1)).toBe(false);
+        expect(reported.at(-1)).toBeNull();
     });
 });

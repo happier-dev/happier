@@ -1,4 +1,5 @@
 import { createPageEditLoader, type PageEditResult, type PageEditSelection } from '../../../../../../../packages/visitor-script/src/pageEdits';
+import { createPageHover } from './hoverPage';
 import { createPageSelectionRect } from './selectionRectPage';
 import { createPageWriting } from './writeOnPage';
 import { readPagePart, type CollectPagePartReferences } from './partFactsPage';
@@ -47,16 +48,21 @@ function createRuntime(document: Document, owner: string) {
 
     const writing = createPageWriting(document, loader.pauseObservation);
     const selection = createPageSelectionRect(document, writing.cancel);
+    let hover: ReturnType<typeof createPageHover> | undefined;
+    // Counting can target parts that exist only in the published variant.
+    const readPart = <T>(read: () => T) => visual?.assetScope ? read() : loader.readWithoutEdits(read);
     return {
         owner,
         selection,
         writing,
         pick(request: Extract<PageEditorPreviewRequest, { kind: 'pick' }>, collect: CollectPagePartReferences) {
             selection.clear();
-            // Counting can target parts that exist only in the published variant.
-            const readPart = visual?.assetScope ? <T>(read: () => T) => read() : loader.readWithoutEdits;
             return readPagePart(document, request.point, collect, readPart,
                 (element, rect) => selection.pick(request.selectionId, element, rect, request.keepSelectionVisibleOnResize));
+        },
+        hover(collect: CollectPagePartReferences) {
+            hover ??= createPageHover(document);
+            return hover.next(point => writing.active() ? unavailable : readPagePart(document, point, collect, readPart, () => {}));
         },
         async apply(request: Extract<PageEditorPreviewRequest, { kind: 'apply' }>): Promise<PageEditorPreviewReply> {
             writing.cancel();
@@ -98,6 +104,7 @@ function createRuntime(document: Document, owner: string) {
             }
         },
         dispose() {
+            hover?.dispose();
             selection.clear();
             clearAttempt();
             loader.dispose();
@@ -146,5 +153,6 @@ export async function runPageEditPreview(
         Reflect.set(document, previewKey, current);
     }
     if (request.kind === 'pick') return collect ? current.pick(request, collect) : unavailable;
+    if (request.kind === 'hover') return collect ? current.hover(collect) : unavailable;
     return request.kind === 'apply' ? current.apply(request) : current.event(request);
 }

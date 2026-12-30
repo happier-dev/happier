@@ -124,6 +124,12 @@ export type PageEditorCopy = Readonly<{
     goOn: string;
     pictureToday: string;
     pictureNew: string;
+    seenAs: string;
+    visitorOutside: string;
+    /** Holds {count}. */
+    oneOf: string;
+    backToFlag: string;
+    todaysSecret: string;
     waitsForApproval: string;
     openApproval: string;
     changedMeanwhile: string;
@@ -152,7 +158,6 @@ export type PageEditorCopy = Readonly<{
     countedAlready: string;
     countedAsOne: string;
     countedAsMany: string;
-    countAnyway: string;
     whatCounts: string;
     pressed: string;
     sent: string;
@@ -267,6 +272,7 @@ export function createPageEditorTranslations({ linesOfCodeOne, linesOfCodeMany, 
             somebodySees: fillTranslation<{ words: string }>(copy.somebodySees),
             somebodyOpens: fillTranslation<{ path: string }>(copy.somebodyOpens),
             inVersion: fillTranslation<{ letter: string }>(copy.inVersion),
+            oneOf: fillTranslation<{ count: number }>(copy.oneOf),
             countedNow: fillTranslation<{ count: number }>(copy.countedNow),
             countedHere: fillTranslation<{ name: string }>(copy.countedHere),
         },

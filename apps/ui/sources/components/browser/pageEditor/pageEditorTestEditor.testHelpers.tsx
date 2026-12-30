@@ -23,7 +23,7 @@ export function createTestPage(entries: readonly PageEditorEntry[] = []) {
         return {
             availability: { kind: 'ready', environmentId: 'env-production' }, openManaged: async () => ({ kind: 'ok' }), pick: async () => ({ kind: 'noElement' }),
             writing: false, writeOnPage: async () => ({ kind: 'unavailable' }),
-            selectedPart, selectedRect: still, hoverRect: still, clearSelection: () => { part = null; tell(); }, deviceShown: 'computers',
+            selectedPart, selectedRect: still, hoveredPart: still, clearSelection: () => { part = null; tell(); }, deviceShown: 'computers',
             versions: snapshot.versions, activeVersionId: snapshot.activeVersionId, draft: snapshot.draft, selectVersion: source.selectVersion, addVersion: source.addVersion,
             change: (command) => source.change(command, { kind: 'person' }), takeScriptsOut: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
             preview: {}, blocked: null, where: 'thisPage', setWhere: () => {}, whereChoices: [], publishState: 'never',

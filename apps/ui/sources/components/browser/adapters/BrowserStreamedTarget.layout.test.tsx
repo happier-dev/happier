@@ -79,7 +79,8 @@ it('draws a controlling mouse viewer’s destination inside the picture and hide
 
 it.each([false, true])('picks a press from the displayed page while scroll still reaches Chrome (controlling=%s)', async controlling => {
   const runtime = watchedRuntime();
-  const pick = Object.assign(vi.fn(), { writing: false });
+  const pointer = vi.fn();
+  const pick = Object.assign(vi.fn(), { writing: false, pointer });
   const send = vi.fn();
   const sendInput = vi.fn();
   const view = (editing: boolean) => <BrowserStreamedTarget
@@ -89,6 +90,9 @@ it.each([false, true])('picks a press from the displayed page while scroll still
   const screen = await renderScreen(view(true));
   try {
     await act(async () => screen.findHostByTestId('edit-press-live')!.props.onLayout({ nativeEvent: { layout: { width: 800, height: 500 } } }));
+    await act(async () => screen.findHostByTestId('edit-press-live')!.props.onPointerLeave());
+    await act(async () => screen.findHostByTestId('edit-press-live')!.props.onPointerEnter({ nativeEvent: { pointerType: 'mouse' } }));
+    expect(pointer.mock.calls).toEqual([[false], [true]]);
     const press = async () => act(async () => {
       const input = screen.findHostByTestId('edit-press-input-capture')!;
       input.props.onFocus();

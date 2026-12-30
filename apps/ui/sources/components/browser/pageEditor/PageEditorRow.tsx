@@ -11,13 +11,14 @@ import type { PageEditor, PageEditorSelection } from '@/sync/domains/browser/pag
 import { t } from '@/text';
 
 import { publishStateWords } from './publishWords';
+import type { PageEditorMode } from './usePageEditorHost';
 
 const MOST_VERSIONS = 4;
 
 type Props = Readonly<{
     editor: PageEditor;
     /** `count`: the person points at what visitors do, and nothing on the page changes. */
-    mode: 'change' | 'count';
+    mode: Exclude<PageEditorMode, 'look'>;
     onPublish: () => void;
     onClose: () => void;
 }>;

@@ -15,7 +15,7 @@ import type { DeploymentVersionHistoryView } from './deploymentVersionViews';
 import { whoWords } from './versionWords';
 
 /** A change laid over the live page: what it changes, and the way back to the page to change it again. */
-export type FlagPageChange = Readonly<{ entries: readonly PageEditorEntry[]; onChange?: () => void; onMakePartOfCode?: () => void; /** It couldn't be read; asks for it again. */ again?: () => void }>;
+export type FlagPageChange = Readonly<{ entries: readonly PageEditorEntry[]; onChange?: () => void; /** Shows the live page as different people get it. */ onLook?: () => void; onMakePartOfCode?: () => void; /** It couldn't be read; asks for it again. */ again?: () => void }>;
 
 export type FlagCodeLine = Readonly<{ path: string; line: number; text: string }>;
 

@@ -23,7 +23,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     firstTest: "最初のテストを始める",
     testsEmptyTitle: "どのページが好まれる？",
     testsEmptyBody: "試したいことを伝えてください。エージェントがページを作り、訪問者の一部ずつに見せて、いちばん良いものを残せます。",
-    flagsEmptyTitle: "まず自分で見る",
+    flagsEmptyTitle: "まず自分たちだけに見せる",
     flagsEmptyBody: "次に訪問者100人のうち10人、それから全員に。ワンタップで元に戻せます。",
     flagsPurpose: "アプリに入っているものと、すでに見ている人。",
     flagsProtect: "フラグは表示するか隠すかだけです。保護はしません。誰が何をできるかは、引き続きアプリが決めます。",

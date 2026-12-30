@@ -9,12 +9,13 @@ import { PageEditorPhoneBar, PageEditorRow } from '@/components/browser/pageEdit
 import { usePageEditorScreen } from '@/components/browser/pageEditor/pageEditorScreen';
 import { PageEditorFoot } from '@/components/browser/pageEditor/PageEditorFoot';
 import { PageEditorStage } from '@/components/browser/pageEditor/PageEditorStage';
+import { PageLookBar, PageLookFoot } from '@/components/browser/pageEditor/PageLook';
 import { PageEventPanel } from '@/components/browser/pageEditor/PageEventPanel';
 import { Text } from '@/components/ui/text/Text';
 import type { PageEditor, PageEditorAuthor, PageEditorEntry, PageEditorPart, PageEditorPreviewResult, PageEditorRect, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 
-export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already'] as const;
+export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'look', 'look-some'] as const;
 export type PageEditorSpecimenState = (typeof PAGE_EDITOR_STATES)[number];
 
 const PERSON: PageEditorAuthor = { kind: 'person', accountId: 'account-jule' };
@@ -52,19 +53,20 @@ const PREVIEW: Record<string, PageEditorPreviewResult> = { gift: { kind: 'applie
 
 const drawn = (title: string, fill: string, corner: number) => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#f0e1cb"/><rect x="40" y="60" width="340" height="340" rx="12" fill="#d17a32" opacity=".4"/><text x="420" y="130" font-family="sans-serif" font-weight="700" font-size="26" fill="#3a2a1e">${title}</text><rect x="420" y="230" width="170" height="52" rx="${corner}" fill="${fill}"/></svg>`)}`;
 
-function rectStore(initial: PageEditorRect | null = null) {
-    let rect = initial;
+function store<T extends PageEditorRect | PageEditorPart>() {
+    let rect: T | null = null;
     const listeners = new Set<() => void>();
-    return { getSnapshot: () => rect, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, set: (next: PageEditorRect | null) => { rect = next; listeners.forEach((listener) => listener()); } };
+    return { getSnapshot: () => rect, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, set: (next: T | null) => { rect = next; listeners.forEach((listener) => listener()); } };
 }
 
 /** The page editor over a drawn shop page: every state without a Browser, a Home or an agent (lab agents-at-work-1227, stories 14 and 15). */
 export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecimenState }>) {
     const phone = useWindowDimensions().width < 600;
     const counting = state.startsWith('count');
+    const looking = state === 'look' ? { versionId: 'a', us: true, names: [], share: 0 } : state === 'look-some' ? { versionId: 'a', us: true, names: [], share: 10 } : null;
     const [source] = React.useState(() => createPageEditorVersions([{ id: 'a', entries: counting || ['empty', 'part', 'part-text'].includes(state) ? [] : ENTRIES }]));
     const snapshot = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
-    const [stores] = React.useState(() => ({ selected: rectStore(), hover: rectStore() }));
+    const [stores] = React.useState(() => ({ selected: store<PageEditorRect>(), hover: store<PageEditorPart>() }));
     const [selected, setSelected] = React.useState<PageEditorPart | null>(null);
     const [tries, setTries] = React.useState(0);
     // What is counted belongs to the page as it is pressed, today's or the tested one, not to a version of this draft.
@@ -80,7 +82,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     const eventId = snapshot.draft.entries.find((candidate) => candidate.payload.kind === 'event')?.id;
     const editor: PageEditor = {
         availability: { kind: 'ready', environmentId: 'env-production' }, openManaged: async () => ({ kind: 'ok' }), pick: async () => ({ kind: 'noElement' }), writing: false, writeOnPage: async () => ({ kind: 'unavailable' }),
-        selectedPart: selected, selectedRect: stores.selected, hoverRect: stores.hover, clearSelection: () => select(null), deviceShown: phone ? 'phones' : 'computers',
+        selectedPart: selected, selectedRect: stores.selected, hoveredPart: stores.hover, clearSelection: () => select(null), deviceShown: phone ? 'phones' : 'computers',
         ...(counting ? { versions: [{ id: 'b', entries: [] }], activeVersionId: shown, selectVersion: (id: PageEditorSelection) => { select(null); setShown(id); } } : { versions: snapshot.versions, activeVersionId: snapshot.activeVersionId, selectVersion: source.selectVersion }), draft: snapshot.draft, addVersion: source.addVersion,
         change: (command) => source.change(command, PERSON), takeScriptsOut: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
         preview: { ...PREVIEW, ...(state === 'publish-lost' ? { button: { kind: 'partNotFound' as const } } : {}), ...(eventId ? { [eventId]: { kind: 'eventCount' as const, count: tries } } : {}) }, blocked: null,
@@ -94,6 +96,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     const screen = usePageEditorScreen(editor, { tab: state === 'changes' ? 'changes' : state.startsWith('code') ? 'code' : 'change', open: state === 'changes' || state.startsWith('code') || state.startsWith('part') });
     const first: PartName | null = state === 'part' || state === 'count-already' || state === 'answer' ? 'button' : state === 'part-text' ? 'link' : state === 'count-new' || state === 'count-tried' ? 'link' : state === 'count-form' ? 'form' : null;
     React.useEffect(() => { const timer = setTimeout(() => {
+        if (looking) source.selectVersion('today');
         if (first) select(first);
         if (state === 'count-tried') setTries(1);
         if (state.startsWith('publish')) publish();
@@ -104,7 +107,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     const look = (name: PartName) => Object.fromEntries(snapshot.previewEntries.flatMap((candidate) => candidate.payload.kind === 'style' && !candidate.hidden && JSON.stringify(candidate.payload.target) === JSON.stringify(PARTS[name].target)
         ? [[candidate.payload.property.replace(/-(\w)/g, (_, letter: string) => letter.toUpperCase()), /^[\d.]+px$/.test(candidate.payload.value) ? Number.parseFloat(candidate.payload.value) : candidate.payload.value]] : []));
     const at2 = (name: PartName) => ({
-        onPress: () => press(name), onHoverIn: () => measure(name, stores.hover.set), onHoverOut: () => stores.hover.set(null),
+        onPress: () => press(name), onHoverIn: () => measure(name, (rect) => stores.hover.set({ ...parts[name], rect })), onHoverOut: () => stores.hover.set(null),
         ref: (node: View | null) => { if (node) nodes.current[name] = node; },
     });
     const say = counting ? null : { agentId: 'claude', agentName: 'Claude', send: async () => true, stop: () => {}, openSession: () => {} };
@@ -114,9 +117,10 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
             {counting ? <PageEventPanel screen={screen} path="/shop/teapot" phone={phone} counted={counted} onCancel={() => select(null)} onPublish={async () => ({ kind: 'ok' })} /> : null}
         </PageEditorPanel>
     );
+    const address = <View style={styles.address}><Text variant="body" numberOfLines={1}>littlekiln.example/shop/teapot</Text></View>;
     return (
         <View testID="page-editor-specimen" style={styles.root}>
-            {phone ? <PageEditorPhoneBar editor={editor} mode={counting ? 'count' : 'change'} address={<View style={styles.address}><Text variant="body" numberOfLines={1}>littlekiln.example/shop/teapot</Text></View>} onPublish={publish} onClose={() => {}} />
+            {looking ? <PageLookBar editor={editor} look={looking} phone={phone} address={address} onBack={() => {}} /> : phone ? <PageEditorPhoneBar editor={editor} mode={counting ? 'count' : 'change'} address={address} onPublish={publish} onClose={() => {}} />
                 : <PageEditorRow editor={editor} mode={counting ? 'count' : 'change'} onPublish={publish} onClose={() => {}} />}
             <View style={styles.body}>
                 <View style={styles.region} ref={region} collapsable={false}>
@@ -130,13 +134,13 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
                             <Pressable {...at2('form')} style={styles.form}><Text style={styles.p}>you@example.com</Text></Pressable>
                         </View>
                     </View>
-                    <PageEditorStage screen={screen} say={phone ? null : say} counted={counting ? counted : undefined} />
+                    {looking ? null : <PageEditorStage screen={screen} say={phone ? null : say} counted={counting ? counted : undefined} />}
                     {state === 'chrome' || state === 'strange' || state === 'opening' || state === 'unclear' ? <PageEditorNotReady kind={state === 'chrome' ? 'connectedChrome' : state === 'strange' ? 'noEnvironment' : state === 'opening' ? 'opening' : 'unavailable'} openManaged={editor.openManaged} onClose={() => {}} /> : null}
                     {state === 'policy' || state === 'scripts' ? <PageEditorPolicy block={{ kind: 'sitePolicy', what: state === 'policy' ? 'loader' : 'versionScript', url: 'https://home.example.com/v1/page.js', directive: 'script-src', rule: "script-src 'self'" }} onAsk={screen.setWish} onTakeScriptsOut={() => {}} onClose={() => {}} /> : null}
                 </View>
-                {phone ? null : panel}
+                {phone || looking ? null : panel}
             </View>
-            {phone ? <>{counting ? null : <PageEditorFoot screen={screen} say={say} />}{panel}</> : null}
+            {phone && looking ? <PageLookFoot editor={editor} look={looking} /> : phone ? <>{counting ? null : <PageEditorFoot screen={screen} say={say} />}{panel}</> : null}
         </View>
     );
 }

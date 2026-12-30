@@ -6,14 +6,17 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { PrimaryCircleIconButton } from '@/components/ui/buttons/PrimaryCircleIconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { MultiTextInput, type OnKeyPressCallback } from '@/components/ui/forms/MultiTextInput';
+import { MultiTextInput, type MultiTextInputHandle, type OnKeyPressCallback, type TextInputState } from '@/components/ui/forms/MultiTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
-import { resolveAgentInputPanelStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { ExpressionComposerControl } from '@/components/expressions/ExpressionComposerControl';
+import { AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX, AGENT_INPUT_QUIET_ICON_SIZE_PX, resolveAgentInputPanelStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { insertTextAtSelection } from '@/components/sessions/agentInput/insertTextAtSelection';
 import { shadowLevelStyle } from '@/shadowElevation';
-import type { PageEditorPart, PageEditorRectStore } from '@/sync/domains/browser/pageEdits/types';
+import { isSamePart } from '@/sync/domains/browser/pageEdits/draft';
+import type { PageEditorPart, PageEditorPartStore, PageEditorRect, PageEditorRectStore } from '@/sync/domains/browser/pageEdits/types';
 import { t } from '@/text';
 
 import { eventTries, partTitle, partWords, type PageEditorScreen } from './pageEditorScreen';
@@ -45,9 +48,9 @@ export const PageEditorStage = React.memo(function PageEditorStage({ screen, say
     const { editor } = screen;
     return (
         <View testID="page-editor.stage" style={styles.stage} pointerEvents="box-none">
-            <PartOutline store={editor.hoverRect} count={counted !== undefined} />
-            {counted ? <PartOutline store={editor.selectedRect} count {...(editor.selectedPart ? countTag(editor.selectedPart, eventTries(editor), counted(editor.selectedPart)) : { label: null })} />
-                : <PartOutline store={editor.selectedRect} label={editor.selectedPart ? partTitle(editor.selectedPart) : null} />}
+            <HoveredPart store={editor.hoveredPart} selected={editor.selectedPart} counted={counted} />
+            {counted ? <SelectedPart store={editor.selectedRect} count {...(editor.selectedPart ? countTag(editor.selectedPart, eventTries(editor), counted(editor.selectedPart)) : { label: null })} />
+                : <SelectedPart store={editor.selectedRect} label={editor.selectedPart ? partTitle(editor.selectedPart) : null} />}
             {say ? <View style={styles.say} pointerEvents="box-none"><PageEditorSay screen={screen} say={say} /></View> : null}
         </View>
     );
@@ -102,16 +105,27 @@ function PageEditorWorking({ screen, say, phone }: Readonly<{ screen: PageEditor
     );
 }
 
+type PartMark = Readonly<{ label: string | null; count?: boolean; done?: boolean; beside?: boolean }>;
+
 /** Drawn from the page's own geometry; it moves without drawing the editor again. */
-function PartOutline({ store, label, count = false, done = false, beside = false }: Readonly<{ store: PageEditorRectStore; label?: string | null; count?: boolean; done?: boolean; beside?: boolean }>) {
+function SelectedPart({ store, ...mark }: PartMark & Readonly<{ store: PageEditorRectStore }>) {
     const rect = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-    if (!rect) return null;
-    const chosen = label !== undefined;
+    return rect ? <PartOutline rect={rect} {...mark} /> : null;
+}
+
+/** The part under the pointer says what it is before it is pressed. */
+function HoveredPart({ store, selected, counted }: Readonly<{ store: PageEditorPartStore; selected: PageEditorPart | null; counted?: (part: PageEditorPart) => Readonly<{ name: string }> | null }>) {
+    const part = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+    if (!part || (selected && isSamePart(selected.target, part.target))) return null;
+    return <PartOutline rect={part.rect} hovered {...(counted ? { count: true, ...countTag(part, 0, counted(part)) } : { label: partTitle(part) })} />;
+}
+
+function PartOutline({ rect, label, count = false, done = false, beside = false, hovered = false }: PartMark & Readonly<{ rect: PageEditorRect; hovered?: boolean }>) {
     const gap = count ? COUNT_GAP_PX : OUTLINE_GAP_PX;
     const above = rect.y >= LABEL_HEIGHT_PX + gap * 2 && !(count && rect.height > TALL_PART_PX);
     return (
-        <View pointerEvents="none" testID={chosen ? 'page-editor.selected' : 'page-editor.hovered'}
-            style={[styles.outline, count ? styles.outlineCount : null, chosen ? null : count ? styles.outlineHoverCount : styles.outlineHover, { left: rect.x - gap, top: rect.y - gap, width: rect.width + gap * 2, height: rect.height + gap * 2 }]}>
+        <View pointerEvents="none" testID={hovered ? 'page-editor.hovered' : 'page-editor.selected'}
+            style={[styles.outline, count ? styles.outlineCount : hovered ? styles.outlineHover : null, { left: rect.x - gap, top: rect.y - gap, width: rect.width + gap * 2, height: rect.height + gap * 2 }]}>
             {label ? <View style={[styles.tag, count ? styles.tagCount : null, beside ? styles.tagBeside : above ? styles.tagAbove : count ? styles.tagInsideCount : styles.tagInside]}>
                 {done ? <Icon name="check" size={12} color={PAGE_PART_INK.words} /> : null}
                 <Text variant="meta" emphasis="semiBold" style={styles.tagWords} numberOfLines={1}>{label}</Text>
@@ -145,6 +159,12 @@ function PageEditorComposer({ screen, say, phone }: Readonly<{ screen: PageEdito
     const { editor, wish, setWish } = screen;
     const part = editor.selectedPart;
     const ready = wish.trim().length > 0 && !sending;
+    const field = React.useRef<MultiTextInputHandle>(null);
+    const caret = React.useRef<TextInputState['selection'] | null>(null);
+    const insert = (insertedText: string) => {
+        const next = insertTextAtSelection({ text: wish, selection: caret.current ?? { start: wish.length, end: wish.length }, insertedText });
+        field.current?.setTextAndSelection(next.text, next.selection);
+    };
     const send = async () => {
         if (!ready) return;
         setSending(true);
@@ -164,9 +184,10 @@ function PageEditorComposer({ screen, say, phone }: Readonly<{ screen: PageEdito
                     <IconButton testID="page-editor.composer.part-off" variant="plain" size={22} iconName="x" iconSize={12} accessibilityLabel={t('pageEditor.letGo')} onPress={editor.clearSelection} />
                 </View></View>
             ) : null}
-            <MultiTextInput testID="page-editor.composer.input" value={wish} onChangeText={setWish} onKeyPress={onKeyPress} editable={!sending} maxHeight={120} paddingTop={theme.space.s4} paddingBottom={theme.space.s4}
+            <View style={styles.field}><View style={styles.grow}><MultiTextInput ref={field} onSelectionChange={(selection) => { caret.current = selection; }} testID="page-editor.composer.input" value={wish} onChangeText={setWish} onKeyPress={onKeyPress} editable={!sending} maxHeight={120} paddingTop={theme.space.s4} paddingBottom={theme.space.s4}
                 paddingLeft={theme.space.s6} paddingRight={theme.space.s6} textStyle={styles.input as never} placeholderTextColor={theme.colors.text.secondary}
-                placeholder={t(part ? 'pageEditor.sayPart' : 'pageEditor.say')} accessibilityLabel={t(part ? 'pageEditor.sayPart' : 'pageEditor.say')} />
+                placeholder={t(part ? 'pageEditor.sayPart' : 'pageEditor.say')} accessibilityLabel={t(part ? 'pageEditor.sayPart' : 'pageEditor.say')} /></View>
+                <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX} onInsertText={insert} /></View>
             <View style={styles.rail}>
                 <AgentMarkGlyph agentId={say.agentId} size={16} />
                 <Text variant="body" style={styles.agent} numberOfLines={1}>{say.agentName}</Text>
@@ -179,12 +200,11 @@ function PageEditorComposer({ screen, say, phone }: Readonly<{ screen: PageEdito
 const styles = StyleSheet.create((theme) => ({
     stage: { ...StyleSheet.absoluteFillObject, overflow: 'hidden' },
     outline: { position: 'absolute', borderWidth: 2, borderColor: PAGE_PART_INK.frame, borderRadius: theme.borderRadius.md },
-    outlineHover: { borderWidth: 1, opacity: 0.7 },
+    outlineHover: { borderStyle: 'dashed', borderColor: PAGE_PART_INK.frameHover },
     tag: { position: 'absolute', left: -2, height: LABEL_HEIGHT_PX, justifyContent: 'center', paddingHorizontal: theme.space.s8, borderRadius: theme.borderRadius.sm, backgroundColor: PAGE_PART_INK.frame, maxWidth: 220 },
     tagAbove: { top: -LABEL_HEIGHT_PX - 4 },
     tagInside: { top: 2, left: 2 },
     outlineCount: { borderRadius: 12, backgroundColor: PAGE_PART_INK.wash },
-    outlineHoverCount: { opacity: 0.85 },
     tagCount: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, height: 24, borderRadius: 7, maxWidth: 260 },
     tagBeside: { left: '100%', top: '50%', marginLeft: theme.space.s6, marginTop: -12 },
     tagInsideCount: { top: 12, left: 12 },
@@ -205,6 +225,8 @@ const styles = StyleSheet.create((theme) => ({
     chips: { flexDirection: 'row', paddingBottom: theme.space.s4 },
     chip: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, height: 28, paddingLeft: theme.space.s10, paddingRight: theme.space.s4, borderRadius: 14, borderWidth: 1, borderColor: theme.colors.border.default, maxWidth: '100%' },
     chipWords: { flexShrink: 1, color: theme.colors.text.primary },
+    field: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s4 },
+    grow: { flex: 1, minWidth: 0 },
     input: { ...Typography.variant('reading'), color: theme.colors.text.primary },
     rail: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 32, paddingLeft: theme.space.s6 },
     agent: { flex: 1, color: theme.colors.text.secondary },

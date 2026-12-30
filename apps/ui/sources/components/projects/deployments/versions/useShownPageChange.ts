@@ -39,6 +39,9 @@ export function useShownPageChange(lifetime: ServerAccountScopeLifetime, { proje
     const pageAddress = ready?.pageAddress ?? null;
     const again = read?.status === 'unavailable' ? read.retry : undefined;
     const onChange = useChangeOnPage(lifetime, { projectSourceId, environmentId, key, address: pageAddress, onOpenApproval });
+    const { us, people, groups, share } = version.audience;
+    const onLook = useChangeOnPage(lifetime, { projectSourceId, environmentId, key, address: pageAddress, onOpenApproval,
+        look: served ? { versionId: served, us, names: [...people.map((person) => person.name ?? person.id), ...groups.map((group) => group.name)], share } : undefined });
     const onMakePartOfCode = useEventCallback(() => {
         if (!pageAddress || !entries) return;
         const shown = entries.filter((entry) => !entry.hidden && entry.payload.kind !== 'event');
@@ -53,6 +56,6 @@ export function useShownPageChange(lifetime: ServerAccountScopeLifetime, { proje
             const picture = choice.original ? pictures.today : pictures.versions.get(choice.id);
             return picture ? { ...choice, picture: { ...PICTURE, uri: picture.uri } } : choice;
         });
-        return { version: { ...version, choices }, page: { entries: entries ?? [], ...(again ? { again } : {}), ...(pageAddress && entries && onChange ? { onChange, onMakePartOfCode } : {}) } };
-    }, [again, entries, onChange, onMakePartOfCode, pageAddress, pictures, source, version]);
+        return { version: { ...version, choices }, page: { entries: entries ?? [], ...(again ? { again } : {}), ...(pageAddress && entries && onChange && onLook ? { onChange, onLook, onMakePartOfCode } : {}) } };
+    }, [again, entries, onChange, onLook, onMakePartOfCode, pageAddress, pictures, source, version]);
 }

@@ -21,6 +21,8 @@ export type OpenPageEditorRequest = Readonly<{
     key?: string;
     from?: Readonly<{ key: string; versionId: string }>;
     event?: Readonly<{ name?: string; key?: string }>;
+    /** Only shows the saved change as different people get it: who gets this version, and how many of a hundred. */
+    look?: Readonly<{ versionId: string; us: boolean; names: readonly string[]; share: number }>;
 }>;
 
 type PageEditorDeliveryControl = Pick<BrowserWorkspaceOpenedView, 'setLiveRequestRules' | 'reload' | 'capturePagePicture'>;

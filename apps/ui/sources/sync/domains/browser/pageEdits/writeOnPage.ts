@@ -79,6 +79,7 @@ export function createPageWriting(document: Document, pauseObservation: () => ()
 
     return {
         start,
+        active: () => active !== null,
         async wait(selectionId: string): Promise<PageEditorPreviewReply> {
             const writing = active;
             if (writing?.selectionId !== selectionId) return unavailable;

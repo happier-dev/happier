@@ -106,7 +106,7 @@ function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, 
     latest.current = go;
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'publish', title: t('pageEditor.publishTitle'), subtitle: t('pageEditor.publishBody'),
-            footer: <ModalCardFooterActions lead={<Note icon={flag ? 'toggle-right' : 'clock'} text={t(flag ? 'pageEditor.flagNote' : 'pageEditor.historyNote')} />} cancel={{ onPress: onClose, disabled: busy, testID: 'page-publish.cancel' }}>
+            footer: <ModalCardFooterActions lead={<Note icon={flag ? 'toggle-right' : 'clock'} text={t(flag ? 'pageEditor.flagNote' : 'pageEditor.historyNote')} />} phoneCancel cancel={{ onPress: onClose, disabled: busy, testID: 'page-publish.cancel' }}>
                     <RoundButton testID="page-publish.go" title={t(goesOn ? 'pageEditor.goOn' : 'pageEditor.publish')} loading={busy} disabled={stuck} onPress={() => void latest.current()} />
                 </ModalCardFooterActions> });
     }, [busy, flag, goesOn, onClose, setChrome, stuck]);

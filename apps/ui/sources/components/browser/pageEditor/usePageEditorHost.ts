@@ -28,7 +28,8 @@ import { usePageEditorRecordSource } from './usePageEditorRecordSource';
 import { usePageEditorSay, type PageEditorNewSession, type PageEditorSayAgent, type PageEditorSayBrowserContext } from './usePageEditorSay';
 
 type PageEditorHostView = PageEditorView['browser'] & Pick<BrowserControlViewState, 'browserSessionId' | 'viewId' | 'navigationGeneration'>;
-export type PageEditorMode = 'change' | 'count';
+/** `look`: nothing is changed, the page only stands as different people get it. */
+export type PageEditorMode = 'change' | 'count' | 'look';
 export type PageEditorPending = Readonly<{
     mode: PageEditorMode;
     kind: 'opening' | 'noEnvironment' | 'connectedChrome' | 'unsupportedTarget' | 'unavailable';
@@ -128,10 +129,11 @@ export function readCountedPagePart(
 }
 
 /** Carries the current keyboard admission through a stable Browser press callback. */
-export function usePageEditorPress<T>(handle: (point: PageEditorPoint) => T, writing: boolean): PageEditorPress<T> {
+export function usePageEditorPress<T>(handle: (point: PageEditorPoint) => T, writing: boolean, onPointer?: (inside: boolean) => void): PageEditorPress<T> {
     const press = useEventCallback(handle);
     const isWriting = useEventCallback(() => writing);
-    return useMemo(() => Object.defineProperty((point: PageEditorPoint) => press(point), 'writing', { get: isWriting }), [press, isWriting]);
+    const pointer = useEventCallback((inside: boolean) => onPointer?.(inside));
+    return useMemo(() => Object.defineProperties((point: PageEditorPoint) => press(point), { writing: { get: isWriting }, pointer: { value: pointer } }), [press, isWriting, pointer]);
 }
 
 export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
@@ -175,7 +177,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             const origin = request && webOrigin(request.address);
             if (!request || !origin) return;
             setOpening(null);
-            setDraft(openDraft({ ...identity, lifetime, origin, mode: request.event ? 'count' : 'change' }, request));
+            setDraft(openDraft({ ...identity, lifetime, origin, mode: request.event ? 'count' : request.look ? 'look' : 'change' }, request));
         };
         const release = subscribePageEditorRequest(lifetime, identity, receive);
         receive();
@@ -230,6 +232,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const addresses = request ?? noAddress;
     const deploymentPages = useDeploymentPages(lifetime, addresses);
     const countRequested = active?.mode === 'count';
+    const looking = active?.mode === 'look';
     const events = useDeploymentEvents(lifetime, countRequested ? addresses : noAddress, countRequested ? activeDemand : inactiveDemand);
 
     const generation = view?.navigationGeneration;
@@ -290,10 +293,10 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const serverId = lifetime?.scope.serverId;
     const checkout = useWorkspaceRefsSelector(refs => projectSourceId && serverId
         ? selectMostRecentSourceCheckout(refs, projectSourceId, serverId) : null);
-    const sessionAuthoring = useMemo(() => active && checkout ? {
+    const sessionAuthoring = useMemo(() => active && !looking && checkout ? {
         checkout: workspaceScopeFromProject(checkout, checkout.rootPath),
         workspaceRef: checkout, lifetime: active.lifetime, draftIdentity: active.source, onChange: setNewSession,
-    } : null, [active, checkout]);
+    } : null, [active, checkout, looking]);
     const record = useMemo(() => active && prepareRecord ? prepareRecord(active.lifetime, active.request) : undefined, [active, prepareRecord]);
     const openTarget: PageEditorView['openTarget'] = useEventCallback(async target => request && target.kind === 'externalUrl'
         ? openInWorkspace({ ...request, address: target.url }) : unavailable);
@@ -303,7 +306,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         captureToday: active.deliveryControl?.capturePagePicture,
         draftSource: active.source, preview, previewDevice: deviceShown,
         countVersions: countRequested ? currentCountPage?.versions ?? noCountVersions : undefined,
-        picker: previewInput ? preview?.picker : diagnostics?.picker, session: say.session ?? undefined, deploymentPages, record, openTarget,
+        picker: looking ? undefined : previewInput ? preview?.picker : diagnostics?.picker, session: say.session ?? undefined, deploymentPages, record, openTarget,
     } : null);
 
     const from = active?.request.from;
@@ -316,7 +319,11 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         if (!active || !canReopen || (active.reopen ? !record : !seed)) return;
         let current = true;
         const result = async (): Promise<PageEditorOperationResult> => {
-            if (active.reopen) return reopen();
+            if (active.reopen) {
+                const reopened = await reopen();
+                if (current && reopened.kind === 'ok' && active.mode === 'look') active.source.selectVersion('today');
+                return reopened;
+            }
             if (!seed || !from) return unavailable;
             const source = await seed.owner.reopen();
             if (source.kind !== 'ok') return source;
@@ -353,12 +360,12 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             if (result.kind !== 'differentPart') return result;
         }
         return editor.pick(point);
-    }, editor.writing);
+    }, editor.writing, inside => (preview?.picker ?? diagnostics?.picker)?.pointer?.(inside));
     return {
         start,
         pending: pending ? { mode: pending.mode, kind: pendingKind, openManaged, close }
             : finishingOpen && active ? { mode: active.mode, kind: 'opening', openManaged, close } : null,
-        onPagePress: presented && canReopen && (preview?.picker || diagnostics?.picker) ? press : undefined,
+        onPagePress: presented && canReopen && !looking && (preview?.picker || diagnostics?.picker) ? press : undefined,
         active: presented ? { mode: active.mode, request: active.request, editor, close, counted, publishEvent, openPublishedOnlyUs,
             sessionAuthoring, agent: say.agent, stop: say.stop, opened: initialResult } : null,
     };

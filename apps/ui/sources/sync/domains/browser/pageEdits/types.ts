@@ -57,6 +57,12 @@ export const pageEditorStyleProperties = [
 ] as const;
 export type PageEditorStyleProperty = typeof pageEditorStyleProperties[number];
 
+/** The part the pointer is over; it changes without drawing the editor again. */
+export type PageEditorPartStore = Readonly<{
+    getSnapshot: () => PageEditorPart | null;
+    subscribe: (listener: () => void) => () => void;
+}>;
+
 export type PageEditorPick =
     | Readonly<{ kind: 'picked'; part: PageEditorPart }>
     | Readonly<{ kind: 'frame' | 'closedComponent' | 'noElement' | 'unavailable' }>;
@@ -141,7 +147,11 @@ export type PageEditorOperationResult =
 export type PageEditorResult = PageEditorOperationResult | Readonly<{ kind: 'differentPart' }>;
 export type PageEditorWriteReply = PageEditorResult | Readonly<{ kind: 'written'; text: string }>;
 
-export type PageEditorPress<T = void> = ((point: PageEditorPoint) => T) & Readonly<{ writing?: boolean }>;
+export type PageEditorPress<T = void> = ((point: PageEditorPoint) => T) & Readonly<{
+    writing?: boolean;
+    /** The pointer came into the page or left it. */
+    pointer?: (inside: boolean) => void;
+}>;
 
 export type PageEditorAgentTurn = Readonly<{
     sessionId: string;
@@ -171,7 +181,7 @@ export type PageEditor = Readonly<{
     writeOnPage: (point: PageEditorPoint) => Promise<PageEditorResult>;
     clearSelection: () => void;
     selectedRect: PageEditorRectStore;
-    hoverRect: PageEditorRectStore;
+    hoveredPart: PageEditorPartStore;
     deviceShown: 'computers' | 'phones';
     versions: readonly (PageEditorVersion | PageEditorPublishedVersion)[];
     activeVersionId: PageEditorSelection;

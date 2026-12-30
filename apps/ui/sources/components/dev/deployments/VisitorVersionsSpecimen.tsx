@@ -86,9 +86,11 @@ function pageFlag(state: VisitorVersionsSpecimenState): DeploymentChangeView {
     const flag = createVisitorFlags()[0]!;
     const share = state === 'flag-page-some' ? 10 : state === 'flag-page-all' ? 100 : 0;
     return { ...flag, title: 'Teapot, for slow mornings', sentence: 'The page of the teapot, changed by hand.', environments: flag.environments.filter((version) => version.production).map((version) => ({ ...version, off: state === 'flag-page-off',
-        audience: { us: share === 0, people: [], groups: [], share },
+        audience: { us: state !== 'flag-page-off', people: [], groups: [], share },
         choices: version.choices.map((choice) => ({ ...choice, picture: choice.original ? pagePicture('Teapot', '#e9b48a') : pagePicture('A teapot for slow mornings', '#cf8a5c') })) })) };
 }
+
+const US = { people: [{ id: 'account-nora', name: 'Nora', avatarUrl: null }, { id: 'account-sam', name: 'Sam', avatarUrl: null }], more: null };
 
 function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const [change, setChange] = React.useState(() => {
@@ -103,7 +105,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const answer = createVisitorVersionActions(state === 'flag-refused' ? REFUSED : undefined);
     const update = (id: string, next: Partial<DeploymentVersionView>) => setChange((current) => ({ ...current, environments: current.environments.map((version) =>
         version.environmentId === id ? { ...version, ...next, revision: version.revision + 1, changedAtMs: VISITOR_VERSIONS_NOW } : version) }));
-    return <DeploymentFlagView change={change} {...(state.startsWith('flag-made') ? { making: makingOf(state) } : {})} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} {...(page ? { pageChange: { entries: PAGE_ENTRIES, onChange: NOOP, onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} groups={[{ id: 'testers', name: 'Testers' }]}
+    return <DeploymentFlagView change={change} us={US} {...(state.startsWith('flag-made') ? { making: makingOf(state) } : {})} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} {...(page ? { pageChange: { entries: PAGE_ENTRIES, onChange: NOOP, onLook: NOOP, onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} groups={[{ id: 'testers', name: 'Testers' }]}
         {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: page ? HISTORY.slice(-1) : HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
         onTryWithVisitors={() => void openTestStart({ change, version: change.environments.at(-1)!, fromFlag: change.environments.slice(0, 1), counted: true, actions: { start: createVisitorVersionActions().start }, numbers: createVisitorStartNumbers(false) })}
         onOpenPage={NOOP} onOpenTest={NOOP} onOpenApproval={NOOP} actions={{

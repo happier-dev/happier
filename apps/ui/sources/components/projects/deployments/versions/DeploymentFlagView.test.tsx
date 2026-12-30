@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVisitorChange, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import type { DeploymentVersionAudienceView } from './deploymentVersionViews';
@@ -16,6 +16,7 @@ vi.mock('expo-router', () => router.module);
 const { t } = await import('@/text');
 const { DeploymentFlagView } = await import('./DeploymentFlagView');
 const { FlagWhy } = await import('./FlagWhy');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
 
@@ -54,6 +55,31 @@ it('lets only us see it first, keeps us and the named at every share, and says w
     expect(text('visitor-flag.apply')).toBe(t('visitorVersions.giveUsAnd', { name: trade.name }));
     await screen.pressByTestIdAsync('visitor-flag.apply');
     expect(given).toEqual([{ ...nobody, us: true }, { ...nobody, us: true, share: 10 }, { us: true, people: [], groups: [trade], share: 0 }]);
+});
+
+it('shows us on the side we get, takes us out again, and offers the look as a visitor while only some get it', async () => {
+    const given: DeploymentVersionAudienceView[] = [];
+    const look = vi.fn();
+    const page = (audience: DeploymentVersionAudienceView, revision: number) => {
+        const version = createVisitorVersion({ audience, revision });
+        return <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW} onOpenPage={() => {}}
+            us={{ people: [{ id: 'account-nora', name: 'Nora', avatarUrl: null }], more: null }} pageChange={{ entries: [], onLook: look }}
+            actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input.audience); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+    };
+    const nobody = { us: false, people: [], groups: [], share: 0 };
+    const screen = await renderScreen(page(nobody, 1));
+    expect(screen.findByTestId('visitor-flag.us.today')).not.toBeNull();
+    expect(screen.findByTestId('visitor-flag.look')).toBeNull();
+    await screen.update(page({ ...nobody, us: true }, 2));
+    expect(screen.findByTestId('visitor-flag.us.new')).not.toBeNull();
+    await screen.pressByTestIdAsync('visitor-flag.look');
+    await screen.update(page({ ...nobody, us: true, share: 10 }, 3));
+    await screen.pressByTestIdAsync('visitor-flag.look');
+    expect(look).toHaveBeenCalledTimes(2);
+    await act(async () => screen.root.findByType(DropdownMenu).props.onSelect('us'));
+    expect(given).toEqual([{ ...nobody, share: 10 }]);
+    await screen.update(page({ ...nobody, us: true, share: 100 }, 4));
+    expect(screen.findByTestId('visitor-flag.look')).toBeNull();
 });
 
 it('answers why only for somebody who is named, by ID or by group', async () => {

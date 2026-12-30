@@ -9,7 +9,7 @@ import { isSamePart, partEntries } from '@/sync/domains/browser/pageEdits/draft'
 import type { createPageEditorPreview } from '@/sync/domains/browser/pageEdits/preview';
 import type { PageEditorSessionBinding } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type {
-    PageEditor, PageEditorCommand, PageEditorOperationResult, PageEditorPart, PageEditorPick,
+    PageEditor, PageEditorCommand, PageEditorOperationResult, PageEditorPart, PageEditorPartStore, PageEditorPick,
     PageEditorPoint, PageEditorPublishedVersion, PageEditorRectStore, PageEditorResult, PageEditorSelection, PageEditorView, PageEditorWriteReply,
 } from '@/sync/domains/browser/pageEdits/types';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
@@ -18,7 +18,9 @@ import { usePageEditorRecord, type PageEditorRecordBinding } from './usePageEdit
 
 type Picker = Readonly<{
     pick: (point: PageEditorPoint) => Promise<PageEditorPick>;
-    hoverRect?: PageEditorRectStore;
+    hoveredPart?: PageEditorPartStore;
+    watchHover?: () => Promise<void>;
+    pointer?: (inside: boolean) => void;
     selectedRect?: PageEditorRectStore;
     clearSelection?: () => void;
     write?: (point: PageEditorPoint, onStarted: () => void) => Promise<PageEditorWriteReply>;
@@ -50,7 +52,7 @@ const readEmptyDraft = () => emptyDraft;
 const readEmptyPreview = () => emptyPreview;
 const readNull = () => null;
 const subscribeEmpty = () => () => {};
-const emptyRect: PageEditorRectStore = { getSnapshot: readNull, subscribe: subscribeEmpty };
+const emptyRect: PageEditorRectStore & PageEditorPartStore = { getSnapshot: readNull, subscribe: subscribeEmpty };
 
 function createPartSelection() {
     let selected: PageEditorPart | null = null;
@@ -99,6 +101,8 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
             picker?.clearSelection?.();
         };
     }, [picker, selection]);
+
+    useEffect(() => { void picker?.watchHover?.(); }, [picker]);
 
     const selectedPart = useSyncExternalStore(selection.subscribe, selection.getSnapshot, selection.getSnapshot);
     const pick = useEventCallback(async (point: PageEditorPoint): Promise<PageEditorPick> => {
@@ -260,7 +264,7 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
         availability, openManaged, pick, selectedPart, clearSelection, deviceShown,
         writing: writingIn === selection, writeOnPage,
         selectedRect: selectedPart ? picker?.selectedRect ?? selection.rect : emptyRect,
-        hoverRect: picker?.hoverRect ?? emptyRect,
+        hoveredPart: picker?.hoveredPart ?? emptyRect,
         versions: countVersions ?? snapshot.versions, activeVersionId, draft: snapshot.draft,
         change, takeScriptsOut, addVersion, selectVersion, showToday, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo,
         ...previewSnapshot, ...record, whereChoices,

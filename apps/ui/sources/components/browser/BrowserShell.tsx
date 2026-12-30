@@ -112,6 +112,8 @@ import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictu
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createPageEditorSlot, PageEditorBelow, PageEditorChrome, PageEditorMount, PageEditorOverPage, PageEditorSide, type PageEditorHandle } from './pageEditor/PageEditorHost';
 import { PAGE_EDITOR_PANEL_WIDTH_PX } from './pageEditor/PageEditorPanel';
+import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorMode } from './pageEditor/usePageEditorHost';
 import { usePageEditorRuntime } from './pageEditor/usePageEditorRuntime';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { BrowserStatusBar } from './BrowserStatusBar';
@@ -613,12 +615,18 @@ export function BrowserShell(props: Readonly<{
     // Changing a page is another way to use the Browser, like marking it up: only one of the two is on.
     const [pageEditorSlot] = React.useState(createPageEditorSlot);
     const pageEditorRef = React.useRef<PageEditorHandle>(null);
-    const [editingPage, setEditingPage] = React.useState(false);
-    const onEditingPage = React.useCallback((editing: boolean) => {
-        setEditingPage(editing);
-        if (editing) setGuestHover(null);
+    const [pageEditorMode, setPageEditorMode] = React.useState<PageEditorMode | null>(null);
+    // While the person only looks at a change, the page stays the ordinary page under their pointer.
+    const editingPage = pageEditorMode !== null, workingOnPage = editingPage && pageEditorMode !== 'look';
+    const onEditingPage = React.useCallback((mode: PageEditorMode | null) => {
+        setPageEditorMode(mode);
+        if (mode && mode !== 'look') setGuestHover(null);
     }, []);
-    const pressPage = React.useCallback((point: Parameters<PageEditorHandle['press']>[0]) => pageEditorRef.current?.press(point), []);
+    // The press carries whether the person types on the page and whether the pointer is over it.
+    const pressPage = React.useMemo(() => Object.defineProperties((point: Parameters<PageEditorPress>[0]) => pageEditorRef.current?.press(point), {
+        writing: { get: () => pageEditorRef.current?.press.writing === true },
+        pointer: { value: (inside: boolean) => pageEditorRef.current?.press.pointer?.(inside) },
+    }) as PageEditorPress, []);
     const deploymentsEnabled = useFeatureEnabled('deployments');
     const { accountLifetime: pageEditorLifetime = null } = props;
     const pageEditorView = deploymentsEnabled && pageEditorLifetime && !annotating && activeView && isDaemonAuthoritativeBrowserView(activeView) ? activeView : null;
@@ -1156,7 +1164,7 @@ export function BrowserShell(props: Readonly<{
             ) : null}
             {/* The shell's own menus still keep off the bars; the page and its panels stand above them already. */}
             <SessionCockpitBottomChromeProvider value={clearsBottomChrome ? CLEARED_SESSION_COCKPIT_BOTTOM_CHROME : bottomChrome}>
-            <View style={[stylesheet.viewHost, editingPage && !phone ? stylesheet.viewHostEditing : null]}>
+            <View style={[stylesheet.viewHost, workingOnPage && !phone ? stylesheet.viewHostEditing : null]}>
                 <View ref={pageRegionRef} testID={`${testID}-page-region`} style={stylesheet.pageContent}>
                 <BrowserLoadProgressBar
                     testID={`${testID}-load-progress`}
@@ -1193,7 +1201,7 @@ export function BrowserShell(props: Readonly<{
                         browserProfile={props.browserProfile?.profile ?? null}
                         streamedBrowserRuntime={props.streamedBrowserRuntime}
                         onStreamedPageRectChange={setStreamedPageRect}
-                        onPagePress={editingPage ? pressPage : undefined}
+                        onPagePress={workingOnPage ? pressPage : undefined}
                         onOpenStreamedPageHere={recoveredPage && props.onNavigateInPlace ? openStreamedPageHere : undefined}
                         onClosePage={closePage}
                         chromeTabEnd={chromeTabEndOverPicture}
@@ -1243,7 +1251,7 @@ export function BrowserShell(props: Readonly<{
                         nowMs={props.browserAutomation?.nowMs ?? props.nowMs}
                     />
                 ) : null}
-                {editingPage && !phone ? <PageEditorSide slot={pageEditorSlot} /> : null}
+                {workingOnPage && !phone ? <PageEditorSide slot={pageEditorSlot} /> : null}
             </View>
             {activeView && props.onPluginBrowserAction && !inViewer ? (
                 <BrowserPluginActionPlacements

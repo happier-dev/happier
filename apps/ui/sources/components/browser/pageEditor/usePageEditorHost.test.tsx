@@ -188,6 +188,26 @@ it('keeps the active row revision when an earlier draft reopen settles late', as
     } finally { await hook.unmount(); }
 });
 
+it('shows a saved change as a visitor outside gets it first, and never takes a press', async () => {
+    const binding: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async () => ({ ok: true, result: { revision: 3, publication: { audience: 'onlyUs', revision: 3 }, draft: {
+                name: 'Teapot', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }, { id: 'b', entries: [] }],
+            } } }),
+        }),
+    });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, record: binding, diagnostics: { picker: async () => ({ kind: 'noElement' }) } }));
+    try {
+        await act(async () => { await show({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId,
+            key: 'teapot', look: { versionId: 'b', us: true, names: [], share: 0 } }); });
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'look', opened: { kind: 'ok' }, sessionAuthoring: null });
+        expect(hook.getCurrent().active?.editor.activeVersionId).toBe('today');
+        expect(hook.getCurrent().onPagePress).toBeUndefined();
+        await act(async () => { hook.getCurrent().active?.editor.selectVersion('b'); });
+        expect(hook.getCurrent().active?.editor.activeVersionId).toBe('b');
+    } finally { await hook.unmount(); }
+});
+
 it('copies the specified version into a new row when opening from a saved change', async () => {
     const calls: string[] = [];
     const saved: { key: string; expectedRevision: number | null }[] = [];

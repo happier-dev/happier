@@ -24,6 +24,7 @@ import { PageEditorPhoneBar, PageEditorRow } from './PageEditorRow';
 import { usePageEditorScreenOf, type PageEditorScreen } from './pageEditorScreen';
 import { PageEditorStage, type PageEditorSayControl } from './PageEditorStage';
 import { operationWords, PageEventPanel } from './PageEventPanel';
+import { PageLookBar, PageLookFoot } from './PageLook';
 import { usePageEditorHost, usePageEditorPress, type PageEditorHost, type PageEditorHostInput, type PageEditorMode, type PageEditorPending } from './usePageEditorHost';
 
 type Active = NonNullable<PageEditorHost['active']>;
@@ -60,21 +61,20 @@ export function PageEditorMount({ title, compact, slot, handleRef, onEditingChan
     compact: boolean;
     slot: PageEditorSlot;
     handleRef: React.Ref<PageEditorHandle>;
-    onEditingChange: (editing: boolean) => void;
+    onEditingChange: (mode: PageEditorMode | null) => void;
 }>) {
     const { onPagePress, active, pending, start } = usePageEditorHost(input);
     const { lifetime } = input;
     const screen = usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, onPagePress);
-    const press = usePageEditorPress((point) => { if (onPagePress) void screen?.press(point); }, onPagePress?.writing ?? false);
+    const press = usePageEditorPress((point) => { if (onPagePress) void screen?.press(point); }, active?.editor.writing ?? false, (inside) => onPagePress?.pointer?.(inside));
     React.useImperativeHandle(handleRef, () => ({ start, press }), [press, start]);
-    const editing = active !== null;
     const report = useEventCallback(onEditingChange);
     // The host answers with a new object on every render, so only its parts say whether something changed.
     const { editor, request, mode, agent, sessionAuthoring, opened } = active ?? {};
     React.useLayoutEffect(() => { slot.set(active && screen && lifetime ? { editing: { active, screen, lifetime, title, compact }, pending: null } : pending ? { editing: null, pending } : null); },
         [editor, request, mode, agent, sessionAuthoring, opened, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
-    React.useLayoutEffect(() => { report(editing); }, [editing, report]);
-    React.useLayoutEffect(() => () => { slot.set(null); report(false); }, [report, slot]);
+    React.useLayoutEffect(() => { report(mode ?? null); }, [mode, report]);
+    React.useLayoutEffect(() => () => { slot.set(null); report(null); }, [report, slot]);
     return null;
 }
 
@@ -93,11 +93,13 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     /** A saved comparison opens its start once the Environment has it. */
     const [comparison, setComparison] = React.useState<Readonly<{ key: string; revision: number; share: number }> | null>(null);
     const path = readPath(request.address);
+    const openFlag = (key: string) => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId }, deploymentInsightsPath({ id: environmentId, projectSourceId }, 'flags', key)));
+    if (mode === 'look') return request.look ? <PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={() => { close(); if (request.key) openFlag(request.key); }} /> : null;
     const publish = () => void openPagePublish({
         editor, path, name: title?.trim() || path, flag: false,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
         publish: editor.publish, onOpenApproval: openApproval, onStartTest: setComparison,
-        onPublished: (key) => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId }, deploymentInsightsPath({ id: environmentId, projectSourceId }, 'flags', key))),
+        onPublished: openFlag,
     });
     return <>
         {compact ? <PageEditorPhoneBar editor={editor} mode={mode} address={address} onPublish={publish} onClose={close} />
@@ -146,9 +148,9 @@ function OverPage({ active, screen, lifetime, compact }: Editing) {
     return <>
         {sessionAuthoring ? <PageEditorNewSessionAuthoring {...sessionAuthoring} /> : null}
         {availability.kind !== 'ready' ? <PageEditorNotReady kind={availability.kind} openManaged={editor.openManaged} onClose={close} />
-            : compact || active.mode === 'count' ? <PageEditorStage screen={screen} say={null} counted={active.mode === 'count' ? active.counted : undefined} /> : <StageWithWords active={active} screen={screen} lifetime={lifetime} />}
+            : active.mode === 'look' ? null : compact || active.mode === 'count' ? <PageEditorStage screen={screen} say={null} counted={active.mode === 'count' ? active.counted : undefined} /> : <StageWithWords active={active} screen={screen} lifetime={lifetime} />}
         {blocked && blocked !== answered ? (
-            <PageEditorPolicy block={blocked} onClose={close} onTakeScriptsOut={() => { editor.takeScriptsOut(); setAnswered(blocked); }}
+            active.mode === 'look' ? <PageEditorPolicy block={blocked} onClose={() => setAnswered(blocked)} /> : <PageEditorPolicy block={blocked} onClose={close} onTakeScriptsOut={() => { editor.takeScriptsOut(); setAnswered(blocked); }}
                 onAsk={(wish) => { screen.setWish(wish); setAnswered(blocked); }} />
         ) : null}
         <OpeningFailed result={opened} serverId={lifetime.scope.serverId} />
@@ -161,7 +163,7 @@ function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
     const { editor, mode, agent, stop } = active;
     const navigateToSession = useNavigateToSession();
     const sessionId = editor.agentTurn?.sessionId;
-    if (mode === 'count') return null;
+    if (mode !== 'change') return null;
     return {
         agentId: agent?.agentId ?? null, agentName: agent?.agentName ?? '',
         send: async (text) => {
@@ -188,15 +190,17 @@ function OpeningFailed({ result, serverId }: Readonly<{ result: PageEditorOperat
 /** Beside the page on a computer. */
 export function PageEditorSide({ slot }: Readonly<{ slot: PageEditorSlot }>) {
     const editing = useEditing(slot);
-    return editing && !editing.compact && editing.active.editor.availability.kind === 'ready' ? <View style={styles.side}><Panel {...editing} /></View> : null;
+    return editing && !editing.compact && editing.active.mode !== 'look' && editing.active.editor.availability.kind === 'ready' ? <View style={styles.side}><Panel {...editing} /></View> : null;
 }
 
 /** Below the page on a phone: the words and the versions, with the pressed part, the changes and the code in a sheet over them. */
 export function PageEditorBelow({ slot }: Readonly<{ slot: PageEditorSlot }>) {
     const editing = useEditing(slot);
     if (!editing || !editing.compact || editing.active.editor.availability.kind !== 'ready') return null;
+    const { mode, editor, request } = editing.active;
+    if (mode === 'look') return request.look ? <PageLookFoot editor={editor} look={request.look} /> : null;
     return <>
-        {editing.active.mode === 'count' ? null : <FootWithWords {...editing} />}
+        {mode === 'count' ? null : <FootWithWords {...editing} />}
         <Panel {...editing} />
     </>;
 }

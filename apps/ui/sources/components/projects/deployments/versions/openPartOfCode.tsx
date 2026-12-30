@@ -41,7 +41,7 @@ function PartOfCodeSheet({ entries, onStart, onClose, setChrome }: CustomModalIn
     React.useEffect(() => {
         const start = async () => { setBusy(true); try { await onStart(); onClose(); } finally { setBusy(false); } };
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'part-of-code', title: t('visitorVersions.makePartOfCode'), subtitle: t('visitorVersions.partOfCodeSub'),
-            footer: <ModalCardFooterActions note={t('visitorVersions.partOfCodeNote')} cancel={{ title: t('visitorVersions.leaveAsItIs'), onPress: onClose, disabled: busy, testID: 'part-of-code.cancel' }}>
+            footer: <ModalCardFooterActions phoneCancel note={t('visitorVersions.partOfCodeNote')} cancel={{ title: t('visitorVersions.leaveAsItIs'), onPress: onClose, disabled: busy, testID: 'part-of-code.cancel' }}>
                 <RoundButton testID="part-of-code.go" title={t('visitorVersions.doIt')} loading={busy} onPress={() => void start()} />
             </ModalCardFooterActions> });
     }, [busy, onClose, onStart, setChrome]);

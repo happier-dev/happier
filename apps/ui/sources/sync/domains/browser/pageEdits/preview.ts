@@ -21,6 +21,8 @@ import { pageEditorRectSchema, pickedPagePartSchema } from './partFacts';
 import type {
     PageEditorElementEdit,
     PageEditorEntry,
+    PageEditorPart,
+    PageEditorPartStore,
     PageEditorPick,
     PageEditorPoint,
     PageEditorEventRule,
@@ -75,6 +77,7 @@ export type PageEditorPreviewRequest = { owner: string } & (
     | { kind: 'pressWhileWriting'; point: PageEditorPoint; selectionId: string }
     | { kind: 'follow'; selectionId: string }
     | { kind: 'clearSelection'; selectionId: string }
+    | { kind: 'hover' }
     | { kind: 'dispose' }
 );
 
@@ -153,6 +156,43 @@ export function createPageEditorPreview({
         },
     };
 
+    let watching = false;
+    let pointerInside = true;
+    let under: PageEditorPart | null = null;
+    let hovered: PageEditorPart | null = null;
+    const hoverListeners = new Set<() => void>();
+    const hoveredPart: PageEditorPartStore = {
+        getSnapshot: () => hovered,
+        subscribe(listener) {
+            hoverListeners.add(listener);
+            return () => { hoverListeners.delete(listener); };
+        },
+    };
+
+    function updateHover() {
+        const next = pointerInside ? under : null;
+        if (hovered === next) return;
+        hovered = next;
+        hoverListeners.forEach(listener => listener());
+    }
+
+    /** One evaluation waits in the page for the next part, so a moving pointer costs nothing until it reaches one. */
+    async function watchHover() {
+        if (watching || !imageScale) return;
+        const scale = imageScale;
+        watching = true;
+        await applyTail;
+        while (!disposed) {
+            const result = await evaluate({ kind: 'hover', owner });
+            const reply = result.kind === 'reply' ? result.reply : unavailable;
+            if (disposed) return;
+            under = reply.kind === 'picked' ? { ...reply.part, rect: browserPickerRectInImage(reply.part.rect, scale) } : null;
+            updateHover();
+            if (reply.kind !== 'picked' && reply.kind !== 'noElement') break;
+        }
+        watching = false;
+    }
+
     function updateRect(next: PageEditorRect | null) {
         if (rect === next) return;
         rect = next;
@@ -191,11 +231,12 @@ export function createPageEditorPreview({
 
     async function evaluate(command: PageEditorPreviewRequest, evalRequestId?: string) {
         if (!loaderSource.trim()) return unavailable;
+        const reads = command.kind === 'pick' || command.kind === 'hover';
         const result = await evaluateValue(`(async () => {
             ${loaderSource}
-            ${command.kind === 'pick' ? BROWSER_ELEMENT_POSITION_RUNTIME + BROWSER_ELEMENT_REFERENCE_RUNTIME : ''}
+            ${reads ? BROWSER_ELEMENT_POSITION_RUNTIME + BROWSER_ELEMENT_REFERENCE_RUNTIME : ''}
             return JSON.stringify(await happierPageEditPreview.runPageEditPreview(
-                document, ${JSON.stringify(command)}${command.kind === 'pick' ? ', collectBrowserElementReferences' : ''}
+                document, ${JSON.stringify(command)}${reads ? ', collectBrowserElementReferences' : ''}
             ));
         })()`, evalRequestId);
         return result.kind === 'value' ? { kind: 'reply' as const, reply: readPageReply(result.value) } : result;
@@ -412,7 +453,7 @@ export function createPageEditorPreview({
             return () => { listeners.delete(listener); };
         },
         apply,
-        picker: { pick, selectedRect, clearSelection, write, pressWhileWriting },
+        picker: { pick, selectedRect, hoveredPart, watchHover, pointer(inside: boolean) { pointerInside = inside; updateHover(); }, clearSelection, write, pressWhileWriting },
         tryEvent,
         async picture() {
             const current = revision;
@@ -427,6 +468,7 @@ export function createPageEditorPreview({
             clearSelection();
             listeners.clear();
             rectListeners.clear();
+            hoverListeners.clear();
             if (!issued) return;
             void Promise.all([applyTail, picking]).then(async () => {
                 const result = await evaluate({ kind: 'dispose', owner });

@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -55,7 +54,6 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     const [confirmation, setConfirmation] = React.useState<PageEditorPartReference | null>(saved?.confirmation ?? null);
     /** The next press adds a place, or shows what the page says after the form was sent. */
     const [pointing, setPointing] = React.useState<'place' | 'confirmation' | null>(null);
-    const [anyway, setAnyway] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
     const [refused, setRefused] = React.useState<string | null>(null);
     const seen = React.useRef<PageEditorPart | null>(null);
@@ -71,25 +69,23 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         if (pointing === 'place') { setPlaces([...places, place]); setPointing(null); return; }
         setPlaces([place]);
         setConfirmation(null);
-        setAnyway(false);
         setWhat(part.kind === 'form' ? 'submitConfirmed' : 'press');
     }, [part, places, pointing, version]);
     const main = places[0]?.part ?? null;
     /** The part as it was pressed; a saved place has only its reference. */
     const pressed = main && 'rect' in main ? main as PageEditorPart : null;
     const already = pressed && pointing === null && !event?.key ? counted(pressed) : null;
-    const settled = already !== null && !anyway;
     const words = pressed?.words?.trim() || main?.partName || (main ? partKindWords(main.kind) : '');
     const shownName = name ?? (what && (pressed || what === 'pageOpen') ? eventWords(what, partWords(main), path) : saved?.code ?? '');
     const codeName = event?.key && saved ? saved.code : what ? eventCodeName(what === 'pageOpen' ? path : words, what) : '';
     const rule = React.useMemo((): PageEditorEventRule | null => {
-        if (!codeName || !what || settled) return null;
+        if (!codeName || !what || already) return null;
         if (what === 'pageOpen') return { name: codeName, kind: 'pageOpen' };
         const targets = places.map((place) => place.part.target);
         if (targets.length === 0) return null;
         if (what === 'submitConfirmed') return confirmation ? { name: codeName, kind: 'submitConfirmed', targets, confirmation: confirmation.target } : null;
         return { name: codeName, kind: what, targets };
-    }, [codeName, confirmation, places, settled, what]);
+    }, [codeName, confirmation, places, already !== null, what]);
     const tried = eventTries(editor);
     // The rule on the page is the rule on the screen, so a try counts exactly what will be published.
     const ruleKey = JSON.stringify(rule);
@@ -104,14 +100,12 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         } else if (now.entryId) now.screen.editor.change({ kind: 'remove', id: now.entryId });
     }, [ruleKey]);
 
-    if (!what || (settled && already)) {
+    if (!what || already) {
         const press = t('pageEditor.countTitle');
         return (
             <ScrollView style={phone ? styles.fits : styles.fill}>
                 {already ? (
-                    <PanelNote icon="check" title={t('pageEditor.countedAlready')} body={t('pageEditor.countedAs', { name: already.name, count: already.perWeek, times: formatWithCachedNumberFormatter(already.perWeek) })}>
-                        <View testID="page-event.counted" style={styles.anyway}><TextLinkButton testID="page-event.anyway" label={t('pageEditor.countAnyway')} onPress={() => setAnyway(true)} /></View>
-                    </PanelNote>
+                    <View testID="page-event.counted"><PanelNote icon="check" title={t('pageEditor.countedAlready')} body={t('pageEditor.countedAs', { name: already.name, count: already.perWeek, times: formatWithCachedNumberFormatter(already.perWeek) })} /></View>
                 ) : phone ? <View style={styles.next}><Icon name="cursor" size={16} color={theme.colors.text.primary} /><Text variant="body" emphasis="medium" style={styles.title}>{press}</Text></View>
                     : <PanelNote icon="cursor" title={press} body={t('pageEditor.countBody')} />}
             </ScrollView>
@@ -252,7 +246,6 @@ const styles = StyleSheet.create((theme) => ({
     quiet: { color: theme.colors.text.secondary },
     mean: { marginBottom: theme.space.s8 },
     refused: { color: theme.colors.state.danger.textForeground },
-    anyway: { marginTop: theme.space.s8 },
     next: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s8 },
     versions: { alignItems: 'center', paddingTop: theme.space.s10 },
     choices: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6 },

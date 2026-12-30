@@ -13,9 +13,10 @@ import { loadFlagCodeLines } from './loadFlagCodeLines';
 import { openDeploymentOnlyUsPage } from './openDeploymentOnlyUsPage';
 import { openFlagWhy } from './openFlagWhy';
 import { useDeploymentAudienceChoices, useDeploymentVersionExplanation, useDeploymentVersionHistory } from './useDeploymentVersionPrivateReads';
+import { useFlagUs } from './useFlagUs';
 import { useShownPageChange } from './useShownPageChange';
 
-type Props = Omit<React.ComponentProps<typeof DeploymentFlagView>, 'groups' | 'groupsAgain' | 'onSetUpGroups' | 'history' | 'historyAgain' | 'code' | 'pageChange' | 'onWhy' | 'onOpenPage'> & Readonly<{
+type Props = Omit<React.ComponentProps<typeof DeploymentFlagView>, 'us' | 'groups' | 'groupsAgain' | 'onSetUpGroups' | 'history' | 'historyAgain' | 'code' | 'pageChange' | 'onWhy' | 'onOpenPage'> & Readonly<{
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
     /** Where the app is served now; null when nothing is live. */
@@ -35,6 +36,7 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, pageAddress, ...
     const seen = React.useMemo(() => shown ? { ...change, environments: change.environments.map((candidate) => candidate === version ? shown.version : candidate) } : change, [change, shown, version]);
     const choices = useDeploymentAudienceChoices(lifetime, { environmentId, revision });
     const history = useDeploymentVersionHistory(lifetime, { environmentId, key, revision });
+    const us = useFlagUs(lifetime, projectSourceId, visible);
     const [code, setCode] = React.useState<readonly FlagCodeLine[] | null>(null);
     React.useEffect(() => {
         let current = true;
@@ -50,7 +52,7 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, pageAddress, ...
         const opened = await openDeploymentOnlyUsPage(lifetime, { environmentId, url }).catch(() => false);
         if (!opened) Modal.alert(t('visitorVersions.openToLook'), t('visitorVersions.pageNotOpened'));
     };
-    return <DeploymentFlagView {...view} change={seen} {...(shown ? { pageChange: shown.page } : {})} groups={choices.groups} history={history.items} code={code}
+    return <DeploymentFlagView {...view} us={us} change={seen} {...(shown ? { pageChange: shown.page } : {})} groups={choices.groups} history={history.items} code={code}
         {...(notRead(choices.status) ? { groupsAgain: choices.retry } : {})}
         {...(choices.status === 'ready' ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: version.environmentName }) } : {})} {...(notRead(history.status) ? { historyAgain: history.retry } : {})}
         {...(pageAddress ? { onOpenPage: () => void openPage(pageAddress) } : {})}

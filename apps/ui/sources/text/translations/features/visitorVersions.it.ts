@@ -23,7 +23,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     firstTest: "Avvia il tuo primo test",
     testsEmptyTitle: "Quale pagina piace di più?",
     testsEmptyBody: "Di’ che cosa vuoi provare. Un agente crea le pagine, una parte dei visitatori vede ciascuna, e tieni la migliore.",
-    flagsEmptyTitle: "Guardalo prima tu",
+    flagsEmptyTitle: "Mostrala prima solo a noi",
     flagsEmptyBody: "Poi dieci visitatori su 100, poi tutti. E si torna indietro con un clic.",
     flagsPurpose: "Che cosa c’è nella tua app e chi lo vede già.",
     flagsProtect: "Un flag mostra o nasconde qualcosa. Non lo protegge: è sempre la tua app a decidere chi può fare cosa.",

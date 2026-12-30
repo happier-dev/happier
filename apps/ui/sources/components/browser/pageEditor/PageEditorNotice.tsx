@@ -57,22 +57,24 @@ export const PageEditorNotReady = React.memo(function PageEditorNotReady({ kind,
 /** The website's own rule keeps our script out. The change is an agent's work in the app's code. */
 export const PageEditorPolicy = React.memo(function PageEditorPolicy({ block, onAsk, onTakeScriptsOut, onClose }: Readonly<{
     block: PageEditorPolicyBlock;
-    onAsk: (wish: string) => void;
-    onTakeScriptsOut: () => void;
+    /** Without these the person only looks at the page: nothing is changed from here. */
+    onAsk?: (wish: string) => void;
+    onTakeScriptsOut?: () => void;
     onClose: () => void;
 }>) {
     if (block.kind === 'exactDeliveryUnavailable' || block.what === 'versionScript') {
         return (
             <Over testID="page-editor.scripts-refused" title={t('pageEditor.notShownTitle')} body={t('pageEditor.notShownBody')} actions={<>
-                <RoundButton testID="page-editor.policy.in-app" size="normal" display="secondary" title={t('pageEditor.inApp')} onPress={() => onAsk(t('pageEditor.inAppWish'))} />
-                <RoundButton testID="page-editor.policy.take-out" size="normal" title={t('pageEditor.takeScriptsOut')} onPress={onTakeScriptsOut} />
+                {onAsk ? <RoundButton testID="page-editor.policy.in-app" size="normal" display="secondary" title={t('pageEditor.inApp')} onPress={() => onAsk(t('pageEditor.inAppWish'))} />
+                    : <RoundButton testID="page-editor.policy.close" size="normal" display="ghost" title={t('common.close')} onPress={onClose} />}
+                {onTakeScriptsOut ? <RoundButton testID="page-editor.policy.take-out" size="normal" title={t('pageEditor.takeScriptsOut')} onPress={onTakeScriptsOut} /> : null}
             </>} />
         );
     }
     return (
         <Over testID="page-editor.policy" title={t('pageEditor.policyTitle')} body={t('pageEditor.policyBody')} actions={<>
             <RoundButton testID="page-editor.policy.close" size="normal" display="ghost" title={t('common.close')} onPress={onClose} />
-            <RoundButton testID="page-editor.policy.add" size="normal" title={t('pageEditor.addAddress')} onPress={() => onAsk(t('pageEditor.addAddressWish', { directive: block.directive, address: originOf(block.url) }))} />
+            {onAsk ? <RoundButton testID="page-editor.policy.add" size="normal" title={t('pageEditor.addAddress')} onPress={() => onAsk(t('pageEditor.addAddressWish', { directive: block.directive, address: originOf(block.url) }))} /> : null}
         </>}>
             <View style={styles.rules}>
                 <Rule label={t('pageEditor.ruleNow')} rule={block.rule ?? block.directive} />

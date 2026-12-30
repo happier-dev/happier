@@ -23,7 +23,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     firstTest: "開始第一個測試",
     testsEmptyTitle: "大家比較喜歡哪個頁面？",
     testsEmptyBody: "說說你想試什麼。代理做出頁面，每個頁面給一部分訪客看，然後你保留最好的那個。",
-    flagsEmptyTitle: "先自己看",
+    flagsEmptyTitle: "先只給我們自己看",
     flagsEmptyBody: "再給 100 位訪客中的 10 位，然後所有人。按一下就能退回。",
     flagsPurpose: "你的應用程式裡有什麼，誰已經看得到。",
     flagsProtect: "開關只負責顯示或隱藏，並不提供保護：誰能做什麼仍由你的應用程式決定。",

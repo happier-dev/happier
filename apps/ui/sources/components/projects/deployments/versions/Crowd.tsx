@@ -14,7 +14,8 @@ const RANKS: readonly number[] = (() => {
     return ranks;
 })();
 
-const walk = (index: number) => ({
+/** How a visitor, or one of us, walks from one side to the other. */
+export const crowdWalk = (index: number) => ({
     transitionProperty: 'left, margin-left, background-color', transitionDuration: '700ms', transitionTimingFunction: 'cubic-bezier(0.35, 0.7, 0.2, 1)', transitionDelay: `${(index * 37 % VISITORS) * 3}ms`,
 }) as object;
 
@@ -38,13 +39,13 @@ export const Crowd = React.memo(function Crowd({ count, gapPx, phone }: Readonly
     return (
         <View style={{ height: Math.ceil(VISITORS / columns) * rowPx }} pointerEvents="none" importantForAccessibility="no-hide-descendants" aria-hidden>
             {RANKS.flatMap((_, index) => [false, true].map((end) => <View key={`${index}${end}`} style={[styles.place, place(index, end)]} />))}
-            {RANKS.map((rank, index) => <View key={index} style={[styles.visitor, rank < count ? styles.visitorNew : null, place(index, rank < count), Platform.OS === 'web' && !still ? walk(index) : null]} />)}
+            {RANKS.map((rank, index) => <View key={index} style={[styles.visitor, rank < count ? styles.visitorNew : null, place(index, rank < count), Platform.OS === 'web' && !still ? crowdWalk(index) : null]} />)}
         </View>
     );
 });
 
 const styles = StyleSheet.create((theme) => ({
-    place: { position: 'absolute', borderWidth: 1, borderColor: theme.colors.border.default },
+    place: { position: 'absolute', borderWidth: 1, borderColor: theme.colors.border.strong },
     visitor: { position: 'absolute', backgroundColor: theme.colors.text.secondary },
     visitorNew: { backgroundColor: theme.colors.text.primary },
 }));
