@@ -12,6 +12,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import {
     BROWSE_EXISTING_SESSIONS_DESTINATION_ID,
     SEARCH_DESTINATION_ID,
+    isCompactAppDestinationInvokable,
     isCompactAppDestinationVisible,
     resolveCurrentAppDestination,
     selectAppDestinationsInPlacement,
@@ -248,10 +249,11 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                 />
             ))}
             {destinations.map((destination) => {
+                const invokable = isCompactAppDestinationInvokable(destination);
                 const subtitle = destination.kind === 'plugin' ? destination.unavailableCopy?.message : undefined;
                 return <ColumnRow
                     key={destination.id}
-                    href={destination.activation === 'navigate' && destination.availability === 'available' ? destination.routePath : null}
+                    href={destination.activation === 'navigate' && invokable ? destination.routePath : null}
                     testID={destinationRowTestId(destination)}
                     title={destination.title}
                     icon={destination.icon}
@@ -260,9 +262,9 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                         <CompactAppDestinationBadge destination={destination} />
                     ) : undefined}
                     rowHeight={rowHeight}
-                    disabled={destination.availability !== 'available'}
+                    disabled={!invokable}
                     selected={destination.id === currentId}
-                    onPress={destination.availability === 'available'
+                    onPress={invokable
                         ? () => activate(destination, { searchScope: props.universalSearchScope })
                         : undefined}
                 />;

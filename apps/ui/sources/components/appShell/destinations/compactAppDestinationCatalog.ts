@@ -545,8 +545,8 @@ function placementGroupKey(placement: AppDestinationPlacement): string {
 }
 
 /**
- * The normalized catalog. Built-ins the viewer cannot open are omitted; an unavailable plugin page is
- * listed and disabled, so its route can still show why.
+ * The normalized catalog. Built-ins the viewer cannot open are omitted; an unavailable plugin page
+ * stays listed so its route can explain why.
  */
 export function resolveCompactAppDestinations(input: Readonly<{
     baseline?: readonly CompactAppDestination[];
@@ -1232,8 +1232,9 @@ export type ActivateAppDestination = (
 /**
  * The one way to open a destination, for every list of them (rail, column rows, phone launcher,
  * palette): Search opens over the page, an App panel opens in the right sidebar of the page on
- * screen, a plugin page goes through its launch owner, everything else navigates to its route. An unavailable plugin page still navigates, to its route-owned
- * tombstone; lists that show it disabled simply do not call this.
+ * screen, an available plugin page goes through its launch owner, and everything else navigates to its route.
+ * An unavailable plugin page opens its route-owned explanation. Menus use {@link isCompactAppDestinationInvokable}
+ * to present the same activation choices.
  */
 export function useActivateAppDestination(activationOwners: AppDestinationActivationOwners = {}): ActivateAppDestination {
     const navigateSection = useOpenAppSection();

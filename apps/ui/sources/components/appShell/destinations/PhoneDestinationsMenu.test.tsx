@@ -504,7 +504,7 @@ describe('PhoneDestinationsMenu', () => {
         expect(isExpanded()).toBe(false);
     });
 
-    it('names why a pinned destination is unavailable, and dims an unavailable one in More without repeating it', async () => {
+    it('opens unavailable plugin pages from the pinned tab and from More', async () => {
         surfaceState.platformOS = 'web';
         setCatalog({
             pages: [page('pinned', { ...RAIL, disabledReason: 'feature_disabled' }), page('later', { ...RAIL, disabledReason: 'feature_disabled' })],
@@ -512,15 +512,18 @@ describe('PhoneDestinationsMenu', () => {
         });
         const menu = await renderMenu();
         const pinned = menu.findHostByTestId('tabbar-tab-plugin:acme.pinned:pinned');
-        expect(pinned?.props.disabled).toBe(true);
         expect(pinned?.props.accessibilityHint).toEqual(expect.any(String));
         expect(pinned?.props.accessibilityHint).not.toBe('feature_disabled');
-        const later = itemFor(menu, 'compact-app-destination:plugin:acme.later:later');
-        expect(later?.disabled).toBe(true);
-        expect(later?.subtitle).toBeUndefined();
+        expect(itemFor(menu, 'compact-app-destination:plugin:acme.later:later')?.subtitle).toBeUndefined();
+
+        await menu.pressByTestIdAsync('tabbar-tab-plugin:acme.pinned:pinned');
+        expect.soft(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.pinned/pinned');
+        await act(async () => { menuOf(menu).props.onOpenChange(true); });
+        await menu.pressByTestIdAsync('compact-app-destination:plugin:acme.later:later');
+        expect(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.later/later');
     });
 
-    it('presents the declared disabled reason in More and on the pinned tab', async () => {
+    it('keeps the declared reason when opening the pinned plugin page from More', async () => {
         surfaceState.platformOS = 'web';
         const pinned = page('pinned', RAIL);
         const reason = 'Connect this project.';
@@ -533,11 +536,15 @@ describe('PhoneDestinationsMenu', () => {
         });
         const menu = await renderMenu();
         const tab = menu.findHostByTestId('tabbar-tab-plugin:acme.pinned:pinned');
-        expect(tab?.props.disabled).toBe(true);
         expect(tab?.props.accessibilityHint).toBe(reason);
-        const row = itemFor(menu, 'compact-app-destination:plugin:acme.pinned:pinned');
+        const id = 'compact-app-destination:plugin:acme.pinned:pinned';
+        const row = itemFor(menu, id);
         expect(row?.subtitle).toBe(reason);
         expect(row?.accessibilityLabel).toContain(reason);
+
+        await act(async () => { menuOf(menu).props.onOpenChange(true); });
+        await menu.pressByTestIdAsync(id);
+        expect(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.pinned/pinned');
     });
 
     it('opens Search over the page in the active Account, and navigates every other shortcut through the one activation', async () => {

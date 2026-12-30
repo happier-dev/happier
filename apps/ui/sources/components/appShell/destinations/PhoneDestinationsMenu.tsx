@@ -30,7 +30,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { destinationRowTestId, useColumnDestinations } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { CompactAppDestinationBadge } from '@/components/appShell/destinations/CompactAppDestinationBadge';
-import { MORE_LEADING_DESTINATION_IDS, SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { isCompactAppDestinationInvokable, MORE_LEADING_DESTINATION_IDS, SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { usePluginAppPagesMenu } from '@/components/appShell/destinations/PluginAppPagesMenu';
 import { PHONE_HOME_ROUTE, useOpenPhoneHome } from '@/components/navigation/shell/PhoneHomeLogoButton';
 import { MAIN_TAB_PLACEMENT_PREFIX, phoneLauncherDefaultPlacement } from './useCompactAppDestinations';
@@ -89,7 +89,7 @@ function phoneBarTab(entry: LauncherEntry, botsNeedsYou: number): CockpitTabBarT
         badge: destination.activation === 'botsRoster'
             ? botsNeedsYou > 0 ? { kind: 'attention' } : undefined
             : destination.kind === 'plugin' && destination.badge ? { kind: 'text', value: destination.badge.label } : undefined,
-        disabled: destination.availability !== 'available',
+        disabled: !isCompactAppDestinationInvokable(destination),
         unavailableReason: destination.kind === 'plugin' ? destination.unavailableCopy?.message : undefined,
     };
 }
@@ -200,7 +200,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
                         testID={`phone-launcher-pin:${destination.id}`} />
                 </View> : fact,
                 checked: destination.id === currentId,
-                disabled: destination.availability !== 'available',
+                disabled: !isCompactAppDestinationInvokable(destination),
             };
         };
         // A Bot's row: its face and name, with the same pin.
@@ -270,7 +270,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             return;
         }
         const destination = destinations.find((candidate) => candidate.id === id);
-        if (!destination || destination.availability !== 'available') return;
+        if (!destination) return;
         const scope = captureActiveServerAccountScopeLifetime()?.scope ?? null;
         activate(destination, { searchScope: scope ? {
             accountId: scope.accountId, serverId: scope.serverId, sessionId: null, machineId: null, rootPath: null,

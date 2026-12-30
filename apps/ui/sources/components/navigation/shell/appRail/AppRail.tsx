@@ -7,7 +7,7 @@ import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver, useHappierTabSelection } from '@happier-dev/plugin-ui/presentation';
 
-import { resolveAppRailBand, SESSIONS_LIBRARY_DESTINATION_ID, useActivateAppDestination, type AppRailBand } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { isCompactAppDestinationInvokable, resolveAppRailBand, SESSIONS_LIBRARY_DESTINATION_ID, useActivateAppDestination, type AppRailBand } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { SessionsLibraryMenuCount } from '@/components/sessions/library/SessionsLibraryMenuCount';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { useWorkspaceFocusedPathnameSelector } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -367,14 +367,15 @@ export const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
 }>) {
     const { entry } = props;
     const side = useAppRailPopoverSide();
-    const unavailable = entry.availability !== 'available';
+    const invokable = isCompactAppDestinationInvokable(entry);
+    const available = entry.availability === 'available';
     const column = resolveAppRailEntryColumn(entry);
     // A plugin destination's static badge ("Beta") has no room for text on the rail: it marks the icon.
     const pluginBadge = entry.kind === 'plugin' ? entry.badge ?? null : null;
-    if (entry.activation === 'botsRoster' && !unavailable) {
+    if (entry.activation === 'botsRoster' && available) {
         return <AppRailBots entry={entry} />;
     }
-    if (entry.kind === 'builtin' && entry.signal === 'inboxCount' && !unavailable) {
+    if (entry.kind === 'builtin' && entry.signal === 'inboxCount' && available) {
         return <AppRailInbox entry={entry} active={props.active} onOpenPage={props.onOpen} onCustomize={props.onCustomize} />;
     }
     const button = (peeks: boolean) => (
@@ -392,7 +393,7 @@ export const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
             tooltipHidden={peeks}
             tooltipPlacement={side}
             selected={props.active}
-            disabled={unavailable}
+            disabled={!invokable}
             disabledReason={describeUnavailableBuiltin(entry)}
             icon={<AppRailIcon name={entry.icon} active={props.active} />}
             onPress={() => props.onOpen(entry)}
@@ -409,7 +410,7 @@ export const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
         ) : null;
     return (
         <AppRailSlot badge={badge}
-            href={!unavailable && entry.activation === 'navigate' ? entry.routePath : null}>
+            href={invokable && entry.activation === 'navigate' ? entry.routePath : null}>
             {column
                 ? <AppRailPeek testID={`app-rail-peek:${entry.id}`} destinationId={entry.id}>{button}</AppRailPeek>
                 : button(false)}
@@ -514,7 +515,7 @@ export const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
         const entry = props.entries.find(candidate => candidate.id === item.id);
         if (entry?.kind === 'footer') return props.renderFooter(entry, state => <AppRailFooterMenuRow
             item={entry} trigger={state} dismiss={dismiss} registerAction={registerFooterAction} />);
-        return <WorkspaceDestinationRow href={entry?.kind === 'destination' && entry.entry.availability === 'available' && entry.entry.activation === 'navigate'
+        return <WorkspaceDestinationRow href={entry?.kind === 'destination' && isCompactAppDestinationInvokable(entry.entry) && entry.entry.activation === 'navigate'
             ? entry.entry.routePath : null}>{children}</WorkspaceDestinationRow>;
     }, [dismiss, props.entries, props.renderFooter, registerFooterAction]);
     const navigateToSession = useNavigateToSession();
@@ -538,7 +539,7 @@ export const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
         subtitle: entry.kind === 'destination' ? describeUnavailableBuiltin(entry.entry) : undefined,
         ...(open && entry.id === SESSIONS_LIBRARY_DESTINATION_ID ? { rightElement: <SessionsLibraryMenuCount /> } : {}),
         icon: <Icon name={entry.icon} size={MENU_ROW_METRICS.iconGlyphSizePx} color={theme.colors.text.secondary} />,
-        disabled: entry.kind === 'destination' && entry.entry.availability !== 'available',
+        disabled: entry.kind === 'destination' && !isCompactAppDestinationInvokable(entry.entry),
     }))];
     const content = (
         <>
