@@ -70,6 +70,18 @@ describe('InvestigationReplies', () => {
             t('investigation.outAnswered', { names: 'Mia', count: 1 })].join(' '));
     });
 
+    it('claims nothing about a reply that may have arrived after all', async () => {
+        const review = createInvestigation([question('Mia'), question('Ole')], async () => ({ status: 'unconfirmed' }),
+            async () => ({ status: 'alreadyAnswered', answer: 'Hello Mia' }));
+        review.applyFinding(finding());
+        const screen = await renderScreen(<Replies review={review} />);
+        await screen.pressByTestIdAsync('investigation.reply.1.send');
+        await act(async () => { await review.checkAgain(1); });
+        const words = screen.getTextContent(screen.findByTestId('investigation.reply.1')!);
+        expect(words).toContain('“Hello Mia”');
+        expect(words).not.toContain(t('investigation.notSent'));
+    });
+
     it('offers nothing to send where the person may only read', async () => {
         const review = createInvestigation([question('Mia'), question('Ole')], vi.fn());
         const screen = await renderScreen(<InvestigationReplies rows={review.read().rows} onSendAll={vi.fn()} actions={{ open: () => {} }} />);

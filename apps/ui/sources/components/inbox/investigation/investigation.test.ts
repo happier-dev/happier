@@ -94,8 +94,7 @@ describe('Inbox investigation', () => {
 
     it('checks an unconfirmed return before another send', async () => {
         const send = vi.fn(async () => ({ status: 'unconfirmed' as const }));
-        const check = vi.fn(async (source: InvestigationSource) => source.id === 'question-1' ? { status: 'sent' as const }
-            : { status: 'alreadyAnswered' as const, answer: 'Second proposal' });
+        const check = vi.fn(async () => ({ status: 'sent' as const }));
         const state = createInvestigation(questions, send, check);
         state.applyFinding(later);
         await state.send([1]);
@@ -104,10 +103,5 @@ describe('Inbox investigation', () => {
         await state.checkAgain(1);
         expect(check).toHaveBeenCalledTimes(1);
         expect(state.read().rows[0]?.status).toBe('sent');
-        // The answer found there may be this very reply, so nothing says that it wasn't sent.
-        await state.send([2]);
-        await state.checkAgain(2);
-        expect(state.compare(2)).toMatchObject({ status: 'alreadyAnswered', answer: 'Second proposal' });
-        expect(state.compare(2)?.unsent).toBeUndefined();
     });
 });

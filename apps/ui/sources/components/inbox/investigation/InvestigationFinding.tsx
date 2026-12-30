@@ -12,6 +12,7 @@ import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionC
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionMessages } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { findLast } from '@/utils/findLast';
 
 import { readFinding, readInvestigationSources, takesReply, type InvestigationRow } from './investigation';
 import { InvestigationReplies } from './InvestigationReplies';
@@ -54,7 +55,7 @@ export function InvestigationFinding(props: Readonly<{ message: FindingMessage; 
     const known = review ? state.rows : stated;
     const count = known.length;
     // Replies are sent from the newest finding alone; an earlier one stays readable as what was said then.
-    const newest = React.useMemo(() => messages.findLast(item => item.kind === 'agent-text' && readFinding(item.text, Math.max(count, 1)) !== null)?.id, [count, messages]);
+    const newest = React.useMemo(() => findLast(messages, item => item.kind === 'agent-text' && readFinding(item.text, Math.max(count, 1)) !== null)?.id, [count, messages]);
     const live = props.canSend && review !== null && newest === message.id;
     const finding = React.useMemo(() => readFinding(message.text, Math.max(count, 1)), [count, message.text]);
     const words = readWordsAboveFinding(message.text);
