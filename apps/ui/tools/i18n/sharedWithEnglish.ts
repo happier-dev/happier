@@ -39,7 +39,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'checkout', 'checkouts', 'chrome', 'cohorts', 'colors', 'commit', 'commits', 'compatible', 'context',
         'control', 'controls', 'conv', 'cost', 'decimal', 'decisions', 'demo', 'dimensions', 'discussions', 'document',
         'documents', 'editorial', 'element', 'elements', 'emoji', 'endpoint', 'endpoints', 'error', 'errors',
-        'executable', 'experimental', 'extensions', 'fatal', 'format', 'general', 'halo', 'important', 'incompatible',
+        'executable', 'experimental', 'experiments', 'extensions', 'fatal', 'format', 'general', 'halo', 'important', 'incompatible',
         'internet', 'launchpad', 'local', 'logo', 'loopback', 'major', 'manual', 'material', 'min', 'mode', 'model',
         'models', 'modes', 'moment', 'moments', 'mosaic', 'mtok', 'no', 'nodes', 'nominal', 'normal', 'notes',
         'openai', 'original', 'paper', 'participant', 'participants', 'per', 'personal', 'picture', 'pid', 'plans',
