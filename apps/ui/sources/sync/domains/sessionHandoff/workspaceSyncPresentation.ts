@@ -3,7 +3,7 @@ import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/man
 import { MACHINE_ENDPOINT_PROOF_REQUIRED, MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isMachineUnreachableFailureCode, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -94,6 +94,8 @@ export type WorkspaceSyncFailurePresentation = Readonly<{
     message: string;
     /** The exact code for diagnosis, which the surface's Technical details disclosure shows. */
     code: string;
+    /** The computer that was asked did not answer; a surface that knows its name says so instead of `message`. */
+    machineUnreachable?: true;
     technicalDetails: PluginUiActionFailurePresentationV1['technicalDetails'];
 }>;
 
@@ -151,7 +153,9 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
         ? received?.error ?? (error instanceof Error ? error.message : failure.error)
         : failureCause?.phase === 'dispatch' || failureCause?.phase === 'session_handoff.source_export' ? record.error : undefined;
     const reason = typeof ownSentence === 'string' ? redactBugReportSensitiveText(ownSentence).trim() : '';
-    return { message, code: shownCode,
+    // Home refuses an offline computer as target_unavailable; the machine fact is in the carried cause.
+    const machineUnreachable = isMachineUnreachableFailureCode(code) || isMachineUnreachableFailureCode(failureCause?.errorCode);
+    return { message, code: shownCode, ...(machineUnreachable ? { machineUnreachable } : {}),
         technicalDetails: [...presentation.technicalDetails,
             ...(reason && reason !== shownCode ? [{ key: 'reason', label: t('approvals.failureTechnicalLabels.reason'), value: reason }] : [])] };
 }

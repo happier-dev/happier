@@ -35,6 +35,12 @@ describe('presentWorkspaceSyncStatusLine', () => {
             expect(present('workspaceSync.state.controllerUnavailable', { readError: failed(code), offlineMachineName }))
                 .toMatchObject({ text: t('sessionAgentActivity.roster.machineOffline', { machine: offlineMachineName }), action: 'retry' });
         }
+        // What Home answers for an offline computer: the machine fact is only in the carried cause.
+        const refusedByHome = Object.assign(new Error('machine_unavailable'), { code: 'target_unavailable', effectAttempted: false,
+            details: { reason: 'machine_offline' },
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null } });
+        expect(present('workspaceSync.state.controllerUnavailable', { readError: refusedByHome, offlineMachineName }))
+            .toMatchObject({ text: t('sessionAgentActivity.roster.machineOffline', { machine: offlineMachineName }), action: 'retry' });
         expect(present('workspaceSync.state.controllerUnavailable', { readError: failed('custodian_only'), offlineMachineName }))
             .toMatchObject({ text: t('errors.custodianOnly') });
         // Reading a status changes nothing: a lost answer never asks whether something finished.

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -7,6 +8,11 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import type { WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const execute = vi.hoisted(() => vi.fn());
+vi.mock('@/components/approvals/useMountedActionExecution', () => ({
+    useMountedActionExecution: () => ({ execute, ready: true, isCurrent: () => true, resolution: { kind: 'bound' }, getSignal: () => undefined }),
+}));
 
 const home = createHomeGovernanceHarness();
 const HOME = 'srv_workspace_sync_offline';
@@ -67,6 +73,25 @@ describe('WorkspaceSyncRelationshipRow with an offline computer', () => {
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={failedLink('engine_error')} />);
         expect(screen.getTextContent()).toContain(t('sessionAgentActivity.roster.machineOffline', { machine: 'Beta workstation' }));
         expect(screen.findByTestId('workspace-sync-relationship-relationship-1-status-retry')).toBeNull();
+    });
+
+    it('names the offline computer when Sync now is refused', async () => {
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined as never);
+        try {
+            execute.mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable', error: 'machine_unavailable', effectAttempted: false,
+                details: { reason: 'machine_offline' },
+                failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null } });
+            const link = failedLink('engine_error');
+            const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={{ ...link,
+                relationship: { ...link.relationship, controllerMachineId: 'machine-beta' } }} />);
+            const menu = screen.findAll((node) => typeof node.props.onSelect === 'function' && Array.isArray(node.props.items))[0];
+            await act(async () => { menu?.props.onSelect('sync'); });
+            await vi.waitFor(() => expect(alert.mock.lastCall?.[1])
+                .toBe(t('sessionAgentActivity.roster.machineOffline', { machine: 'Beta workstation' })));
+        } finally {
+            alert.mockRestore();
+        }
     });
 
     it('keeps a cause the daemon names, and its retry', async () => {

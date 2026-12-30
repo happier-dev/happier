@@ -93,6 +93,14 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
         return ref.rootPath?.trim() || null;
     }, [localDaemonMachineId]);
 
+    // The managing computer answers for the link, so with both offline it is the one to name.
+    const endpoints = [props.summary.alpha, props.summary.beta].sort((left, right) =>
+        Number(right.workspaceRef?.machineId === scope.controllerMachineId) - Number(left.workspaceRef?.machineId === scope.controllerMachineId));
+    const presence = useMachinePresenceSummaries(scope.serverId,
+        endpoints.map(({ workspaceRef }) => workspaceRef?.machineId ?? ''), undefined, sameReachability);
+    const offlineEndpoint = endpoints.find((_, index) => presence[index]?.reachability === 'unreachable');
+    const offlineMachineName = offlineEndpoint?.machineName ?? offlineEndpoint?.name;
+
     const runAction = React.useCallback(async (action: 'sync' | 'disable' | 'enable' | 'terminate') => {
         setPendingAction(action);
         setMenuOpen(false);
@@ -122,14 +130,16 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
             setWorkspaceSyncStatusError(scope, caught);
             const failure = presentWorkspaceSyncFailure(caught);
             alertActionFailure({
-                reason: failure?.message ?? t('errors.operationFailed'),
+                reason: failure?.machineUnreachable && offlineMachineName
+                    ? t('sessionAgentActivity.roster.machineOffline', { machine: offlineMachineName })
+                    : failure?.message ?? t('errors.operationFailed'),
                 code: failure?.code ?? null,
                 context: Object.fromEntries(failure?.technicalDetails.map(({ key, value }) => [key, value]) ?? []),
             });
         } finally {
             setPendingAction(null);
         }
-    }, [actionExecution.execute, actionExecution.isCurrent, actionInput, scope]);
+    }, [actionExecution.execute, actionExecution.isCurrent, actionInput, offlineMachineName, scope]);
 
     // Both folders can live on one machine; the machine alone would then name each action identically.
     const sameMachine = (props.summary.alpha.machineName ?? props.summary.alpha.name) === (props.summary.beta.machineName ?? props.summary.beta.name);
@@ -236,16 +246,12 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
             void refreshWorkspaceSyncStatus(scope).catch(() => undefined);
         }
     }, [runAction, scope, status?.errorCode, status?.state]);
-    const endpoints = [props.summary.alpha, props.summary.beta];
-    const presence = useMachinePresenceSummaries(scope.serverId,
-        endpoints.map(({ workspaceRef }) => workspaceRef?.machineId ?? ''), undefined, sameReachability);
-    const offlineEndpoint = endpoints.find((_, index) => presence[index]?.reachability === 'unreachable');
     const statusLine = presentWorkspaceSyncStatusLine({
         stateKey,
         status,
         readError: getWorkspaceSyncStatusSnapshot(scope).error,
         pending: pendingAction !== null,
-        offlineMachineName: offlineEndpoint?.machineName ?? offlineEndpoint?.name,
+        offlineMachineName,
         lastCheckedLabel,
     });
     // Plan 02 §5.2: the machines lead; the folders and the mode are the secondary line, the state its own line.
