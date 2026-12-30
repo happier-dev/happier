@@ -555,7 +555,7 @@ type SubmittedBulk = Pick<DesignFillBatch, 'retry'> & Readonly<{
   mapping: DesignBulkMapping;
 }>;
 type BulkOutcomes = readonly (DesignBulkRowOutcome | undefined)[];
-type LoadBulkRows = (text: string, name: string) => void;
+type LoadBulkRows = (text: string, name: string, sourceParameters?: readonly DesignParameterV1[]) => void;
 type FillDraft = Readonly<{
   kind: 'single' | 'bulk';
   perRow: boolean;
@@ -586,9 +586,9 @@ export function createDesignFillDraft() {
   const reportBulkImportProblem = (error: unknown) => {
     setBulkImportProblem(errorMessage(error, say('plugins.design.ui.theseRowsCouldNotBe', 'These rows could not be read.')));
   };
-  const loadBulkRows = (text: string, name: string, load: LoadBulkRows) => {
+  const loadBulkRows = (text: string, name: string, load: LoadBulkRows, sourceParameters?: readonly DesignParameterV1[]) => {
     try {
-      load(text, name);
+      load(text, name, sourceParameters);
       setBulkImportProblem(null);
     } catch (error) {
       reportBulkImportProblem(error);
@@ -608,12 +608,16 @@ export function createDesignFillDraft() {
       const result = await read.then(text => ({ text }), (error: unknown) => ({ error }));
       if (bulkFileRead !== read) return;
       bulkFileRead = undefined;
-      if ('text' in result) loadBulkRows(result.text, file.name, load);
+      if ('text' in result) loadBulkRows(result.text, file.name, load, parameters ?? []);
       else reportBulkImportProblem(result.error);
     },
     pasteBulkRows(text: string, load: LoadBulkRows) {
       bulkFileRead = undefined;
       loadBulkRows(text, say('plugins.design.ui.pastedRows', 'Pasted rows'), load);
+    },
+    clearBulk() {
+      bulkFileRead = undefined;
+      set({ bulk: null, submitted: undefined });
     },
     reconcile(next: DesignWorkV1['parameters'], edits: readonly DesignLayerEditV1[] = []) {
       if (parameters === next) return;
@@ -763,7 +767,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
   const entryAt = (index: number): BulkEntry | undefined =>
     editedEntries?.get(index) ?? baseComputed.baseEntries[index];
 
-  const loadSource = (source: DesignBulkSource, text: string) => {
+  const loadSource = (source: DesignBulkSource, text: string, sourceParameters: readonly DesignParameterV1[] = parameters) => {
     if (draft.getSnapshot().creating) return;
     const emptyEdits = new Map<number, DesignBulkRecord>();
     setOverrides(null);
@@ -772,7 +776,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
       text,
       baseRecords: source.records,
       editedRecords: emptyEdits,
-      mapping: designBulkMapping(source.columns, parameters),
+      mapping: designBulkMapping(source.columns, sourceParameters),
     } });
     return true;
   };
@@ -837,8 +841,9 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     failedByIndex,
     collectRows,
     addRow,
-    clear: () => { draft.set({ bulk: null, submitted: undefined }); setOverrides(null); },
-    load: (text: string, name: string) => loadSource(parseDesignBulkRows(text, name), text),
+    clear: () => { draft.clearBulk(); setOverrides(null); },
+    load: (text: string, name: string, sourceParameters?: readonly DesignParameterV1[]) =>
+      loadSource(parseDesignBulkRows(text, name), text, sourceParameters),
     edit,
     map,
     replacePicture: draft.replaceBulkPicture,
@@ -857,8 +862,8 @@ function BulkSourceCard(props: {
   const [pasting, setPasting] = useState(false);
   const [draft, setDraft] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
-  const load: LoadBulkRows = (text, name) => {
-    props.onLoad(text, name);
+  const load: LoadBulkRows = (text, name, sourceParameters) => {
+    props.onLoad(text, name, sourceParameters);
     setPasting(false);
     setDraft('');
   };
@@ -1512,8 +1517,8 @@ export function DesignFill(props: {
   const bulkFormat = sourcePlacements.find(placement => placement.key === formatKey) ?? sourcePlacements[0];
   const formatFrameId = bulkFormat?.sourceFrameId ?? '';
   const bulk = useBulk(work, media, draft, fill.bulk, formatFrameId);
-  const loadBulk = (text: string, name: string) => {
-    if (bulk.load(text, name)) resetBulkSelection();
+  const loadBulk: LoadBulkRows = (text, name, sourceParameters) => {
+    if (bulk.load(text, name, sourceParameters)) resetBulkSelection();
   };
   // What another press sends: the refused rows, and the rows left out before that are fixed now.
   const retryMapping = batch && (batch.work.parameters !== work.parameters || batch.mapping !== fill.bulk?.mapping)

@@ -197,6 +197,69 @@ describe('Design Fill', () => {
     })]);
   });
 
+  it('Bulk: maps a pending file to the parameter renamed in the Inspector', async () => {
+    let source = createFillTemplate();
+    const headlineLayer = Object.entries(source.frames.og!.layerTree.nodes).find(([, node]) =>
+      node.kind === 'element' && node.attributes['data-design-param'] === 'headline')![0];
+    const saved = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    const kit = await mountKit('studio', work => { source = work; }, {
+      initialSelection: { frameId: 'og', layerId: headlineLayer },
+      async dispatch(id, value) {
+        expect(id).toBe(DESIGN_ACTION_IDS.edit);
+        const request = value as { frameId: string; operations: unknown };
+        const edited = editDesignWorkLayers(source, request.frameId, DesignLayerEditV1Schema.array().parse(request.operations), saved.bodyVersion);
+        source = edited.work;
+        return { revision: saved, rebased: false, frameRevision: source.frames[request.frameId]!.frameRevision, result: { inverse: edited.inverse } };
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'launch.csv');
+    await kit.press('Design');
+    const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(row => row.querySelector('.t')?.textContent === name);
+    if (!layer('Headline')) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
+    await act(async () => layer('Headline')!.click());
+    await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Parameter key"]')!, 'launchTitle');
+    await kit.press('Save parameter');
+    expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchTitle' }));
+    await act(async () => pending.resolve('launchTitle\nSpring launch'));
+    await kit.press('Fill');
+
+    expect(kit.drawn().join(' ')).toContain('Spring launch');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Spring launch', values: { launchTitle: 'Spring launch' } }],
+    })]);
+  });
+
+  it('Bulk: withdraws a pending replacement when starting a new batch', async () => {
+    const kit = await mountKit('studio', undefined, {
+      templateApply: true,
+      async dispatch(id) {
+        expect(id).toBe(DESIGN_ACTION_IDS.templateApply);
+        return { outcomes: [{
+          rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Spring launch',
+        }] };
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const first = await chooseBulkFile(kit, 'first.csv');
+    await act(async () => first.resolve('headline\nSpring launch'));
+    await kit.press('One design per row');
+    await kit.press('Create 1 design');
+    const replacement = await chooseBulkFile(kit, 'replacement.csv');
+    await kit.press('New batch');
+    await act(async () => replacement.resolve('headline\nWinter launch'));
+
+    expect(kit.host.querySelector('.dcf-strip')).toBeNull();
+    await kit.press('Choose file');
+    const fresh = await chooseBulkFile(kit, 'fresh.csv');
+    await act(async () => fresh.resolve('headline\nSummer launch'));
+    expect(kit.drawn().join(' ')).toContain('Summer launch');
+  });
+
   it('Bulk: reports a failed replacement and keeps the reviewed rows until another file is read', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
