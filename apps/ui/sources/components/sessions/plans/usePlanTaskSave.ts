@@ -21,6 +21,8 @@ type OfferedPlan = Readonly<Omit<PlanInput, 'copy' | 'tasks'> & {
     serverId?: string | null;
     tasks: Readonly<PlanInput['tasks']>;
     visible: boolean;
+    /** The plan was answered. Another card or device may have saved its Tasks just before. */
+    answered?: boolean;
 }>;
 type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks'>;
 type ActionReply = ReturnType<typeof InternalTaskCreateOutputSchema.parse> | ReturnType<typeof InternalTaskReadOutputSchema.parse>;
@@ -49,14 +51,14 @@ function presentReply(reply: ActionReply | null, operation: 'lookup' | 'check' |
 
 type Offer = {
     presented: Presentation;
-    lookedUp: boolean;
+    lookedUp?: 'open' | 'answered';
     lastWrite?: PlanInput;
     checkUnconfirmedTake?: () => Promise<boolean>;
     pending?: Promise<SavedPlanTasks | null>;
 };
 
 /** Presents the bound Account's Task-owner answers for the offer currently on the card. */
-export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, tasks, visible }: OfferedPlan) {
+export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, tasks, visible, answered }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
     const { binding, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
@@ -66,7 +68,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     // Include local Task ids since the writer returns a mapping for this particular offer.
     const offerKey = React.useMemo(() => JSON.stringify([home, scopedServerId, accountId, sessionId, kind, id, tasks]),
         [home, scopedServerId, accountId, sessionId, kind, id, tasks]);
-    const offer = React.useMemo<Offer>(() => ({ presented: UNSAVED, lookedUp: false }), [offerKey]);
+    const offer = React.useMemo<Offer>(() => ({ presented: UNSAVED }), [offerKey]);
     const active = React.useRef<Offer | null>(null);
     React.useLayoutEffect(() => {
         active.current = offer;
@@ -102,14 +104,15 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     }, [executeValue]);
 
     React.useEffect(() => {
-        if (!visible || !ready || tasks.length === 0 || offer.lookedUp || offer.presented !== UNSAVED) return;
-        offer.lookedUp = true;
+        const moment = answered ? 'answered' : 'open';
+        if (!visible || !ready || tasks.length === 0 || offer.lookedUp === moment || offer.presented !== UNSAVED) return;
+        offer.lookedUp = moment;
         void ask(makePlan(), true).then(reply => {
             if (active.current !== offer || !isCurrent() || offer.presented !== UNSAVED) return;
             const result = presentReply(reply, 'lookup');
             if (result) publish(result);
         });
-    }, [visible, ready, tasks.length, offer, ask, makePlan, isCurrent, publish]);
+    }, [visible, answered, ready, tasks.length, offer, ask, makePlan, isCurrent, publish]);
 
     const run = React.useCallback((operation: 'check' | 'save' | 'copy'): Promise<SavedPlanTasks | null> => {
         if (active.current !== offer || tasks.length === 0) return Promise.resolve(null);

@@ -77,7 +77,7 @@ export function PlanCard(props: PlanCardProps) {
     if ((settled || props.folded) && !shown) {
         const body = (
             <SurfaceCard testID={testID} padding="sm">
-                <HappierPressable accessibilityRole="button" accessibilityState={{ expanded: false }} onPress={() => setShown(true)} style={styles.closedRow}>
+                <HappierPressable accessibilityRole="button" expanded={false} onPress={() => setShown(true)} style={styles.closedRow}>
                     {props.folded ? <Text style={[styles.body, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text> : <>
                         <Icon name="check-circle" size={MARK_PX} color={theme.colors.text.secondary} />
                         <Text style={styles.title}>{t('session.planOutput.title')}</Text>
@@ -267,7 +267,7 @@ function PlanOptions(props: Readonly<{ options: readonly PlanCardOption[]; testI
             <HappierPressable
                 testID={`${props.testID}-options`}
                 accessibilityRole="button"
-                accessibilityState={{ expanded }}
+                expanded={expanded}
                 accessibilityLabel={t('session.planOutput.options')}
                 onPress={() => setOpen(value => !value)}
                 style={styles.optionRow}

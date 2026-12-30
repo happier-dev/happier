@@ -263,11 +263,11 @@ describe('PlanOutputMessageCard (selection)', () => {
     const sessionId = 'plan-turn';
     const element = <PlanOutputMessageCard sessionId={sessionId} serverId={serverId} canSendMessages payload={{
       runRef: { runId: 'test-run', callId: 'call', backendId: 'codex' },
-      generatedAtMs: 42, summary: 'The current plan',
+      generatedAtMs: 42, summary: 'The current plan', sections: [],
     }} />;
     const screen = await renderScreen(element);
     await screen.pressByTestIdAsync('plan-card-start');
-    const localId = submit.mock.calls[0]?.[4]?.localId;
+    const localId = submit.mock.calls[0]?.[4]?.localId ?? '';
     expect(localId).toBe('plan-start:test-run:42');
     await act(() => {
       installSessionActionFixture({ homes, storage, serverId, session: {

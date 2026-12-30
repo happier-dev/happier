@@ -108,7 +108,7 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean; refused
     </ModalProvider>, source);
     const screen = await mount();
     function publishReplacement() {
-        source.update({ messages: [], agentState: { requests: {
+        source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {
             'newer-question': { tool: 'AskUserQuestion', arguments: {}, createdAt: 4 },
             'replacement-request': { ...request, createdAt: 3, turnId: 'new-turn' },
             'earlier-request': { ...request, createdAt: 2 },
@@ -121,7 +121,26 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean; refused
             <ExitPlanToolView {...makeToolViewProps(started, { sessionId: source.sessionId })} />
         </ModalProvider>, { ...source, kind: 'app' });
     };
-    return { screen, mount, readTasks, respondToPermission, serverId, navigate, publishReplacement, reopenStarted };
+    /** The row in the conversation and the card in the composer, each with its own view of the saved Tasks. */
+    const startBesideRow = async () => {
+        await screen.unmount();
+        const place = (waiting: boolean) => <ModalProvider>
+            <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />
+            {waiting ? <PermissionPromptCard sessionId={source.sessionId} location={null} metadata={null} canApprovePermissions={true}
+                request={{ id: 'native-plan-request', ...request, kind: 'permission' }} /> : null}
+        </ModalProvider>;
+        const both = await renderWithSessionTranscriptSource(place(true), { ...source, kind: 'app' });
+        // The row looks for saved Tasks while the plan still waits, and finds none.
+        await waitForHomeGovernance(() => expect(both.findByTestId('plan-card-start')).toBeTruthy());
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        await both.pressByTestIdAsync('plan-card-start');
+        expect(respondToPermission).toHaveBeenCalledTimes(1);
+        await act(async () => { source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {} } }); });
+        // An answered plan leaves the composer; only its row stays.
+        await act(async () => { both.update(place(false)); });
+        return both;
+    };
+    return { screen, mount, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted };
 }
 
 const taskWrites = () => homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
@@ -212,6 +231,13 @@ it('submits the edited detail and the full plan for the original request', async
     expect(taskWrites()).toHaveLength(0);
 });
 
+it('shows the saved Tasks on the conversation row once the plan was started from the card in the composer', async () => {
+    const { startBesideRow } = await renderPlan({ graph: tasks, offered: true });
+    const screen = await startBesideRow();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-task-save-open')).toBeTruthy());
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+});
+
 it('says Started and keeps the way to the job in sight when the conversation is opened again', async () => {
     const { screen, navigate, reopenStarted } = await renderPlan({ graph: tasks });
     await screen.pressByTestIdAsync('plan-card-start');
@@ -221,6 +247,9 @@ it('says Started and keeps the way to the job in sight when the conversation is 
     expect(shown).toContain('session.planOutput.tasksSaved');
     expect(shown).not.toContain('session.askRecord.sent');
     expect(shown).not.toContain(tasks[1]!.title);
+    // The closed line tells a screen reader that it opens.
+    expect(reopened.root.findAll(node => typeof node.type === 'string'
+        && (node.props.accessibilityState?.expanded ?? node.props['aria-expanded']) === false)).toHaveLength(1);
     await reopened.pressByTestIdAsync('plan-task-save-open');
     expect(navigate).toHaveBeenCalledTimes(1);
 });

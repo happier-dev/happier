@@ -13,7 +13,7 @@ export function OfferedPlanTasks({ save, count, fromEarlierPlan }: Readonly<{
     const source = useOptionalSessionTranscriptSource();
     const router = useRouter();
     // A Run's own page has no transcript around it. A transcript without navigation opens nothing.
-    const navigate = source ? source.navigate : (href: string) => router.push(href);
+    const navigate = source ? source.navigate : (href: string) => router.push(href as never);
     const { openHref } = save;
     return <PlanTaskSave
         state={fromEarlierPlan && save.state.kind === 'saved' ? { ...save.state, fromEarlierPlan } : save.state}

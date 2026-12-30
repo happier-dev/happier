@@ -124,9 +124,10 @@ export function useExitPlanApproval(
     const source = useSessionTranscriptSource();
     const presented = useLayoutPresentationActive();
     const taskExecution = useMountedActionExecution(tasks ? source.serverId ?? resolveServerIdForSessionIdFromLocalCache(source.sessionId) : null);
+    const answered = source.useAgentStateSelection(agentState => agentState?.requests?.[request.id] === undefined);
     const taskSave = usePlanTaskSave({
         sessionId: source.sessionId, serverId: source.serverId, source: { kind: 'native_exit_plan', id: request.id },
-        tasks: tasks ?? NO_TASKS, visible: source.kind === 'app' && presented && tasks !== null,
+        tasks: tasks ?? NO_TASKS, visible: source.kind === 'app' && presented && tasks !== null, answered,
     });
     const offerKey = pendingRequestOccurrenceKey({
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
@@ -138,7 +139,8 @@ export function useExitPlanApproval(
         let newest: { id: string; createdAt: number } | null = null;
         for (const [id, open] of Object.entries(agentState?.requests ?? {})) {
             if (id === request.id || normalizeToolNameForView(open.tool) !== 'ExitPlanMode') continue;
-            if (newest === null || open.createdAt > newest.createdAt) newest = { id, createdAt: open.createdAt };
+            const createdAt = open.createdAt ?? 0;
+            if (newest === null || createdAt > newest.createdAt) newest = { id, createdAt };
         }
         return newest?.id ?? null;
     });
