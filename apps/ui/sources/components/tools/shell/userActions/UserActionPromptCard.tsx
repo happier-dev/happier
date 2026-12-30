@@ -36,7 +36,7 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     questionPresentation?: QuestionPresentation;
     /** The composer tray's line under the title: who asks and that an answer is awaited (lab R6 A1). */
     waits?: Readonly<{ askerName: string | null }>;
-    /** Part of an Inbox row, which already names the asker and says that this is a question. */
+    /** Part of an Inbox row or of "Answer together", which already names the asker and says that this is a question. */
     inRow?: boolean;
 }>;
 

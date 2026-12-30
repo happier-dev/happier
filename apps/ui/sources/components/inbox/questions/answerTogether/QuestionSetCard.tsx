@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
@@ -11,8 +13,6 @@ import { useSessionSelector } from '@/sync/store/hooks';
 import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 
-/** The head of the sheet names the asker: the question only says that the asker stands still. */
-const NO_ASKER = { askerName: null } as const;
 const noop = () => {};
 
 /** One question of the set, drawn by its own card; the set sends, so the card keeps no Send of its own. */
@@ -36,11 +36,15 @@ function BoundCard({ member, session }: Readonly<{ member: QuestionSetMember; se
         <AppSessionTranscriptSourceProvider sessionId={address.sessionId} serverId={address.serverId} interaction={interaction}
             answerSurface="needs_you" pendingPrompt={pendingPrompt}>
             <InlineQuestionSet group={group} single={false} onResults={noop}>
-                <UserActionPromptCard session={session} request={request} location={null} sessionId={address.sessionId} serverId={address.serverId}
+                <View style={styles.card}><UserActionPromptCard session={session} request={request} location={null} sessionId={address.sessionId} serverId={address.serverId}
                     metadata={readSessionOwnerMetadataView(session)} canApprovePermissions={interaction.canApprovePermissions}
-                    disabledReason={interaction.permissionDisabledReason} chrome="inline" questionPresentation="set"
-                    waits={request.questionV1?.mode === 'wait' && request.currentHandler?.kind !== 'session' ? NO_ASKER : undefined} />
+                    disabledReason={interaction.permissionDisabledReason} chrome="inline" questionPresentation="set" inRow /></View>
             </InlineQuestionSet>
         </AppSessionTranscriptSourceProvider>
     );
 }
+
+const styles = StyleSheet.create((theme) => ({
+    // The question starts where its asker does: the sheet already keeps the card's own gutter.
+    card: { marginHorizontal: -theme.space.s12 },
+}));
