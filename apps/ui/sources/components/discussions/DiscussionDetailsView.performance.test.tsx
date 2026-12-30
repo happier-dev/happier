@@ -3951,6 +3951,8 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
                 accountActor: { v: 1, accountId: 'bob', profile: null },
                 producerV1: DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId: 'report-agent' }),
                 content: { t: 'plain', v: taskReturnContent('report', 'bob', privateTitle) } },
+            { ...fixture.messages[0]!, id: 'result-reply', seq: 4, localId: null, replyTarget: { kind: 'message', messageId: 'other-result' },
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'I can ask the haulier.' }] } } },
         );
     }
     homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: populated ? [{
@@ -4012,6 +4014,10 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
             expect(screen.getTextContent(screen.findByTestId(otherCard)!)).toContain(privateTitle);
             expect(screen.getTextContent(screen.findByTestId(otherCard)!)).toContain(taskResultWords);
             expect(screen.findByTestId(`${otherCard}-open`)).toBeNull();
+            const quote = screen.getTextContent(screen.findByTestId('discussion-reply-quote-result-reply')!);
+            expect(quote).toContain(taskResultWords);
+            expect(quote).not.toContain(privateTitle);
+            expect(quote).not.toContain('[');
         }
         await act(async () => { pane.current!.openRight({ tabId: 'discussionDetails' }); });
         await vi.waitFor(() => expect(screen.findByTestId('discussion-details-tab')).not.toBeNull());

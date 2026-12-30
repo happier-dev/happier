@@ -131,6 +131,11 @@ describe('prepareDiscussionSelectionHandoff', () => {
                 discussionId: 'discussion-a',
                 messageIds: ['m1', 'agent', 'm3'],
             },
+            entries: [
+                expect.objectContaining({ id: 'm1', label: 'Alice Example', text: 'First' }),
+                expect.objectContaining({ id: 'agent', label: 'Payments reviewer · Via Agent', text: 'agent' }),
+                expect.objectContaining({ id: 'm3', label: 'Bob Example', text: 'Hi @Carol Example' }),
+            ],
         });
         expect(result?.text).not.toContain('Assistant');
         expect(result?.source).not.toHaveProperty('draftCorrelationId');

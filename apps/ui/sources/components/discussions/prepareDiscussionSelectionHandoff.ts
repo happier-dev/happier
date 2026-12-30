@@ -109,7 +109,7 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
         entries.push({ id: message.id, seq: message.seq, role: 'user', label, text });
     }
     entries.sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id));
-    if (entries.length === 0 || entries.length !== selected.size) return null;
+    if (entries.length === 0) return null;
 
     const source = omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true }).parse({
         kind: 'discussion',

@@ -27,8 +27,6 @@ import { useRouter, type Href } from '@/components/appShell/workspace/destinatio
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierThreadMessage } from '@happier-dev/plugin-ui/components';
 import {
-    type DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
-import {
     type DiscussionOpenedMessageV1,
     type DiscussionOpenedSummaryV1,
     type DiscussionDetailsResultV1,
@@ -358,11 +356,14 @@ function SentMessageRise(props: Readonly<{ rises: boolean; children: React.React
 }
 
 function textOf(
-    content: DiscussionMessageContentV1 | null,
+    message: Pick<DiscussionOpenedMessageV1, 'content' | 'producerV1'>,
     resolveAccountLabel: (accountId: string) => string | null = () => null,
     resolveSessionLabel: (sessionId: string) => string | null = () => null,
 ): string {
-    if (!content) return t('session.collaboration.discussion.contentUnavailable');
+    if (!message.content) return t('session.collaboration.discussion.contentUnavailable');
+    // A Task's result is quoted and picked by what it says; its card already names the Task.
+    const content = 'parts' in message.content && readDiscussionReturnedTask(message)
+        ? readDiscussionReturnedTaskWords(message.content) : message.content;
     return projectDiscussionMessageReferences(content, { account: resolveAccountLabel, session: resolveSessionLabel }).readableText;
 }
 
@@ -1075,7 +1076,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const orderedSelectableMessages = React.useMemo(() => messages
         .filter(isSelectableDiscussionMessage)
         .sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id))
-        .map((message) => ({ message, text: textOf(message.content, resolveAccountLabel, resolveSessionLabel) })),
+        .map((message) => ({ message, text: textOf(message, resolveAccountLabel, resolveSessionLabel) })),
         [messages, resolveAccountLabel, resolveSessionLabel]);
     const selectableMessages = React.useMemo<readonly TranscriptSelectionToolbarMessage[]>(() => orderedSelectableMessages
         .map(({ message, text }) => ({ id: message.id, role: 'user' as const, text })), [orderedSelectableMessages]);
@@ -1255,7 +1256,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 session: resolveSessionLabel,
                 workflowRun: () => null,
             }, viewer) : null,
-            text: threadRoot?.content ? textOf(threadRoot.content, resolveAccountLabel, resolveSessionLabel) : null,
+            text: threadRoot?.content ? textOf(threadRoot, resolveAccountLabel, resolveSessionLabel) : null,
             onOpen: threadRoot ? () => openQuotedMessage(threadRoot.id) : undefined,
             onRemove: clearReplyTarget,
         }));
@@ -2506,7 +2507,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
             {selection.isSelectionMode
                 ? <View style={styles.rowActions}>
-                    <SelectMessageButton messageId={message.id} enabled visible role="user" previewText={textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel)} ownerLabel={speaker} testID={`session-discussion-select-${message.id}`} />
+                    <SelectMessageButton messageId={message.id} enabled visible role="user" previewText={textOf(message, props.resolveAccountLabel, props.resolveSessionLabel)} ownerLabel={speaker} testID={`session-discussion-select-${message.id}`} />
                 </View>
                 : <View style={styles.rowActions}>
                     {reactable ? <View ref={reactionAnchorRef} collapsable={false}>
@@ -2539,7 +2540,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     {[t(notice === 'pass' ? 'session.collaboration.discussion.reply.passed'
                         : notice === 'failed' ? 'session.collaboration.discussion.reply.failed'
                             : 'session.collaboration.discussion.reply.cancelled'),
-                    message.content ? textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel).trim() : '',
+                    message.content ? textOf(message, props.resolveAccountLabel, props.resolveSessionLabel).trim() : '',
                     ].filter(Boolean).join(' · ')}
                 </Text>}
             </View> : <>
@@ -2551,7 +2552,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         : message.replyTarget?.kind === 'message' ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="message"
                             source={props.parentMessage?.content
                                 ? { state: 'available', label: props.parentAuthorLabel ?? t('session.collaboration.discussion.quote.message'),
-                                    text: textOf(props.parentMessage.content, props.resolveAccountLabel, props.resolveSessionLabel),
+                                    text: textOf(props.parentMessage, props.resolveAccountLabel, props.resolveSessionLabel),
                                     onPress: () => props.onOpenMessage(props.parentMessage!.id) }
                                 : { state: 'unavailable', label: t('session.collaboration.discussion.quote.message'),
                                     reason: t('session.collaboration.discussion.quote.unavailable') }} />
@@ -2627,7 +2628,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId} resolveAssetUri={resolveReactionAssetUri}
                 onToggle={reactable ? pickReaction : undefined} onClose={() => setReactorsTab(null)} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
-                seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel))}
+                seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message, props.resolveAccountLabel, props.resolveSessionLabel))}
                 anchorRef={decisionAnchorRef} onClose={() => setDecisionOpen(false)}
                 onSaved={() => { setDecisionOpen(false); setDecisionSaved(true); }} /> : null}
     </HappierThreadMessage></SentMessageRise>;

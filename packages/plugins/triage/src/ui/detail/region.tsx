@@ -1631,7 +1631,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       <ScrollArea clipContentOverflow style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <TriageTaskStory
         task={task}
-        notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{discussionLink}{notes}</Stack>}
+        notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}{discussionLink}</Stack>}
         entryRef={row.entryRef}
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
         jobRead={job}
