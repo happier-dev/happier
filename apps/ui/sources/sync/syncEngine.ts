@@ -15263,21 +15263,9 @@ class Sync {
             }
 
             if (request.sessionId !== childSessionId) {
-                const hydration = await this.ensureSessionVisibleForMessageRoute(request.sessionId, { hydrateMessages: false });
-                if (hydration.kind !== 'available') {
-                    return { loaded: 0, hasMore: true, status: 'not_ready' };
-                }
-                // Hosted ancestors can start at the fork cutoff. The Agent supplies its
-                // opaque older cursor on the initial transcript read.
-                if (this.isLiveAgentTranscriptSession(request.sessionId)
-                    && !this.externalSessionOlderCursorBySessionId.has(request.sessionId)) {
-                    try {
-                        await this.getOrCreateMessagesSync(request.sessionId).invalidateAndAwait({
-                            coalesce: true, settleOnFirstAttempt: true,
-                        });
-                    } catch {
-                        return { loaded: 0, hasMore: true, status: 'retryable_error' };
-                    }
+                const preparation = await this.prepareForkAncestorForOlderMessages(request.sessionId);
+                if (preparation !== 'ready') {
+                    return { loaded: 0, hasMore: true, status: preparation };
                 }
             }
 
@@ -15297,6 +15285,24 @@ class Sync {
             // terminating paging based on the segment-local status.
             const normalizedStatus = result.status === 'no_more' ? 'loaded' : result.status;
             return { ...result, hasMore: true, status: normalizedStatus };
+        }
+
+        private async prepareForkAncestorForOlderMessages(sessionId: string): Promise<'ready' | 'not_ready' | 'retryable_error'> {
+            const hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, { hydrateMessages: false });
+            if (hydration.kind !== 'available') return 'not_ready';
+
+            // Hosted ancestors can start at the fork cutoff. The Agent supplies its
+            // opaque older cursor on the initial transcript read.
+            if (this.isLiveAgentTranscriptSession(sessionId) && !this.externalSessionOlderCursorBySessionId.has(sessionId)) {
+                try {
+                    await this.getOrCreateMessagesSync(sessionId).invalidateAndAwait({
+                        coalesce: true, settleOnFirstAttempt: true,
+                    });
+                } catch {
+                    return 'retryable_error';
+                }
+            }
+            return 'ready';
         }
 
         /**
@@ -15336,8 +15342,8 @@ class Sync {
             if (missingSegments.length === 0) return;
 
             for (const seg of missingSegments) {
-                const hydration = await this.ensureSessionVisibleForMessageRoute(seg.sessionId);
-                if (hydration.kind !== 'available') continue;
+                const preparation = await this.prepareForkAncestorForOlderMessages(seg.sessionId);
+                if (preparation !== 'ready') continue;
 
                 const cutoff = Math.max(0, Math.trunc(seg.cutoffSeqInclusive as number));
                 await this.loadOlderMessagesFromCursor(seg.sessionId, cutoff + 1).catch(() => {});
