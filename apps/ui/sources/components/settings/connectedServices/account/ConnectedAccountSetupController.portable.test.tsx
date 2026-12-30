@@ -1969,14 +1969,15 @@ it('explains why a pasted Vercel token cannot show Gateway Usage without idle Ma
 }));
 
 it.each([
-    ['owner', 'plain', 'missing', 'balance'],
-    ['owner', 'e2ee', 'expired', 'balance'],
-    ['team-member', 'plain', 'missing', 'missing'],
-    ['owner', 'e2ee', 'expired', 'expired'],
-    ['owner', 'e2ee', 'expired', 'invalid'],
+    ['owner', 'plain', 'missing', 'balance', 'manual refresh'],
+    ['owner', 'e2ee', 'expired', 'balance', 'manual refresh'],
+    ['team-member', 'plain', 'missing', 'missing', 'missing account'],
+    ['owner', 'e2ee', 'expired', 'expired', 'opens Reconnect'],
+    ['owner', 'e2ee', 'expired', 'invalid', 'opens Reconnect'],
+    ['owner', 'e2ee', 'expired', 'expired', 'renewed externally'],
 ] as const)(
-    'reads or clears Gateway credits without a Machine for %s on a %s Account (%s credential, %s first result)',
-    (requester, accountMode, credentialFailure, firstResult) => withPortableSheetBrowser(async () => {
+    'reads or clears Gateway credits without a Machine for %s on a %s Account (%s credential, %s first result, %s)',
+    (requester, accountMode, credentialFailure, firstResult, renewal) => withPortableSheetBrowser(async () => {
     const providerRpc = createProviderSettingsHarness();
     installBundledProviderDeclarationsRpcBoundary(providerRpc);
     let releaseAccounts: (() => void) | undefined;
@@ -1985,7 +1986,7 @@ it.each([
     const fixture = await restorePortableFixture(vercel, credentialFailure === 'expired', undefined, false,
         undefined, undefined, accountsReady, undefined, undefined, providerRpc, false, 200, requester, accountMode);
     const account = { service: vercel, accountId: 'credits-vercel' };
-    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const configurationRevision = 'configured-vercel';
     const profile = QualifiedConnectedAccountProfileV4Schema.parse({
         ref: account, authenticationModeId: 'oauth', kind: 'oauth', revisionSemantics: 'revisioned', status: 'connected',
@@ -2000,6 +2001,7 @@ it.each([
     };
     // Both requesters address the identical ref. Only the owner holds it in their personal Home storage.
     await publishPortableProfile(fixture.serverId, [profile], fixture.accountId);
+    if (renewal === 'renewed externally') homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: vercel, accounts: [profile] } });
     const ownerAuthorization = `Bearer ${createAccountTokenForTests('owner')}`;
     const credentialRequests: string[] = [];
     const credential = (expired: boolean) => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
@@ -2056,7 +2058,21 @@ it.each([
             : t('connectedServices.errors.profileNotFound')));
         expect(new Set(credentialRequests)).toEqual(new Set([`Bearer ${fixture.credentials.token}`]));
         expect(fixture.machineRpcs).toBe(0);
-        if (credentialFailure === 'expired') {
+        if (renewal === 'renewed externally') {
+            const readsBeforeRenewal = credentialRequests.length;
+            credentialRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+            credentialExpired = false;
+            const renewed = QualifiedConnectedAccountProfileV4Schema.parse({ ...profile, credentialRevision });
+            // The Home publishes a profile change while the already-open service description still contains the old row.
+            await act(async () => publishPortableProfile(fixture.serverId, [renewed], fixture.accountId));
+            await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-usage:meter:balance')).not.toBeNull());
+            expect(screen.findHostByTestId('provider-connection-usage:error:credits')).toBeNull();
+            expect(screen.getTextContent()).toContain('12.34');
+            await act(async () => publishPortableProfile(fixture.serverId, [renewed], fixture.accountId));
+            expect(credentialRequests).toHaveLength(readsBeforeRenewal + 1);
+            expect(fixture.vendorRequests).toEqual(['https://ai-gateway.vercel.sh/v1/credits?teamId=team_fixture']);
+            expect(fixture.machineRpcs).toBe(0);
+        } else if (credentialFailure === 'expired') {
             const action = 'provider-connection-usage:error:credits:action';
             expect(screen.findByTestId(action)?.props.accessibilityLabel).toBe(t('connectedServices.detail.actions.reconnect'));
             await screen.pressByTestIdAsync(action);
