@@ -27,6 +27,7 @@ import type {
   ShareUiReason,
 } from '@/components/sharing/shareSheetTypes';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -396,6 +397,8 @@ function useDiscussionInviteController(
   return {
     model,
     actions,
+    operations: state.operations,
+    grantRows,
     readiness,
     approvalPending,
     openApproval,
@@ -509,6 +512,8 @@ function DiscussionInviteSheet(
     composition?: DiscussionRosterComposition;
     maxHeight?: number;
     onCrewStep?: (crewName: string | null) => void;
+    /** The Invite window's own step for who can already read it; otherwise that window lists who can still be invited. */
+    showsAccess?: boolean;
   }>,
 ) {
   const controller = useDiscussionInviteController({
@@ -532,22 +537,32 @@ function DiscussionInviteSheet(
         <ActionApprovalPendingNotice presentation="banner" testID="discussion-remove-access-approval"
           message={t('approvals.waitingForYou')} onOpenApproval={controller.openApproval} />
       ) : null}
-      {props.accountLifetime && props.management ? (
+      {props.accountLifetime && props.management && props.presentation === 'inline' ? (
         <DiscussionInviteSheetWithAgents
           {...shared}
           accountLifetime={props.accountLifetime}
           management={props.management}
           roster={props.roster ?? null}
-          {...(props.onCrewStep ? { onCrewStep: props.onCrewStep } : {})}
+        />
+      ) : props.accountLifetime && props.management && controller.model.editable && !props.showsAccess ? (
+        <DiscussionInviteList
+          controller={controller}
+          accountLifetime={props.accountLifetime}
+          management={props.management}
+          roster={props.roster ?? null}
+          onCrewStep={props.onCrewStep}
+          maxHeight={props.maxHeight}
         />
       ) : (
-        <DiscussionInviteShareSheet {...shared} />
+        // Agents stand in the window's own list; here the rules still say how one joins.
+        <DiscussionInviteShareSheet {...shared} {...(props.management ? { agentSections: NO_AGENT_SECTIONS, offersAgents: false } : {})} />
       )}
     </View>
   );
 }
 
 const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
+const NO_AGENT_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
 const noDraftChange = () => undefined;
 const NO_QUEUED_AGENTS: readonly QueuedDiscussionAgent[] = Object.freeze([]);
 /** The saved Roles and Presets a Discussion takes, wherever its agents are chosen. */
@@ -568,8 +583,6 @@ function DiscussionInviteSheetWithAgents(
     accountLifetime: ServerAccountScopeLifetime;
     management: DiscussionParticipantManagement;
     roster: DiscussionParticipantRoster | null;
-    /** A window with a heading of its own names the Crew step there; without one the step brings its heading. */
-    onCrewStep?: (crewName: string | null) => void;
   }>,
 ) {
   const { inviteExecutable, operation, crews } = props.management;
@@ -598,18 +611,17 @@ function DiscussionInviteSheetWithAgents(
   const crewInvite = useDiscussionCrewInvite({ scope: props.accountLifetime.scope, query: props.controller.model.directory.query,
     enabled: props.controller.model.editable && crews !== undefined, existing,
     queuedAgents: crews?.queuedAgents ?? NO_QUEUED_AGENTS, onInvite: (invited, members) => { crews?.inviteCrew(invited, members); },
-    ...(crews?.defaultResponder === undefined ? {} : { defaultResponder: crews.defaultResponder }),
-    ...(props.onCrewStep ? { onStep: props.onCrewStep } : {}) });
+    ...(crews?.defaultResponder === undefined ? {} : { defaultResponder: crews.defaultResponder }) });
   const crewSection = crewInvite.section;
   // The share sheet's one list draws its agents as the shared picker's tiles, under its one search (F17).
   const agentTiles = React.useMemo(() => presentWhoSectionsAsTiles([...(crewSection ? [crewSection] : []), ...sections.map(({ section }) => section),
     ...(addAgent ? [{ kind: 'static' as const, id: 'who:add', options: [
       whoAddAgentOption({ color: theme.colors.text.secondary, disabled: busy, onSelect: addAgent })] }] : [])]),
   [addAgent, busy, crewSection, sections, theme.colors.text.secondary]);
-  const { accountLifetime: _lifetime, management: _management, roster: _roster, onCrewStep, ...shared } = props;
+  const { accountLifetime: _lifetime, management: _management, roster: _roster, ...shared } = props;
   // The sheet's list owns its scroll, so the editor that takes its place brings its own.
   if (!recipeEditor && crewInvite.panel) return <View style={{ maxHeight: props.maxHeight }}>
-    {onCrewStep || crewInvite.crewName === null ? null : <DiscussionSheetHeader icon="user-plus"
+    {crewInvite.crewName === null ? null : <DiscussionSheetHeader icon="user-plus"
       title={t('session.collaboration.discussion.controls.crewInviteTitle', { name: crewInvite.crewName })}
       subtitle={t('session.collaboration.discussion.controls.crewKeeps')} />}
     {crewInvite.panel}
@@ -703,15 +715,20 @@ export function DiscussionParticipantsSheet(
  * title and one line saying which Discussion and who is in it.
  */
 export function DiscussionSheetHeader(
-  props: Readonly<{ icon: IconName; title: string; subtitle?: string }>,
+  props: Readonly<{ icon: IconName; title: string; subtitle?: string; onBack?: () => void;
+    /** Where the line under the title leads, for a window with one more step. */
+    link?: Readonly<{ label: string; onPress: () => void; testID: string }> }>,
 ) {
   const { theme } = useUnistyles();
   return (
     <View style={inviteStyles.sheetHeader}>
-      <Icon name={props.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
+      {props.onBack ? <IconButton testID="discussion-sheet-back" iconName="caret-left" variant="plain" iconSize={ICON_SIZE.md} size={ICON_SIZE.md}
+        accessibilityLabel={t('common.back')} onPress={props.onBack} />
+        : <Icon name={props.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
       <View style={inviteStyles.sheetHeaderText}>
         <Text style={inviteStyles.sheetTitle} numberOfLines={1}>{props.title}</Text>
         {props.subtitle ? <Text style={inviteStyles.sheetSubtitle} numberOfLines={1}>{props.subtitle}</Text> : null}
+        {props.link ? <TextLinkButton testID={props.link.testID} size="meta" trailingIcon="caret-right" label={props.link.label} onPress={props.link.onPress} /> : null}
       </View>
     </View>
   );
@@ -837,13 +854,97 @@ function participantKey(participant: DiscussionInitialParticipantV1): string {
   return participant.kind === 'account' ? `account:${participant.accountId}` : `session:${participant.sessionId}`;
 }
 
-/** Before create, the Invite chooses people, the viewer's Sessions and new agents, which are invited once the Discussion exists. */
-const DRAFT_INVITE_ADMISSIBLE = {
+/** What an Invite offers, before the Discussion exists (invited once it does) and in it. */
+const INVITE_ADMISSIBLE = {
   who: ['crew', 'role', 'preset', 'newAgent', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed',
 } as const satisfies ContextualStartAdmissibleSet;
+/** Under All, an invitation shows these kinds, in this order (lab story 11); Roles and Presets have their chips. */
+const INVITE_OVERVIEW = ['crew', 'person', 'session', 'bot'] as const satisfies ContextualStartAdmissibleSet['who'];
 const selectionOf = ({ selection }: DraftDiscussionAgent) => selection;
 
-/** The pre-create body: the one shared Who picker over saved Roles and Presets, the viewer's Sessions and people; each tile toggles. */
+/** The one shared Who picker as an invitation: Crews, people, the viewer's Sessions, Add an agent, under one search. */
+function DiscussionInvitePicker(props: Readonly<{
+  source: ReturnType<typeof useContextualStartParticipantSource>;
+  crewInvite: ReturnType<typeof useDiscussionCrewInvite>;
+}>) {
+  const { source, crewInvite } = props;
+  const model = useContextualStartComposer({ ...source, question: undefined,
+    search: { ...source.search, placeholder: t('session.collaboration.discussion.manage.invitePlaceholder') },
+    sections: crewInvite.section ? [{ category: 'crew', section: crewInvite.section }, ...source.sections] : source.sections,
+    selectedIds: crewInvite.selectedIds.length > 0 ? new Set([...source.selectedIds, ...crewInvite.selectedIds]) : source.selectedIds,
+  }, INVITE_ADMISSIBLE);
+  return <ContextualStartComposerBody model={model} overview={INVITE_OVERVIEW} whoLabel={t('session.collaboration.discussion.invite.button')} />;
+}
+
+/** Who can still be invited to an existing Discussion. Whoever can read it already stands in the window's access step. */
+function DiscussionInviteList(props: Readonly<{
+  controller: ReturnType<typeof useDiscussionInviteController>;
+  accountLifetime: ServerAccountScopeLifetime;
+  management: DiscussionParticipantManagement;
+  roster: DiscussionParticipantRoster | null;
+  onCrewStep?: (crewName: string | null) => void;
+  maxHeight?: number;
+}>) {
+  const { controller } = props;
+  const { actions, grantRows, model: access, operations } = controller;
+  // Who is in follows this window's own invitations at once, before the page's roster is read again.
+  const roster = React.useMemo(() => props.roster && { ...props.roster, grants: [...grantRows] }, [grantRows, props.roster]);
+  const { inviteExecutable, operation, crews } = props.management;
+  const [query, setQuery] = React.useState('');
+  // People invited while the window is open keep their place, checked; a second press takes the invitation back.
+  const [invited, setInvited] = React.useState<readonly SharePrincipalPresentation[]>([]);
+  const chosen = React.useMemo(() => {
+    const granted = new Set(access.grants.map(grant => grant.principal.key));
+    return invited.filter(principal => operations[principal.key]?.kind === 'saving' || granted.has(principal.key));
+  }, [access.grants, invited, operations]);
+  // The list keeps a person's row between searches, so a press reads where the invitation stands now.
+  const latest = React.useRef({ chosen, operations });
+  latest.current = { chosen, operations };
+  const people = React.useMemo(() => ({
+    title: t('session.collaboration.discussion.participants.peopleGroup'),
+    chosen,
+    onChoose: (ref: PrincipalRefV1, principal: SharePrincipalPresentation) => {
+      const kind = latest.current.operations[principal.key]?.kind;
+      if (kind === 'saving' || kind === 'removing') return;
+      if (latest.current.chosen.some(entry => entry.key === principal.key)) {
+        actions.requestRemove(ref);
+        return;
+      }
+      setInvited(current => [...current.filter(entry => entry.key !== principal.key), principal]);
+      setQuery('');
+      actions.addPrincipal(ref);
+    },
+  }), [actions, chosen]);
+  const onChoose = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1) => { void inviteExecutable(selection); }, [inviteExecutable]);
+  const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: true, roster,
+    busy: operation.kind === 'working', sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people,
+    startAs: DISCUSSION_AGENT_START_AS, query, onQueryChange: setQuery, selected: NO_AGENT_SELECTIONS, onReplace: noDraftChange,
+    question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
+  const existing = React.useMemo(() => ({ roster }), [roster]);
+  // Known by the time a Crew is chosen: its step offers the first member as default responder only where nobody is it yet.
+  const watchDefaultResponder = crews?.watchDefaultResponder;
+  React.useEffect(() => watchDefaultResponder?.(), [watchDefaultResponder]);
+  const crewInvite = useDiscussionCrewInvite({ scope: props.accountLifetime.scope, query, enabled: crews !== undefined, existing,
+    queuedAgents: crews?.queuedAgents ?? NO_QUEUED_AGENTS, onInvite: (members, drafts) => { crews?.inviteCrew(members, drafts); },
+    ...(crews?.defaultResponder === undefined ? {} : { defaultResponder: crews.defaultResponder }), onStep: props.onCrewStep });
+  if (crewInvite.panel) return <View style={{ maxHeight: props.maxHeight }}>{crewInvite.panel}</View>;
+  // An invitation that didn't go through is no longer checked: it says why here, with its own repeat.
+  const failures = invited.flatMap(principal => {
+    const failed = operations[principal.key];
+    return failed?.kind === 'error' ? [{ principal, error: failed.error }] : [];
+  });
+  return <ScrollView testID="discussion-invite-list" style={{ maxHeight: props.maxHeight }} contentContainerStyle={inviteStyles.draftList}
+    keyboardShouldPersistTaps="handled">
+    {controller.issue ? <EmptyState testID="discussion-invite-issue" layout="line" lineDensity="menu" title={controller.issue.message}
+      primaryAction={controller.issue.retryable ? { label: t('common.retry'), onPress: controller.retry } : undefined} /> : null}
+    {failures.map(({ principal, error }) => <EmptyState key={principal.key} testID={`discussion-invite-failed:${principal.key}`} layout="line"
+      lineDensity="menu" title={`${principal.displayName}: ${error.message}`}
+      primaryAction={error.retryable ? { label: t('common.retry'), onPress: () => actions.retryMutation(principal.ref) } : undefined} />)}
+    <DiscussionInvitePicker source={source} crewInvite={crewInvite} />
+  </ScrollView>;
+}
+
+/** The pre-create body: the same picker over what the draft keeps; each tile toggles. */
 function DiscussionDraftInviteList(props: Readonly<{
   accountLifetime: ServerAccountScopeLifetime;
   draft: DiscussionInviteDraft;
@@ -886,18 +987,14 @@ function DiscussionDraftInviteList(props: Readonly<{
     selected, onReplace: replace, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
   const crewInvite = useDiscussionCrewInvite({ scope: props.accountLifetime.scope, enabled: true, query: source.search.value,
     queuedAgents: draft.agents.queuedAgents, onInvite: draft.agents.setCrewMembers, onStep: props.onCrewStep });
-  const model = useContextualStartComposer({ ...source, question: undefined,
-    sections: crewInvite.section ? [{ category: 'crew', section: crewInvite.section }, ...source.sections] : source.sections,
-    selectedIds: crewInvite.selectedIds.length > 0 ? new Set([...source.selectedIds, ...crewInvite.selectedIds]) : source.selectedIds,
-  }, DRAFT_INVITE_ADMISSIBLE);
   if (crewInvite.panel) return <View style={{ maxHeight: props.maxHeight }}>{crewInvite.panel}</View>;
   // The picker stands on the sheet's own content edge, as in the Agents tab (`agentsPicker`).
-  return <View testID="discussion-new-invite-list" style={inviteStyles.draftList}><ContextualStartComposerBody model={model} /></View>;
+  return <View testID="discussion-new-invite-list" style={inviteStyles.draftList}><DiscussionInvitePicker source={source} crewInvite={crewInvite} /></View>;
 }
 
 /**
- * The header's Invite (lab T2-A/T2-I): the one share sheet, compact, hung from the button, adding people
- * and Teams to who can read and post here. Before create it chooses who the new Discussion starts with.
+ * The header's Invite (lab story 11): one list of who can still join, hung from the button, and one step further who
+ * has access already, in the one share sheet. Before create it chooses who the new Discussion starts with.
  */
 export const DiscussionInviteButton = React.memo(
   function DiscussionInviteButton(props: DiscussionInviteButtonProps) {
@@ -906,10 +1003,14 @@ export const DiscussionInviteButton = React.memo(
     const [open, setOpen] = React.useState(false);
     // A chosen Crew's members take the list's place, and the header names that step.
     const [crewStep, setCrewStep] = React.useState<string | null>(null);
+    const [accessStep, setAccessStep] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
     const watchRoster = props.draft ? undefined : props.management?.watchRoster;
     React.useEffect(() => open ? watchRoster?.() : undefined, [open, watchRoster]);
-    const close = React.useCallback(() => setOpen(false), []);
+    const close = React.useCallback(() => { setOpen(false); setAccessStep(false); }, []);
+    const toggle = () => { setOpen(value => !value); setAccessStep(false); };
+    // A Discussion whose agents can't be managed here opens on who has access at once.
+    const listsCandidates = Boolean(props.accountLifetime && !props.draft && props.management);
     // The candidate list owns its scroll (SelectionList contract), so the popover's surface does not
     // scroll; the list gets what the pinned header and operation line leave of the popover's height.
     const [chromeHeights, setChromeHeights] = React.useState({ header: 0, footer: 0 });
@@ -931,7 +1032,7 @@ export const DiscussionInviteButton = React.memo(
               accessibilityLabel={t('session.collaboration.discussion.invite.button')}
               expanded={open}
               hasPopup="dialog"
-              onPress={() => setOpen((value) => !value)}
+              onPress={toggle}
             />
           ) : (
             <ToolbarButton
@@ -944,7 +1045,7 @@ export const DiscussionInviteButton = React.memo(
                   color={theme.colors.text.primary}
                 />
               }
-              onPress={() => setOpen((value) => !value)}
+              onPress={toggle}
               size="sm"
             />
           )}
@@ -972,7 +1073,7 @@ export const DiscussionInviteButton = React.memo(
               return (
               <FloatingOverlay
                 maxHeight={maxHeight}
-                // The share sheet's list owns its scroll; the draft's tiles scroll with the surface.
+                // A Discussion's own lists own their scroll; the draft's tiles scroll with the surface.
                 scrollEnabled={Boolean(props.draft)}
                 surfaceChrome="theme"
                 // Which Discussion this adds to stays in view while the candidates scroll.
@@ -983,7 +1084,9 @@ export const DiscussionInviteButton = React.memo(
                       ? t('session.collaboration.discussion.newPage.inviteTitle')
                       : t('session.collaboration.discussion.invite.title', { title: props.discussionTitle })}
                     subtitle={crewStep !== null ? t('session.collaboration.discussion.controls.crewKeeps')
-                      : props.draft ? undefined : t('session.collaboration.discussion.manage.inviteSubtitle')}
+                      : props.draft || (listsCandidates && !accessStep) ? undefined : t('session.collaboration.discussion.manage.inviteSubtitle')}
+                    {...(accessStep ? { onBack: () => setAccessStep(false) } : listsCandidates && crewStep === null ? { link: {
+                      testID: 'discussion-invite-access', label: t('shareSheet.whoHasAccess'), onPress: () => setAccessStep(true) } } : {})}
                   />
                 </View>}
                 // Where an agent invitation stands stays visible under any scroll position.
@@ -1006,6 +1109,7 @@ export const DiscussionInviteButton = React.memo(
                   onChanged={props.onChanged}
                   onRequestClose={close}
                   onCrewStep={setCrewStep}
+                  showsAccess={accessStep}
                   maxHeight={listMaxHeight}
                 />
                 )}

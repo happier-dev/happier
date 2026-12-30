@@ -2680,18 +2680,23 @@ it.each(['cold', 'warm', 'failed', 'standalone'] as const)('uses one grant proje
     </SurfaceStateSizeProvider></AppPaneProvider>);
     const invite = 'session-discussion-invite';
     const sheet = () => screen.root.findByType(ShareSheet).props as React.ComponentProps<typeof ShareSheet>;
+    // In a Discussion the window lists who can still join; who has access is its next step.
+    const openAccess = async () => {
+        await screen.pressByTestIdAsync(invite);
+        if (entry !== 'standalone') await screen.pressByTestIdAsync('discussion-invite-access');
+    };
     const expectRoster = () => expect(sheet().model.grants.map(row => row.principal.displayName)).toContain('Person 0');
     const rosterReads = () => homes.requestsFor(participantsPath).filter(request => request.method === 'GET').length;
     const grantReads = () => homes.requestsFor(grantsPath).filter(request => request.method === 'GET').length;
     await vi.waitFor(() => expect(screen.findByTestId(invite)).not.toBeNull());
 
     if (entry === 'warm') {
-        await screen.pressByTestIdAsync(invite);
+        await openAccess();
         await vi.waitFor(expectRoster);
         await screen.pressByTestIdAsync(invite);
     }
     const beforeOpen = rosterReads();
-    await screen.pressByTestIdAsync(invite);
+    await openAccess();
     if (entry === 'standalone') {
         await vi.waitFor(expectRoster);
         expect(rosterReads()).toBe(0);

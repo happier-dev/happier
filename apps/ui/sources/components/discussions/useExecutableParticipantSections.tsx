@@ -408,7 +408,9 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
     };
     return {
       kind: 'dynamic', id: 'people', title: people.title,
-      resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', busy, people.fixed === true, chosenPeople, people.rightAccessoryKey]),
+      resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', people.fixed === true, people.rightAccessoryKey]),
+      // A choice reads the list again behind the rows in sight, so no row leaves and comes back under the pointer.
+      refreshKey: JSON.stringify([busy, candidates.people.rosterKey, chosenPeople]),
       resultFiltering: 'provider', resultTransition: 'none', loadingSkeletonRows: 1,
       resolve: async (query, signal) => {
         const found = (await resolvePeople(query, signal)).map(candidate => candidate.principal);
@@ -417,7 +419,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         return { options: [...chosenPeople, ...found.filter(principal => !chosenKeys.has(principal.key))].flatMap(toOption) };
       },
     };
-  }, [busy, candidates.people.resolverKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);
+  }, [busy, candidates.people.resolverKey, candidates.people.rosterKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);
   // Add an agent (lab dpRev `add`) opens its recipe where a new participant starts.
   const consumerSessionId = input.consumerSessionId ?? null;
   const preferredMachineId = input.preferredMachineId ?? null;
