@@ -35,7 +35,8 @@ import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { materializeAuthorizedWorkflowSessionReview, needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult } from './reviewSessionStep';
+import { materializeAuthorizedWorkflowSessionReview, needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult,
+  readWorkflowSessionReviewFailure, readWorkflowSessionReviewStep } from './reviewSessionStep';
 import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, workflowMayHaveRetainedPaidWork,
   WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 
@@ -418,7 +419,11 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const input = { values: isWorkflowJsonObject(authored) && Array.isArray(authored.input) ? authored.input : [] };
     const isSessionReview = published === undefined && execution?.kind === 'session' && needsWorkflowSessionResultMaterialization(step.id, input);
     if (observation.kind === 'failed' && !isSessionReview) return observation;
-    if (isSessionReview) {
+    if (isSessionReview && observation.kind === 'failed' && observation.partialText === undefined) {
+      const receipt = projectWorkflowSessionReviewResult({ input, signal: params.signal }, observation);
+      if (receipt.kind !== 'completed') return observation;
+      value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
+    } else if (isSessionReview) {
       const accepted = await readAcceptedSnapshot();
       const workspace = invocation.progress.workspace?.descriptor;
       if (!params.sessionReview || !accepted || !workspace) {
@@ -455,16 +460,19 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
     }
     const decoded = value ? decodeWorkflowStepResultObservation(step, value) : null;
-    return decoded?.ok ? {
-      ...(observation.kind === 'completed' ? observation : {
-        ...(observation.usage ? { usage: observation.usage } : {}),
-        ...(observation.replyOutcome ? { replyOutcome: observation.replyOutcome } : {}),
-        ...(observation.execution ? { execution: observation.execution } : {}),
-      }),
-      kind: 'completed', result: storeWorkflowStepResult(step, decoded.value, observation.kind === 'completed' ? observation.consumedWorkflowImageCount : undefined) }
-      : { kind: 'failed', code: value?.encoding === 'raw_text'
-          ? readWorkflowSessionReplyFailureCode(value.value, 'invalid_result_contract') : 'invalid_result_contract', ...(decoded && !decoded.ok ? { message: decoded.reason } : {}),
-        ...(observation.usage ? { usage: observation.usage } : {}) };
+    if (!decoded?.ok) return { kind: 'failed', code: value?.encoding === 'raw_text'
+        ? readWorkflowSessionReplyFailureCode(value.value, 'invalid_result_contract') : 'invalid_result_contract', ...(decoded && !decoded.ok ? { message: decoded.reason } : {}),
+      ...(observation.usage ? { usage: observation.usage } : {}) };
+    const result = storeWorkflowStepResult(step, decoded.value, observation.kind === 'completed' ? observation.consumedWorkflowImageCount : undefined);
+    const reviewerFailure = isSessionReview ? readWorkflowSessionReviewFailure(input, decoded.value) : null;
+    const common = {
+      result,
+      ...(observation.usage ? { usage: observation.usage } : {}),
+      ...(observation.replyOutcome ? { replyOutcome: observation.replyOutcome } : {}),
+      ...(observation.execution ? { execution: observation.execution } : {}),
+    };
+    if (reviewerFailure) return { ...common, ...reviewerFailure };
+    return observation.kind === 'completed' ? { ...observation, result } : { ...common, kind: 'completed' };
   };
   const commitFact = async (
     index: WorkflowRunInvocationIndexV1,
@@ -550,7 +558,12 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const prior = progress.previousAttemptRecordId ? await readInvocation(progress.previousAttemptRecordId) : undefined;
     const generation = prior?.progress.review?.decision?.kind === 'generate';
     let resolvedLeafEntry = options?.preResolvedLeaf;
-    const canAdaptCompletion = observed.kind === 'completed' || (observed.kind === 'failed' && observed.partialText !== undefined);
+    const authored = progress.input;
+    const reviewer = (observed.execution ?? progress.execution)?.kind === 'session'
+      && isWorkflowJsonObject(authored) && Array.isArray(authored.input)
+      && readWorkflowSessionReviewStep({ values: authored.input });
+    const canAdaptCompletion = observed.kind === 'completed'
+      || (observed.kind === 'failed' && (observed.partialText !== undefined || Boolean(reviewer)));
     if (resolvedLeafEntry === undefined && (canAdaptCompletion || generation)) {
       try {
         resolvedLeafEntry = { ok: true, value: await resolveFrozenLeaf(invocation) };

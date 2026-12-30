@@ -2,7 +2,7 @@ import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputLocalIdV2, SessionInputAuthorityV2Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -10,6 +10,11 @@ import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/prot
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyWorkflowSessionInputResult, observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { projectWorkflowSessionReviewResult } from '@/daemon/workflows/reviewSessionStep';
+import { createWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
@@ -33,17 +38,17 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     const app = fastify();
     const origin = 'http://review-host-outcome.test';
     const sessionId = 'c123456789012345678901234';
-    const workflowInvocation = { runId: 'review-workflow', invocationRecordId: 'review-invocation' };
-    const workflow = { purpose: 'invocation' as const, ...workflowInvocation };
-    const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+    let workflowInvocation = { runId: 'review-workflow', invocationRecordId: 'review-invocation' };
+    let workflow = { purpose: 'invocation' as const, ...workflowInvocation };
+    let localId = deriveWorkflowSessionInputLocalIdV2(workflow);
     const turnId = 'reviewer-turn';
     const sessionPath = `/v2/sessions/${sessionId}`;
     const credentials = { token: 'requester', encryption: null };
     const issue: SessionRuntimeIssueV1 = {
       v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
-      code: 'agent_startup_transport_failed', occurredAt: 3,
+      code: 'agent_startup_transport_failed', occurredAt: 3, sanitizedPreview: 'The provider refused this request (HTTP 400).',
       failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
-        failureReason: 'unclassified_provider_error', providerErrorCode: 47 },
+        failureReason: 'unclassified_provider_error', httpStatus: 400 },
     };
     let hostFailed = false;
     let failureOnReply = false;
@@ -57,7 +62,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       metadata: JSON.stringify({ machineId: 'machine-a' }),
     }) }));
     app.get(`${sessionPath}/pending`, async () => ({ pending: [] }));
-    app.get(`${sessionPath}/messages/by-local-id/${localId}`, async () => ({ message: {
+    app.get(`${sessionPath}/messages/by-local-id/:localId`, async () => ({ message: {
       id: 'admitted-reviewer-input', localId, seq: 1, createdAt: 1, updatedAt: 1, sidechainId: null,
       messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Review the changes' },
         meta: { happierInputAuthorityV1: SessionInputAuthorityV2Schema.parse({ v: 2, producer: 'workflow',
@@ -66,7 +71,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         }) },
       } },
     } }));
-    app.get(`${sessionPath}/messages/by-local-id/${localId}/reply`, async () => ({
+    app.get(`${sessionPath}/messages/by-local-id/:localId/reply`, async () => ({
       v: 1, status: 'available', progress: {
         v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: turnId, workflow,
         outcome: { kind: 'failed', ...(failureOnReply ? { runtimeIssueV1: issue } : {}) },
@@ -113,6 +118,60 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
           outcome: 'failed', errorCode: issue.code, runtimeIssueV1: issue,
         }] } });
       }
+
+      failureOnReply = false;
+      const records = createInMemoryReviewRecordPortV1();
+      const { reviewRound } = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'repository',
+        sourceKind: 'workflow', reviewerIds: ['reviewer'], startedAt: 1 });
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const executeStep = createWorkflowSessionStepExecutor({
+        credentials,
+        prepareConversation: async () => ({ kind: 'workflow_session_conversation', existing: null }),
+        materializeConversation: async () => ({ sessionId,
+          machineAdmissionTransport: async () => { throw new Error('Pending transport belongs to this test fixture'); } }),
+        sessionInput: {
+          // The remote Session accepts the invocation and its turn publishes the HTTP 400 above.
+          enqueue: async ({ workflow: accepted }) => {
+            workflowInvocation = { runId: accepted.runId, invocationRecordId: accepted.invocationRecordId };
+            workflow = { purpose: 'invocation', ...workflowInvocation };
+            localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+            return { status: 'accepted', localId };
+          },
+          observe: observeWorkflowSessionInputResult,
+        },
+      });
+      const coordinator = createTestWorkflowCoordinator({ store, executeStep,
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } }),
+        action: {
+          executor: createActionExecutor({ reviewRecords: () => records }),
+          buildContext: async execution => buildWorkflowActionContext(execution),
+          observeRun: async () => { throw new Error('Review settlement must not launch a child Run'); },
+        },
+      });
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+        blocks: [{ kind: 'parallel', id: 'review-stage', failurePolicy: 'collect_outcomes',
+          branches: [{ id: 'reviewer-branch', blocks: [{ kind: 'step', id: 'reviewer',
+            document: { text: 'Review the changes', references: [], attachments: [] },
+            input: [{ kind: 'literal', value: { reviewRound } }, { kind: 'literal', value: { kind: 'review_session.v1', reviewerId: 'reviewer' } }],
+            result: { kind: 'json', schema: {} },
+          }] }],
+        }, { kind: 'action', id: 'settle', actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1, input: {
+          reviewRound: { kind: 'literal', value: reviewRound },
+          reviewerResults: { kind: 'list', items: [{ kind: 'result',
+            producer: { scope: { kind: 'current' }, blockId: 'review-stage' }, path: [] }] },
+        } }],
+      };
+      await expect(runWithServerHttpBaseUrl(origin, () => coordinator.run({ runId: 'review-workflow', definition,
+        inputs: {}, executionTarget: { kind: 'session' },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      }))).resolves.toMatchObject({ state: 'failed', reason: issue.code });
+      expect(store.list().find(row => row.blockId === 'settle')).toMatchObject({
+        lifecycle: 'failed', reason: issue.code, runtimeIssueV1: issue,
+      });
+      expect(store.list().find(row => row.blockId === 'reviewer')).toMatchObject({
+        lifecycle: 'failed', reason: issue.code, runtimeIssueV1: issue,
+      });
     } finally {
       restore();
       await app.close();

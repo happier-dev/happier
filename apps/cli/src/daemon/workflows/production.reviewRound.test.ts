@@ -8,8 +8,14 @@ import {
 } from '@happier-dev/protocol';
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { createWorkflowAccountRunActionOwner, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
+import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
@@ -35,6 +41,163 @@ const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: nul
 afterEach(() => vi.restoreAllMocks());
 
 describe('production Review round lifecycle', () => {
+  it.each(['open', 'settled after daemon restart'] as const)(
+    'refuses a second paid start when a failed reviewer is retried in a round that is %s', async timing => {
+      const records = createInMemoryReviewRecordPortV1();
+      const reviewerIds = ['first-reviewer', 'second-reviewer'];
+      const { reviewRound } = await records.start({ reviewId: 'retry-review', title: 'Review', subjectKind: 'comparison',
+        sourceKind: 'workflow', reviewerIds, startedAt: 1, workflowRunId: runId });
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [
+        { name: 'reviewRound', valueType: 'json', required: true },
+        { name: WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, valueType: 'json', required: false },
+      ], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [{ kind: 'parallel', id: 'reviewers', failurePolicy: 'collect_outcomes',
+        branches: reviewerIds.map(id => ({ id: `branch-${id}`, blocks: [{ kind: 'step', id,
+          document: { text: 'Review the changes', references: [], attachments: [] },
+          input: [{ kind: 'literal', value: { reviewRound } }, { kind: 'literal', value: { kind: 'review_session.v1', reviewerId: id } }],
+          result: { kind: 'json', schema: {} },
+        }] })),
+      }, { kind: 'action', id: 'settle', actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1, input: {
+        reviewRound: { kind: 'literal', value: reviewRound },
+        reviewerResults: { kind: 'list', items: [{ kind: 'result',
+          producer: { scope: { kind: 'current' }, blockId: 'reviewers' }, path: [] }] },
+      } }] };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+        source: { kind: 'inline' }, inputs: { reviewRound }, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+      }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+      }));
+      const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope, origin: { kind: 'direct' }, state: 'claimed' });
+      const siblingStarted = createDeferred();
+      const finishSibling = createDeferred();
+      const sessions: string[] = [];
+      const starts: { sessionId: string; localId: string; invocationId: string }[] = [];
+      const secondSessionId = 'c987654321098765432109876';
+      const observe: NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['observe'] = async ({ sessionId: observed, localId }) => {
+        if (observed === secondSessionId) await finishSibling.promise;
+        const httpStatus = observed === secondSessionId ? 422 : 400;
+        const runtimeIssueV1: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed',
+          source: 'agent_session_error', code: 'agent_startup_transport_failed', occurredAt: 3,
+          sanitizedPreview: `The provider refused this request (HTTP ${httpStatus}).`,
+          failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+            failureReason: 'unclassified_provider_error', httpStatus },
+        };
+        return { ok: true, sessionId: observed, localId, result: { kind: 'fulfilled', outcome: { kind: 'failed', runtimeIssueV1 } } };
+      };
+      const actionExecutor = createActionExecutor({ reviewRecords: () => records });
+      const resolveReviewServices = async () => ({ records });
+      const resolveAccountEncryption = async () => ({ kind: 'available' as const, witness });
+      const execution: WorkflowProductionExecutionDeps = {
+        credentials: { token: 'token', encryption: null }, serverId: 'server',
+        machineAdmissionTransport: async () => { throw new Error('Session input uses the Session transport fixture'); },
+        resolveExistingSessionConversation: async () => null,
+        sessionStartup: async () => {
+          const id = [sessionId, secondSessionId][sessions.length] ?? `unexpected-session-${sessions.length}`;
+          sessions.push(id);
+          return { sessionId: id };
+        },
+        sessionInput: {
+          enqueue: async ({ sessionId: admitted, workflow }) => {
+            const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...workflow });
+            starts.push({ sessionId: admitted, localId, invocationId: workflow.invocationRecordId });
+            if (admitted === secondSessionId) siblingStarted.resolve();
+            return { status: 'accepted', localId };
+          }, observe,
+        },
+        action: { executor: actionExecutor, buildContext: async params => buildWorkflowActionContext(params),
+          observeRun: async () => { throw new Error('Review settlement must not launch a child Run'); } },
+        detachedRun: { actionExecutor: { ...actionExecutor, resolveReviewServices },
+          buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) },
+      };
+      const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage, execution,
+        resolveAccountEncryption, resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+        isAcceptedAuthorizationCurrent: async () => true,
+        workspaceScm: { inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }), verifyRecordedWorkspace: async () => 'available' },
+        onCommittedTransition: () => {}, onReviewEntered: () => {},
+      });
+      const reader = () => createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, resolveEncryption: resolveAccountEncryption,
+        normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('A plain Account needs no keys'); },
+        definitions: { get: async () => { throw new Error('The accepted Review already has its definition'); } }, storage });
+      const context = { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'yolo' as const };
+      const assertRetryRefused = async () => {
+        const failed = starts.find(start => start.sessionId === sessionId);
+        if (!failed) throw new Error('The first reviewer did not start');
+        const owner = reader();
+        const invocation = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+          actionId: 'workflow.run.invocations.get', input: { runId, invocationId: failed.invocationId }, context,
+        })).invocation;
+        expect(invocation.index.lifecycle).toBe('failed');
+        expect(invocation.progress.result).toMatchObject({ reviewRound,
+          perEngineOutcome: [{ key: invocation.progress.invocationPath.blockId, outcome: 'failed',
+            runtimeIssueV1: { failureCause: { httpStatus: 400 } } }] });
+        const before = storage.run();
+        const oldRows = storage.rows().map(row => row.index);
+        expect(invocation.recoveryAvailability?.retry).toEqual({ kind: 'unavailable', reason: 'run_not_interrupted' });
+        await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context, input: { runId,
+          expectedRevision: before.revision, invocation: { recordId: failed.invocationId },
+          causalInvocationIds: [failed.invocationId], conversation: 'fresh_agent', input: { kind: 'original' },
+        } })).rejects.toMatchObject({ code: 'ineligible_state' });
+        expect(storage.run()).toEqual(before);
+        expect(storage.rows().map(row => row.index)).toEqual(oldRows);
+        expect(starts).toHaveLength(2);
+      };
+      const running = coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+        acceptedEnvelope, accountCurrentness: witness });
+      try {
+        await Promise.race([siblingStarted.promise, running.then(outcome => {
+          throw new Error(`The Run ended before both reviewers started: ${JSON.stringify(outcome)}`);
+        })]);
+        const failed = starts.find(start => start.sessionId === sessionId);
+        if (!failed) throw new Error('The first reviewer did not admit its input');
+        await vi.waitFor(() => expect(storage.rowById(failed.invocationId)?.index.lifecycle).toBe('failed'));
+        if (timing === 'open') {
+          expect(storage.run().state).toBe('running');
+          const open = await records.read(reviewRound.reviewId);
+          expect(open?.rounds).toMatchObject([{ state: 'running' }]);
+          expect(open?.rounds[0]?.reviewerOutcomes ?? []).toHaveLength(0);
+          await assertRetryRefused();
+        }
+      } finally {
+        finishSibling.resolve();
+        await running;
+      }
+      expect(await running).toMatchObject({ state: 'failed' });
+      const settled = await records.read(reviewRound.reviewId);
+      expect(settled?.rounds).toHaveLength(1);
+      expect(settled?.rounds[0]).toMatchObject({ state: 'failed' });
+      const outcomes = settled?.rounds[0]?.reviewerOutcomes;
+      expect(outcomes?.map(outcome => ({ reviewerId: outcome.reviewerId, outcome: outcome.outcome })))
+        .toEqual(reviewerIds.map(reviewerId => ({ reviewerId, outcome: 'failed' })));
+      expect(outcomes?.map(outcome => outcome.reason?.runtimeIssue?.failureCause?.httpStatus).sort()).toEqual([400, 422]);
+      expect(records.readTransportCounts().updates).toBe(1);
+      if (timing === 'settled after daemon restart') {
+        const reconcileInvocation = vi.fn(createWorkflowInvocationRecoveryObserver({ credentials: execution.credentials, serverId: execution.serverId,
+          actionExecutor: execution.detachedRun.actionExecutor, machineId, observeSession: observe }));
+        const listRecovery = vi.fn(() => ({ candidates: storage.run().workflowCustodyState === 'settled'
+          ? [] : [{ run: storage.run(), parentAttempt: 0 }] }));
+        const recover = createWorkflowRunRecoveryReader({ accountId, machineId, resolveAccountEncryption, resolveReviewServices, reconcileInvocation,
+          storage: { execute: async operation => operation.operation === 'recovery.list'
+            ? listRecovery()
+            : await storage.execute(operation) } });
+        await recover('startup');
+        expect(listRecovery).toHaveBeenCalled();
+        expect(reconcileInvocation).not.toHaveBeenCalled();
+        await assertRetryRefused();
+        expect(await records.read(reviewRound.reviewId)).toEqual(settled);
+        expect(records.readTransportCounts().updates).toBe(1);
+      }
+      expect(sessions).toHaveLength(2);
+      expect(starts).toHaveLength(2);
+      expect(new Set(starts.map(start => start.localId)).size).toBe(2);
+    },
+  );
+
   it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_after_review_deleted', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
     'cancelled_before_prepare', 'prepare_failed', 'later_prepare_failed', 'failed', 'failed_with_review_write_failure', 'failed_with_invocation_list_failure', 'interrupted', 'outcome_uncertain',
     'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review', 'recovered_session_review', 'reviewer_startup_lost'] as const)(

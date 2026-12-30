@@ -4,7 +4,7 @@ import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTr
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
-import type { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ScmComparisonCaptureOutputSchema, ScmDiffFileResponseSchema, type ScmComparisonCaptureActionInput, type ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
@@ -24,7 +24,7 @@ import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/re
 import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
-import type { WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
+import type { WorkflowCoordinatorInvocation, WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import { readWorkflowSessionReplyFailureCode, type WorkflowSessionInputObservation } from './stepExecution';
 import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from './reviewTryItReport';
@@ -89,6 +89,30 @@ export function projectWorkflowSessionReviewResult(
         finishedAt: Date.now() }],
     } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>),
   };
+}
+
+/** A failed reviewer still returns a receipt for round settlement. */
+export function readWorkflowSessionReviewFailure(input: ReviewStepInput, result: unknown) {
+  const reviewer = readWorkflowSessionReviewStep(input);
+  if (!reviewer) return null;
+  const receipt = ReviewStartTerminalValueV1Schema.safeParse(result);
+  if (!receipt.success
+    || receipt.data.reviewRound?.reviewId !== reviewer.prepared.reviewRound.reviewId
+    || receipt.data.reviewRound.roundOrdinal !== reviewer.prepared.reviewRound.roundOrdinal) return null;
+  const outcome = receipt.data.perEngineOutcome.find(item => item.key === reviewer.reviewerId);
+  if (outcome?.outcome !== 'failed' || !outcome.errorCode) return null;
+  const message = outcome.runtimeIssueV1?.sanitizedPreview ?? outcome.error;
+  return { kind: 'failed' as const, code: outcome.errorCode,
+    ...(message !== undefined ? { message } : {}),
+    ...(outcome.runtimeIssueV1 ? { runtimeIssueV1: outcome.runtimeIssueV1 } : {}),
+    ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
+  };
+}
+
+export function isRetainedWorkflowSessionReviewFailure(row: WorkflowCoordinatorInvocation): boolean {
+  if (row.lifecycle !== 'failed' || row.execution?.kind !== 'session' || !row.input || row.result === undefined) return false;
+  const failure = readWorkflowSessionReviewFailure({ values: row.input.input }, row.result);
+  return failure !== null && failure.code === row.reason;
 }
 
 /** Open the Review services and Session metadata for the retained reviewer input. */

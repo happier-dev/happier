@@ -31,7 +31,7 @@ import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happie
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema, ReviewBoundVerificationScopeV1Schema, type ReviewBoundVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { readWorkflowSessionReviewStep } from './reviewSessionStep';
+import { isRetainedWorkflowSessionReviewFailure, readWorkflowSessionReviewFailure, readWorkflowSessionReviewStep } from './reviewSessionStep';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowNotSetUpCodeV1, WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
@@ -5785,8 +5785,9 @@ async function executeStepBlock(
     targetClass: executionTarget.kind,
     frame,
     });
-  if (existing?.lifecycle === 'completed') {
-    if (existing.execution && conversationBinding.kind === 'shared') {
+  const failedReviewerReceipt = existing && isRetainedWorkflowSessionReviewFailure(existing);
+  if (existing && (existing.lifecycle === 'completed' || failedReviewerReceipt)) {
+    if (existing.execution && conversationBinding.kind === 'shared' && !failedReviewerReceipt) {
       // Replaying a terminal predecessor releases no input. Its serialized,
       // sequence-aware pointer repair must not wait behind a recovered child
       // that cannot be reached until this predecessor has been replayed.
@@ -6453,12 +6454,19 @@ async function executeStepBlock(
         await awaitReviewedInvocation(row, context);
         return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
       }
-      const advances = !isReviewGeneration && canAdvanceCompletedFrontier(step, scope, context, parentKey, memberOrdinal);
+      const reviewerFailure = durableExecution?.kind === 'session'
+        ? readWorkflowSessionReviewFailure(executionInput, readWorkflowStepResult(step, result).value) : null;
+      const advances = !reviewerFailure && !isReviewGeneration && canAdvanceCompletedFrontier(step, scope, context, parentKey, memberOrdinal);
       await context.deps.store.commitFact({
         key,
-        lifecycle: 'completed',
+        lifecycle: reviewerFailure ? 'failed' : 'completed',
         result,
-        ...refusalFact,
+        ...(reviewerFailure ? {
+          reason: reviewerFailure.code,
+          ...(reviewerFailure.message !== undefined ? { reasonMessage: reviewerFailure.message } : {}),
+          ...(reviewerFailure.runtimeIssueV1 ? { runtimeIssueV1: reviewerFailure.runtimeIssueV1 } : {}),
+          ...(reviewerFailure.failureCause ? { failureCause: reviewerFailure.failureCause } : {}),
+        } : refusalFact),
         ...(observedStepImageCount !== undefined ? { observedStepImageCount } : {}),
         ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
         ...(isReviewGeneration ? { review: { resultSource: { kind: 'execution_input' as const } } } : {}),

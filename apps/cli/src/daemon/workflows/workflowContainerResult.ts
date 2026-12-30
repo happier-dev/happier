@@ -1,4 +1,5 @@
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
+import { isRetainedWorkflowSessionReviewFailure } from './reviewSessionStep';
 import { WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 
 /** A persisted selector is expanded only for an actual result consumer. */
@@ -19,7 +20,8 @@ export async function materializeWorkflowContainerResult(
   const rows = await Promise.all(children.map((index) => store.readByLogicalInvocation(index.id)));
   if (rows.some((row) => !row)) throw new WorkflowInputResolutionError('missing_reference');
   const valueOf = async (row: WorkflowCoordinatorInvocation): Promise<WorkflowJsonValue | undefined> =>
-    row.lifecycle === 'completed' ? await materializeWorkflowContainerResult(row, store, resolveWorkflowOutput, projectLeaf) : undefined;
+    row.lifecycle === 'completed' || isRetainedWorkflowSessionReviewFailure(row)
+      ? await materializeWorkflowContainerResult(row, store, resolveWorkflowOutput, projectLeaf) : undefined;
   if (record.container?.kind === 'parallel' || record.container?.kind === 'loop') {
     return await Promise.all(rows.map(async (row) => {
       if (!row) throw new WorkflowInputResolutionError('missing_reference');
