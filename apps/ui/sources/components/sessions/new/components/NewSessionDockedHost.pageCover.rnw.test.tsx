@@ -226,7 +226,7 @@ it('opens and closes Save as default from the page-owned + menu and persists the
       serverIdentityId,
       machines: [],
       features: createRootLayoutFeaturesResponse({
-        features: { plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } } },
+        features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } },
         capabilities: { serverIdentity: { serverIdentityId } },
       }),
       httpAnswers,
@@ -551,7 +551,7 @@ it.each([false, true])('restores the originating phone footer only when Send han
     import('@happier-dev/sync-client/rpc/socketRpcCodec'),
     import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1'),
     import('../newSessionSeedNavigation'),
-    import('@happier-dev/protocol/actions'),
+    import('@happier-dev/protocol/actions/actionIds'),
   ]);
   const rpc = createProviderSettingsHarness();
   installProviderSettingsRpcBoundary(rpc);

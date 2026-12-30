@@ -1905,7 +1905,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             input: '', taskComposer: true, selectedMachineId: persistedDraft.selectedMachineId,
             selectedPath: persistedDraft.selectedPath, selectedProfileId: null, selectedSecretId: null,
             agentType: 'claude', agentTarget: agentTarget('claude'), permissionMode: 'yolo',
-            updatedAt: persistedDraft.updatedAt,
+            acpSessionModeId: null, updatedAt: persistedDraft.updatedAt,
         } });
         const mounted = await renderNewSessionScreenModel(() => {}, { draftId });
         await settleNewSessionScreenModel();
