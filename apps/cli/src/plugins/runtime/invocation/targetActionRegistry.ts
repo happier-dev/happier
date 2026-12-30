@@ -166,7 +166,8 @@ export type TargetActionInvocationRegistration = Readonly<{
     observeRead?: PluginActionReadObserver;
 }>;
 
-export type TargetActionInvocationResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>;
+export type TargetActionInvocationResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>
+    & Pick<Extract<ActionExecuteResult, { ok: true }>, 'allowedInSession'>;
 
 type TargetActionPreDispatchResult = Readonly<{
     status: 'unavailable' | 'invalid';
@@ -281,7 +282,8 @@ export type InvokeTargetActionParams = Readonly<{
     /** Current host Action-settings policy, retaining a person-only approval when required. */
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean,
-        artifactApprovalScope?: ActionArtifactApprovalScopeV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow';
+        artifactApprovalScope?: ActionArtifactApprovalScopeV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow'
+        | { allowedInSession: true; answeredBySavedAllow?: true };
     resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
@@ -1535,7 +1537,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 // With an unread target rule, a yes that their own rules here already leave to the person stays theirs. Otherwise
                 // their App, which can open that rule, decides whether it asks.
                 const asksEveryTime = environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk'
-                    || ownRuleUnread && approvalByActionSettings !== false && approvalByActionSettings !== 'answeredBySavedAllow';
+                    || ownRuleUnread && approvalByActionSettings !== false && approvalByActionSettings !== 'answeredBySavedAllow'
+                        && typeof approvalByActionSettings !== 'object';
                 // The data has to be asked for. The person's saved Allow may answer it, through their App.
                 if (invocation.askedForSavedData && approvalByActionSettings !== 'person') approvalByActionSettings = true;
                 return Object.freeze({
@@ -1552,8 +1555,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         : { confirmation: registration.definition.confirmation }),
                     ...(approvalByActionSettings === undefined
                         ? {}
-                        : { approvalRequiredByActionSettings: approvalByActionSettings !== false && approvalByActionSettings !== 'answeredBySavedAllow' }),
-                    ...(approvalByActionSettings === 'answeredBySavedAllow' ? { answeredBySavedAllow: true as const } : {}),
+                        : { approvalRequiredByActionSettings: approvalByActionSettings === true || approvalByActionSettings === 'person' }),
+                    ...(approvalByActionSettings === 'answeredBySavedAllow' || typeof approvalByActionSettings === 'object'
+                        && approvalByActionSettings.answeredBySavedAllow ? { answeredBySavedAllow: true as const } : {}),
+                    ...(typeof approvalByActionSettings === 'object' && !asksEveryTime
+                        ? { allowedInSession: approvalByActionSettings.allowedInSession } : {}),
                     ...(approvalByActionSettings === 'person' ? { deciderRequirement: approvalByActionSettings } : {}),
                     hostAccess: (registration.definition.hostAccessRequests ?? []).map(({ request, required }) => ({
                         id: request.id,

@@ -303,7 +303,12 @@ export type ActionExecuteResult = Readonly<{
   operationCredentialUses?: readonly ActionOperationCredentialUseV1[];
   automationNotices?: readonly ActionAutomationNoticeV1[] | undefined;
 }> & (
-  | Readonly<{ ok: true; result: unknown }>
+  | Readonly<{
+    ok: true;
+    result: unknown;
+    /** The Action completed after its Session's saved Allow answered its Ask. */
+    allowedInSession?: true;
+  }>
   | ActionExecuteFailure);
 
 function selectedTargetOutcomeDiagnostics() {
@@ -334,6 +339,7 @@ export function createActionExecuteResultSchema<TSchema extends z.core.$ZodType>
     z.strictObject({
       ok: z.literal(true),
       result: resultSchema,
+      allowedInSession: z.optional(z.literal(true)),
       operationCredentialUses: z.optional(z.array(ActionOperationCredentialUseV1Schema)),
       automationNotices: z.optional(ActionAutomationNoticesV1Schema),
     }),

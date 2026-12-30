@@ -33,6 +33,8 @@ export type PreparedCoreAdmission = Readonly<{
     safety?: ActionSpec['safety'];
     /** The approval policy found a stored "Ask first" that this Voice request still has to answer. */
     askStored?: true;
+    /** The Session's saved Allow answered this invocation's Ask at admission. */
+    allowedInSession?: true;
     /** Selected native Review profile facts, shared by policy and dispatch. */
     reviewEngineAdmission?: import('./review/engineAdmission.js').ReviewEngineAdmissionV1;
     /** Exact host-derived scope for this admitted Action; never caller context or persisted. */
@@ -112,6 +114,7 @@ export type CoreOptions = Pick<ActionPrepareOptions, 'reviewOnly' | 'retainSessi
       /** Private Home binding from the already-verified approval replay owner. */
       sameHome?: ActionHomeEquivalence;
       onAutomationAdmission?: (context: ActionExecutorContext) => void;
+      onSessionAllowDispatch?: () => void;
       onEffectDispatch?: () => void;
     }>;
 

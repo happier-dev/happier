@@ -81,6 +81,7 @@ export type PluginActionExecutorResult = Pick<import('@happier-dev/protocol/acti
   | {
     ok: true;
     result: JsonValue | null;
+    allowedInSession?: true;
     /** Host-private handoff from current-intent admission to Action ingress. */
     deferredApprovalArtifactId?: string;
     /** Present only for the contributed-Action execution-origin request. */
@@ -1408,7 +1409,10 @@ export async function executeContributedAction(params: Readonly<{
             const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, !isReadOnly,
               environmentAdmission, true, artifactApprovalScope);
             approvalProfileSource = approval.routing.approvalProfileSource;
-            return approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
+            if (approval.required) return approval.required;
+            const { allowedInSession, answeredBySavedAllow } = approval.routing;
+            return allowedInSession ? { allowedInSession, ...(answeredBySavedAllow ? { answeredBySavedAllow } : {}) }
+              : answeredBySavedAllow ? 'answeredBySavedAllow' : false;
           },
         } : {}),
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
@@ -1454,6 +1458,7 @@ export async function executeContributedAction(params: Readonly<{
         return {
           ok: true,
           result: validatedResult === null ? targetResult.value : validatedResult.value,
+          ...(targetResult.allowedInSession ? { allowedInSession: true as const } : {}),
           ...(targetResult.automationNotices ? { automationNotices: targetResult.automationNotices } : {}),
           ...(beforeExecutionOrigin?.status === 'resolved'
             ? { executionOrigin: beforeExecutionOrigin.origin,

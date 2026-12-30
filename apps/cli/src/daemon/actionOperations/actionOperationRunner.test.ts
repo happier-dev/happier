@@ -55,6 +55,19 @@ describe('action operation canonical execution observer', () => {
     expect(readActionOperationTerminalResultV1(stored)).toEqual({ ...failure, details: outcome });
   });
 
+  it('replays the saved Session answer from the original Action operation result', async () => {
+    const store = createActionOperationStore();
+    const spec = getActionSpec('deployments.backups.test');
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'completed-operation',
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation! }) });
+    const result = { ok: true, result: { completed: true }, allowedInSession: true } as const;
+    const request = { actionId: spec.id, scope, requestId: 'original-approval', input: {}, execute: async () => result };
+    expect(await runner.observe(request)).toEqual(result);
+    const retained = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(store.get(scope, 'completed-operation'))));
+    expect(readActionOperationTerminalResultV1(retained)).toEqual(result);
+    expect(await runner.observe({ ...request, execute: async () => { throw new Error('Already completed'); } })).toEqual(result);
+  });
+
   it.each(['returned', 'thrown'] as const)('retains a managed child refusal through the %s failure carrier and current reader', async carrier => {
     const store = createActionOperationStore();
     const spec = getActionSpec('machines.managed.acquire');

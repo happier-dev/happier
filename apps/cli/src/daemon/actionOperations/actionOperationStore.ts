@@ -902,7 +902,8 @@ export function createActionOperationStore(options?: Readonly<{
       }));
     },
 
-    succeed(operationId: string, result: unknown, completedBirth?: Extract<ActionOperationDomainRefV1, { kind: 'spawnAttempt' | 'projectCommand' }>): ActionOperationSnapshotV1 | null {
+    succeed(operationId: string, result: unknown, completedBirth?: Extract<ActionOperationDomainRefV1, { kind: 'spawnAttempt' | 'projectCommand' }>,
+      allowedInSession?: true): ActionOperationSnapshotV1 | null {
       return mutate(operationId, (current) => {
         const settledAt = lifecycleTime(current);
         const { observation: _observation, setupReview: _review, error: _error, ...settled } = current;
@@ -914,6 +915,7 @@ export function createActionOperationStore(options?: Readonly<{
           startedAt: current.startedAt ?? settledAt,
           settledAt,
           result,
+          ...(allowedInSession ? { allowedInSession } : {}),
         };
       });
     },

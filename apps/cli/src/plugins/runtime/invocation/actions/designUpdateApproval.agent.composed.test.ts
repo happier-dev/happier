@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { BoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -226,11 +227,16 @@ it('reuses an approved Design edit only for the declared Artifact in the asking 
     const { pending, opened } = await untilAsked();
     expect(opened).toMatchObject({ status: 'open', artifactApprovalScope: { kind: 'artifact', artifactId } });
     expect(await decide('approve')).toMatchObject({ ok: true });
-    expect(await pending).toMatchObject({ ok: true });
+    const approvedByPerson = await pending;
+    expect(approvedByPerson).toMatchObject({ ok: true });
+    expect(approvedByPerson).not.toHaveProperty('allowedInSession');
     expect(await changeSessionApprovalConsentV1(consentStore, { sessionId, actionId: opened.qualifiedActionId,
         audience: 'agent', mode: 'allowed' })).toMatchObject({ ok: true });
-    expect(await invoke()).toMatchObject({ ok: true });
-    expect(await invoke({ id: anotherDesign })).toMatchObject({ ok: true });
+    const sessionAllowed = await invoke();
+    const retainedResult = JSON.stringify(sessionAllowed);
+    expect(ActionExecuteResultSchema.parse(JSON.parse(retainedResult))).toMatchObject({ ok: true, allowedInSession: true });
+    expect(ActionExecuteResultSchema.parse(JSON.parse(JSON.stringify(approvedByPerson)))).not.toHaveProperty('allowedInSession');
+    expect(await invoke({ id: anotherDesign })).toMatchObject({ ok: true, allowedInSession: true });
     expect(written).toEqual([artifactId, artifactId, anotherDesign]);
     for (const options of [{ session: 'other-session' }, { requester: 'another-account' }, { teamAsk: true }]) {
         const stillAsks = await untilAsked(options);
@@ -245,7 +251,7 @@ it('reuses an approved Design edit only for the declared Artifact in the asking 
     expect(await changeSessionApprovalConsentV1(consentStore, { sessionId, actionId: opened.qualifiedActionId,
         audience: 'agent', scope: artifactApprovalScope, mode: 'allowed' })).toMatchObject({ ok: true });
 
-    expect(await invoke()).toMatchObject({ ok: true });
+    expect(await invoke()).toMatchObject({ ok: true, allowedInSession: true });
     expect(written).toEqual([artifactId, artifactId]);
     for (const options of [{ id: anotherDesign }, { session: 'other-session' }, { requester: 'another-account' },
         { teamAsk: true }, { home: 'other-home' }]) {

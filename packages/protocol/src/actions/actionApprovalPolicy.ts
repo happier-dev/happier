@@ -63,6 +63,8 @@ export type ActionApprovalRoutingDecision = Readonly<{
   deciderRequirement?: ActionExecutorContext['approvalDeciderRequirement'];
   /** Nothing asks because the person saved Allow for this Action: their yes to the verdict their own Workflow step publishes. */
   answeredBySavedAllow?: true;
+  /** This Session's saved Allow answered an Ask for this invocation. */
+  allowedInSession?: true;
   /** Local product review, presented by the UI host without an approval Artifact. */
   uiConfirmationRequired?: true;
   /** The executor can present this exact operation through its bound Session port. */
@@ -751,30 +753,33 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const credentialActionPolicy = args.context?.externalActionCredential?.grant?.actionPolicy;
   // Changing approval rules uses Account settings. Credential Ask can still tighten them.
   const accountSettingsOnly = isApprovalRuleChangeActionId(args.actionId) && !isExternalRestricted;
-  const hasProfiledSettingsModifier = Boolean(
-    approvalProfileId
-    || boundApprovalProfile
-    || isExternalRestricted
-    || args.context?.sessionApprovalConsents?.rows.length
-    || args.targetApproval
-    || (args.context?.actionCaller?.kind === 'workflowRun' && args.context.actionCaller.discussionModelReservation !== undefined),
-  );
-  const profiled = credentialActionPolicy || (!accountSettingsOnly && hasProfiledSettingsModifier
-    && (args.settings || boundApprovalProfile?.profile || isExternalRestricted || args.context?.sessionApprovalConsents?.rows.length))
-    ? resolveProfiledActionsSettingsV1(args.settings ?? { v: 1, actions: {} }, accountSettingsOnly ? undefined : approvalProfileId, {
-      approvalOnly: true,
-      actionId: policyActionId,
-      credentialActionPolicy,
-      credentialSurface: readWorkflowTokenApprovalSurface(args.context),
-      ...(!accountSettingsOnly ? {
-        boundProfile: boundApprovalProfile,
-        approvalProfileTeamOrGroupDerived: args.context?.approvalProfileTeamOrGroupDerived,
-        context: args.context ?? undefined,
-        restrictActionBySpec,
-        ...(args.targetApproval ? { targetApproval: { actionId: policyActionId,
-          databaseAgentLevel: args.targetApproval.databaseAgentLevel, approvalScope: args.approvalScope } } : {}),
-      } : { context: { surface: args.context?.surface } }),
-    }) : undefined;
+  const resolveProfiledSettings = (context: typeof args.context) => {
+    const hasProfiledSettingsModifier = Boolean(
+      approvalProfileId
+      || boundApprovalProfile
+      || isExternalRestricted
+      || context?.sessionApprovalConsents?.rows.length
+      || args.targetApproval
+      || (context?.actionCaller?.kind === 'workflowRun' && context.actionCaller.discussionModelReservation !== undefined),
+    );
+    return credentialActionPolicy || (!accountSettingsOnly && hasProfiledSettingsModifier
+      && (args.settings || boundApprovalProfile?.profile || isExternalRestricted || context?.sessionApprovalConsents?.rows.length))
+      ? resolveProfiledActionsSettingsV1(args.settings ?? { v: 1, actions: {} }, accountSettingsOnly ? undefined : approvalProfileId, {
+        approvalOnly: true,
+        actionId: policyActionId,
+        credentialActionPolicy,
+        credentialSurface: readWorkflowTokenApprovalSurface(context),
+        ...(!accountSettingsOnly ? {
+          boundProfile: boundApprovalProfile,
+          approvalProfileTeamOrGroupDerived: context?.approvalProfileTeamOrGroupDerived,
+          context: context ?? undefined,
+          restrictActionBySpec,
+          ...(args.targetApproval ? { targetApproval: { actionId: policyActionId,
+            databaseAgentLevel: args.targetApproval.databaseAgentLevel, approvalScope: args.approvalScope } } : {}),
+        } : { context: { surface: context?.surface } }),
+      }) : undefined;
+  };
+  const profiled = resolveProfiledSettings(args.context);
   const settings = profiled?.settings ?? args.settings;
   const credentialRequiresApproval = profiled?.credentialRequiresApproval === true;
   const surface = args.context?.surface;
@@ -858,6 +863,11 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       args.defaultSafety, args.defaultConfirmation, args.input, args.defaultUiConfirmation,
       args.defaultConfirmation === true ? true : undefined, args.approvedOperation, args.approvalScope);
   };
+  let decidedBySettings = false;
+  const decideWithSettings = () => {
+    decidedBySettings = true;
+    return readSettingsApproval(settings);
+  };
   // The person's exact completed review answers Ask, including a saved preference. Voice's read-back
   // is no review of a saved preference: `askStored` sends that request to the ordinary question.
   // The executor withholds this admission when a new child consequence needs review.
@@ -891,13 +901,13 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     : shareConsent ? !!settings
       && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true
     : args.defaultConfirmation === true
-    ? readSettingsApproval(settings) || args.externalRequesterPolicy?.approvalRequired === true && !args.approvedOperation
+    ? decideWithSettings() || args.externalRequesterPolicy?.approvalRequired === true && !args.approvedOperation
     : args.externalRequesterPolicy?.approvalRequired === true ? true
     : typeof args.requiredByPolicy === 'boolean'
     ? args.requiredByPolicy
     : args.approvalOwner === 'receiver'
     ? false
-    : readSettingsApproval(settings);
+    : decideWithSettings();
   // Enforce ApprovalProfileV1 sessionAttention bounds once at the canonical approval router.
   const boundProfile = boundApprovalProfile?.profile;
   const sessionAttentionActionId = isSessionAttentionResponseActionId(args.actionId) ? args.actionId : undefined;
@@ -1023,6 +1033,20 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && workflowCaller.discussionModelReservation === undefined
     && requiredByPolicy && settings !== args.settings && !readSettingsApproval(args.settings);
 
+  // Compare only the settings rung that admitted this request, with its matching Session Allows removed.
+  // Keep the remaining Session choices, the Account/profile choices, and the same target and authority.
+  const sessionConsents = args.context?.sessionApprovalConsents;
+  let admittedBySessionAllow = false;
+  if (decidedBySettings && !required && !uiConfirmationRequired && !approvalAlreadyOwned
+    && !args.context?.bypassApprovals && !args.explicitApprovalRequest && surface && sessionConsents?.rows.length) {
+    const rows = sessionConsents.rows.filter(row => row.mode !== 'allowed'
+      || row.actionId !== policyActionId || row.audience !== surface);
+    if (rows.length !== sessionConsents.rows.length) {
+      const baseline = resolveProfiledSettings({ ...args.context, sessionApprovalConsents: { ...sessionConsents, rows } });
+      admittedBySessionAllow = readSettingsApproval(baseline?.settings ?? args.settings);
+    }
+  }
+
   // The Session's own Always covers the save of the Artifact it edits, as its choice for one Artifact does. An Account waiver does not.
   const allowedInSession = surface != null && readSessionApprovalConsentModeV1(args.context?.sessionApprovalConsents?.rows ?? [],
     { actionId: policyActionId, audience: surface }) === 'allowed';
@@ -1038,6 +1062,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     required: required === true,
     ...(deciderRequirement ? { deciderRequirement } : {}),
     ...(answeredBySavedAllow ? { answeredBySavedAllow: true as const } : {}),
+    ...(admittedBySessionAllow ? { allowedInSession: true as const } : {}),
     ...(uiConfirmationRequired ? { uiConfirmationRequired: true as const } : {}),
     ...(required === true && surface === 'voice' && explicitPreference === true ? { askStored: true as const } : {}),
     ...(sessionId && sessionPreview != null ? { sessionConfirmation: { sessionId, preview: sessionPreview } } : {}),

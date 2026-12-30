@@ -603,6 +603,7 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     settledAt: z.ZodMiniOptional<typeof ActionOperationTimestampV1Schema>;
     progress: z.ZodMiniOptional<typeof ActionOperationProgressV1Schema>;
     result: z.ZodMiniOptional<z.ZodMiniUnknown>;
+    allowedInSession: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     operationCredentialUses: z.ZodMiniOptional<z.ZodMiniArray<typeof ActionOperationCredentialUseV1Schema>>;
     error: z.ZodMiniOptional<typeof ActionOperationFailureV1ReadSchema>;
     domainRef: z.ZodMiniOptional<typeof ActionOperationDomainRefV1Schema>;
@@ -631,6 +632,7 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
   settledAt: z.optional(ActionOperationTimestampV1Schema),
   progress: z.optional(ActionOperationProgressV1Schema),
   result: z.optional(z.unknown()),
+  allowedInSession: z.optional(z.literal(true)),
   /** Current V2 read only: historical host-observed actors, never credential authority. */
   operationCredentialUses: z.optional(z.array(ActionOperationCredentialUseV1Schema)),
   error: z.optional(ActionOperationFailureV1ReadSchema),
@@ -752,12 +754,12 @@ export type ActionOperationSnapshotV1 = Readonly<z.infer<typeof ActionOperationS
  * So does a failed backup that names the services it could not read.
  */
 export function projectActionOperationListSnapshotV1(snapshot: ActionOperationSnapshotV1): ActionOperationSnapshotV1 {
-  if (snapshot.result === undefined
+  if (snapshot.result === undefined && !snapshot.allowedInSession
     || snapshot.actionId === 'session.spawn_new' && snapshot.state === 'failed'
     || snapshot.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && snapshot.state === 'failed'
       && readDeploymentBackupMaintenanceFailureEvidenceV1({ details: snapshot.result })?.missingServices
     || snapshot.state !== 'succeeded' && snapshot.state !== 'failed' && snapshot.state !== 'cancelled') return snapshot;
-  const { result: _result, ...summary } = snapshot;
+  const { result: _result, allowedInSession: _allowedInSession, ...summary } = snapshot;
   return summary;
 }
 
@@ -780,7 +782,8 @@ export function projectDeploymentBackupFailureResultV1(actionId: string, errorCo
 /** Rejoin and transport recovery consume the same retained Action settlement. */
 export function readActionOperationTerminalResultV1(snapshot: ActionOperationSnapshotV1): ActionExecuteResult | null {
   const metadata = snapshot.operationCredentialUses ? { operationCredentialUses: snapshot.operationCredentialUses } : {};
-  if (snapshot.state === 'succeeded') return { ok: true, result: snapshot.result, ...metadata };
+  if (snapshot.state === 'succeeded') return { ok: true, result: snapshot.result, ...metadata,
+    ...(snapshot.allowedInSession ? { allowedInSession: true } : {}) };
   if (snapshot.actionId === 'machines.agentIsolation.set' && (snapshot.state === 'failed' || snapshot.state === 'cancelled')) {
     const isolation = MachineAgentIsolationSetResultV1Schema.safeParse(snapshot.result);
     if (isolation.success && isolation.data.kind === 'failed') return { ok: true, result: isolation.data, ...metadata };

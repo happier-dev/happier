@@ -53,6 +53,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   deciderRequirement?: TargetActionApprovalRequestV1['deciderRequirement'];
   targetAsksEveryTime?: TargetActionApprovalRequestV1['targetAsksEveryTime'];
   answeredBySavedAllow?: ActionApprovalRoutingDecision['answeredBySavedAllow'];
+  allowedInSession?: ActionApprovalRoutingDecision['allowedInSession'];
   askedForSavedData?: TargetActionApprovalRequestV1['askedForSavedData'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   artifactApprovalScope?: import('@happier-dev/protocol/actions/actionSettings').ActionArtifactApprovalScopeV1;
@@ -170,7 +171,8 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
   | Extract<import('@happier-dev/protocol/plugins/actions/invocation').PluginActionCurrentIntentResult, { code: string }>
 >;
 
-type TargetActionHostExecutionResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>;
+type TargetActionHostExecutionResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>
+  & Pick<Extract<ActionExecuteResult, { ok: true }>, 'allowedInSession'>;
 
 const frozenStableCache = new WeakMap<object, string>();
 
@@ -395,6 +397,7 @@ export function createTargetActionExecutor(deps: Readonly<{
       let action: ResolvedTargetAction | null = null;
       let approvalArtifactId: string | undefined;
       let currentIntentAdmitted = false;
+      let requestedCurrentIntent = false;
       let approvedBy: Readonly<{ accountId: string }> | undefined;
       let automationNotices: ActionExecuteResult['automationNotices'];
       let settleExecution: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['settleExecution'];
@@ -535,6 +538,7 @@ export function createTargetActionExecutor(deps: Readonly<{
         ...(args.requestCurrentIntent || deps.requestCurrentIntent
           ? {
             requestCurrentIntent: async (request) => {
+              requestedCurrentIntent = true;
               const automaticChecks = args.approvalContext?.actionAutomationAdmission
                 ? createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
                   args.askedForSavedData === true || (!request.reviewedChild
@@ -614,7 +618,9 @@ export function createTargetActionExecutor(deps: Readonly<{
           } catch (error) {
             result = failed('plugin_action_execution_failed', error);
           }
-          return await finish(result);
+          const settled = await finish(result);
+          return settled.status === 'executed' && admittedAction.allowedInSession
+            && !admission.reviewedChild && !requestedCurrentIntent ? { ...settled, allowedInSession: true } : settled;
         })();
         return runPromise;
       };

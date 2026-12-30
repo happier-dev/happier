@@ -739,7 +739,7 @@ import type {
   CheckpointCodeRollbackResult,
 } from '../sessions/control/rollback/checkpointCodeRollback.js';
 import { resolveActionBackendTargetSelection } from './resolveActionBackendTargetSelection.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionOperationCredentialUseV1Schema, type ActionOperationCredentialUseV1 } from './actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, ActionOperationCredentialUseV1Schema, type ActionOperationCredentialUseV1 } from './actionExecutionResult.js';
 import { dispatchRuntimeAction } from './executor/dispatch.js';
 import type { LockedArtifactDocumentV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import type { RuntimeActionExecute } from './executor/types.js';
@@ -6090,7 +6090,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       : undefined;
     const reviewedBefore = readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation;
     let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
-      ? { required: false, flow: 'deferred' as const, result: 'none' as const }
+      ? { required: false, flow: 'deferred' as const, result: 'none' as const,
+        ...(existingAdmission?.allowedInSession && !options?.approvalReplay && !ctx.approvedActionReplay
+          ? { allowedInSession: true as const } : {}) }
       : resolveBaseApprovalRouting(ctx, reviewedBefore);
     // Only where this host would ask: match the approved request its caller is running, or refuse. Never ask twice.
     if (baseApprovalRouting.required && ctx.deliveredApprovalArtifactId) {
@@ -6322,8 +6324,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1
           && (readRecord(input).file !== undefined || readRecord(input).scope !== undefined))
           ? { askStored: true as const } : {}) } : {};
+    const admittedSessionAllow = approvalRouting.allowedInSession ? { allowedInSession: true as const } : {};
     const retainPreparedAdmission = (input: unknown, context: ActionExecutorContext): PreparedCoreAdmission => ({
       actionId, input, context,
+      ...admittedSessionAllow,
       ...(reviewEngineAdmission ? { reviewEngineAdmission } : {}),
       ...(sessionReadSetFailures ? { sessionReadSetFailures } : {}),
       ...(contextualSafety ? { safety: contextualSafety } : {}),
@@ -6863,6 +6867,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Continuations and operations consume every fact already admitted by this owner.
         ...existingAdmission,
         actionId, input: admittedInput, context: ctx,
+        allowedInSession: approvalRouting.allowedInSession,
         ...(reviewEngineAdmission ? { reviewEngineAdmission } : {}),
         ...(sessionReadSetFailures ? { sessionReadSetFailures } : {}),
         ...(contextualSafety ? { safety: contextualSafety } : {}),
@@ -6950,6 +6955,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : resolveActionExecutionPlacementForInput(spec, admittedInput, ctx.actionCaller, ctx.surface ?? 'ui');
       // The requester has settled saved choices and any Ask. Route its original
       // Action before a native port transforms the admitted input into an RPC payload.
+      if (approvalRouting.allowedInSession) options?.onSessionAllowDispatch?.();
       if (executionPlacement === 'machine' && ctx.surface === 'cli' && (!ctx.actionCaller || ctx.actionCaller.kind === 'host')
         && !ctx.externalActionExecutionAuthorization
         && spec.originalExecution?.requesterCredentials === 'none') {
@@ -11522,6 +11528,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   ): Promise<ActionExecuteResult> {
     const operationCredentialUses: ActionOperationCredentialUseV1[] = [];
     let settlementContext = context;
+    let allowedInSession: true | undefined;
     let observing = true;
     const recordOperationCredentialUse = (use: ActionOperationCredentialUseV1) => {
       if (!observing) return;
@@ -11543,6 +11550,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(sessionTargetLeaf ? { sessionTargetLeaf: true } : {}),
           ...(approvedApiTokenExecution ? { approvedApiTokenExecution } : {}),
           onAutomationAdmission: admitted => { settlementContext = admitted; },
+          onSessionAllowDispatch: () => { allowedInSession = true; },
           ...(sameHome ? { sameHome } : {}) },
       );
       if ('kind' in result) {
@@ -11556,7 +11564,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         && result.ok && result.result === null ? z.null() : undefined;
       const output = settleActionOutput(actionId, carryActionFailureDiagnostic(unannotated, result),
         context?.actionRequestId ?? undefined, localExportReceipt);
-      const settled = await (settlementContext?.actionAutomationAdmission?.settle(output, settlementContext) ?? output);
+      const completed = allowedInSession && result.ok && output.ok && !isDeferredApprovalResult(output)
+        && !(getActionSpec(actionId).operation && ActionOperationAcceptedResultSchema.safeParse(output.result).success)
+        ? { ...output, allowedInSession } : output;
+      const settled = await (settlementContext?.actionAutomationAdmission?.settle(completed, settlementContext) ?? completed);
       return operationCredentialUses.length ? { ...settled, operationCredentialUses } : settled;
     } finally {
       observing = false;

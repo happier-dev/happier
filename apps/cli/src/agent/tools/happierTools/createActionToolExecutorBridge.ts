@@ -104,6 +104,7 @@ function normalizeActionExecutorFailure(result: Extract<ActionExecutorResult, { 
 
 function normalizeActionExecutorResult(result: ActionExecutorResult): ActionToolBridgeResult {
   return result.ok ? { ok: true, result: result.result,
+    ...(result.allowedInSession ? { allowedInSession: true as const } : {}),
     ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) }
     : normalizeActionExecutorFailure(result);
 }

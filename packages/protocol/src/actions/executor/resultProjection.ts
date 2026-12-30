@@ -114,7 +114,7 @@ export function settleActionOutput(actionId: ActionId, result: ActionExecuteResu
     }
     return withCredentialUses(output.success
       ? (spec.outputFailures ? readActionFailureEnvelope(output.data, { declaredFailures: spec.outputFailures }) : null)
-        ?? { ok: true, result: output.data }
+        ?? { ok: true, result: output.data, ...(result.allowedInSession ? { allowedInSession: true as const } : {}) }
       : invalidOutput(output.error));
   } catch (error) {
     return withCredentialUses(invalidOutput(undefined, error));

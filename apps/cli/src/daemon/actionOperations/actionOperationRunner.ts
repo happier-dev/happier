@@ -667,7 +667,8 @@ export function createActionOperationRunner(deps: Readonly<{
             deps.store.cancel(operationId, projectSessionHandoffFailureDetails(action.actionId, executionResult) ?? failureResult);
           } else if (executionResult.ok) {
             deps.store.succeed(operationId, action.actionId === MACHINE_SERVICE_EXEC_ACTION_ID
-              ? projectMachineServiceCommandObservation(executionResult.result) : executionResult.result, completedBirth);
+              ? projectMachineServiceCommandObservation(executionResult.result) : executionResult.result,
+              completedBirth, executionResult.allowedInSession);
             settleReviewedIsolationPredecessors({ store: deps.store, scope: request.scope, action, operationId,
               requestInput: request.input, result: executionResult.result, isActive: heldId => active.has(heldId) });
             const completed = deps.store.get(request.scope, operationId)?.domainRef;

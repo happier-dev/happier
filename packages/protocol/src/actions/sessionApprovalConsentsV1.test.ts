@@ -11,6 +11,8 @@ import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { getArtifactKindPolicyV1 } from '../artifacts/artifactSharingV1.js';
 import type { BoundApprovalProfileV1 } from './approvalProfiles.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
+import { DiscussionPostResultV1Schema } from '../discussions/actions.js';
+import { DiscussionParticipantsListResponseV1Schema } from '../discussions/participants.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { executeSessionApprovalConsentPolicyV1, isSessionApprovalConsentEligibleV1 } from './sessionApprovalConsentPolicyV1.js';
 import {
@@ -180,21 +182,45 @@ describe('Session rungs on the approval-preference ladder', () => {
     ).toBe(true);
   });
 
-  it('keys contributed Actions by their profile identity, never the carrier', () => {
+  it('attributes contributed Action approval only to the Session row that answers the Ask', () => {
     const contributed = 'example.plugin/actions/deploy';
     const invoke = getActionSpec('action.invoke');
-    const required = (rows: SessionApprovalConsentRowV1[]) =>
-      resolveActionApprovalRouting({
-        actionId: 'action.invoke',
-        profileActionId: contributed,
-        spec: invoke,
-        settings: empty,
-        defaultConfirmation: true,
-        context: { ...agent, sessionApprovalConsents: consents(...rows) },
-      }).required;
-    expect(required([])).toBe(true);
-    expect(required([{ ...always(), actionId: 'action.invoke' }])).toBe(true);
-    expect(required([{ ...always(), actionId: contributed }])).toBe(false);
+    const consent = { ...always(), actionId: contributed };
+    const decide = (
+      rows: SessionApprovalConsentRowV1[],
+      options: Partial<Parameters<typeof resolveActionApprovalRouting>[0]> = {},
+    ) => resolveActionApprovalRouting({
+      actionId: 'action.invoke',
+      profileActionId: contributed,
+      spec: invoke,
+      settings: empty,
+      defaultConfirmation: true,
+      ...options,
+      context: { ...agent, ...options.context, sessionApprovalConsents: consents(...rows) },
+    });
+
+    expect(decide([])).toMatchObject({ required: true });
+    expect(decide([{ ...always(), actionId: 'action.invoke' }])).toMatchObject({ required: true });
+    expect(decide([consent])).toMatchObject({ required: false, allowedInSession: true });
+    expect(decide([{ ...consent, mode: 'ask_first' }])).not.toHaveProperty('allowedInSession');
+    expect(decide([consent], { defaultConfirmation: false })).not.toHaveProperty('allowedInSession');
+    expect(decide([consent], { approvalReplay: true })).not.toHaveProperty('allowedInSession');
+
+    const accountWaived = normalizeActionsSettingsV1({
+      v: 1,
+      approvalWaivedSurfaces: { [contributed]: ['agent'] },
+    });
+    const waived = decide([consent], { settings: accountWaived });
+    expect(waived).toMatchObject({ required: false });
+    expect(waived).not.toHaveProperty('allowedInSession');
+
+    const teamAskForContribution = {
+      ...teamAsk,
+      profile: { ...teamAsk.profile!, actions: { [contributed]: { approvalRequiredSurfaces: ['agent'] } } },
+    } satisfies BoundApprovalProfileV1;
+    const restricted = decide([consent], { context: { ...team, approvalProfile: teamAskForContribution } });
+    expect(restricted).toMatchObject({ required: true });
+    expect(restricted).not.toHaveProperty('allowedInSession');
   });
 
   it('never waives an agent approval-rule change, from a Session row (Q6) or an Account waiver (owner 2026-11-20)', () => {
@@ -457,28 +483,59 @@ describe('admission binds the Session rows once, from the host', () => {
   const input = () => getActionSpec('discussion.post').inputSchema.parse({ discussionId: 'discussion', localId: 'post',
     content: { v: 1, parts: [{ t: 'text', text: 'hello' }] }, mentionedSessionIds: [] });
   const allowPost = consents({ actionId: 'discussion.post', audience: 'agent', mode: 'allowed' });
-  const run = async (bound: BoundSessionApprovalConsentsV1 | null, callerSupplied?: BoundSessionApprovalConsentsV1) => {
+  const accountAllowsPost = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'discussion.post': ['agent'] } });
+  const run = async (
+    bound: BoundSessionApprovalConsentsV1 | null,
+    callerSupplied?: BoundSessionApprovalConsentsV1,
+    settings = accountAllowsPost,
+  ) => {
     let lookups = 0;
     const seen: unknown[] = [];
+    const message = { id: 'm1', discussionId: 'discussion', localId: 'post', seq: 1, authorAccountId: 'alice',
+      accountActor: null, producerV1: null, mentionedAccountIds: [], createdAt: 1, content: input().content };
     const executor = createActionExecutor({
-      readActionsSettings: () => empty,
+      readActionsSettings: () => settings,
       readSessionApprovalConsents: async () => { lookups++; return bound; },
       approvalsCreate: async () => ({ artifactId: 'approval' }),
-      discussionAction: async ({ context }) => { seen.push(context.sessionApprovalConsents); return {}; },
+      discussionAction: async ({ actionId, context }) => {
+        if (actionId === 'discussion.participants.list') {
+          return DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: 'discussion', ownerAccountId: 'alice', access: 'owner', grants: [],
+            participants: [{ participant: { kind: 'session', sessionId: 's1' }, answerPolicy: 'when_addressed', createdAt: 1 }],
+          });
+        }
+        expect(actionId).toBe('discussion.post');
+        seen.push(context.sessionApprovalConsents);
+        return DiscussionPostResultV1Schema.parse({
+          v: 1, serverId: 'server-1', messageSeq: 1, message: { ...message,
+            messageRef: { kind: 'discussion', discussion: { serverId: 'server-1', discussionId: 'discussion' },
+              messageId: message.id } },
+        });
+      },
     });
     const context: ActionExecutorContext = { ...agent, runtimeAccountId: 'alice', serverId: 'server-1', defaultSessionId: 's1',
       actionCaller: { kind: 'session', sessionId: 's1' },
       ...(callerSupplied ? { sessionApprovalConsents: callerSupplied } : {}) };
-    await executor.execute('discussion.post', input(), context);
-    return { lookups, seen };
+    const result = await executor.execute('discussion.post', input(), context);
+    return { lookups, seen, result };
   };
 
   it('binds the host lookup into the admitted context with one lookup per admission', async () => {
-    expect(await run(allowPost)).toEqual({ lookups: 1, seen: [allowPost] });
+    expect(await run(allowPost)).toMatchObject({ lookups: 1, seen: [allowPost], result: { ok: true } });
+  });
+
+  it('retains the saved Session answer only when it enabled the completed Action', async () => {
+    const askFirst = normalizeActionsSettingsV1({ v: 1, actions: { 'discussion.post': { approvalRequiredSurfaces: ['agent'] } } });
+    const { result } = await run(allowPost, undefined, askFirst);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { messageSeq: 1 } });
+    expect(result).toHaveProperty('allowedInSession', true);
+    const independentlyAllowed = (await run(allowPost)).result;
+    expect(independentlyAllowed).toMatchObject({ ok: true, result: { messageSeq: 1 } });
+    expect(independentlyAllowed).not.toHaveProperty('allowedInSession');
   });
 
   it('replaces caller-supplied rows with the host lookup', async () => {
-    expect(await run(null, allowPost)).toEqual({ lookups: 1, seen: [null] });
+    expect(await run(null, allowPost)).toMatchObject({ lookups: 1, seen: [null], result: { ok: true } });
   });
 });
 
