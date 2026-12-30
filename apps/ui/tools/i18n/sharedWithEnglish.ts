@@ -165,6 +165,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'radar', 'reasoner', 'rebase', 'region', 'replay', 'request', 'restart', 'robot', 'status', 'steal', 'swap',
         'system', 'tablet', 'tag', 'terminal', 'token', 'transport', 'trend', 'upstream', 'worktree',
         'bucket',
+        'test',
         'tester',
     ]),
     pt: new Set([
