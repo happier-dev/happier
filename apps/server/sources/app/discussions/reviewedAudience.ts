@@ -81,8 +81,8 @@ async function readAudienceInTx(tx: Tx, context: DiscussionContext, row: Discuss
         : (await readOwnedReviewDiscussionLinksInTx(tx, {
             accountId: row.ownerAccountId, discussionIds: [row.id],
         })).get(row.id);
-    const reviewLinkState: keyof typeof reviewLinkDigests = reviewLink === undefined ? 'closed'
-        : reviewLink.everyoneSeesComments ? 'everyone' : 'author_and_owner';
+    const reviewLinkState = reviewLink === undefined ? 'closed' as const
+        : reviewLink.everyoneSeesComments ? 'everyone' as const : 'author_and_owner' as const;
     return {
         accountIds: context.audienceAccountIds, individualAccountIds, homeReadable: context.storageMode === 'plain',
         collectives: [...collectives], reviewLinkState,
