@@ -1364,7 +1364,8 @@ jobs:
         with:
           args: --frozen-lockfile
 
-      - name: Setup pinned Go toolchain and module cache
+      - &setup-cliproxyapi-managed-go
+        name: Setup pinned Go toolchain and module cache
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
@@ -3955,6 +3956,16 @@ jobs:
           pnpm --filter @happier-dev/cli run build:shared --source-dev
           node apps/server/scripts/preparePublicRendererAssets.mjs
           HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
+
+      - *setup-cliproxyapi-managed-go
+      - name: Prepare the managed Gateway for source journeys
+        # The offline provider fixtures consume this asset from the shared CLI tools directory.
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --filter @happier-dev/plugins-cliproxyapi run managed-runtime:build \
+            --target linux-amd64 \
+            --output "$GITHUB_WORKSPACE/apps/cli/tools/unpacked/happier-cliproxyapi-managed"
 
       - *adopt-prepared-install
       - *archive-prepared-workspace
