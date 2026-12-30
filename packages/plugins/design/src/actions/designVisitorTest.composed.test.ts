@@ -1,13 +1,16 @@
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { prepareSavedDesignVisitorTest } from './designVisitorTest.js';
+import { designImproveSetup } from '../ui/designImproveResults.js';
+import { readDesignStudioVisitorImprovement } from '../ui/designStudioRoutes.js';
 
 const visitorTest = {
     key: 'checkout_delivery',
+    comparisonVersionId: 'original-compact',
     environment: { serverId: session.serverId, projectSourceId: 'storefront', environmentId: 'checkout-production' },
     versions: [
         { versionId: 'compact', selection: pinned('first') },
@@ -27,6 +30,8 @@ it('sends the selected private Design revisions and the Environment to the exist
         expect(send!.input.text).toContain('variant(');
         expect(send!.input.text).toContain(visitorTest.key);
         expect(send!.input.text).toContain('deployment.version.save');
+        expect(send!.input.text).toContain(JSON.stringify(visitorTest.comparisonVersionId));
+        expect(send!.input.text).not.toContain('empty rules list');
         expect(send!.input.attachments).toHaveLength(1);
         const delivered = await fixture.resolveAttachment(send!.input.attachments![0]!);
         const context = delivered.attachments[0];
@@ -53,4 +58,43 @@ it('gives a saved Design one key for its Environment, whatever ID a device knows
     expect(here?.key).toMatch(/^design_.{12}$/);
     expect(saved('checkout-production', 'home-on-another-device')?.key).toBe(here?.key);
     expect(saved('checkout-staging', session.serverId)?.key).not.toBe(here?.key);
+});
+
+it('retains the judged frame in the private link and reads that frame using Design’s own access rules', async () => {
+    const { DeploymentVersionDraftDesignLinkV1Schema } = await import('@happier-dev/protocol/deployments/deploymentVersionsV1');
+    const fixture = await createDesignMixFixture();
+    try {
+        const { ref, revision, frameId } = pinned('first');
+        const link = DeploymentVersionDraftDesignLinkV1Schema.parse({ versionId: 'b', ref, revision, frameId });
+        const source = await fixture.invoke(ids.read, { ref: link.ref, revision: link.revision });
+        expect(source).toMatchObject({ work: { frames: { [link.frameId!]: { frameId } } } });
+        const { key, environment } = visitorTest;
+        const launch = readDesignStudioVisitorImprovement({ visitorImprovement: {
+            sessionId: session.sessionId, revision: link.revision, frameId: link.frameId,
+            visitorTest: { key, environment, comparisonVersionId: link.versionId },
+        } });
+        if (!launch) throw new Error('Missing Keep improving launch');
+        const executeAction = vi.fn(async () => ({ status: 'started' }));
+        const signal = new AbortController().signal;
+        const current = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+        const setupFor = (frameId: string) => designImproveSetup({ executeAction, signal, sessionId: launch.sessionId, from: { brief: 'Checkout' },
+            visitorImprovement: launch,
+            target: { ref: link.ref, frameId, name: 'Checkout', revision: async () => current },
+        });
+        const setup = setupFor(launch.frameId);
+        await setup.start({ engine: 'improver', judge: 'judge', rounds: 2 });
+        expect(executeAction).toHaveBeenCalledWith(ids.panelStart, expect.objectContaining({
+            sessionId: session.sessionId, improve: { ref, revision, frameId, rounds: 2 },
+            visitorTest: { key, environment, comparisonVersionId: 'b' },
+        }), { signal });
+
+        // Another frame picked in the same design is improved as it is now, and stays out of the test.
+        await setupFor('another-frame').start({ engine: 'improver', judge: 'judge', rounds: 2 });
+        const [, ordinary] = executeAction.mock.lastCall as unknown as [string, Readonly<Record<string, unknown>>];
+        expect(ordinary.improve).toEqual({ ref, revision: current, frameId: 'another-frame', rounds: 2 });
+        expect(ordinary).not.toHaveProperty('visitorTest');
+        fixture.inaccessible.add(ref.artifactId);
+        await expect(fixture.invoke(ids.read, { ref: link.ref, revision: link.revision }))
+            .rejects.toMatchObject({ code: 'artifact_not_found' });
+    } finally { await fixture.dispose(); }
 });

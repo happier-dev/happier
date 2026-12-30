@@ -11,6 +11,8 @@ import { ArtifactActionInputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_A
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
+import { designId } from '../artifacts/designMarkup.js';
+import { DesignPanelVisitorTestSchema } from '../workflows/designPanelVisitorTest.js';
 import { DESIGN_STUDIO_ID } from './designPage.js';
 import type { DesignOwnerSelection, DesignTeamOwner } from './designArtifactWrites.js';
 
@@ -173,7 +175,16 @@ export type DesignStudioProposal = z.infer<typeof DiscussionMessageRefV1Schema>;
 
 /** What Home, the Project tab, Social and a chat's proposal row open the Studio with; each fact is read on its own, so one bad one drops only itself. */
 export type DesignStudioStarter = 'figma' | 'assets';
+const DesignStudioVisitorImprovementSchema = z.strictObject({
+  sessionId: designId,
+  revision: ArtifactRevisionV1Schema,
+  frameId: designId,
+  visitorTest: DesignPanelVisitorTestSchema,
+});
+export type DesignStudioVisitorImprovement = z.infer<typeof DesignStudioVisitorImprovementSchema>;
+
 export type DesignStudioLaunch = Readonly<{
+  visitorImprovement?: DesignStudioVisitorImprovement;
   project?: DesignStudioProject;
   owner?: DesignTeamOwner;
   ownerLabel?: string;
@@ -188,6 +199,10 @@ function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unkno
   return typeof launchInput === 'object' && launchInput !== null
     ? (launchInput as Record<string, unknown>)[key]
     : undefined;
+}
+
+export function readDesignStudioVisitorImprovement(launchInput: unknown): DesignStudioVisitorImprovement | undefined {
+  return DesignStudioVisitorImprovementSchema.safeParse(launchField(launchInput, 'visitorImprovement')).data;
 }
 
 export function readDesignStudioOwner(launchInput: unknown): DesignOwnerSelection | undefined {

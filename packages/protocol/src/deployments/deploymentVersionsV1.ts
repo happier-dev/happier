@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CanvasArtifactRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
+import { CanvasArtifactRefV1Schema, CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -102,6 +102,7 @@ export type DeploymentVersionAnswerV1 = z.infer<typeof DeploymentVersionAnswerV1
 const contentRef = z.object({ artifactId: identifier, headerVersion: revision, bodyVersion: revision }).strict();
 export const DeploymentVersionDraftDesignLinkV1Schema = z.object({
     versionId: identifier, ref: CanvasArtifactRefV1Schema, revision: ArtifactRevisionV1Schema, buildNumber: revision.optional(),
+    frameId: z.optional(CanvasDesignIdV1Schema),
 }).strict();
 export type DeploymentVersionDraftDesignLinkV1 = z.infer<typeof DeploymentVersionDraftDesignLinkV1Schema>;
 

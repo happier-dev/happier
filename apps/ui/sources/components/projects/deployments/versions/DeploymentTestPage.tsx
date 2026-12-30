@@ -15,6 +15,7 @@ import { openTestTell } from './openTestTell';
 import { useDeploymentVersionNoticePreferences } from './useDeploymentVersionPrivateReads';
 import { openChangeShares } from './openChangeShares';
 import { countedMeasures, measureOf, measureTitleOf } from './testReading';
+import { useDeploymentAnotherRound } from './useDeploymentAnotherRound';
 import { useDeploymentTestGoalCheck } from './useDeploymentTestGoalCheck';
 import { useDeploymentTestLinks } from './useDeploymentTestLinks';
 import { useDeploymentTestNumbers } from './useDeploymentTestNumbers';
@@ -27,7 +28,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     /** An earlier round of this test is open. */
     round?: number;
     actions: DeploymentVersionActions;
-}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'told' | 'behind' | 'behindNotKept'>) {
+}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'anotherRound' | 'told' | 'behind' | 'behindNotKept'>) {
     const { scope } = lifetime;
     const { environmentId } = view.version;
     const { key } = view.change;
@@ -61,8 +62,20 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
                     : reading ? reading.comparison.limits.map(({ id }) => measureOf(reading, id).title) : [] });
         }
     };
+    const roundFrom = useDeploymentAnotherRound({ lifetime, address: { projectSourceId, environmentId }, version: view.version });
+    const anotherRound = (versionId: string) => {
+        const from = roundFrom(versionId);
+        if (from.kind === null) return null;
+        return async () => {
+            const opened = await from.open();
+            if ('ok' in opened && opened.ok) return;
+            // A design from before each version kept its drawing and its Session is improved from the design itself.
+            const byHand = 'kind' in opened && (opened.reason === 'design_frame_unavailable' || opened.reason === 'design_session_unavailable');
+            Modal.alert(t('visitorVersions.designNotOpened'), t(byHand ? 'visitorVersions.roundByHand' : 'visitorVersions.tryLater'));
+        };
+    };
     // A test the Home doesn't count, or an older Home, has nothing to tell.
     const tells = notices.status === 'ready' || notices.status === 'denied' || notices.code === 'counted_filter_requires_plaintext';
-    return <DeploymentTestView {...view} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
+    return <DeploymentTestView {...view} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
         onChangeShares={() => openChangeShares({ change: view.change, version: view.version, reading, actions: view.actions, onOpenApproval: view.onOpenApproval })} />;
 }

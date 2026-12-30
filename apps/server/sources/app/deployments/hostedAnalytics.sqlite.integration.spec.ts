@@ -638,8 +638,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(await flow.look(first.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
             expect(await flow.look(first.resultOnMs!, 'worse')).toBe(true);
             expect(await flow.read()).toMatchObject({ state: 'finished', round: 1 });
+            const firstReading = (await flow.row()).countedResults;
+            expect(firstReading).toMatchObject([{ result: { testId: first.id, round: 1 } }]);
             const second = await flow.begin(3, 'manual', 1000);
             expect(second).toMatchObject({ id: first.id, round: 2, state: 'running' });
+            expect((await flow.row()).countedResults).toEqual(firstReading);
             expect(await flow.write('notice-preferences', { testId: second.id })).toEqual({ ok: true, choices });
             expect(await flow.look(second.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
             expect(await flow.inbox()).toMatchObject([1, 2].map(round => ({

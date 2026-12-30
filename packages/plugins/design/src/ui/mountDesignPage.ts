@@ -22,7 +22,7 @@ import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput, type DesignRefinementNote } from './mountDesignEditor.js';
 import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, type DesignStudioProposal, type PublishedDesignSystemScope } from './designStudioRoutes.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, readDesignStudioVisitorImprovement, type DesignStudioProposal, type PublishedDesignSystemScope } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
@@ -648,6 +648,7 @@ export async function mountDesignPage(context: RenderContext) {
         refinement?: Awaited<ReturnType<typeof readWork>>;
         refinementNote?: DesignRefinementNote;
         proposal?: DesignEditorMountInput['initialProposalRef'];
+        visitorImprovement?: DesignEditorMountInput['visitorImprovement'];
     }> = {}, panelChoice?: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened | undefined> {
         const { followLocation = false, revision, frameId, panelRunId, diagnostics = [], originalRevision } = input;
         const ref = { serverId, artifactId };
@@ -817,7 +818,8 @@ export async function mountDesignPage(context: RenderContext) {
                 element: selected,
                 opened: opening,
                 initialDiscussions: basis.initialDiscussions,
-                retainSavedRevision: Boolean(originalRevision || input.refinement),
+                retainSavedRevision: Boolean(originalRevision || input.refinement || input.visitorImprovement),
+                visitorImprovement: input.visitorImprovement,
                 ...(panelRunId && sessionId ? {
                     improveFrom: { previous: { runId: panelRunId, round: Math.max(1, input.round?.round ?? 1) } },
                 } : {}),
@@ -1117,10 +1119,12 @@ export async function mountDesignPage(context: RenderContext) {
                     showOutcome(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
                     return;
                 }
+                const { comparisonVersionId } = visitorTest;
                 const versions = candidates.map(({ index, round, ref: { serverId, artifactId, revision }, frameId, opened }) => {
                     const frame = opened.work.frames[frameId];
                     if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
-                    return { versionId: `design-${round ? 1 : index + 1}`,
+                    const candidateNumber = round ? 1 : index + 1;
+                    return { versionId: comparisonVersionId ? `design-${runId}-${candidateNumber}` : `design-${candidateNumber}`,
                         selection: { ref: { serverId, artifactId }, revision, frameId, frameRevision: frame.frameRevision } };
                 });
                 const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
@@ -1360,7 +1364,11 @@ export async function mountDesignPage(context: RenderContext) {
         await openPanel(sessionId);
     } else if (route?.kind === 'work') {
         const round = DesignImprovementRoundIdentitySchema.safeParse(launch?.round).data;
-        await open(route.artifactId, { proposal: readDesignStudioProposal(launchInput), round });
+        const visitorImprovement = readDesignStudioVisitorImprovement(launchInput);
+        await open(route.artifactId, {
+            proposal: readDesignStudioProposal(launchInput), round,
+            ...(visitorImprovement ? { visitorImprovement, revision: visitorImprovement.revision, frameId: visitorImprovement.frameId } : {}),
+        });
     } else if (route?.kind === 'repo-work') {
         await openRepo(route.ref);
     } else if (artifactId) {

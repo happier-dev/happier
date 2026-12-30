@@ -209,6 +209,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Rename the Work and link it to a Project from the Studio title; absent when the viewer cannot edit. */
   place?: DesignWorkPlacement;
   keepImproving?: Readonly<{
+    initialFrameId?: string;
     setup(frameId: string): DesignImproveSetup;
     listEngines: DesignWorkPanel['listEngines'];
     watchReconnect: DesignWorkPanel['watchReconnect'];
@@ -702,7 +703,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const importInput = useRef<HTMLInputElement>(null);
   const [duplicating, setDuplicating] = useState(false);
   const [implementing, setImplementing] = useState(false);
-  const [improveSetup, setImproveSetup] = useState<DesignImproveSetup>();
+  const [improveSetup, setImproveSetup] = useState<DesignImproveSetup>(() => {
+    const improve = props.keepImproving;
+    return improve?.initialFrameId ? improve.setup(improve.initialFrameId) : undefined;
+  });
   const improveModels = useDesignPanelEngines(improveSetup ? props.keepImproving?.listEngines : undefined,
     undefined, improveSetup ? props.keepImproving?.watchReconnect : undefined);
   const improveSheet = improveSetup ? <>

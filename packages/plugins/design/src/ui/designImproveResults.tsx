@@ -7,6 +7,7 @@ import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { designImprovementFontSource, designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
+import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { designFailureWords, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
 import { sameDesignRevision } from './designDisplayedRevision.js';
@@ -66,20 +67,24 @@ export function designImproveSetup(args: Readonly<{
     signal: AbortSignal;
     presentFailure?: PresentDesignFailure;
     target: DesignImproveTarget;
+    /** Another round of a visitor test: its own frame is improved as it was drawn and goes back to the test. Any other frame is an ordinary improvement. */
+    visitorImprovement?: Pick<DesignStudioVisitorImprovement, 'frameId' | 'revision' | 'visitorTest'>;
     from: Readonly<{ previous: Readonly<{ runId: string; round: number }> } | { brief: string }>;
 }>): DesignImproveSetup {
     const { executeAction, sessionId, signal, target } = args;
+    const round = args.visitorImprovement?.frameId === target.frameId ? args.visitorImprovement : undefined;
     return {
         name: target.name,
         ...(target.drewWith === undefined ? {} : { drewWith: target.drewWith }),
         async start({ engine, judge, rounds, engineLabels }) {
             let result: unknown;
             try {
-                const revision = await target.revision();
+                const revision = round?.revision ?? await target.revision();
                 result = await executeAction(DESIGN_ACTION_IDS.panelStart, {
                     runId: globalThis.crypto.randomUUID(), sessionId, engines: [engine], judgeEngine: judge, ...args.from,
                     improve: { ref: target.ref, revision, frameId: target.frameId, rounds },
                     ...(engineLabels ? { engineLabels } : {}),
+                    ...(round ? { visitorTest: round.visitorTest } : {}),
                 } as unknown as JsonValue, { signal });
             } catch (error) {
                 // The sheet shows this sentence: a refusal keeps the host's reason and next step.

@@ -58,6 +58,7 @@ import {
 } from '../artifacts/designMediaImport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
+import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
 import { createDesignLayerHistory, designHistoryOverlaps, designHistoryRequiresWorkRevision, designHistorySteps, reconcileObservedDesignSaves, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
@@ -266,6 +267,7 @@ export type DesignEditorMountInput = Readonly<{
   sessionId?: string | null;
   readSessionEngine?: ReadDesignSessionEngine;
   improveFrom?: Parameters<typeof designImproveSetup>[0]['from'];
+  visitorImprovement?: DesignStudioVisitorImprovement;
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
@@ -3003,8 +3005,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         proposals: projection.flatMap(item => item.proposals).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0)),
       };
     }
-    const keepImproving = artifact && !input.frozenPreview && input.sessionId && listSessionPanelEngines
-      ? { setup: setupDetailsImprove, listEngines: listSessionPanelEngines, watchReconnect: watchPanelReconnect } : undefined;
+    const visitorImprovement = input.visitorImprovement;
+    const keepImproving = artifact && !input.frozenPreview && listSessionPanelEngines
+      ? {
+          setup: setupDetailsImprove, listEngines: listSessionPanelEngines, watchReconnect: watchPanelReconnect,
+          ...(visitorImprovement && work.frames[visitorImprovement.frameId]
+            ? { initialFrameId: visitorImprovement.frameId } : {}),
+        } : undefined;
     const onRefine = input.onRefine && artifact ? input.onRefine.bind(undefined, artifact.revision) : undefined;
     const discussionProjection = projected;
     const appearance = input.appearanceSource?.current();
@@ -3567,8 +3574,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return selected?.kind === 'workflowPlacement' ? selected.project : null;
   }
 
-  const listSessionPanelEngines = input.sessionId
-    ? designPanelEngineList(input.executeAction, { sessionId: input.sessionId }, input.signal, { readSessionEngine: input.readSessionEngine }) : undefined;
+  const improveSessionId = input.visitorImprovement?.sessionId ?? input.sessionId;
+  const listSessionPanelEngines = improveSessionId
+    ? designPanelEngineList(input.executeAction, { sessionId: improveSessionId }, input.signal, { readSessionEngine: input.readSessionEngine }) : undefined;
 
   function listPanelEngines(signal: AbortSignal, project?: DesignPanelProject) {
     if (project) return designPanelEngineList(input.executeAction, { machineId: project.machineId }, input.signal)(signal);
@@ -3579,8 +3587,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const { ref } = artifactBasis();
     const name = work.nodes[frameId]?.title ?? title;
     return designImproveSetup({
-      executeAction: input.executeAction, sessionId: input.sessionId!, signal: input.signal,
+      executeAction: input.executeAction, sessionId: improveSessionId!, signal: input.signal,
       presentFailure: input.presentFailure,
+      visitorImprovement: input.visitorImprovement,
       from: input.improveFrom ?? { brief: `Improve ${name}.` },
       target: { ref, frameId, name, async revision() {
         const saved = await savedWork();

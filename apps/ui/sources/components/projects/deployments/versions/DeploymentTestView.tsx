@@ -59,7 +59,7 @@ const VERSION_MIN_WIDTH_PX = 380;
 const TEST_WIDTH_RATIO = 0.62;
 
 /** One test: which versions there are, who gets which, and the one thing to do now. */
-export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, onAnotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
+export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, anotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
     change: DeploymentChangeView;
     version: DeploymentVersionView;
     actions: Pick<DeploymentVersionActions, 'pause' | 'stop' | 'keep' | 'turnOff'>;
@@ -76,7 +76,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     onBack: () => void;
     onStart: () => void;
     /** Goes on from this version with a new one. */
-    onAnotherRound?: (versionId: string) => void;
+    anotherRound?: (versionId: string) => (() => Promise<void>) | null;
     /** New shares for new visitors; the comparison starts anew. */
     onChangeShares?: () => void;
     /** Asks what somebody wants to hear about this test. */
@@ -248,6 +248,13 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const grid = React.useMemo(() => phone && over ? [originalId, ...(aboutId === null ? [] : [aboutId])] : undefined, [aboutId, originalId, over, phone]);
     // What nobody gets any more: a value is changed in its flag, code is taken out.
     const typed = kept?.value.kind === 'text' || kept?.value.kind === 'number' || kept?.value.kind === 'page';
+    // Only a version Happier can go on from has this way.
+    const [goingOn, setGoingOn] = React.useState(false);
+    const roundButton = (versionId: string) => {
+        const goOn = anotherRound?.(versionId);
+        return goOn ? <RoundButton testID="visitor-test.round" style={phone ? styles.choicePhone : undefined} display="secondary" loading={goingOn}
+            title={t('visitorVersions.round', { version: letterOf(versionId) })} onPress={() => { setGoingOn(true); void goOn().finally(() => setGoingOn(false)); }} /> : null;
+    };
     const goBack = () => void run('back', () => actions.turnOff({ environmentId, key, expectedRevision: revision }));
     const kinds = behind?.kinds, partsOf = behind?.parts;
     const openParts = React.useMemo(() => kinds && partsOf ? [{ kind: kinds.devices, part: partsOf.devices }, { kind: kinds.sources, part: partsOf.sources }] : undefined, [kinds, partsOf]);
@@ -276,7 +283,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                     {kept && !kept.original ? <>
                         {readOnly ? null : <View style={styles.choices}>
                             <RoundButton testID="visitor-test.back-to-original" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.goBack')} loading={busy === 'back'} onPress={goBack} />
-                            {onAnotherRound ? <RoundButton testID="visitor-test.round" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.round', { version: letterOf(kept.id) })} onPress={() => onAnotherRound(kept.id)} /> : null}
+                            {roundButton(kept.id)}
                         </View>}
                         <View style={styles.facts}>
                             <KeptBand letter={letterOf(kept.id)} byResults={byResults} chosenWhen={formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs)} everybody={everybody} who={audienceWords(version)}
@@ -289,8 +296,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                             {answer.keep === 'keep' && keepRecommendation ? <RoundButton testID="visitor-test.keep" style={phone ? styles.choiceFirst : undefined} title={t('visitorVersions.keep', { version: letterOf(keepRecommendation) })}
                                 loading={busy === keepRecommendation} onPress={() => void keep(keepRecommendation)} /> : null}
                             {answer.keep === 'keep' ? null : <RoundButton testID="visitor-test.stay" style={phone ? styles.choiceFirst : undefined} title={t('visitorVersions.stay')} loading={staying} onPress={() => void stay()} />}
-                            {answer.next === 'round' && answer.versionId && onAnotherRound ? <RoundButton testID="visitor-test.round" style={phone ? styles.choicePhone : undefined} display="secondary"
-                                title={t('visitorVersions.round', { version: letterOf(answer.versionId) })} onPress={() => onAnotherRound(answer.versionId!)} /> : null}
+                            {answer.next === 'round' && answer.versionId ? roundButton(answer.versionId) : null}
                             {answer.next === 'again' ? <RoundButton testID="visitor-test.again" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /> : null}
                             {answer.keep === 'keep' ? <RoundButton testID="visitor-test.stay" style={phone ? styles.choicePhone : undefined} display="ghost" title={t('visitorVersions.stay')} loading={staying} onPress={() => void stay()} /> : null}
                             {answer.keep === 'anyway' && keepRecommendation && keepRecommendation !== originalId ? <RoundButton testID="visitor-test.keep" style={phone ? styles.choicePhone : undefined} display="ghost"

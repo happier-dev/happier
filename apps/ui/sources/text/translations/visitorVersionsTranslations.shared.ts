@@ -180,6 +180,9 @@ export type VisitorVersionsCopy = Readonly<{
     keepAnyway: string;
     stay: string;
     round: string;
+    designNotOpened: string;
+    tryLater: string;
+    roundByHand: string;
     chosenTitle: string;
     stayedTitle: string;
     factSeen: string;

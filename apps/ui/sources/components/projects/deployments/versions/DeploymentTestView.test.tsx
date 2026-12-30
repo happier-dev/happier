@@ -201,6 +201,16 @@ describe('a test with visitors', () => {
         expect(keep).toHaveBeenCalledWith({ environmentId: 'env-production', key: 'signup-page', expectedRevision: 1, versionId: 'b' });
     });
 
+    it('offers another round only from a version Happier can go on from', async () => {
+        const goOn = vi.fn(async () => {});
+        const page = (from: (versionId: string) => (() => Promise<void>) | null) => renderScreen(<DeploymentTestView change={change} version={over} actions={createVisitorVersionActions()} counted
+            reading={createVisitorReading('one-winner')} anotherRound={from} nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        expect((await page(() => null)).findByTestId('visitor-test.round')).toBeNull();
+        const screen = await page((versionId) => versionId === 'b' ? goOn : null);
+        await screen.pressByTestIdAsync('visitor-test.round');
+        expect(goOn).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['too-close', 'too-few', 'uneven', 'display-gap', 'missing-evidence'] as const)('offers to keep nothing when the numbers say %s', async (found) => {
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
         const screen = await show(over, found, { keep });

@@ -6,6 +6,7 @@ import { designId } from '../artifacts/designMarkup.js';
 
 export const DesignPanelVisitorTestSchema = z.strictObject({
     key: designId,
+    comparisonVersionId: z.optional(designId),
     environment: DeploymentEnvironmentRefV1Schema,
 });
 
