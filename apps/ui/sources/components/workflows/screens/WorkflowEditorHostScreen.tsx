@@ -119,7 +119,7 @@ import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, isSuccessfulDeploymentReceiptEventV1 
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { enrollWorkflowNativeTriggers, isPendingWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
 import { readWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
-import { readWorkflowDebugRunSeed, type WorkflowDebugOccurrence, type WorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
+import { readWorkflowDebugRunSeed, type WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { deriveWorkflowPlanRunId, readWorkflowPlanResult, startWorkflowPlanReview } from '@/sync/domains/workflows/workflowPlanReview';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { WORKFLOW_TRIGGER_PROJECT_REQUIRED, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -149,6 +149,7 @@ import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts
 import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerAddPlacement, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
 import { formatTriggerResultDecides } from '../triggers/formatTriggerSummary';
 import { useWorkflowEditorHistory, useWorkflowEditorHistoryLabels, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
+import { useWorkflowDebugOccurrence } from '../editor/stepIo/useWorkflowDebugOccurrence';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import type { PendingWorkflowDefinitionUpdate } from '../editor/saveWorkflowEditorDefinition';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1';
@@ -499,12 +500,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         readWorkflowDebugRunSeed, props.accountLifetime);
     const debugRunSeed = props.source.kind === 'saved' && debugRunSeedState.seed?.definitionId === props.source.definitionId
         ? debugRunSeedState.seed : null;
-    const [selectedDebugOccurrence, setSelectedDebugOccurrence] = React.useState<Readonly<{
-        seed: WorkflowDebugRunSeed;
-        occurrence: WorkflowDebugOccurrence;
-    }> | null>(null);
-    const debugOccurrence = selectedDebugOccurrence !== null && selectedDebugOccurrence.seed === debugRunSeed
-        ? selectedDebugOccurrence.occurrence : debugRunSeed;
+    const [debugOccurrence, setDebugOccurrence] = useWorkflowDebugOccurrence(debugRunSeed);
     const debugRun = React.useMemo(() => debugRunSeed === null || debugOccurrence === null ? null
         : { runId: debugRunSeed.sourceRunId, fromOccurrencePath: debugOccurrence.fromOccurrencePath,
             sourceAttemptId: debugOccurrence.sourceAttemptId }, [debugOccurrence, debugRunSeed]);
@@ -2696,7 +2692,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const rerunPending = rerunFromHere.isPending(rerunFromHere.pendingRunId ?? '');
     const selectDebugOccurrence = (occurrence: WorkflowDebugOccurrence) => {
         if (debugRunSeed === null || rerunFromHere.hasUnsettledAdmission(rerunFromHere.pendingRunId ?? '')) return;
-        setSelectedDebugOccurrence({ seed: debugRunSeed, occurrence });
+        setDebugOccurrence(occurrence);
         rerunFromHere.clearRefusal();
     };
 

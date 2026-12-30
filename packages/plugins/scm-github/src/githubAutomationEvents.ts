@@ -103,7 +103,11 @@ type GithubMergedPullRequestEventItem = Readonly<{ id: string; number: number; m
 export type GithubAutomationEventPayloadV1 =
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1; reviewTarget: TriagePullRequestReviewTargetV1 }>
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; deploymentReview: ReturnType<typeof GithubDeploymentReviewEventV1Schema.parse> }>
-  | Readonly<{ repository: GithubAutomationEventRepositoryV1; checks: GithubChecksConditionSnapshotV1 }>
+  | Readonly<{
+      repository: GithubAutomationEventRepositoryV1;
+      checks: GithubChecksConditionSnapshotV1;
+      reviewTarget: Readonly<{ entryRef: TriageEntryRefV1 }>;
+    }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
       ref: string;
@@ -256,7 +260,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     kind, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS[kind],
     title: { key: `plugins.github.automation.${kind}.title`, fallback: `GitHub pull request checks ${kind === 'checksCompleted' ? 'completed' : kind === 'checksFailed' ? 'failed' : 'passed'}` },
     description: { key: 'plugins.scmGithub.text.theSelectedPullRequestHeadChecksChanged', fallback: 'The selected pull request head checks changed to the requested condition.' },
-    payloadSchema: payloadSchema({ checks: GITHUB_CHECKS_SNAPSHOT_SCHEMA }, ['checks']),
+    payloadSchema: payloadSchema({ checks: GITHUB_CHECKS_SNAPSHOT_SCHEMA, reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['checks', 'reviewTarget']),
   })),
   Object.freeze({
     kind: 'issueOpened' as const,
@@ -352,8 +356,15 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
       return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, deploymentReview: input.deploymentReview }) });
     case 'checksCompleted':
     case 'checksFailed':
-    case 'checksPassed':
-      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, checks: input.checks }) });
+    case 'checksPassed': {
+      const entryRef = buildGithubAutomationEntryRef('pull-request', input.repository.repositoryId, input.checks.pullRequestNumber);
+      if (entryRef === null) throw new TypeError('GitHub pull request checks occurrence has no representable pull request address');
+      return Object.freeze({ eventRef, payload: Object.freeze({
+        repository: input.repository,
+        checks: input.checks,
+        reviewTarget: { entryRef },
+      }) });
+    }
     case 'push':
       return Object.freeze({
         eventRef,

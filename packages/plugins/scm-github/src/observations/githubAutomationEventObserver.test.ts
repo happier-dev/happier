@@ -1,6 +1,7 @@
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol';
 import { PluginWebhookEndpointCheckCorrespondenceInputV1Schema, PluginWebhookEndpointCheckCorrespondenceResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -1416,13 +1417,14 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     };
     const checkpoints = createCheckpointCollection([]);
     let conclusion: string | null = null;
+    let checkRunId = 'check-1';
     let definitions: readonly SourceDefinition[] = [source];
     let catalogRevision = '7';
     const admissions: AutomationEventAdmitInput[] = [];
     const http = { request: vi.fn(async (_request: { url: string }) => ({ status: 200, headers: {},
       body: new TextEncoder().encode(JSON.stringify({ data: { repository: { pullRequest: {
         headRefOid: sha, commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts: {
-          nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'build', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
+          nodes: [{ __typename: 'CheckRun', id: checkRunId, name: 'build', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
             conclusion, isRequired: true, detailsUrl: null, startedAt: null, completedAt: null,
             checkSuite: { createdAt: '2026-08-10T12:00:00Z' } }],
           pageInfo: { hasNextPage: false, endCursor: null },
@@ -1455,6 +1457,18 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admissions[0]).toMatchObject({ eventRef: source.eventRef,
       occurredAt: Date.parse('2026-08-10T12:00:00Z'), observationReceivedAt: now,
       payload: { checks: { headSha: sha, complete: true, passed: kind !== 'failed' } } });
+    const readSubject = ({ eventRef, payload }: AutomationEventAdmitInput) =>
+      readAdmittedEventTriageEntryV1({ pluginId: eventRef.pluginId, payload, subjects: [] });
+    const firstSubject = readSubject(admissions[0]!);
+    expect(firstSubject).toEqual({
+      source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' },
+      kindId: 'pull-request',
+      collisionScope: 'github:77',
+      entryId: '7',
+    });
+    const event = PLUGIN_MANIFEST.contributes.events?.find(({ id }) => id === source.eventRef.localId);
+    if (!event?.payloadSchema) throw new Error('Expected the checks event schema');
+    expect(compilePluginJsonSchema(event.payloadSchema)(admissions[0]!.payload)).toBe(true);
     expect(checkpoints.rowCount()).toBe(2);
     expect(checkpoints.put).toHaveBeenCalledTimes(3);
     expect(http.request).toHaveBeenCalledTimes(2);
@@ -1472,6 +1486,14 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admissions).toHaveLength(1);
     expect(checkpoints.put).toHaveBeenCalledTimes(4);
     expect(checkpoints.put.mock.lastCall?.[0].payload.lastEvaluatedTriggerRevision).toBe(revised.triggerRevision);
+
+    definitions = [revised];
+    checkRunId = 'check-2';
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toHaveLength(2);
+    expect(admissions[1]!.occurrenceId).not.toBe(admissions[0]!.occurrenceId);
+    expect(readSubject(admissions[1]!)).toEqual(firstSubject);
     expect(http.request.mock.calls.every(([request]) => (request as { url: string }).url.endsWith('/graphql'))).toBe(true);
   });
   it('admits lifecycle and existing projections through one shared checkpointed provider scan', async () => {

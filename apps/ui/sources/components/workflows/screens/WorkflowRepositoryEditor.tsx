@@ -46,6 +46,7 @@ import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../edit
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { draftForWorkflowTestStep, workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { useWorkflowEditorHistory, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
+import { useWorkflowDebugOccurrence } from '../editor/stepIo/useWorkflowDebugOccurrence';
 import { readWorkflowDocumentClipboard, reviewImportedWorkflowDocument, useCopyWorkflowDocument, workflowClipboardMenuActions } from '../editor/workflowEditorInterchange';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
@@ -707,7 +708,10 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     });
     const pinWorkflowId = JSON.stringify([props.seed.project.machineId,
         props.seed.project.workspaceRefId ?? props.seed.project.directory, props.seed.workflow]);
-    const debugRun = props.seed.debugRun;
+    const debugRunSeed = props.seed.debugRun;
+    const [debugOccurrence, selectDebugOccurrence] = useWorkflowDebugOccurrence(debugRunSeed ?? null);
+    const debugRun = React.useMemo(() => debugRunSeed === undefined || debugOccurrence === null ? undefined
+        : { ...debugRunSeed, ...debugOccurrence }, [debugRunSeed, debugOccurrence]);
     const debugBlockId = debugRun === undefined ? null : workflowEditorBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
     const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
         debugBlockId !== null && findWorkflowBlock(draft, debugBlockId) === null);
@@ -744,6 +748,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
                     : t('workflows.run.failedStepOnlySentence', { step: debugRun.stepLabel ?? debugRun.fromOccurrencePath.blockId })} />
         </> : props.notice}
         debugRun={debugRun} onBackToRun={props.onBackToRun}
+        {...(debugRun === undefined ? {} : { onSelectDebugOccurrence: selectDebugOccurrence })}
         testIDPrefix="workflow-repository-editor" /></RepositoryWorkflowSaveBuffers.Provider>;
 }
 
