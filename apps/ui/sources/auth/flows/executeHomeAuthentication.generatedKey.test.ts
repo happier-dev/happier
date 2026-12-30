@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +21,7 @@ import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { readAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
+import { readAccountPqSelfEnrollment, waitForAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
 import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 
@@ -708,6 +709,50 @@ describe('generated-key provisioning on a Plain Home', () => {
     } finally {
       certificateBoundary.origin = '';
       certificateBoundary.unavailable = false;
+    }
+  });
+
+  it('follows the newest enrollment when either Account setup finishes first', async () => {
+    finishLaunchCurtain();
+    for (const firstFinisher of ['older', 'newer'] as const) {
+      const accountId = `overlapping-setup-${firstFinisher}`;
+      const home = installHome('e2ee', accountId);
+      const loginWithCredentials = async (credentials: AuthCredentials) => {
+        expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
+        return { kind: 'completed' as const };
+      };
+      await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/' });
+      const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
+      if (!credentials) throw new Error('Expected the new Account to be signed in');
+
+      const scope = { serverId: homeId, accountId };
+      const target = { canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId };
+      const olderHome = createDeferred<null>();
+      const newerHome = createDeferred<typeof target>();
+      const older = scheduleCreatedAccountPqEnrollment({ serverId: homeId, resolveHome: () => olderHome.promise }, credentials.token);
+      expect(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolling' });
+      let settled = false;
+      const waiting = waitForAccountPqSelfEnrollment(scope).then(() => { settled = true; });
+      const newer = scheduleCreatedAccountPqEnrollment({ serverId: homeId, resolveHome: () => newerHome.promise }, credentials.token);
+      try {
+        if (firstFinisher === 'older') {
+          olderHome.resolve(null);
+          await older;
+          await setImmediate();
+          expect.soft(settled, 'the retired run completed first').toBe(false);
+          expect.soft(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolling' });
+        }
+        newerHome.resolve(target);
+        await newer;
+        await setImmediate();
+        expect.soft(settled, 'the current run completed').toBe(true);
+        expect(home.enrolled()).toBe(true);
+      } finally {
+        olderHome.resolve(null);
+        newerHome.resolve(target);
+        await Promise.all([older, newer, waiting]);
+      }
+      expect.soft(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolled' });
     }
   });
 

@@ -93,6 +93,7 @@ import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { prepareInstalledBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { plainInstalledBrokerSignerKey } from '@/sync/ops/actions/plainInstalledBrokerSigner';
+import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { removeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
 import * as appConfig from '@/sync/runtime/appConfig';
 import { createUiPersonalSavedSecretActionExecute } from './personalSavedSecretActionHost';
@@ -274,24 +275,32 @@ async function openPluginSecretPlainHome(accountId: string, guardRevision: numbe
     }
 }
 
-function createFreshSavedSecretHome(setup: 'enroll' | 'refuse' = 'enroll') {
+function createFreshSavedSecretHome(setup: 'enroll' | 'refuse' | 'overlap' = 'enroll') {
     const resumeEnrollment = createDeferred<void>();
+    const resumeReplacement = setup === 'overlap' ? createDeferred<void>() : undefined;
     const rosterReads: ('pending' | 'enrolled')[] = [];
     let prepareRequests = 0;
     let enrollment: AccountPqEnrollmentV1 | undefined;
-    onTestFinished(() => resumeEnrollment.resolve());
+    onTestFinished(() => {
+        resumeEnrollment.resolve();
+        resumeReplacement?.resolve();
+    });
     return {
         rosterReads,
         get prepareRequests() { return prepareRequests; },
         releaseEnrollment: () => resumeEnrollment.resolve(),
+        releaseReplacement: () => resumeReplacement?.resolve(),
         async mutateEnrollment(init: RequestInit, homeId: string, accountId: string, recoverySecret: Uint8Array) {
             const request = AccountPqEnrollmentMutationRequestV1Schema.parse(JSON.parse(String(init.body)));
             const identity = { homeId, accountId, ed25519Pk: encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url') };
             const facts = { ...identity, predecessorInstallations: [] };
             if (request.operation === 'prepare_pq_enrollment') {
                 prepareRequests += 1;
-                await resumeEnrollment.promise;
-                if (setup === 'refuse') return Response.json({ error: 'account_pq_enrollment_conflict' }, { status: 409 });
+                const original = prepareRequests === 1;
+                await (!original && resumeReplacement ? resumeReplacement : resumeEnrollment).promise;
+                if (setup === 'refuse' || (setup === 'overlap' && original)) {
+                    return Response.json({ error: 'account_pq_enrollment_conflict' }, { status: 409 });
+                }
                 return Response.json(AccountPqEnrollmentMutationResponseV1Schema.parse({ status: 'ready', ...facts }));
             }
             const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
@@ -932,26 +941,40 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.writes).toEqual([]);
     });
 
-    it('saves and reopens the first Saved Secret after the existing self-enrollment settles', async () => {
-        const home = createFreshSavedSecretHome();
+    it('saves and reopens the first Saved Secret after replacement self-enrollment settles', async () => {
+        const home = createFreshSavedSecretHome('overlap');
         const attempt = await openFirstSecretAccount('e2ee', home);
         await vi.waitFor(() => expect(home.prepareRequests).toBe(1));
 
         const action = attempt.submit();
+        let replacement: Promise<void> | undefined;
         try {
             await attempt.waitForAdmission();
             await flushHookEffects();
             expect.soft(home.rosterReads).toEqual([]);
             expect(attempt.createWrites()).toHaveLength(0);
+            const { account } = attempt;
+            const credentials = connection?.credentials;
+            if (!credentials) throw new Error('Expected credentials for the fresh Account');
+            replacement = scheduleCreatedAccountPqEnrollment({
+                canonicalServerUrl: account.serverUrl, endpointUrl: account.serverUrl,
+                serverId: account.scope.serverId, serverIdentityId: account.homeId,
+            }, credentials.token);
+            await vi.waitFor(() => expect(home.prepareRequests).toBe(2));
+            home.releaseReplacement();
+            await replacement;
+            await vi.waitFor(() => expect(home.rosterReads).toEqual(['enrolled']));
         } finally {
             home.releaseEnrollment();
+            home.releaseReplacement();
+            await replacement;
         }
 
         const outcome = await action;
         expect(outcome, JSON.stringify(outcome)).toMatchObject({ kind: 'succeeded' });
         if (outcome.kind !== 'succeeded') throw new Error('Expected the first Saved Secret reference');
         expect(home.rosterReads).toEqual(['enrolled']);
-        expect(home.prepareRequests).toBe(1);
+        expect(home.prepareRequests).toBe(2);
         expect(attempt.createWrites()).toHaveLength(1);
         expect(attempt.account.settingsVersion).toBe(0);
         expect(await withProfileAccount(attempt.account.scope, undefined, context =>

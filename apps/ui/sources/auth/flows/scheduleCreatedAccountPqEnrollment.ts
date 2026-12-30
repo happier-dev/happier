@@ -10,7 +10,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
-import { publishAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
+import { beginAccountPqSelfEnrollment, completeAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
 import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
 type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'>;
@@ -34,9 +34,8 @@ export function scheduleCreatedAccountPqEnrollment(
     acquireTransport?: () => Promise<EnrollmentTransportLease>,
 ): Promise<void> {
     const scope = createServerAccountScope(target.serverId, readTokenAccountId({ token }));
-    const publish = (state: Parameters<typeof publishAccountPqSelfEnrollment>[1]) => {
-        if (scope) publishAccountPqSelfEnrollment(scope, state);
-    };
+    const publish = (state: Parameters<typeof completeAccountPqSelfEnrollment>[2]) =>
+        scope ? completeAccountPqSelfEnrollment(scope, completion, state) : true;
     const run = Promise.resolve().then(async () => {
         let home: CreatedAccountHome | null = null;
         const isActiveSignIn = () => home?.isCurrent?.() !== false
@@ -52,15 +51,15 @@ export function scheduleCreatedAccountPqEnrollment(
             const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
             acquired = await acquireTransport?.();
             const enrolled = await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
-            publish(enrolled ? { status: 'enrolled' } : null);
-            if (enrolled && isActiveSignIn()) {
+            const published = publish(enrolled ? { status: 'enrolled' } : null);
+            if (published && enrolled && isActiveSignIn()) {
                 retirePresentationNotice(ENROLLMENT_NOTICE_KEY);
             }
         } catch (error) {
             const code = readEnrollmentFailureCode(error);
             // A sign-in that changed meanwhile owns its own enrollment; this run no longer speaks for the device.
-            publish(!home || home.isCurrent?.() === false ? null : { status: 'failed' });
-            if (code && home && isActiveSignIn()) {
+            const published = publish(!home || home.isCurrent?.() === false ? null : { status: 'failed' });
+            if (published && code && home && isActiveSignIn()) {
                 publishPresentationNotice({
                     key: ENROLLMENT_NOTICE_KEY,
                     severity: 'warning',
@@ -75,10 +74,8 @@ export function scheduleCreatedAccountPqEnrollment(
     });
     const completion = run.catch(() => {});
     // Publish before resolving the transport. An available recipient only needs background verification.
-    if (scope && !('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable)) {
-        publishAccountPqSelfEnrollment(scope, { status: 'enrolling' }, completion);
-    } else {
-        publish(null);
+    if (scope) {
+        beginAccountPqSelfEnrollment(scope, completion, !('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable));
     }
     fireAndForget(run, {
         onError: (error) => {
