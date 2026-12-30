@@ -1645,21 +1645,20 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     () => ({ renderables: Object.keys(mergedRenderables).length }),
                     () => {
                         didReachablePeerReevaluation = true;
-                        const previousReachableRenderables = activeRows;
                         const nextReachableRenderables = applyReachableTargetsToSessionListRenderables({
                             sessions: mergedRenderables,
                             sessionRecords: mergedSessions,
+                            changedSessionIds: new Set([...hydratedSessionIds, ...changedRenderableSessionIds]),
                             machineRecords: state.machines,
                             getProjectForSession: state.getProjectForSession,
                         });
 
-                        for (const sessionId of new Set([
-                            ...Object.keys(previousReachableRenderables),
-                            ...Object.keys(nextReachableRenderables),
-                        ])) {
-                            const previousRenderable = previousReachableRenderables[sessionId];
+                        if (nextReachableRenderables === mergedRenderables) return;
+
+                        for (const sessionId in nextReachableRenderables) {
                             const nextRenderable = nextReachableRenderables[sessionId];
-                            if (!nextRenderable) continue;
+                            if (!nextRenderable || nextRenderable === mergedRenderables[sessionId]) continue;
+                            const previousRenderable = activeRows[sessionId];
                             const renderableChangeImpact = resolveSessionListRenderableChangeImpact(previousRenderable, nextRenderable, {
                                 sessionListIndexSettings,
                             });
@@ -1694,14 +1693,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                             ) {
                                 needsProjectManagerUpdate = true;
                             }
-
-                            if (needsSessionListIndexRebuild && needsProjectManagerUpdate) {
-                                break;
-                            }
                         }
-                        if (nextReachableRenderables !== mergedRenderables) {
-                            mergedRenderables = nextReachableRenderables;
-                        }
+                        mergedRenderables = nextReachableRenderables;
                     },
                 );
             }
