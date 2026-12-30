@@ -22461,7 +22461,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -22506,7 +22506,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -25280,7 +25280,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text): Server id
 - `intent` (text): Intent
 - `resumeRequest` (json): Resume request
-- `destination` (json): Destination — What to show in the Session. A Run: &#123;"kind":"run","runId":"&lt;from that Session's Run list&gt;"&#125;. A message: &#123;"kind":"message","seq":&lt;that message's own seq&gt;&#125;. Omit it to show the Session itself.
+- `destination` (json): Destination — What to show in the Session. Work: &#123;"kind":"work"&#125;. A Run: &#123;"kind":"run","runId":"&lt;from that Session's Run list&gt;"&#125;. A message: &#123;"kind":"message","seq":&lt;that message's own seq&gt;&#125;. Omit it to show the Session itself.
 - `clientId` (text): Client id
 
 ## `session.organization.appearance.set`
