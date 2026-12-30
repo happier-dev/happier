@@ -1,0 +1,98 @@
+import { act } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+
+import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { HappierPictureComparison, type HappierPictureComparisonProps } from './PictureComparison.js';
+import { pictureComparisonPlaceOnPage, pictureComparisonWindow } from './pictureComparisonFrame.js';
+
+const props: HappierPictureComparisonProps = {
+  before: { label: 'Design', detail: 'version 4', size: { width: 390, height: 840 }, picture: 'data:image/png;base64,AA==' },
+  after: { label: 'Built 3', detail: 'in the Browser', size: { width: 1170, height: 2520 }, picture: 'data:image/png;base64,AB==' },
+  view: 'side', testID: 'pair', sliderLabel: 'Compare the design and Built 3', maxHeight: 420,
+  colors: { text: '#111', secondaryText: '#666', inset: '#eee', edge: '#ddd', mark: '#07f', onMark: '#fff', handle: '#fff', onHandle: '#222' },
+  marks: [
+    { id: 'colour', label: '1', accessibilityLabel: '1: The shop has a fifth colour', place: { x: 0.5, y: 0.6, width: 0.1, height: 0.04 } },
+    { id: 'gap', label: '2', accessibilityLabel: '2: The line stands closer', place: { x: 0.1, y: 0.05, width: 0.6, height: 0.03 } },
+  ],
+};
+const slider = (container: HTMLElement) => container.querySelector<HTMLElement>('[role=slider]')!;
+
+describe('HappierPictureComparison', () => {
+  it('moves both pictures to the same place, whatever their pixel size, and names each number', async () => {
+    const pressed = vi.fn();
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} onMarkPress={pressed} />);
+    const layers = () => [...view.container.querySelectorAll<HTMLElement>('[aria-label="Design"] img, [aria-label="Built 3"] img')]
+      .map((image) => image.closest<HTMLElement>('[style*="left"]')!.style).map(({ left, top, width, height }) => [left, top, width, height]);
+    expect(layers()[0]).toEqual(layers()[1]);
+    const whole = layers()[0];
+    await act(async () => view.container.querySelector<HTMLElement>('[aria-label="1: The shop has a fifth colour"]')!.click());
+    expect(pressed).toHaveBeenCalledWith('colour');
+    await view.render(<HappierPictureComparison {...props} selectedMarkId="colour" onMarkPress={pressed} />);
+    expect(layers()[0]).not.toEqual(whole);
+    expect(layers()[0]).toEqual(layers()[1]);
+    await view.unmount();
+  });
+
+  it('moves the divider with the keyboard and a press, and one picture at a time shows only that one', async () => {
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} view="slider" />);
+    expect(slider(view.container).getAttribute('aria-label')).toBe('Compare the design and Built 3');
+    await act(async () => { slider(view.container).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+    expect(slider(view.container).getAttribute('aria-valuenow')).toBe('55');
+    const box = view.container.querySelector<HTMLElement>('[data-testid="pair-slider"]')!;
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 400));
+    await act(async () => {
+      box.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 40, button: 0, buttons: 1 }));
+      box.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40, button: 0 }));
+    });
+    expect(slider(view.container).getAttribute('aria-valuenow')).toBe('20');
+    await view.render(<HappierPictureComparison {...props} view="before" />);
+    expect(view.container.querySelector('[role=slider]')).toBeNull();
+    expect(view.container.querySelector('[aria-label="Design"]')).not.toBeNull();
+    expect(view.container.querySelector('[aria-label="Built 3"]')).toBeNull();
+    await view.unmount();
+  });
+
+  it('keeps the window on the page and finds a place in a picture that begins further down', () => {
+    expect(pictureComparisonPlaceOnPage({ x: 0, y: 0.5, width: 1, height: 0.1 }, { width: 400, height: 800, top: 200 })).toEqual({ x: 0, y: 1.5, width: 1, height: 0.2 });
+    const corner = pictureComparisonWindow(0.625, { x: 0.95, y: 0.6, width: 0.05, height: 0.02 });
+    expect(corner.x + corner.width).toBeCloseTo(1);
+    expect(corner.y + corner.height).toBeCloseTo(0.625);
+    expect(corner.width).toBeLessThan(0.5);
+  });
+
+  it('keeps a long page in the height of its screen and scrolls both pictures together', async () => {
+    const long = { width: 390, height: 1160, screen: 844 };
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} before={{ ...props.before, size: long }} after={{ ...props.after, size: long }} />);
+    const [before, after] = ['Design', 'Built 3'].map((name) => view.container.querySelector<HTMLElement>(`[role=figure][aria-label="${name}"]`)!);
+    expect(Number.parseFloat(before!.style.maxWidth)).toBeCloseTo(420 * 390 / 844, 0);
+    const scroller = (side: HTMLElement) => [...side.querySelectorAll<HTMLElement>('div')].find((item) => getComputedStyle(item).overflowY === 'auto')!;
+    const moved = vi.fn();
+    scroller(after!).scroll = moved;
+    Object.defineProperty(scroller(before!), 'scrollTop', { value: 120, configurable: true });
+    await act(async () => { scroller(before!).dispatchEvent(new Event('scroll')); await new Promise((done) => setTimeout(done, 150)); });
+    expect(moved).toHaveBeenCalledWith(expect.objectContaining({ top: 120 }));
+    await view.unmount();
+  });
+
+  it('puts a number at the corner of its place without covering it, whole inside the frame', async () => {
+    const places = [{ x: 0.05, y: 0.015, width: 0.08, height: 0.02 }, { x: 0.6, y: 0.4, width: 0.4, height: 0.05 }, { x: 0.3, y: 0.6, width: 0.2, height: 0.05 }];
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} view="after" marks={places.map((place, index) => ({ id: String(index), label: String(index + 1), accessibilityLabel: `n${index}`, place }))} />);
+    // 420 high: the frame is 195 wide, a number 24.
+    places.forEach((place, index) => {
+      const { left, top } = view.container.querySelector<HTMLElement>(`[aria-label="n${index}"]`)!.parentElement!.style;
+      const [x, y] = [Number.parseFloat(left) / 100 * 195, Number.parseFloat(top) / 100 * 420];
+      expect(Math.min(x, 195 - x, y, 420 - y)).toBeGreaterThanOrEqual(12);
+      const over = (at: number, from: number, size: number) => Math.min(at + 12, from + size) - Math.max(at - 12, from);
+      expect(Math.min(over(x, place.x * 195, place.width * 195), over(y, place.y * 420, place.height * 420))).toBeLessThan(6);
+    });
+    await view.unmount();
+  });
+
+  it('says where a picture of only the first screen ends', async () => {
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props}
+      before={{ ...props.before, size: { width: 1440, height: 3000, screen: 900 } }} after={{ ...props.after, size: { width: 1440, height: 900 }, uncovered: 'Not seen' }} />);
+    expect(view.container.querySelector('[aria-label="Built 3"]')?.textContent).toContain('Not seen');
+    expect(view.container.querySelector('[aria-label="Design"]')?.textContent).not.toContain('Not seen');
+    view.unmount();
+  });
+});

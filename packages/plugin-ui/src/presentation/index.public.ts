@@ -269,6 +269,14 @@ export {
 } from './content/storedImageLayout.js';
 export { HappierImageCheckerboard } from './media/ImageBacking.js';
 export { isHappierAlphaCapableImageMimeType } from './media/imageMimeAlpha.js';
+export {
+  HappierPictureComparison,
+  type HappierPictureComparisonColors,
+  type HappierPictureComparisonMark,
+  type HappierPictureComparisonProps,
+  type HappierPictureComparisonSide,
+  type HappierPictureComparisonView,
+} from './media/PictureComparison.js';
 export { HappierLiveStreamInputLayer } from './media/LiveStreamInputLayer.js';
 export {
   HappierLiveStream,

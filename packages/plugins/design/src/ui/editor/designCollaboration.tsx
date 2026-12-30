@@ -16,6 +16,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignFeedbackDraftDevice } from './designMarkupDrafts.js';
 import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, pluginJsonValuesEqual, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
+import { HappierPictureComparison, type HappierPictureComparisonColors, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/components';
 import { messageReactionKey } from '@happier-dev/plugin-ui/data';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
@@ -28,7 +29,6 @@ import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import { DesignPreviousLinkReviews, type DesignLinkReviewHistoryEntry } from './designLinkReviewHistory.js';
 import { designLayerName } from './designWorkProjection.js';
-import { useDesignPointerDrag } from './useDesignPointerDrag.js';
 import { say, sayCount } from '../designText.js';
 
 /* ───────── presence ───────── */
@@ -1374,6 +1374,12 @@ type DesignProposalView = 'side' | 'slider' | 'before' | 'after';
 const PAGE_VIEWS = [['side', say('plugins.design.ui.sideBySide', 'Side by side'), 'split'], ['slider', say('plugins.design.ui.slider', 'Slider'), 'slider']] as const;
 const PHONE_VIEWS = [['before', say('plugins.design.ui.before', 'Before')], ['slider', say('plugins.design.ui.compare', 'Compare')], ['after', say('plugins.design.ui.after', 'After')]] as const;
 
+/** The shared two-picture viewer in the editor's own colours. */
+export const DESIGN_COMPARISON_COLORS: HappierPictureComparisonColors = {
+    text: 'var(--dce-text)', secondaryText: 'var(--dce-text2)', inset: 'var(--dce-field)', edge: 'var(--dce-divider)',
+    mark: 'var(--dce-sel)', onMark: '#fff', handle: 'var(--dce-base)', onHandle: 'var(--dce-text)',
+};
+
 /** A proposal in the design's place: before and after, each change by name, and the person's decision. */
 export function DesignProposalReview(props: DesignPanelPreview & {
     proposal: DesignProposalReviewItem;
@@ -1411,7 +1417,6 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const [chosenView, setView] = useState<DesignProposalView>(phone ? 'slider' : 'side');
     // Without an After there is nothing to compare: the design as it is, and why.
     const view = after ? chosenView : 'before';
-    const [split, setSplit] = useState(50);
     const [selectedChange, setSelectedChange] = useState<number>();
     const [asking, setAsking] = useState(false);
     const [ask, setAsk] = useState('');
@@ -1439,14 +1444,9 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     };
     const pageRef = useRef<HTMLElement>(null);
     const bodyRef = useRef<HTMLDivElement>(null);
-    const sliderRef = useRef<HTMLDivElement>(null);
-    const { start, cancel } = useDesignPointerDrag();
     useLayoutEffect(() => {
         pageRef.current?.focus({ preventScroll: true });
     }, []);
-    useLayoutEffect(() => {
-        if (view !== 'slider') cancel();
-    }, [cancel, view]);
     // A phone shows the design at a readable size, so the change being looked at is brought into view.
     useEffect(() => {
         if (!phone || view === 'before') return;
@@ -1460,14 +1460,6 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         });
         return () => cancelAnimationFrame(frame);
     }, [phone, view, selectedChange]);
-    const drag = (event: React.PointerEvent) => {
-        const box = sliderRef.current?.getBoundingClientRect();
-        if (!box) return;
-        const move = (clientX: number) => setSplit(Math.max(0, Math.min(100, ((clientX - box.left) / box.width) * 100)));
-        // A finger may be about to scroll the page, so only its sideways movement moves the divider.
-        if (event.pointerType !== 'touch') move(event.clientX);
-        start(event.pointerId, (moveEvent) => move(moveEvent.clientX), () => {});
-    };
     // Each change is numbered on the After frame, matching the change list under it. Reworded text has no box of its own,
     // so its number sits on the element that draws it, together with any other change to that element.
     const marks = useMemo(() => {
@@ -1481,20 +1473,16 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         return [...byLayer].map(([nodeId, numbers]) => ({ nodeId, label: numbers.join(', ') }));
     }, [props.work, proposal.target.frameId, proposal.changes, selectedChange]);
     const viewport = designPreviewViewport(props.work, proposal.target.frameId, phone, proposal.target.viewportId);
-    const size = { '--w': viewport.width, '--h': viewport.height } as React.CSSProperties;
-    const drawing = (work: DesignWorkV1, marked: boolean, markFloor?: number) => (
-        <DesignFramePreview work={work} frameId={proposal.target.frameId} modeId={props.modeId} height="100%" reflow={phone}
-            viewportId={proposal.target.viewportId} resolveAsset={props.resolveAsset} fonts={props.fonts}
-            {...(marked ? { marks } : {})} {...(markFloor === undefined ? {} : { markFloor })} />
-    );
-    const before = <span><b>{say('plugins.design.ui.before', 'Before')}</b> · {say('plugins.design.ui.revision', 'version {revision}', { revision: drawingVersion })}</span>;
-    const proposed = <span><b>{say('plugins.design.ui.after', 'After')}</b> · {say('plugins.design.ui.proposal', 'proposal')}</span>;
-    const figure = (work: DesignWorkV1, caption: React.ReactNode, marked: boolean) => (
-        <figure className="dce-propfig" style={size}>
-            <figcaption>{caption}</figcaption>
-            <div className="dce-propframe">{drawing(work, marked)}</div>
-        </figure>
-    );
+    const side = (work: DesignWorkV1, label: string, detail: string, marked: boolean): HappierPictureComparisonSide => ({
+        label, detail, size: viewport,
+        picture: { draw: markFloor => (
+            <DesignFramePreview work={work} frameId={proposal.target.frameId} modeId={props.modeId} height="100%" reflow={phone}
+                viewportId={proposal.target.viewportId} resolveAsset={props.resolveAsset} fonts={props.fonts}
+                {...(marked ? { marks } : {})} {...(markFloor === undefined ? {} : { markFloor })} />
+        ) },
+    });
+    const before = side(props.work, say('plugins.design.ui.before', 'Before'), say('plugins.design.ui.revision', 'version {revision}', { revision: drawingVersion }), false);
+    const proposed = side(after ?? props.work, say('plugins.design.ui.after', 'After'), say('plugins.design.ui.proposal', 'proposal'), true);
     const count = proposal.changes.length;
     const headingHere = count ? sayCount(count, ['plugins.design.ui.1ChangeProposed', '1 change proposed'], ['plugins.design.ui.changesProposed', '{count} changes proposed']) : say('plugins.design.ui.newChangesProposed', 'New changes proposed');
     const proposedFor = { frame: proposal.frameTitle };
@@ -1553,25 +1541,11 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                         </div>
                     </div>
                 ) : null}
-                {stale ? null : view === 'side' && after ? (
-                    <div className="dce-propside">
-                        {figure(props.work, before, false)}
-                        {figure(after, proposed, true)}
-                    </div>
-                ) : view === 'slider' && after ? (
-                    <figure className="dce-propfig" style={size}>
-                        <figcaption>{before}{proposed}</figcaption>
-                        <div ref={sliderRef} className="dce-propframe slider" onPointerDown={drag}>
-                            {drawing(props.work, false)}
-                            <div className="after" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>{drawing(after, true, split / 100)}</div>
-                            <div className="rule" style={{ left: `${split}%` }}><span className="knob" role="slider" aria-label={say('plugins.design.ui.compareBeforeAndAfter', 'Compare before and after')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0}
-                                onKeyDown={(event) => {
-                                    const step = event.key === 'ArrowLeft' ? -5 : event.key === 'ArrowRight' ? 5 : 0;
-                                    if (step) setSplit((value) => Math.max(0, Math.min(100, value + step)));
-                                }}><DesignIcon name="chevUD" size={14} /></span></div>
-                        </div>
-                    </figure>
-                ) : view === 'after' && after ? figure(after, proposed, true) : figure(props.work, before, false)}
+                {stale ? null : <div className={view === 'side' ? 'dce-propside' : 'dce-propone'}>
+                    <HappierPictureComparison testID="design-comparison" before={before} after={proposed} view={view} colors={DESIGN_COMPARISON_COLORS}
+                        {...(phone ? { captionBackdrop: 'var(--dce-base)' } : { maxHeight: 520 })}
+                        sliderLabel={say('plugins.design.ui.compareBeforeAndAfter', 'Compare before and after')} />
+                </div>}
                 <div className="dce-propchanges">
                     {proposal.changes.map((change, index) => (
                         <button key={`${change.nodeId}-${index}`} type="button" className="chg"
@@ -1731,7 +1705,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-touch .dce-thread .send::after,.dce-touch .dce-thread .compose .dce-ib::after{content:'';position:absolute;inset:-8px}
 :is(.dce-thread,.dce-propfoot) .send{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);flex:none}
 :is(.dce-thread,.dce-propfoot) .send:disabled{background:var(--dce-field);color:var(--dce-text3)}
-.dce-propview{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--dce-base);outline:none;container:propview/inline-size;animation:dce-prop-in 180ms var(--dce-ease)}
+.dce-propview{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--dce-base);outline:none;animation:dce-prop-in 180ms var(--dce-ease)}
 @keyframes dce-prop-in{from{opacity:0;transform:translateY(6px)}}
 .dce-propbar{display:flex;align-items:center;gap:12px;height:64px;padding:0 16px 0 12px;border-bottom:1px solid var(--dce-divider);flex:none}
 .dce-propbar .x{flex:1;min-width:0;display:flex;flex-direction:column}
@@ -1741,21 +1715,10 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-propbar .dce-seg{flex:none}
 .dce-propbody{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;gap:20px;padding:24px;overflow:auto;overscroll-behavior:contain}
 .dce-propbody>*{flex:none}
-.dce-propside{display:flex;justify-content:center;gap:24px;width:100%}
-.dce-propfig{--frame-w:min(100%,calc(520px * var(--w) / var(--h)));margin:0;display:flex;flex-direction:column;align-items:center;gap:8px;width:100%}
-.dce-propside .dce-propfig{flex:1 1 0;min-width:0;max-width:500px;width:auto}
-.dce-propfig figcaption{display:flex;justify-content:center;gap:12px;width:var(--frame-w);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
-.dce-propfig figcaption:has(>span+span){justify-content:space-between}
-.dce-propfig figcaption b{color:var(--dce-text);font-weight:var(--dce-semi)}
-.dce-propframe{position:relative;width:var(--frame-w);aspect-ratio:var(--w) / var(--h);border-radius:12px;box-shadow:0 0 0 1px var(--dce-divider),0 12px 32px -18px rgba(0,0,0,.25)}
-.dce-propframe .dpc-preview{border-radius:inherit}
-.dce-propframe.slider{cursor:ew-resize;touch-action:pan-y;user-select:none}
-.dce-propframe .after{position:absolute;inset:0;border-radius:inherit}
-.dce-propframe .rule{position:absolute;top:-8px;bottom:-8px;width:2px;margin-left:-1px;background:var(--dce-base);box-shadow:0 0 0 .5px color-mix(in srgb,var(--dce-text) 30%,transparent)}
-.dce-propframe .knob{position:sticky;top:12px;bottom:12px;display:grid;place-items:center;width:30px;height:30px;margin:0 0 0 -14px;border-radius:15px;background:var(--dce-base);color:var(--dce-text);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent),0 1px 4px rgba(0,0,0,.3);transform:rotate(90deg)}
-.dce-propframe .rule::before{content:'';display:block;height:calc(50% - 15px)}
 .dpc-mark{position:absolute;pointer-events:none;border-radius:4px;box-shadow:0 0 0 2px var(--dce-sel)}
 .dpc-mark b{position:absolute;left:-9px;top:-9px;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;white-space:nowrap;border-radius:9px;display:grid;place-items:center;background:var(--dce-sel);color:var(--dce-on-accent,#fff);font-size:var(--dce-micro-size);font-weight:var(--dce-semi)}
+.dce-propside,.dce-propone{width:100%}
+.dce-propside{max-width:1024px}
 .dce-propchanges{display:flex;flex-wrap:wrap;gap:12px 24px;width:100%;max-width:1024px}
 .dce-propchanges>*{flex:1 1 0;min-width:200px;margin:0;border-top:1px solid var(--dce-divider);padding:10px 0 0;font-size:var(--dce-body-size);line-height:var(--dce-body-line);color:var(--dce-text2);text-align:start;text-wrap:pretty}
 .dce-propchanges .chg{display:flex;align-items:flex-start;gap:10px}
@@ -1787,8 +1750,6 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-propview.phone .dce-propbar{height:auto;padding:4px 16px 8px;border:0}
 .dce-propview.phone>.dce-seg{flex:none;margin:0 16px 8px}
 .dce-propview.phone .dce-propbody{gap:16px;padding:8px 16px 20px}
-.dce-propview.phone .dce-propfig{--frame-w:100%;gap:0}
-.dce-propview.phone .dce-propfig figcaption{position:sticky;top:-8px;z-index:1;padding:8px 0;background:var(--dce-base)}
 .dce-propview.phone .dce-propchanges{flex-direction:column;gap:0}
 .dce-propview.phone .dce-propchanges>*{flex:none;padding:12px 0}
 .dce-propview.phone .dce-propfoot{flex-direction:column;align-items:stretch;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))}
@@ -1800,11 +1761,6 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-propview.phone .dce-propfoot.ask{flex-direction:row}
 .dce-propview.phone .dce-propfoot .compose{padding:8px}
 .dce-propview.phone .dce-propfoot .compose .dce-prompt{font-size:16px}
-@container propview (width < 680px){
-.dce-propview:not(.phone) .dce-propside{flex-direction:column;align-items:center}
-.dce-propview:not(.phone) .dce-propside .dce-propfig{flex:none;width:100%}
-}
-@media (pointer:coarse){.dce-propframe .knob::after{content:'';position:absolute;inset:-8px}}
 @media (prefers-reduced-motion:reduce){.dce-propview{animation:none}}
 .dce-propchip{flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);background:color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 12%,transparent);color:var(--dce-text)}
 .dce-touch > .dce-propchip{position:absolute;z-index:20;top:calc(env(safe-area-inset-top,0px) + 68px);left:50%;transform:translateX(-50%);max-width:calc(100% - 24px);box-shadow:var(--dce-rim);background:linear-gradient(color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 12%,transparent) 0 0),var(--dce-float)}

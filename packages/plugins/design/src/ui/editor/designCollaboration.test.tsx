@@ -63,6 +63,13 @@ async function writeNote(parent: Element, text: string) {
     });
 }
 
+/** A mouse on the comparison's divider; without `type`, one press and release. */
+function pressComparison(target: Element, clientX: number, type?: string) {
+    for (const event of type ? [type] : ['mousedown', 'mouseup']) {
+        target.dispatchEvent(new MouseEvent(event, { bubbles: true, clientX, button: 0, buttons: event === 'mouseup' ? 0 : 1 }));
+    }
+}
+
 describe('Design collaboration', () => {
     it.each([256, 257])('writes and reopens a Studio sticker with a %i-code-point caption', (size) => {
         const sticker = { kind: 'pack_asset' as const, packId: 'waves', assetId: 'wave', version: '2', label: '🌊'.repeat(size) };
@@ -1359,7 +1366,7 @@ describe('Design collaboration', () => {
         const onDecideProposal = vi.fn();
         const editor = await mount({ work, proposals: [proposal], canEdit: true, onDecideProposal, initialSelection: null });
         await act(async () => editor.button('proposed a change')!.click());
-        expect(editor.container.querySelectorAll('.dce-propfig')).toHaveLength(2);
+        expect(editor.container.querySelectorAll('[data-testid="design-comparison"] [role=figure]')).toHaveLength(2);
         expect(editor.container.querySelector('.dce-propchanges')?.textContent).toContain('Contrast 2.1 → 4.8 : 1');
         await act(async () => editor.button('Slider')!.click());
         expect(editor.container.querySelector('[role=slider]')).not.toBeNull();
@@ -1370,7 +1377,7 @@ describe('Design collaboration', () => {
         // Only the design's title changed since: the drawing the change was made for is the one on screen.
         const renamed = await mount({ work, proposals: [{ ...proposal, currentRevision: { headerVersion: 2, bodyVersion: 14 } }], canEdit: true, onDecideProposal, initialSelection: null });
         await act(async () => renamed.button('proposed a change')!.click());
-        expect(renamed.container.querySelectorAll('.dce-propfig')).toHaveLength(2);
+        expect(renamed.container.querySelectorAll('[data-testid="design-comparison"] [role=figure]')).toHaveLength(2);
         expect(renamed.button('Accept')).toBeDefined();
         await renamed.unmount();
 
@@ -1378,7 +1385,7 @@ describe('Design collaboration', () => {
             comments: [{ id: 'thread', frameId: 'pricing-page', nodeId: cta, where: 'Pricing', resolved: false, messages: [], parent: null }] });
         await act(async () => stale.button('proposed a change')!.click());
         expect(stale.container.querySelector('.dce-propfoot .warn')?.textContent).toContain('the design is now at 15');
-        expect(stale.container.querySelectorAll('.dce-propfig')).toHaveLength(0);
+        expect(stale.container.querySelectorAll('[data-testid="design-comparison"] [role=figure]')).toHaveLength(0);
         expect(stale.button('Accept')).toBeUndefined();
         expect(stale.button("Ask Ari's agent to update it")).toBeDefined();
         await stale.unmount();
@@ -1407,7 +1414,7 @@ describe('Design collaboration', () => {
             ...(entry === 'named' ? { initialProposalId: proposal.id } : {}) });
         onTestFinished(editor.unmount);
         if (entry === 'chip') await act(async () => editor.button('proposed a change')!.click());
-        const drawings = [...editor.container.querySelectorAll('.dce-propfig .dpc-host')].map(host =>
+        const drawings = [...editor.container.querySelectorAll('[data-testid="design-comparison"] .dpc-host')].map(host =>
             host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]'));
         expect(drawings.map(root => root?.style.getPropertyValue('--sc-background'))).toEqual(['#141A17', '#141A17']);
         expect(drawings.map(root => root?.style.width)).toEqual(['390px', '390px']);
@@ -1447,7 +1454,7 @@ describe('Design collaboration', () => {
             fonts: [{ family: 'Opened Brand', url: font }] });
         try {
             await act(async () => editor.button('proposed a change')!.click());
-            const logos = [...editor.container.querySelectorAll('.dce-propfig .dpc-host')]
+            const logos = [...editor.container.querySelectorAll('[data-testid="design-comparison"] .dpc-host')]
                 .map(host => host.shadowRoot?.querySelector<HTMLImageElement>('img[alt="Review brand"]'));
             expect(logos.map(logo => logo?.getAttribute('src'))).toEqual([image, image]);
             expect(logos.map(logo => logo?.style.fontFamily)).toEqual(['Opened Brand', 'Opened Brand']);
@@ -1496,9 +1503,8 @@ describe('Design collaboration', () => {
             // Nothing to compare: the views are gone with the After they would show.
             expect(editor.button('Slider')).toBeUndefined();
             expect(editor.container.querySelector('.dce-propview [role="slider"]')).toBeNull();
-            expect(editor.container.querySelector('.dce-propview .rule')).toBeNull();
-            expect(editor.container.querySelector('.dce-propview .slider')).toBeNull();
-            expect(editor.container.querySelector('.dce-propview figcaption')?.textContent).not.toContain('After');
+            expect(editor.container.querySelector('[data-testid="design-comparison-slider"]')).toBeNull();
+            expect(editor.container.querySelector('[data-testid="design-comparison"]')?.textContent).not.toContain('After');
             await act(async () => editor.button('Decline')!.click());
             expect(onDecideProposal).toHaveBeenCalledWith(proposal, 'decline');
             expect(editor.container.querySelector('[aria-label="Proposal"]')).toBeNull();
@@ -1627,23 +1633,20 @@ describe('Design collaboration', () => {
             currentRevision: { headerVersion: 1, bodyVersion: 14 }, operations: [], changes: [],
         };
         const editor = await mount({ work, proposals: [proposal] });
-        const add = vi.spyOn(window, 'addEventListener');
-        const remove = vi.spyOn(window, 'removeEventListener');
         try {
             await act(async () => editor.button('proposed a change')!.click());
             await act(async () => editor.button('Slider')!.click());
-            const slider = editor.container.querySelector<HTMLElement>('.dce-propframe.slider')!;
+            const slider = editor.container.querySelector<HTMLElement>('[data-testid="design-comparison-slider"]')!;
             vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 480));
-            await act(async () => slider.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, clientX: 65 }), { pointerId: 7 })));
-            expect(editor.container.querySelector('[role=slider]')?.getAttribute('aria-valuenow')).toBe('65');
-            const move = add.mock.calls.find(([type]) => type === 'pointermove')?.[1];
-            expect(move).toBeDefined();
+            await act(async () => { pressComparison(slider, 60, 'mousedown'); pressComparison(slider, 65, 'mousemove'); });
+            const divider = () => editor.container.querySelector('[role=slider]')?.getAttribute('aria-valuenow');
+            expect(divider()).toBe('65');
             await act(async () => editor.button('Side by side')!.click());
-            expect(remove).toHaveBeenCalledWith('pointermove', move);
+            await act(async () => pressComparison(document.body, 20, 'mousemove'));
+            await act(async () => editor.button('Slider')!.click());
+            expect(divider()).toBe('65');
         } finally {
             await editor.unmount();
-            add.mockRestore();
-            remove.mockRestore();
         }
     });
 
@@ -1706,7 +1709,7 @@ describe('Design collaboration', () => {
         };
         const editor = await mount({ work, proposals: [proposal], initialSelection: null });
         await act(async () => editor.button('proposed a change')!.click());
-        const [before, after] = [...editor.container.querySelectorAll('.dce-propfig')];
+        const [before, after] = [...editor.container.querySelectorAll('[data-testid="design-comparison"] [role=figure]')];
         expect(before!.querySelectorAll('.dpc-mark')).toHaveLength(0);
         expect([...after!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent)).toEqual(['1', '2']);
         const change = editor.button('Headline');
@@ -1715,7 +1718,7 @@ describe('Design collaboration', () => {
         expect(change!.getAttribute('aria-pressed')).toBe('true');
         expect([...after!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent)).toEqual(['2']);
         await act(async () => editor.button('Slider')!.click());
-        expect(editor.container.querySelector('.after .dpc-mark')?.textContent).toBe('2');
+        expect(editor.container.querySelector('[data-testid="design-comparison-after"] .dpc-mark')?.textContent).toBe('2');
         await editor.unmount();
     });
 
@@ -1732,7 +1735,7 @@ describe('Design collaboration', () => {
         };
         const editor = await mount({ work, proposals: [proposal], initialSelection: null });
         await act(async () => editor.button('proposed a change')!.click());
-        const marks = () => [...editor.container.querySelectorAll('.dce-propfig')[1]!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent);
+        const marks = () => [...editor.container.querySelectorAll('[data-testid="design-comparison"] [role=figure]')[1]!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent);
         expect(marks()).toEqual(['1, 2']);
         await act(async () => editor.button('Now reads')!.click());
         expect(marks()).toEqual(['1']);
@@ -1750,7 +1753,7 @@ describe('Design collaboration', () => {
         };
         // Layout boundary: a 200 px frame box whose changed layer starts 20 px in.
         const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-            if (this.classList.contains('dpc-preview') || this.classList.contains('slider')) return new DOMRect(0, 0, 200, 480);
+            if (this.classList.contains('dpc-preview') || this.getAttribute('data-testid') === 'design-comparison-slider') return new DOMRect(0, 0, 200, 480);
             if (this.hasAttribute('data-sc-layer')) return new DOMRect(20, 40, 100, 30);
             return new DOMRect(0, 0, 0, 0);
         });
@@ -1758,11 +1761,11 @@ describe('Design collaboration', () => {
         try {
             await act(async () => editor.button('proposed a change')!.click());
             await act(async () => editor.button('Slider')!.click());
-            const slider = editor.container.querySelector<HTMLElement>('.dce-propframe.slider')!;
-            await act(async () => slider.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, clientX: 100 }), { pointerId: 3 })));
+            const slider = editor.container.querySelector<HTMLElement>('[data-testid="design-comparison-slider"]')!;
+            await act(async () => pressComparison(slider, 100));
             // The split sits at 100 px across a ring drawn from 17 to 123 px: its 18 px number, centred on the ring's
             // corner, moves 83 + 9 px right so all of it sits on the uncovered side.
-            const badge = slider.querySelector<HTMLElement>('.after .dpc-mark b')!;
+            const badge = slider.querySelector<HTMLElement>('[data-testid="design-comparison-after"] .dpc-mark b')!;
             expect(badge.textContent).toBe('1');
             expect(badge.style.transform).toBe('translateX(92px)');
             await act(async () => editor.button('Side by side')!.click());
