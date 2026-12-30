@@ -178,10 +178,10 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                     return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
                 }
                 if (!ownsEntry) {
-                    if ((operator && !body.renterEncryptionPublicKey) || (!operator && (
+                    if (!operator && (
                         terms.data.authority !== 'team' || typeof teamId !== 'string' || owner.kind !== 'account'
                         || owner.accountId === accountId || Boolean(rentalScope)
-                    ))) {
+                    )) {
                         return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
                     }
                     if (!operator && typeof teamId === 'string' && owner.kind === 'account') {

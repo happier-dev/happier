@@ -597,17 +597,15 @@ describe('a Broker-made computer\'s first start', () => {
                             };
                         };
                     } else for (const offered of realSsh ? [provider] : [provider, fallbackProvider]) {
-                        const ownerSeed = plainSigningSeed ?? operatorSeed;
-                        const ownerSigningPublicKey = plainSigningSeed ? base64(await deriveAccountMlDsa65PublicKey(plainSigningSeed)) : operatorSigningPublicKey;
-                        const header = { v: 1, brokerId, homeId, accountId: plainSigningSeed ? accountId : operator.id, entryId: randomUUID(), entryVersion: 1,
+                        const header = { v: 1, brokerId, homeId, accountId: operator.id, entryId: randomUUID(), entryVersion: 1,
                             ref: { service: { pluginId: offered.provider.pluginId, localId: realSsh ? 'hetzner-account' : 'boat-account' }, accountId: offered.id },
-                            authenticationModeId: 'token', destination: null, ownerSigningPublicKey,
+                            authenticationModeId: 'token', destination: null, ownerSigningPublicKey: operatorSigningPublicKey,
                             settings: { rental: { authority: mode === 'manual-refused' ? 'team' : 'operator', provider: offered, maxRunMs: maxLeaseSeconds * 1_000, maxStorageMs: maxLeaseSeconds * 1_000,
                                 ...(realSsh ? { presetLaunches: [{ size: 'small', digest: digestBrokerRentalPresetLaunchV1(launch) }] } : {}) } } } satisfies BrokerEntryHeaderV1;
                         const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId),
                             { credentialValues: { token: realSsh ? nativeToken : `key-of-${offered.id}` }, configurationValues: {} });
                         const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
-                        const signature = base64(await signAccountMlDsa65(createBrokerEntrySigningInputV1(entry), ownerSeed, randomBytes));
+                        const signature = base64(await signAccountMlDsa65(createBrokerEntrySigningInputV1(entry), operatorSeed, randomBytes));
                         const saved = await sendBroker(BROKER_ENTRIES_PATH_V1, { entry, signature, sealedSecret });
                         expect(saved.statusCode).toBe(201);
                         const { entryDigest } = BrokerEntrySuccessV1Schema.parse(saved.json());
@@ -1856,7 +1854,7 @@ describe('a Broker-made computer\'s first start', () => {
         await onBrokerGuest(async () => {}, [], 'manual');
     }, 120_000);
 
-    it.each(['e2ee', 'plain'] as const)('finishes starting a registered %s computer from a second App after the sign-in expires', async accountMode => {
+    it.each(['e2ee', 'plain'] as const)('finishes starting a registered %s computer from a Home-owned provider in a second App after the sign-in expires', async accountMode => {
         await onBrokerGuest(async () => {}, [], 'manual-start-interrupted', accountMode);
     }, 120_000);
 
