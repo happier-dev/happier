@@ -1,5 +1,7 @@
 import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
+import { readInternalTaskStartTextV1 } from '../internalTasks/taskStart.js';
 import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
+import { executeInContext } from './contextActions.js';
 import { REVIEW_START_ACTION_ID } from './actionIdsReview.js';
 import { readCurrentPrepareReviewWorkspace, verifyTriagePullRequestReviewWorkspace } from './entryReviewWorkspace.js';
 import { readTriageAdmittedSourceIndexV1 } from './accountDataSources.js';
@@ -742,8 +744,14 @@ export function createTriageStartEntrySessionActionHandler(): ActionHandler<
         const prepareReviewWorkspace = input.destination.kind === 'new' && input.destination.materialization.kind === 'reviewWorkspace'
             ? await readCurrentPrepareReviewWorkspace(input.destination.materialization.request, input.prepareReviewWorkspaceSelection, context)
             : undefined;
+        let { delivery } = input;
+        if (delivery?.configuredText && delivery.text === undefined) {
+            const text = isInternalTaskReferenceV1(input.entryRef) ? await readInternalTaskStartTextV1({ executeAction: executeInContext(context) }, { signal: context.signal }) : null;
+            if (text === null) return { v: 1, type: 'creationFailed', failureCode: 'instruction_unavailable' };
+            delivery = { ...delivery, text };
+        }
         try {
-            return await startTriageEntrySessionInContext(input, context,
+            return await startTriageEntrySessionInContext({ ...input, ...(delivery === undefined ? {} : { delivery }) }, context,
                 typeof prepareReviewWorkspace === 'string' ? undefined : prepareReviewWorkspace);
         } catch (error) {
             // Nothing exists yet while creation waits; the host shows the receipt as the surface's pending approval.

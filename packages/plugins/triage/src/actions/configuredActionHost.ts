@@ -1,9 +1,10 @@
 import { PluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { runTriageConfiguredHandoffV1 } from '../sessions/configuredActionRun.js';
+import { executeInContext } from './contextActions.js';
 import { startTriageEntrySessionInContext } from './entrySession.js';
 
 type HandoffHost = Parameters<typeof runTriageConfiguredHandoffV1>[0];
@@ -18,11 +19,9 @@ export function createTriageConfiguredActionHost(context: PluginAccountActionCon
         input: JsonValue, callOptions?: ActionExecutionOptions): Promise<unknown> => {
         const options = bound ? { ...callOptions, signal: bound.signal } : callOptions;
         if (ui && options?.machineId === undefined) return await ui.executeAction(action, input, options);
-        if (typeof action !== 'string') return await context.services.actions.execute(action, input, options);
-        const request = parsePluginHostActionInvocation(action, input);
         // Preserve the ordinary approval-deferral envelope. Each domain owner
         // validates its actual result; this adapter never calls it a success.
-        return await context.services.actions.execute(request.actionId, request.input, options);
+        return await executeInContext(context)(action, input, options);
     };
     const selectFromUi = ui?.selectActionInput;
     const selectActionInput: PluginClientActionUi['selectActionInput'] = !selectFromUi

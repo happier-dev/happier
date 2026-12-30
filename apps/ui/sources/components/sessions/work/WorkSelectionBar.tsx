@@ -17,6 +17,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { WorkStateGroups } from './workProjection';
 import { projectSelectedWorkChanges } from './selectedWorkChanges';
 import { describePieceVerb, useWorkPieceVerbs, type WorkPieceOutcome, type WorkPieceVerbs } from './useWorkPieceVerbs';
+import { WorkGiveVerb } from './WorkGiveVerb';
 import { WorkPieceOutcomeTray } from './WorkPieceOutcomeTray';
 import type { WorkPiece } from './workPieces';
 import { useWorkSelection } from './workSelection';
@@ -45,16 +46,17 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
     const selection = useWorkSelection();
     const workTheme = useWorkTheme();
     const [wide, setWide] = React.useState(false);
-    const verbs = useWorkPieceVerbs({ pieces: props.pieces, selection: selection.keys, onOutcome: outcome => {
+    const items = [...props.groups.needsYou, ...props.groups.working, ...props.groups.recent];
+    const workers = items.flatMap(item => [item, ...(item.projectCommands ?? [])]);
+    const verbs = useWorkPieceVerbs({ pieces: props.pieces, selection: selection.keys, workers, onOutcome: outcome => {
         props.onOutcome(outcome);
         selection.end();
     } });
     const { lead, stop } = useWorkStops();
-    const items = [...props.groups.needsYou, ...props.groups.working, ...props.groups.recent];
     // Their addresses keep one identity while Work refreshes, so an open composer re-reads nothing.
     const held = React.useRef<ReturnType<typeof projectSelectedWorkChanges> | null>(null);
     const controls = lead && selection.selecting ? retainDeep(held.current, projectSelectedWorkChanges({
-        lead, workers: items.flatMap(item => [item, ...(item.projectCommands ?? [])]), pieces: props.pieces, selection: selection.keys,
+        lead, workers, pieces: props.pieces, selection: selection.keys,
     })) : null;
     const chosenWorkers = controls ? new Set(controls.selectedWorkerKeys) : selection.keys;
     const working = items.filter(item => !chosenWorkers.has(item.key) && item.status.bucket === 'working').length;
@@ -93,7 +95,7 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
                 ) : null}
                 <IconButton testID="work-selection-end" iconName="x" variant="plain" accessibilityLabel={t('stepIn.endSelecting')} onPress={selection.end} />
             </View>
-            <PieceVerbs verbs={verbs} total={chosenPieces.length} />
+            <PieceVerbs verbs={verbs} total={chosenPieces.length} lead={lead} />
             {lead && controls && controls.sessionTargets.length > 0 ? (
                 <BulkSessionComposer seed={{ targets: controls.sessionTargets }} bar={{
                     onDone: selection.end,
@@ -113,12 +115,16 @@ const MARKS_MIN_WIDTH = 480;
 const VERB_ICONS = { again: 'arrows-clockwise', next: 'arrow-up', accept: 'check-circle', leave: 'minus' } as const;
 
 /** What fits the chosen pieces; a number stands on it only where it doesn't fit all of them. */
-function PieceVerbs({ verbs, total }: Readonly<{ verbs: WorkPieceVerbs; total: number }>) {
+function PieceVerbs({ verbs, total, lead }: Readonly<{ verbs: WorkPieceVerbs; total: number; lead: ReturnType<typeof useWorkStops>['lead'] }>) {
     const { theme } = useUnistyles();
     if (verbs.offers.length === 0) return null;
     return (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.verbs} contentContainerStyle={styles.verbRow}>
-            {verbs.offers.map(({ verb, applies }) => (
+            {verbs.offers.map(({ verb, applies }) => verb === 'give' ? lead && (
+                <WorkGiveVerb key={verb} lead={lead} applies={applies} total={total} holderAgentIds={verbs.holderAgentIds}
+                    busy={verbs.busy === verb} disabled={verbs.busy !== null && verbs.busy !== verb}
+                    onGive={to => fireAndForget(verbs.give(to), { tag: 'WorkSelectionBar.give' })} />
+            ) : (
                 <RoundButton key={verb} testID={`work-selection-${verb}`} size="small" display="secondary" title={describePieceVerb(verb)}
                     accessibilityLabel={applies < total ? t('stepIn.coverage', { what: describePieceVerb(verb), applies, total }) : undefined}
                     leading={<Icon name={VERB_ICONS[verb]} size={14} color={theme.colors.text.secondary} />}

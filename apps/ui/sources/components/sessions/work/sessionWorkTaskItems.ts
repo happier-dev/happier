@@ -145,6 +145,8 @@ export type TaskPieceBasis = Readonly<{
     version: number;
     state: NonNullable<PluginWorkItemV1['task']>['state'];
     claimed: boolean;
+    /** Whoever has it, or brought it back last: what a new agent takes over from. */
+    attempt?: NonNullable<PluginWorkItemV1['task']>['claim'];
     returnToAccept?: number;
 }>;
 
@@ -156,6 +158,7 @@ export function readTaskPieceBases(taskItems: PresentedSessionTaskItems | null |
         if (!task || task.version === undefined || task.group) continue;
         bases.set(readWorkPieceKey({ kind: 'task', ...task.address }), {
             address: task.address, version: task.version, state: task.state, claimed: task.claim !== undefined,
+            ...(task.claim ?? task.returnedBy ? { attempt: task.claim ?? task.returnedBy } : {}),
             ...(task.returnToAccept === undefined ? {} : { returnToAccept: task.returnToAccept }),
         });
     }

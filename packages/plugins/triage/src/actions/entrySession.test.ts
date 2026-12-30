@@ -53,6 +53,7 @@ import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from './resolveResourcePro
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
 import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_DEFAULT_ACTIONS_V1, type TriageActionV1 } from '../settings/actions.js';
 import { startTriageEntrySession } from './entrySession.js';
 import { executeInternalTaskAction, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import {
@@ -1659,6 +1660,49 @@ describe('the Session-start Action a mounted header can actually press', () => {
             delivery: { kind: 'send', text: 'Fix the issue.', idempotencyKey: 'encrypted-guest', attachments: [] },
         }), { ...context, requesterAccount: { accountId: 'encrypted-guest' } })).rejects.toBe(blocked);
         expect(invoker.calls).toEqual([]);
+    });
+
+    it('starts a Task that somebody holds in a new Session with the text of the configured Task start, once', async () => {
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const old = { sessionId: 'old-helper' };
+        let row: AccountJsonKvRow = { key: 'todo.task-1', version: 4, value: { id: 'task-1', title: 'Gift card codes', done: false,
+            state: 'started', attemptBinding: old, claimedAt: 1, createdAt: 1, updatedAt: 1 } };
+        const port = {
+            read: async (key: string) => key === row.key ? row : { value: null, version: -1 }, list: async () => [row],
+            mutate: async ([next]: readonly AccountJsonKvRow[]) => {
+                row = { ...next!, version: next!.version + 1 };
+                return { success: true as const, results: [row] };
+            },
+        };
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess(), spawnSuccess()] });
+        let actions: readonly TriageActionV1[] = [];
+        const context = await createContext(collections, invoker, async (id, input) => {
+            if (id === 'tasks.internal.transition') return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+            if (typeof id === 'object') return { v: 1, availability: 'parsed', actions, revision: 'r1' };
+            return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input);
+        });
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', scope.accountId) };
+        const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
+        const run = async () => TriageStartEntrySessionResultV1Schema.parse(await handler(TriageStartEntrySessionInputV1Schema.parse({
+            ...START_INPUT_BASE, entryRef, display, workspaceMode: 'repository',
+            destination: { ...NEW_DESTINATION, materialization: { kind: 'selectedProject', directory: '/workspaces/example' } },
+            finalOpen: 'suppressed', take: { expectedVersion: 4, replaceAttempt: old },
+            delivery: { kind: 'send', configuredText: true, idempotencyKey: 'give-1', attachments: [] },
+        }), context));
+
+        // Without that text nothing starts and the old hold stands.
+        expect(await run()).toMatchObject({ type: 'creationFailed', failureCode: 'instruction_unavailable' });
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
+        expect(row).toMatchObject({ version: 4, value: { attemptBinding: old } });
+
+        const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(({ actionId }) => actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
+        actions = [{ ...fix, target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Work on it and commit.', delivery: 'compose' } }];
+        expect(await run()).toMatchObject({ type: 'linked', delivery: 'accepted' });
+        expect(JSON.stringify(invoker.callsFor('session.spawn_new').concat(invoker.callsFor('session.message.send')))).toContain('Work on it and commit.');
+        expect(row).toMatchObject({ version: 5, value: { state: 'started' } });
+        expect((row.value as { attemptBinding: unknown }).attemptBinding).not.toEqual(old);
     });
 
     it('arbitrates Fix presses from two mounted views, quiet links, and replay after a lost reply', async () => {

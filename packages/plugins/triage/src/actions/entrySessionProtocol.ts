@@ -366,6 +366,8 @@ export const TriageStartEntrySessionDeliveryV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('send'),
     /** Absent when the action names no prompt; the entry attachment still goes. */
     text: triagePromptBody.optional(),
+    /** Without a text of its own: send the one the person's configured Task start sends. For Happier's own Tasks. */
+    configuredText: defineProtocolLiteral(true).optional(),
     /**
      * Every selected entry carried by this one structured input, in reader
      * order. The primary entry is included: treating it as an implicit special

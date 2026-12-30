@@ -11,6 +11,9 @@ import { useWorkSelection, WorkSelectionProvider } from '@/components/sessions/w
 import { WorkSelectionBar } from '@/components/sessions/work/WorkSelectionBar';
 import { groupWorkByState } from '@/components/sessions/work/workProjection';
 import { WorkStopsProvider } from '@/components/sessions/work/workStops';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 
 import { HOME_BINDING, screens, useComputerNames } from './WorkViewsSpecimen';
@@ -36,6 +39,17 @@ const leftOut: WorkPieceOutcome = { verb: 'leave', left: new Map(), rows: CHOICE
 const outcome: WorkPieceOutcome = { verb: 'accept', rows: CHOICES.returned.map(({ key, title }, index) => index === 0
     ? { key, title, status: 'failed', word: t('stepIn.pieces.notAccepted'), why: t('stepIn.pieces.changed') } : { key, title, status: 'ok', word: t('stepIn.pieces.accepted') }) };
 
+/** The lead's chat on a computer that answers, so that a new agent has a place to start. */
+function useLead(): void {
+    React.useLayoutEffect(() => {
+        const { serverId } = HOME_BINDING.scope;
+        const mac = createMachineFixture({ id: 'specimen-laptop', active: true, activeAt: Date.now(), metadata: createMachineMetadataFixture({ host: 'specimen-laptop', displayName: 'Nora’s laptop', platform: 'darwin' }) });
+        storage.getState().applyMachines([mac], false, { sourceServerId: serverId });
+        const lead = createSessionFixture({ id: 'lead', serverId, metadata: { machineId: 'specimen-laptop', path: '/Users/nora/shop', host: 'specimen-laptop' } });
+        storage.setState(state => ({ sessions: { ...state.sessions, lead } }));
+    }, []);
+}
+
 function Choose({ pieces }: Readonly<{ pieces: readonly WorkPiece[] }>) {
     const { select } = useWorkSelection();
     React.useEffect(() => { select(pieces.map(({ key }) => key)); }, [pieces, select]);
@@ -46,6 +60,7 @@ function Choose({ pieces }: Readonly<{ pieces: readonly WorkPiece[] }>) {
 export function WorkPieceVerbsSpecimen({ choice }: Readonly<{ choice?: string }>) {
     const phone = useWindowDimensions().width < 700;
     useComputerNames();
+    useLead();
     const pieces = CHOICES[choice as keyof typeof CHOICES] as readonly WorkPiece[] | undefined;
     return (
         <SessionWorkSourcesProvider value={sources}><WorkSelectionProvider checksAtRest rowKeys={new Set(screens.pieces.map(({ key }) => key))}>

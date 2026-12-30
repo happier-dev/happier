@@ -57,9 +57,8 @@ import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
-import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
+import { findInternalTaskStartActionV1 } from '../../internalTasks/taskStart.js';
 import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
-import { readTriageActionIntentV1 } from '../header/entryActionControls.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
 import { parseCorpusSmartPolicy, type CorpusSmartPolicyV1 } from '../../corpus/query/smartPolicy.js';
@@ -1743,8 +1742,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // Take on a Ready row is the bulk start for that one Task: the same configured Fix, the same bar with its progress,
   // Stop and result. Only the claim is added, decided by the Task's owner.
   const takeAction = taskAudience === undefined || surface.filters.ready !== true ? undefined
-    : planTriageBulkOfferedActionsV1(configuredActions.actions, INTERNAL_TASK_DESCRIPTOR_V1.kinds.filter(kind => kind.task).map(kind => kind.workflowSubject))
-      .find(action => readTriageActionIntentV1(action) === 'fix');
+    : findInternalTaskStartActionV1(configuredActions.actions);
   const isSelecting = React.useSyncExternalStore(bulkSelection.subscribe,
     () => bulkSelection.getSnapshot().isSelectionMode, () => bulkSelection.getSnapshot().isSelectionMode);
   const { releasedClaims } = sessionActivity;

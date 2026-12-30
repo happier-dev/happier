@@ -19,14 +19,15 @@ export function WorkPieceOutcomeTray(props: Readonly<{ outcome: WorkPieceOutcome
     const [width, setWidth] = React.useState(0);
     const narrow = width < ACTIONS_BESIDE_MIN_WIDTH;
     const failed = rows.filter(({ status }) => status === 'failed');
+    const missed = rows.filter(({ status }) => status === 'failed' || status === 'unknown').length;
     const undoes = props.outcome.verb === 'leave' && props.outcome.left !== undefined;
     const aftermath = describePieceAftermath(props.outcome);
     const reasons = [...new Set(failed.flatMap(({ why }) => why ?? []))];
-    const actions = failed.length > 0 || undoes || rows.length > 1 ? (
+    const actions = missed > 0 || undoes || rows.length > 1 ? (
         <View style={styles.actions}>
-            {failed.length > 0 ? (
+            {missed > 0 ? (
                 <RoundButton testID="work-piece-outcome-retry" size="small" display="secondary" loading={props.busy}
-                    title={t('stepIn.pieces.againFor', { count: failed.length })} onPress={props.onRetry} />
+                    title={t('stepIn.pieces.againFor', { count: missed })} onPress={props.onRetry} />
             ) : null}
             {undoes ? (
                 <RoundButton testID="work-piece-outcome-undo" size="small" display="secondary" disabled={props.busy}
@@ -43,19 +44,19 @@ export function WorkPieceOutcomeTray(props: Readonly<{ outcome: WorkPieceOutcome
             <ScrollView testID="work-piece-outcome-list" style={styles.list} contentContainerStyle={styles.rows}>
                 {rows.map(({ key, title, status, word, why }) => (
                     <View key={key} style={styles.row}>
-                        <Icon name={status === 'ok' ? 'check' : status === 'failed' ? 'x' : 'minus'} size={14}
-                            color={status === 'failed' ? theme.colors.state.warning.foreground : theme.colors.text.secondary} />
+                        <Icon name={status === 'ok' ? 'check' : status === 'failed' ? 'x' : status === 'unknown' ? 'question' : 'minus'} size={14}
+                            color={status === 'failed' || status === 'unknown' ? theme.colors.state.warning.foreground : theme.colors.text.secondary} />
                         <View style={styles.words}>
                             <Text variant="body" numberOfLines={1} style={status === 'ok' ? styles.ok : null}>{title}</Text>
                             {reasons.length > 1 && why ? <Text variant="meta" style={styles.quiet}>{why}</Text> : null}
                         </View>
-                        <Text variant="body" style={status === 'failed' ? styles.failed : styles.quiet}>{word}</Text>
+                        <Text variant="body" style={status === 'failed' || status === 'unknown' ? styles.failed : styles.quiet}>{word}</Text>
                     </View>
                 ))}
             </ScrollView>
         ) : null}{narrow && actions ? <View style={styles.under}>{actions}</View> : null}</>}>
             <View style={styles.mark}>
-                {failed.length > 0 ? <View style={styles.dot} /> : <Icon name="check-circle" size={16} color={theme.colors.state.success.foreground} />}
+                {missed > 0 ? <View style={styles.dot} /> : <Icon name="check-circle" size={16} color={theme.colors.state.success.foreground} />}
             </View>
             <View style={styles.words}>
                 <Text variant="body" emphasis="semiBold" accessibilityLiveRegion="polite">{describePieceOutcome(props.outcome)}</Text>
