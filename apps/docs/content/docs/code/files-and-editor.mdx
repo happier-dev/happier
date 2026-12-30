@@ -383,6 +383,25 @@ than requiring a full-file preview.
 
 If a file has no textual diff (for example an image or binary blob), Happier avoids crashing the diff renderer and falls back to the correct preview/placeholder path instead.
 
+#### Change a price by pointing at it
+
+In the unreleased 0.3 development build, an agent can change an Excel workbook
+(`.xlsx`) that is open in Files.
+
+1. Open the workbook and select the cells you mean.
+2. Choose **Add to message**. The cells appear above your message with their
+   place in words, such as "Prices, B4 to B9".
+3. Say what should be there, for example "The third price should be €19", and
+   send. If your agent asks before it changes files, the question names the file,
+   the cell, what it holds now and the new value.
+4. The file shows the old and the new value in the cell and names a total that
+   changed because of it. Choose **Keep**, or **Undo** to put the file back.
+
+On a phone the message field opens under the file, so the cells stay in view
+while you write. If somebody else changes the file while a change is waiting,
+**Undo** leaves their work alone and says that it didn't work. Workbooks with
+macros open for reading and aren't changed.
+
 #### Use your own document editor
 
 In the unreleased 0.3 development build, you can edit a Word, Excel or
