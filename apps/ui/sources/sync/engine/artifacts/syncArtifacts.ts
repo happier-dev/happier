@@ -1,6 +1,6 @@
 import { SAVED_CONTENT_AUTHORSHIP_REQUIRED, createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deriveAccountPrivateArtifactCreateIdentityV1, derivePrivateArtifactSourceIdV1, makeOwnedLibraryArtifactIdV1, recognizesOwnedLibraryArtifactIdV1, selectOriginalArtifactContentRootV1 } from '@happier-dev/protocol/artifacts/idScope';
-import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -250,7 +250,8 @@ async function resolveArtifactDataKeys(params: {
     const publishProvenance: Array<() => void> = [];
     const recoveryRead = encryption?.beginSessionRecoveryHistoryRead();
     let currentRoot: ReturnType<Encryption['copyCurrentAccountContentRoot']> | undefined;
-    let history: ReturnType<NonNullable<ReturnType<Encryption['createAccountContentHistoryReader']>>> | undefined;
+    let history: Promise<RecoverySelectedResealHistory> | undefined;
+    let historyUnavailable = false;
     const recognizesOwnId = async (id: string, selfCopy: boolean) => {
         if (!encryption || !mayRecognizeOwnedResourceIdV1(id)) return false;
         const root = await (currentRoot ??= encryption.copyCurrentAccountContentRoot().catch(() => undefined));
@@ -258,20 +259,29 @@ async function resolveArtifactDataKeys(params: {
         const recognizes = (candidate: Uint8Array) => recognizesOwnedLibraryArtifactIdV1(candidate, id);
         if (recognizes(root)) return true;
         if (selfCopy) return false;
-        const previous = await (history ??= encryption.createAccountContentHistoryReader(undefined, recoveryRead)?.().catch(() => null)
-            ?? Promise.resolve(null));
-        return previous?.predecessorContentRoots.some(recognizes) ?? false;
+        try {
+            const previous = await (history ??= encryption.createAccountContentHistoryReader(undefined, recoveryRead)?.());
+            return previous?.predecessorContentRoots.some(recognizes) ?? false;
+        } catch (error) {
+            historyUnavailable = true;
+            throw error;
+        }
     };
     const refuse = (id: string, error: unknown) => {
         if (!params.onUnavailable || params.onUnavailable(error, id) === false) throw error;
         return false;
     };
-    const admitUnproven = async (id: string, selfCopy: boolean) =>
-        !await recognizesOwnId(id, selfCopy) || refuse(id, createActionExecuteFailureError({
+    const admitUnproven = async (id: string, selfCopy: boolean) => {
+        try {
+            if (!await recognizesOwnId(id, selfCopy)) return true;
+        } catch (error) {
+            return refuse(id, error);
+        }
+        return refuse(id, createActionExecuteFailureError({
             ok: false, errorCode: SAVED_CONTENT_AUTHORSHIP_REQUIRED, error: SAVED_CONTENT_AUTHORSHIP_REQUIRED, effectAttempted: false,
         }));
+    };
     const custody = params.credentials ? readAccountE2eeCustody(params.credentials) : encryption ? 'active' : 'absent';
-    let historyUnavailable = false;
 
     try {
     for (const artifact of artifacts) {
@@ -279,8 +289,7 @@ async function resolveArtifactDataKeys(params: {
         if (typeof envelope !== 'string' || envelope.length === 0 || isPlainArtifactDataKeyMarker(envelope)) {
             artifactDataKeys.delete(id);
             if (custody === 'active' && isPlainArtifactDataKeyMarker(envelope)) {
-                const own = await recognizesOwnId(id, false);
-                try { admitAppArtifactPlainMode({ own, custody }); }
+                try { admitAppArtifactPlainMode({ own: await recognizesOwnId(id, false), custody }); }
                 catch (error) { refuse(id, error); continue; }
             }
             resolved.set(id, null);
@@ -354,7 +363,7 @@ async function resolveArtifactDataKeys(params: {
     return resolved;
     } finally {
         (await currentRoot?.catch(() => undefined))?.fill(0);
-        clearRecoverySelectedResealHistory(await history);
+        clearRecoverySelectedResealHistory(await history?.catch(() => undefined));
         recoveryRead?.dispose();
     }
 }
@@ -2108,14 +2117,13 @@ export type CreateArtifactWithHeaderParams = {
 export type ArtifactCreationResult = Readonly<{ artifact: DecryptedArtifact; created: boolean | undefined }>;
 
 async function withArtifactCreationHistory<T>(encryption: Encryption | undefined, signal: AbortSignal | undefined,
-    use: (history: NonNullable<Awaited<ReturnType<NonNullable<ReturnType<Encryption['createAccountContentHistoryReader']>>>>> | undefined) => T,
+    use: (history: RecoverySelectedResealHistory | undefined) => T,
 ): Promise<T> {
     const readHistory = encryption?.createAccountContentHistoryReader(signal);
     const history = await readHistory?.();
     try {
         throwIfAborted(signal);
-        if (readHistory && !history) throw new HappyError('Artifact content is unavailable', false, { code: 'content_unavailable' });
-        return use(history ?? undefined);
+        return use(history);
     } finally { clearRecoverySelectedResealHistory(history); }
 }
 

@@ -196,7 +196,16 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         let resourceKeyFailureCause: ActionFailureCauseV1 | undefined;
         let materialStatus = row.entry.materialStatus;
         let storedContent = row.storedContent;
-        const ownerKeys = storedContent ? await readOwnerKeys(row.resourceId) : [];
+        const deferHistoryFailure = (error: unknown) => {
+          input.signal?.throwIfAborted();
+          resourceKeyFailureCause = projectActionFailureCauseV1(error, 'saved_secret.resource_key_open', { allowUnknownErrorCode: true });
+          materialStatus = 'temporarily_unavailable';
+          storedContent = null;
+        };
+        const ownerKeys = storedContent ? await readOwnerKeys(row.resourceId).catch(error => {
+          deferHistoryFailure(error);
+          return [];
+        }) : [];
         input.signal?.throwIfAborted();
         const needProof = ownerKeys.some(key => recognizesOwnedSavedSecretIdV1(key, row.resourceId));
         const openContent = (dataKey?: Uint8Array) => {
@@ -214,15 +223,19 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
             storedContent = null;
           }
         }
-        if (row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
+        if (!resourceKeyFailureCause && row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
           && (!ownerRepair || row.entry.relationship === 'owner' && row.entry.ownerAccountId === ownerAccountId
             && ownerRepair.revisions.get(row.resourceId) === row.entry.revision)) {
-          try {
-            const opened = await openResourceDataKey({
-              mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
-              history: input.predecessor !== 'exclude' ? history : undefined,
-            });
-            if (opened.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
+          const opened = await openResourceDataKey({
+            mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
+            history: input.predecessor !== 'exclude' ? history : undefined,
+          }).catch(error => {
+            if (error instanceof PairingContentRelinkRequiredError || error instanceof ResourceDataKeyUnavailableError) {
+              resourceKeyFailureCause = projectActionFailureCauseV1(error, 'saved_secret.resource_key_open', { allowUnknownErrorCode: true });
+            } else deferHistoryFailure(error);
+            return null;
+          });
+          if (opened?.mode === 'e2ee') {
             if (needProof && !openContent(opened.dataKey)) {
               opened.dataKey.fill(0);
               materialStatus = 'temporarily_unavailable';
@@ -243,9 +256,6 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
                 if (!resourceDataKey) opened.dataKey.fill(0);
               }
             } else resourceDataKey = opened.dataKey;
-          } catch (error) {
-            if (!(error instanceof PairingContentRelinkRequiredError || error instanceof ResourceDataKeyUnavailableError)) throw error;
-            resourceKeyFailureCause = projectActionFailureCauseV1(error, 'saved_secret.resource_key_open', { allowUnknownErrorCode: true });
           }
         }
         resources.push({
@@ -268,11 +278,9 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       }
     };
     if (credentials?.token === input.token) {
-      await runWithServerHttpBaseUrl(serverBaseUrl, () => withStoredCredentialRecoveryHistory(credentials, history => {
-        const readableHistory = history ? { ...history, read: () => history.read().catch(() => null) } : undefined;
-        return credentials.encryptionUnavailable ? openRows(undefined, readableHistory)
-          : withSavedSecretOwnerKeys(credentials, (_keys, readOwnerKeysForId) => openRows(readOwnerKeysForId, readableHistory));
-      }));
+      await runWithServerHttpBaseUrl(serverBaseUrl, () => withStoredCredentialRecoveryHistory(credentials, history =>
+        credentials.encryptionUnavailable ? openRows(undefined, history)
+          : withSavedSecretOwnerKeys(credentials, (_keys, readOwnerKeysForId) => openRows(readOwnerKeysForId, history))));
     } else {
       await openRows();
     }

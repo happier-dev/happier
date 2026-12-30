@@ -308,8 +308,8 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
       await t.store({ id: 'older', writer: t.original, title: 'Older' });
       t.home.state.historyStatus = 404;
 
-      expect(await t.resume('older')).toEqual({
-        error: new Error('Failed to decrypt session metadata. Reconnect your terminal and try again.'),
+      expect(await t.resume('older')).toMatchObject({
+        error: { code: 'account_kv_unavailable', status: 404 },
         historyReads: 1,
       });
       expect(t.launches).toEqual([]);

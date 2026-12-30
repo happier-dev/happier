@@ -1316,8 +1316,7 @@ async function readStoredProfileCredentialFile(
           if (!await allowsStoredCredentialHome(serverId)
             || !sameStoredCredentials(credentials, await readStoredCredentialsFile(path, purpose))) return null;
           const { readCliAccountPredecessorHistory } = await import('./api/client/accountKvJsonTransport');
-          return await readCliAccountPredecessorHistory({ credentials, serverBaseUrl, usage: 'fresh-authority',
-            allowUnavailableHistory: true });
+          return await readCliAccountPredecessorHistory({ credentials, serverBaseUrl, usage: 'fresh-authority' });
         });
       }
     }

@@ -66,7 +66,7 @@ describe('materializeSavedSecretResources', () => {
         expect(unavailable.entries[0]).toMatchObject({ name: null, owner: entry.owner });
     });
 
-    it('keeps current-key and historical rows usable when recovery history is offline', async () => {
+    it('keeps the current-key row usable while the historical row waits', async () => {
         const current = new Uint8Array(32).fill(17);
         const previous = new Uint8Array(32).fill(18);
         const row = (key: Uint8Array, value: string) => {
@@ -80,7 +80,7 @@ describe('materializeSavedSecretResources', () => {
         const currentRow = row(current, 'current');
         const previousRow = row(previous, 'historical');
         const readOwnerKeys = vi.fn(async (includeHistory = true) => {
-            if (includeHistory) throw new Error('history offline');
+            if (includeHistory) throw new AccountEncryptionMaterialUnavailableError('history offline');
             return [current.slice()];
         });
         const read = (resources: SavedSecretResourceMaterialV1[]) => materializeSavedSecretResources({
@@ -88,8 +88,11 @@ describe('materializeSavedSecretResources', () => {
         });
         expect((await read([currentRow])).contents.get(currentRow.entry.ref)).toMatchObject({ value: 'current' });
         expect(readOwnerKeys).toHaveBeenCalledExactlyOnceWith(false);
-        expect((await read([previousRow, currentRow])).materializedSecrets.map(secret => secret.encryptedValue.value))
-            .toEqual(['historical', 'current']);
+        const opened = await read([previousRow, currentRow]);
+        expect(opened.materializedSecrets.map(secret => secret.encryptedValue.value)).toEqual(['current']);
+        expect(opened.materialErrors[previousRow.entry.ref]).toMatchObject({
+            code: 'encryption-material-unavailable', retryable: true,
+        });
         expect(readOwnerKeys.mock.calls).toEqual([[false], [false], [true]]);
     });
 

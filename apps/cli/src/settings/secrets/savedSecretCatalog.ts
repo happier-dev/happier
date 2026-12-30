@@ -278,7 +278,10 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
       switch (resource.materialStatus) {
         case 'preparing_encrypted_access':
         case 'temporarily_unavailable':
-          return { status: 'temporarily_unavailable' };
+          return {
+            status: 'temporarily_unavailable',
+            ...(resource.resourceKeyFailureCause ? { failureCause: resource.resourceKeyFailureCause } : {}),
+          };
         case 'recipient_mode_unsupported':
           return { status: 'mode_incompatible' };
         case 'access_removed':

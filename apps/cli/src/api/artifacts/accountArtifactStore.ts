@@ -424,7 +424,7 @@ async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey:
     if (!artifactId || !mayRecognizeOwnedResourceIdV1(artifactId) || !encryption || !hasResourceContentRoot(encryption)) return false;
     const recognizes = (root: Uint8Array) => recognizesOwnedLibraryArtifactIdV1(root, artifactId);
     return withResourceContentRoot(encryption, recognizes)
-      || (!selfCopy && ((await history?.read().catch(() => null))?.predecessorContentRoots.some(recognizes) ?? false));
+      || (!selfCopy && ((await history?.read())?.predecessorContentRoots.some(recognizes) ?? false));
   };
   if (mode === 'plain') {
     const custody = readAccountE2eeCustody(credentialsInput);
@@ -1270,7 +1270,9 @@ export function createAccountArtifactStore(params: Readonly<{
       }
       if (params.deploymentReceipts && stored.id && stored.encryptionMode === 'e2ee')
         return codecForArtifactDataKey(deriveReceiptDataKey(params.deploymentReceipts, stored.id), stored.dataEncryptionKey);
-      return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, artifactDataKeyOpeningPurposesV1(stored.kindHint), history, stored.id);
+      const open = (lease: ResourceDataKeyHistory) => openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode,
+        artifactDataKeyOpeningPurposesV1(stored.kindHint), lease, stored.id);
+      return await (history ? open(history) : withPredecessorHistory(options, open));
     }
     finally { if (timing) timing.codecMs += performance.now() - startedAt; }
   };
@@ -1904,7 +1906,8 @@ export function createAccountArtifactStore(params: Readonly<{
   const projectHeaderPage = async (rows: readonly unknown[], options: Readonly<{ includeBody?: boolean; includeProvenance?: boolean; signal?: AbortSignal;
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>,
     timing: { accountModeMs: number; codecMs: number },
-    readAccountMode: (() => Promise<ConnectedServiceAccountEncryptionMode>) | undefined, history: ResourceDataKeyHistory): Promise<AccountArtifactHeader[]> => {
+    readAccountMode: (() => Promise<ConnectedServiceAccountEncryptionMode>) | undefined, history: ResourceDataKeyHistory,
+    isHistoryFailure?: (error: unknown) => boolean): Promise<AccountArtifactHeader[]> => {
     const items: AccountArtifactHeader[] = [];
     for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
       const raw = rows[rowIndex];
@@ -1944,7 +1947,7 @@ export function createAccountArtifactStore(params: Readonly<{
       } catch (error) {
         // openStored checks the persisted Account mode first. Missing Account
         // material stays request-wide; a failed per-record envelope does not.
-        if (readActionErrorCodeV1(error) === SAVED_CONTENT_AUTHORSHIP_REQUIRED
+        if (isHistoryFailure?.(error) || readActionErrorCodeV1(error) === SAVED_CONTENT_AUTHORSHIP_REQUIRED
           || error instanceof ArtifactEncryptionMaterialUnavailableError && contentCredentials.encryption) continue;
         throw error;
       }
@@ -1961,10 +1964,15 @@ export function createAccountArtifactStore(params: Readonly<{
       const knownBodyVersion = readNonnegativeSafeInteger(value.bodyVersion);
       let content: Pick<AccountArtifactHeader, 'body' | 'bodyVersion' | 'provenance'> = knownBodyVersion === null ? {} : { bodyVersion: knownBodyVersion };
       if (options.includeProvenance !== false && knownBodyVersion !== null) {
-        const provenance = readProvenance(await openProvenanceCodec({ encryptionMode: access.encryptionMode,
-          provenanceDataEncryptionKey: typeof value.provenanceDataEncryptionKey === 'string' ? value.provenanceDataEncryptionKey : null }, history),
-          typeof value.provenance === 'string' ? value.provenance : null, value.id, knownBodyVersion);
-        if (provenance) content = { ...content, provenance };
+        try {
+          const provenance = readProvenance(await openProvenanceCodec({ encryptionMode: access.encryptionMode,
+            provenanceDataEncryptionKey: typeof value.provenanceDataEncryptionKey === 'string' ? value.provenanceDataEncryptionKey : null }, history),
+            typeof value.provenance === 'string' ? value.provenance : null, value.id, knownBodyVersion);
+          if (provenance) content = { ...content, provenance };
+        } catch (error) {
+          if (isHistoryFailure?.(error)) continue;
+          throw error;
+        }
       }
       if (options?.includeBody) {
         const bodyVersion = readNonnegativeSafeInteger(value.bodyVersion);
@@ -1987,9 +1995,25 @@ export function createAccountArtifactStore(params: Readonly<{
     return items;
   };
   /** A page shares one history lease across its rows. */
-  const projectHeaderRows = (rows: readonly unknown[], options: Parameters<typeof projectHeaderPage>[1],
+  const projectHeaderRows = (rows: readonly unknown[],
+    options: Parameters<typeof projectHeaderPage>[1] & Readonly<{ allowPartialHistory?: boolean }>,
     timing: Parameters<typeof projectHeaderPage>[2], readAccountMode?: Parameters<typeof projectHeaderPage>[3]) =>
-    withPredecessorHistory(options, history => projectHeaderPage(rows, options, timing, readAccountMode, history));
+    withPredecessorHistory(options, history => {
+      if (!options.allowPartialHistory) return projectHeaderPage(rows, options, timing, readAccountMode, history);
+      // Discovery reports partial coverage for specific rows that needed this read.
+      let historyFailure: { cause: unknown } | undefined;
+      const discoveryHistory: ResourceDataKeyHistory = {
+        ...history,
+        read: () => history.read().catch(cause => {
+          historyFailure = { cause };
+          throw cause;
+        }),
+      };
+      return projectHeaderPage(rows, options, timing, readAccountMode, discoveryHistory, error => {
+        options.signal?.throwIfAborted();
+        return historyFailure !== undefined && error === historyFailure.cause;
+      });
+    });
   /** The admitted editor reuses the item's data key for content. Delivery still requires a current copy. */
   const withContentEditHistory = <T>(stored: StoredArtifact,
     options: Parameters<typeof openStoredForWrite>[1] & (Pick<UpdateReadOptions, 'requireAccountApprovalKey'> | undefined),
@@ -3042,7 +3066,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (!reference.success) throw unavailableBinary();
       const stored = await fetchStored(input.artifactId, input.signal);
       if (!stored) throw unavailableBinary();
-      const codec = await openStored(stored);
+      const codec = await openStored(stored, undefined, { signal: input.signal });
       return openArtifactBinary(input.artifactId, reference.data, codec, { signal: input.signal });
     },
     reportTemplateAcceptedVersion: async (input: ArtifactTemplateAcceptedVersionInputV1, signal?: AbortSignal,
@@ -3330,7 +3354,8 @@ export function createAccountArtifactStore(params: Readonly<{
     let accountMode: Promise<ConnectedServiceAccountEncryptionMode> | undefined;
     const readBatchAccountMode = () => accountMode ??= readAdmittedAccountMode?.()
       ?? readAccountMode({ signal, authorizationHeaders });
-    const opened = await projectHeaderRows(selected.flatMap(item => item.ok ? [item.artifact] : []), { includeBody: true, signal, authorizationHeaders }, timing, readBatchAccountMode);
+    const opened = await projectHeaderRows(selected.flatMap(item => item.ok ? [item.artifact] : []),
+      { includeBody: true, signal, authorizationHeaders, allowPartialHistory: true }, timing, readBatchAccountMode);
     signal?.throwIfAborted();
     const byId = new Map(opened.map(item => [item.artifactId, item]));
     logger.infoFile('[Artifacts] Selected body batch timing', { rows: items.length, items: opened.length,
@@ -3347,7 +3372,8 @@ export function createAccountArtifactStore(params: Readonly<{
     const { rows, nextCursor, hasUnclassified, kindCoverage } = await fetchHeaderPage(options, authorizationHeaders);
     const httpMs = performance.now() - startedAt;
     const timing = { accountModeMs: 0, codecMs: 0 };
-    const items = await projectHeaderRows(rows, { ...(options ?? {}), ...(internal ?? {}), authorizationHeaders }, timing, readAccountMode);
+    const items = await projectHeaderRows(rows,
+      { ...(options ?? {}), ...(internal ?? {}), authorizationHeaders, allowPartialHistory: true }, timing, readAccountMode);
     // One unreadable row is skipped. A page where no row states the caller's access comes from a Home that predates it.
     if (items.length === 0 && rows.length > 0 && !rows.some(row => row && typeof row === 'object' && 'access' in row)) {
       throw new ArtifactEncryptionMaterialUnavailableError();
@@ -3439,7 +3465,8 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     openAdmittedContent: async (row: unknown, signal?: AbortSignal): Promise<AccountArtifact | null> => {
       const stored = parseStoredArtifact(row);
-      return stored ? projectStoredArtifact(stored, { signal, prepareRecipients: false, includeSharedAudience: false }) : null;
+      return stored && withPredecessorHistory({ signal }, history =>
+        projectStoredArtifact(stored, { signal, prepareRecipients: false, includeSharedAudience: false }, undefined, history));
     },
     readBodies: readListBodies,
     readMany: readArtifactContents,

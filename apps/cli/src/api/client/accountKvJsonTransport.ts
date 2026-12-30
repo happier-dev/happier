@@ -76,6 +76,7 @@ export async function readCliAccountPredecessorHistory(
   }>,
 ): Promise<RecoverySelectedResealHistory | null> {
   const { admittedCurrentness, allowUnavailableHistory, ...read } = params;
+  if (!readRecoveryHistoryLocator(read.credentials.encryption)) return null;
   const settleUnavailableHistory = (error: unknown): null => {
     if (!allowUnavailableHistory) throw error;
     read.signal?.throwIfAborted();
@@ -168,6 +169,10 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
   return { mode, material, admittedWritePolicy, readPredecessorHistory: undefined };
 }
 
+function readRecoveryHistoryLocator(encryption: StoredCredentials['encryption']) {
+  return encryption && encryption.type !== 'dataKey' ? encryption.recoveryLocator : undefined;
+}
+
 /**
  * Only this invocation's ordinary Home bearer can request the Account's signed history. That includes a request this
  * computer admitted for its own person and gave its keys; a Session's own process never requests it.
@@ -176,13 +181,13 @@ function makePredecessorHistoryReader(input: Readonly<{
   credentials: StoredCredentials; serverBaseUrl: string; signal?: AbortSignal; shouldContinue?: () => boolean;
   authorizationHeaders?: Readonly<Record<string, string>>; signingKeyFingerprint: string | null | undefined;
   contentRoot: Uint8Array; rotatedContentKeyFingerprint: string;
-}>): ((signal?: AbortSignal) => Promise<RecoverySelectedResealHistory | null>) | undefined {
+}>): ((signal?: AbortSignal) => Promise<RecoverySelectedResealHistory>) | undefined {
   const { token, encryption, credentialProvenance, requesterSessionCredentialScope } = input.credentials;
   const { signingKeyFingerprint } = input;
   const accountId = readAccountIdFromToken(token);
   if (!accountId || !encryption || !signingKeyFingerprint
     || credentialProvenance === 'api_token' || requesterSessionCredentialScope?.requesterSession) return undefined;
-  const locator = encryption.type === 'dataKey' ? undefined : encryption.recoveryLocator;
+  const locator = readRecoveryHistoryLocator(encryption);
   if (!locator) return undefined;
   const authorizationHeaders = input.authorizationHeaders ?? { Authorization: `Bearer ${token}` };
   // The host carries requester metadata on Symbols alongside the HTTP proof.
@@ -204,7 +209,7 @@ function makePredecessorHistoryReader(input: Readonly<{
     const homeId = await readAuthenticatedHomeServerIdentityId({ serverUrl: input.serverBaseUrl,
       resolveAuthorizationHeaders: () => authorizationHeaders, signal });
     requireCurrent(signal);
-    if (!homeId) return null;
+    if (!homeId) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account recovery history read failed');
     const history = await readCliAccountRecoveryResealHistory({ homeId, accountId, locator,
       contentRoot: input.contentRoot, signingKeyFingerprint,
       rotatedContentKeyFingerprint: input.rotatedContentKeyFingerprint,
@@ -216,7 +221,6 @@ function makePredecessorHistoryReader(input: Readonly<{
           timeout: resolveConnectedServicesServerApiTimeoutMs(),
         });
         requireCurrent(signal);
-        if (response.status === 403 || response.status === 404) return null;
         if (response.status !== 200) throw accountKvHttpFailure(response, 'Account recovery history read failed');
         return response.data;
       },
@@ -226,6 +230,7 @@ function makePredecessorHistoryReader(input: Readonly<{
       clearRecoverySelectedResealHistory(history);
       throw error;
     }
+    if (!history) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account recovery history read failed');
     return history;
   };
 }
@@ -236,7 +241,7 @@ function makePredecessorHistoryReader(input: Readonly<{
  */
 async function readKeptKeysPredecessorHistory(params: Parameters<typeof resolveCliAccountContentStorageForIdentity>[0]) {
   const { encryption } = params.credentials;
-  const locator = encryption && encryption.type !== 'dataKey' ? encryption.recoveryLocator : undefined;
+  const locator = readRecoveryHistoryLocator(encryption);
   const { contentRoot } = resolveAccountProofKeys(params.credentials, 'historical');
   if (!params.predecessorHistoryHome || !locator || !contentRoot) return undefined;
   const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');

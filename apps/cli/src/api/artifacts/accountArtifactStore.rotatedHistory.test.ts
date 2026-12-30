@@ -4,7 +4,10 @@ import { EMPTY_ITEM_SHARE_AUDIENCE_V1, editSharedFolderV1, emptyItemSharesV1 } f
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { artifactDataKeyOpeningBindingV1, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, resolveArtifactDataKeyPurposeV1,
   REVIEW_ARTIFACT_KIND_V1, type ArtifactDataKeyOpeningPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
+import { AccountSettingsSchema, ApprovalRequestV2Schema, formatSavedSecretCatalogReferenceV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { makeOwnedSavedSecretIdV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { deriveAccountContentRootV2, deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 
@@ -86,7 +89,8 @@ async function pairedHome(home: string) {
     const { pathname } = new URL(url);
     if (pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
       boundary.historyReads += 1;
-      if (boundary.historyStatus !== 200 || (body as { homeId?: string }).homeId !== homeId) return { status: 404, data: {} };
+      if ((body as { homeId?: string }).homeId !== homeId) return { status: 404, data: {} };
+      if (boundary.historyStatus !== 200) return { status: boundary.historyStatus, data: {} };
       return { status: 200, data: account.history };
     }
     if (boundary.artifacts) return boundary.artifacts.handle('POST', pathname, body, config);
@@ -216,15 +220,113 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       const otherKey = new Uint8Array(32).fill(77);
       const underOtherKey = (value: unknown) => encodeBase64(encryptWithDataKey(decryptWithDataKey(decodeBase64(String(value)), ownKey), otherKey));
       f.artifacts.rows.set(f.artifactId, { ...row, header: underOtherKey(row.header), body: underOtherKey(row.body),
+        provenance: null, provenanceDataEncryptionKey: null,
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'other', dataKey: otherKey,
           kem: xWingDraft11Kem, recipientPublicKey: await deriveAccountXWingDraft11PublicKey(f.account.contentRoot), randomBytes })) });
 
       const refused = { code: 'saved_content_authorship_required' };
       const reader = f.store(f.withoutOriginal);
+      const current = await reader.create({ header, body: 'Current', savedBy });
+      f.artifacts.writes.length = 0;
+      f.boundary.historyReads = 0;
+      f.boundary.historyStatus = 503;
+      await expect(reader.readMany([f.artifactId, current.artifactId, f.otherId])).resolves.toMatchObject([
+        { status: 'rejected', reason: { code: 'account_kv_unavailable', status: 503 } },
+        { status: 'fulfilled', value: { body: 'Current' } },
+        { status: 'rejected', reason: { code: 'account_kv_unavailable', status: 503 } },
+      ]);
+      expect(f.boundary.historyReads).toBe(1);
+
+      const { default: axios } = await import('axios');
+      const getHome = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation((url, config) => new URL(url).pathname === '/v1/artifacts'
+        ? Promise.resolve({ status: 200, data: artifactListResponse(url,
+          [f.artifactId, current.artifactId, f.otherId].map(id => f.artifacts.rows.get(id)!)) })
+        : getHome(url, config));
+      f.boundary.historyReads = 0;
+      await expect(reader.list()).resolves.toMatchObject({ coverage: 'partial',
+        items: [{ artifactId: current.artifactId, header: { title: 'Before' } }] });
+      expect(f.boundary.historyReads).toBe(1);
+
+      f.boundary.historyStatus = 200;
       await expect(reader.update({ artifactId: f.artifactId, expectedRevision: { headerVersion: Number(row.headerVersion), bodyVersion: Number(row.bodyVersion) },
         header, body: 'After', savedBy })).rejects.toMatchObject(refused);
       await expect(reader.readKeyholdingContent(f.artifactId)).rejects.toMatchObject(refused);
+      f.artifacts.rows.set(f.artifactId, row);
+      await expect(reader.readKeyholdingContent(f.artifactId)).resolves.toMatchObject({ body: 'Before' });
+      f.boundary.historyReads = 0;
+      await expect(reader.openAdmittedContent(f.artifacts.rows.get(f.otherId))).resolves.toMatchObject({
+        body: 'Other', provenance: { savedBy },
+      });
+      expect(f.boundary.historyReads).toBe(1);
       expect(f.artifacts.writes).toEqual([]);
+    });
+  });
+
+  it('does not request Account currentness or history to open an unrecognized item with ordinary credentials', async () => {
+    await withTempDir('artifact-ordinary-account-', async home => {
+      const fixture = await retained(home);
+      const { default: axios } = await import('axios');
+      const current = await fixture.pairedStore.create({ header, body: 'Current', savedBy });
+      fixture.boundary.currentness = fixture.account.originalCurrentness;
+      const ordinary = fixture.store({ token: token('ordinary'), encryption: { type: 'legacy', secret: fixture.account.original } });
+      const requestsBeforeRead = vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(url).pathname === '/v1/account/encryption/currentness').length;
+      fixture.boundary.historyReads = 0;
+      const result = await ordinary.readMany([fixture.artifactId, current.artifactId]);
+      expect(result[0]).toMatchObject({ status: 'fulfilled', value: { body: 'Before' } });
+      const requestsAfterRead = vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(url).pathname === '/v1/account/encryption/currentness').length;
+      expect(requestsAfterRead - requestsBeforeRead).toBe(0);
+      expect(fixture.boundary.historyReads).toBe(0);
+    });
+  });
+
+  it('settles only Saved Secrets that need unavailable history and refreshes them on the next read', async () => {
+    await withTempDir('saved-secret-recovery-history-', async home => {
+      const fixture = await pairedHome(home);
+      const credentials = fixture.restored;
+      const { default: axios } = await import('axios');
+      const getHome = vi.mocked(axios.get).getMockImplementation()!;
+      const { hydrateSavedSecretCatalog } = await import('@/settings/secrets/savedSecretCatalogRead');
+      const { createSavedSecretMaterializerFromSnapshotV1 } = await import('@/settings/secrets/savedSecretCatalog');
+      const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const context = createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl: origin, isCurrent: async () => true,
+        snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+          loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) },
+      });
+      const current = deriveSavedSecretOwnerKeyV1(fixture.account.contentRoot);
+      const original = deriveSavedSecretOwnerKeyV1(deriveAccountContentRootV2(fixture.account.original));
+      const row = (ownerKey: Uint8Array, value: string) => {
+        const resourceId = makeOwnedSavedSecretIdV1(ownerKey, randomBytes);
+        const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+        const content = { v: 1 as const, name: 'Owner key', kind: 'token' as const, value };
+        return {
+          resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+          entry: { ref, name: content.name, kind: content.kind, relationship: 'owner', source: 'shared_resource',
+            ownerAccountId: accountId, revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content, ownerKeys: [ownerKey] }),
+        };
+      };
+      const resources = [row(original, 'First'), row(current, 'Current'), row(original, 'Second')];
+      vi.mocked(axios.get).mockImplementation(async (url, options) => new URL(url).pathname === SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1
+        ? { status: 200, data: { resources } }
+        : getHome(url, options));
+      const read = async () => {
+        await hydrateSavedSecretCatalog({ token: credentials.token, operationContext: context });
+        const materializer = createSavedSecretMaterializerFromSnapshotV1(context.readSnapshot()!, { operationContext: context });
+        return resources.map(resource => materializer.resolve(resource.entry.ref));
+      };
+      fixture.boundary.historyStatus = 503;
+      const unavailable = { status: 'temporarily_unavailable',
+        failureCause: { errorCode: 'account_kv_unavailable', httpStatus: 503 } };
+      expect(await read()).toMatchObject([unavailable, { status: 'ready', value: 'Current' }, unavailable]);
+      expect(fixture.boundary.historyReads).toBe(1);
+
+      fixture.boundary.historyStatus = 200;
+      expect(await read()).toMatchObject(['First', 'Current', 'Second'].map(value => ({ status: 'ready', value })));
+      expect(fixture.boundary.historyReads).toBe(2);
     });
   });
 
@@ -536,18 +638,20 @@ describe('accountArtifactStore private source ids through the Home recovery hist
       expect(boundary.historyReads).toBe(4);
 
       // No authorized original history: the typed cause, and no Artifact request.
-      const refusals: Array<[string, () => void, typeof withoutOriginal]> = [
-        ['missing history', () => { boundary.historyStatus = 404; }, withoutOriginal],
-        ['another Home', () => { boundary.historyStatus = 200; boundary.servedHome = 'srv_00000000000000000000000000000000'; }, withoutOriginal],
-        ['an API token', () => { boundary.servedHome = homeId; }, Object.defineProperty({ ...withoutOriginal }, 'credentialProvenance', { value: 'api_token' })],
-      ];
-      for (const [, arrange, credentials] of refusals) {
-        arrange();
-        boundary.artifactIds.length = 0;
-        await expect(store(credentials).writeNotice(resolvedNotice)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
-        expect(boundary.artifactIds).toEqual([]);
-      }
-      expect(boundary.historyReads).toBe(6);
+      boundary.artifactIds.length = 0;
+      boundary.historyStatus = 403;
+      await expect(store(withoutOriginal).writeNotice(resolvedNotice))
+        .rejects.toMatchObject({ code: 'not_authenticated', response: { status: 403 } });
+      boundary.historyStatus = 404;
+      await expect(store(withoutOriginal).writeNotice(resolvedNotice)).rejects.toMatchObject({ code: 'account_kv_unavailable', status: 404 });
+      boundary.historyStatus = 200;
+      boundary.servedHome = 'srv_00000000000000000000000000000000';
+      await expect(store(withoutOriginal).writeNotice(resolvedNotice)).rejects.toMatchObject({ code: 'account_kv_unavailable', status: 404 });
+      boundary.servedHome = homeId;
+      const apiToken = Object.defineProperty({ ...withoutOriginal }, 'credentialProvenance', { value: 'api_token' });
+      await expect(store(apiToken).writeNotice(resolvedNotice)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      expect(boundary.artifactIds).toEqual([]);
+      expect(boundary.historyReads).toBe(7);
     });
   });
 

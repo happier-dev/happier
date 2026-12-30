@@ -99,10 +99,10 @@ describe('a re-paired terminal after two recovery-key replacements', () => {
     await withTempDir('rotated-terminal-refusals-', async dir => {
       const f = await pairedTerminal(dir);
       f.home.state.historyStatus = 404;
-      await expect(f.read()).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      await expect(f.read()).rejects.toMatchObject({ code: 'account_kv_unavailable', status: 404 });
       f.home.state.historyStatus = 200;
       f.home.state.servedHome = 'srv_00000000000000000000000000000000';
-      await expect(f.read()).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      await expect(f.read()).rejects.toMatchObject({ code: 'account_kv_unavailable', status: 404 });
     });
   });
 });

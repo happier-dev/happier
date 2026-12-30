@@ -2,6 +2,7 @@ import { mayRecognizeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV
 import type { SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretCatalogCorruptEntryV1, SavedSecretCatalogEntryV1, SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
+import { readHomeTransportFailure } from '@/sync/http/client';
 import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
@@ -50,7 +51,7 @@ export async function materializeSavedSecretResources(params: Readonly<{
             throw error;
         }));
         if (!keys[0] || recognizesOwnedSavedSecretIdV1(keys[0], resourceId)) return keys;
-        return await (historicalOwnerKeys ??= params.readOwnerKeys(true).catch(() => keys));
+        return await (historicalOwnerKeys ??= params.readOwnerKeys(true));
     };
     const outcomes: ResourceOutcome[] = await Promise.all(params.resources.map(async (resource): Promise<ResourceOutcome> => {
         // Corrupt rows expose only row-local repair metadata and deliberately
@@ -114,12 +115,18 @@ export async function materializeSavedSecretResources(params: Readonly<{
             }) satisfies SavedSecret : null;
             return { kind: 'opened', entry, content, secret };
         } catch (error) {
+            const transportCode = readHomeTransportFailure(error);
+            const historyUnavailable = error instanceof AccountEncryptionMaterialUnavailableError;
+            const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                ? error.code : transportCode ?? 'saved_secret_material_invalid';
             return {
                 kind: 'error',
                 ref: resource.entry.ref,
-                error: Object.freeze({ kind: 'invalid', retryable: false,
-                    code: error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-                        ? error.code : 'saved_secret_material_invalid' }),
+                error: Object.freeze({
+                    kind: transportCode ? 'unreachable' : historyUnavailable ? 'unknown' : 'invalid',
+                    retryable: transportCode !== null || historyUnavailable,
+                    code,
+                }),
                 entry: Object.freeze({
                     ...unavailableEntry,
                     materialStatus: 'temporarily_unavailable',

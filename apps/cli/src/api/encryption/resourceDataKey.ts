@@ -121,7 +121,7 @@ export async function withSavedSecretOwnerKeys<T>(
       if (!mayRecognizeOwnedSavedSecretIdV1(resourceId)) return [];
       if (recognizesOwnedSavedSecretIdV1(current, resourceId)) return keys;
       return await (historicalKeys ??= withStoredCredentialRecoveryHistory(credentials, async history => {
-        const recovered = await history?.read().catch(() => null);
+        const recovered = await history?.read();
         for (const root of recovered?.predecessorContentRoots ?? []) {
           predecessors.push(deriveSavedSecretOwnerKeyV1(root));
         }

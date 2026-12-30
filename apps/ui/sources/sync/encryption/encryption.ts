@@ -528,19 +528,19 @@ export class Encryption {
     async readScopedWorkProofKeys(
         scope: Parameters<typeof deriveScopedWorkProofKeyV1>[1], signal?: AbortSignal, includeHistory = true,
     ): Promise<Uint8Array[]> {
-        return this.readContentRootChildren(root => deriveScopedWorkProofKeyV1(root, scope), signal, includeHistory, true);
+        return this.readContentRootChildren(root => deriveScopedWorkProofKeyV1(root, scope), signal, includeHistory);
     }
 
     private async readContentRootChildren(
-        derive: (root: Uint8Array) => Uint8Array, signal: AbortSignal | undefined, includeHistory: boolean, requireHistory = false,
+        derive: (root: Uint8Array) => Uint8Array, signal: AbortSignal | undefined, includeHistory: boolean,
     ): Promise<Uint8Array[]> {
         const root = await this.copyCurrentAccountContentRoot();
         if (!root) return [];
         const keys = [derive(root)];
         root.fill(0);
-        const readHistory = includeHistory && this.createAccountContentHistoryReader(signal);
+        const readHistory = includeHistory ? this.createAccountContentHistoryReader(signal) : undefined;
         try {
-            const history = readHistory ? await (requireHistory ? readHistory() : readHistory().catch(() => null)) : null;
+            const history = await readHistory?.();
             try {
                 for (const predecessor of history?.predecessorContentRoots ?? []) {
                     keys.push(derive(predecessor));
@@ -569,7 +569,14 @@ export class Encryption {
     /** Borrow authenticated predecessor custody only if current material cannot open the stored record. */
     createAccountContentHistoryReader(signal?: AbortSignal, read?: SessionRecoveryHistoryRead) {
         const fingerprint = this.rotatedContentKeyFingerprint;
-        return fingerprint ? () => this.readAdmittedAccountResealHistory(fingerprint, signal, read) : undefined;
+        if (!fingerprint) return undefined;
+        return async (): Promise<RecoverySelectedResealHistory> => {
+            const history = await this.readAdmittedAccountResealHistory(fingerprint, signal, read);
+            if (history) return history;
+            signal?.throwIfAborted();
+            if (!this.isAccountMaterialCurrent()) throw new DataKeyOpeningCancelledError();
+            throw new AccountEncryptionMaterialUnavailableError('Account recovery history could not be read');
+        };
     }
 
     openStoredAccountSettingsSecret(input: SecretStringV1): string | null {

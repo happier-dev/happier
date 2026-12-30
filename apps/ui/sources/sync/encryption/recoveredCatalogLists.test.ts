@@ -6,9 +6,11 @@ import { deriveArtifactStoredKindV1, PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happie
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { makeOwnedSavedSecretIdV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { makeOwnedLibraryArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -25,7 +27,7 @@ import { captureSessionReactionAccountLifetime, clearSessionMessageReactions, pu
     readSessionMessageReactions, readSessionMessageReactionState } from '@/sync/api/session/sessionMessageReactions';
 import { buildNewSessionFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
-import { fetchAndApplyArtifactChanges, fetchAndApplyArtifactsList } from '@/sync/engine/artifacts/syncArtifacts';
+import { decryptArtifactListItems, fetchAndApplyArtifactChanges, fetchAndApplyArtifactsList, resolveArtifactDataKey } from '@/sync/engine/artifacts/syncArtifacts';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { readHomeTransportFailure } from '@/sync/http/client';
@@ -120,7 +122,7 @@ async function catalogFixture(name: string, rotated: boolean) {
         canonicalServerUrl: url, endpoints: [{ kind: 'https', url }] } });
     const stored = await TokenStorage.setCredentialsForServerUrlWithRollback(url, { serverId: home.id }, credentials);
     if (!stored) throw new Error('Could not establish the catalog sign-in');
-    return { request, requests, credentials, home, url, previous, secretResources, dispose: () => stored.rollback() };
+    return { request, requests, credentials, home, url, previous, secretResources, rows, dispose: () => stored.rollback() };
 }
 
 it('lists an earlier Workflow title on first open with the replacement key', async () => {
@@ -182,6 +184,83 @@ it('opens earlier Documents on the next read after the history could not be fetc
         expect(rows.get('older-document-a')).toMatchObject({ title: 'Earlier notes A', isDecrypted: true });
     });
 });
+
+it('preserves the history failure while opening an earlier item without an own key copy', async () => {
+    await withCatalog('outage', true, async ({ rows, previous, requests, credentials, home, url }) => {
+        const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials });
+        const root = (await previous.copyCurrentAccountContentRoot())!;
+        const artifacts = [83, 84].map(marker => ({
+            ...rows[1]!, id: makeOwnedLibraryArtifactIdV1(root, length => new Uint8Array(length).fill(marker)),
+        }));
+        const unavailable = vi.fn<(error: unknown, id: string) => void>();
+        const list = await decryptArtifactListItems({ artifacts, credentials, encryption, artifactDataKeys: new Map(),
+            onUnavailable: unavailable });
+        expect(list.map(row => row.isDecrypted)).toEqual([false, false]);
+        expect(unavailable.mock.calls).toEqual(artifacts.map(artifact => [
+            expect.objectContaining({ code: 'encryption-material-unavailable' }), artifact.id,
+        ]));
+        expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+
+        await expect(resolveArtifactDataKey({ artifact: artifacts[0]!, credentials, encryption, artifactDataKeys: new Map() }))
+            .rejects.toSatisfy(error => readHomeTransportFailure(error) !== null);
+        expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(2);
+    });
+});
+
+it.each([{ name: 'outage', rotated: true }, { name: 'ordinary-secret', rotated: false }])(
+    'reads marked Saved Secrets with $name history', async ({ name, rotated }) => {
+        await withCatalog(name, rotated, async ({ previous, secretResources, requests, home, credentials, url }) => {
+            const encryption = (await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials }))!;
+            const root = (await previous.copyCurrentAccountContentRoot())!;
+            const previousKey = deriveSavedSecretOwnerKeyV1(root);
+            const currentKey = (await encryption.readSavedSecretOwnerKeys(undefined, false))[0]!;
+            const row = (key: Uint8Array, value: string, marker: number) => {
+                const resourceId = makeOwnedSavedSecretIdV1(key, length => new Uint8Array(length).fill(marker));
+                const ref = formatSharedSavedSecretRefV1(resourceId);
+                return { resourceId, encryptionMode: 'plain', entry: {
+                    ref, source: 'shared_resource', relationship: 'owner', name: value, kind: 'apiKey', encryptionMode: 'plain',
+                    owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: accountId, revision: 1,
+                    materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                }, recipientEnvelope: null, storedContent: sealSavedSecretResourceStoredContentV1({
+                    resourceId, mode: 'plain', ownerKeys: [key], content: { v: 1, name: value, kind: 'apiKey', value },
+                }) } satisfies SavedSecretResourceMaterialV1;
+            };
+            const old = row(previousKey, 'Earlier saved key', 81);
+            const anotherOld = row(previousKey, 'Second saved key', 82);
+            const current = row(currentKey, 'Current saved key', 83);
+            const other = row(new Uint8Array(32).fill(84), 'Other saved key', 84);
+            secretResources.push(current, ...(rotated ? [old, anotherOld] : [other]));
+            const scope = { serverId: home.id, accountId };
+            const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+            const historyReads = () => requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1).length;
+            const material = () => getSavedSecretCatalogSnapshot(scope)?.materializedSecrets.map(item => item.id);
+            await refreshSavedSecretCatalog(scope);
+
+            if (!rotated) {
+                expect(material()).toEqual([current.entry.ref, other.entry.ref]);
+                expect(historyReads()).toBe(0);
+                return;
+            }
+
+            expect(material()).toEqual([current.entry.ref]);
+            for (const resource of [old, anotherOld]) {
+                expect(getSavedSecretCatalogSnapshot(scope)?.materialErrors?.[resource.entry.ref])
+                    .toMatchObject({ code: 'encryption-material-unavailable', retryable: true });
+            }
+            expect(historyReads()).toBe(1);
+
+            await refreshSavedSecretCatalog(scope);
+            expect(material()).toEqual([current.entry.ref]);
+            expect(getSavedSecretCatalogSnapshot(scope)?.materialErrors?.[old.entry.ref])
+                .toMatchObject({ code: 'server_unreachable', retryable: true });
+            expect(historyReads()).toBe(2);
+
+            await refreshSavedSecretCatalog(scope);
+            expect(material()).toEqual([current.entry.ref, old.entry.ref, anotherOld.entry.ref]);
+            expect(historyReads()).toBe(3);
+        });
+    },
+);
 
 it('loads the earlier approval profile in Actions Settings on first open with the replacement key', async () => {
     await withCatalog('profile', true, async ({ home, requests }) => {

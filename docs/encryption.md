@@ -83,6 +83,14 @@ Older Reviews and archives sealed for
 `artifact` still open but carry no authorship, so such a Review's key isn't lent
 to another person's computer and such an archive has to be published again.
 
+After a Recovery Key replacement, a marked Artifact without an own key copy
+or a marked Saved Secret that the current key does not recognize waits if its
+predecessor keys cannot be read. The failed history read is retryable, and
+independent rows can still open. Refresh the Saved Secrets catalog or let the
+App's Artifact sync retry once the Home answers again. Running the CLI read
+again also retries the affected rows. Accounts that have kept their original
+key do not request predecessor keys for this check.
+
 A saved Trigger keeps the chosen Machine Preset and its owner in its encrypted
 context. Before a scheduled or event start acquires a computer, the controller
 opens that context and requires the same Preset from the same owner. If an
