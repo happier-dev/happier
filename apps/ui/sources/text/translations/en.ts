@@ -10728,7 +10728,7 @@ const enSession = {
       setTitle: 'Set a goal',
       setSubtitle: 'Give this session a focus so the agent stays on track.',
       setSubtitleStarts: 'The agent starts on it as soon as you set it.',
-      addBudget: '+ Add a budget limit (optional)',
+      addBudget: 'Add a budget limit (optional)',
       removeBudget: 'Remove budget',
       noUsageYet: 'No usage yet',
       tokensSuffix: ({ count }: { count: string }) => `${count} tokens`,

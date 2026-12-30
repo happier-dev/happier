@@ -519,6 +519,35 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         expect(target().value).toBe('The same everywhere');
     });
 
+    it.each([
+        ['a first Goal, while somebody else sets one', false],
+        ['another sentence, while somebody else changes it', true],
+    ])('keeps %s, and saves nothing over the other change', async (_name, existing) => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const at = (title: string, revision: string): SessionWorkStateSnapshot => ({ ...base, items: [{ ...base.items[0]!, title, revision }] });
+        const before: SessionWorkStateSnapshot = existing ? at('Sell the planters', 'r1') : { ...base, items: [], primaryItemId: null };
+        const onSetGoal = vi.fn(async () => ({ ok: true as const }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot: before, onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+        const sentence = () => findByTestId(tree, 'session-goal-objective-input', 'onChangeText').props;
+        if (existing) await press('session-goal-edit-button');
+        await act(async () => { sentence().onChangeText('Sell the last forty'); });
+        await act(async () => { tree.update(goalControlElement({ nativeGoalOwner: false, snapshot: at('Give them away', 'r2'), onSetGoal })); });
+        expect(sentence().value).toBe('Sell the last forty');
+        await press('session-goal-save-button');
+        expect(onSetGoal).not.toHaveBeenCalled();
+        expect(alert).toHaveBeenCalledWith('session.workState.notChangedTitle', 'goalControl.conditions.changedMeanwhile');
+        expect(sentence().value).toBe('Sell the last forty');
+        // Cancel shows the Goal as it is now, and a new change of it is saved.
+        await press('session-goal-cancel-edit-button');
+        await press('session-goal-edit-button');
+        expect(sentence().value).toBe('Give them away');
+        await act(async () => { sentence().onChangeText('Give them all away'); });
+        await press('session-goal-save-button');
+        expect(onSetGoal).toHaveBeenCalledWith({ objective: 'Give them all away', resumeInactiveWithInitialGoal: false }, expect.anything());
+    });
+
     it('opens the pressed line to change it, and leaves a condition nobody can answer out only after asking', async () => {
         installTriggerHost([]);
         const base = goalSnapshot();

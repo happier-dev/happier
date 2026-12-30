@@ -121,7 +121,18 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         enabled: open && continuation !== null && renderGoalControls,
     });
     const goalStart = useSessionGoalStart({ standing, start, onStarted: params.onDone ?? params.onRequestClose });
-    const [draftObjective, setDraftObjective] = React.useState(goal?.title ?? '');
+    // What the person writes belongs to the Goal they were looking at. A change made elsewhere is refused
+    // instead of lost, and never replaces their words.
+    const [edit, setEdit] = React.useState<Readonly<{
+        goal: typeof goal; objective?: string; conditions?: readonly SessionGoalConditionDraft[];
+    }> | null>(null);
+    const write = (words: Readonly<{ objective: string } | { conditions: readonly SessionGoalConditionDraft[] }>) =>
+        setEdit(current => ({ ...(current ?? { goal }), ...words }));
+    const resetEdit = React.useCallback(() => setEdit(null), []);
+    React.useEffect(() => {
+        if (open) resetEdit();
+    }, [open, resetEdit]);
+    const draftObjective = edit?.objective ?? goal?.title ?? '';
     const savedBudget = typeof goal?.tokenBudget === 'number' ? Math.trunc(goal.tokenBudget) : null;
     const [budgetEnabled, setBudgetEnabled] = React.useState(savedBudget !== null);
     const [draftBudget, setDraftBudget] = React.useState(savedBudget === null ? '' : String(savedBudget));
@@ -131,17 +142,9 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     }, [savedBudget]);
     React.useEffect(() => {
         if (open) resetBudget();
-    }, [goal?.id, open, resetBudget]);
-    // Written against the Goal the person was looking at, so a change made elsewhere is refused instead of lost.
-    const [conditionEdit, setConditionEdit] = React.useState<Readonly<{
-        goal: typeof goal; drafts: readonly SessionGoalConditionDraft[];
-    }> | null>(null);
-    const resetConditions = React.useCallback(() => setConditionEdit(null), []);
-    React.useEffect(() => {
-        if (open) resetConditions();
-    }, [goal?.id, open, resetConditions]);
-    const changedConditions = conditionEdit === null
-        ? null : goalConditionsFromDrafts(conditionEdit.goal?.conditions ?? [], conditionEdit.drafts);
+    }, [open, resetBudget]);
+    const changedConditions = edit?.conditions
+        ? goalConditionsFromDrafts(edit.goal?.conditions ?? [], edit.conditions) : null;
     const [busy, setBusy] = React.useState(false);
     // After an acknowledged set, hold a "setting goal…" pending confirmation keyed by the goal
     // signature at request time, so we can detect when the work-state actually reflects the change.
@@ -149,11 +152,6 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     // the pending state stays and only its copy softens — it never becomes an error.
     const [confirmation, setConfirmation] = React.useState(IDLE_GOAL_CONFIRMATION);
     const currentSignature = open ? goalSignature(goal) : '';
-
-    React.useEffect(() => {
-        if (!open) return;
-        setDraftObjective(goal?.title ?? '');
-    }, [goal?.title, open]);
 
     const onRequestClose = params.onRequestClose;
     const onDone = params.onDone ?? onRequestClose;
@@ -213,7 +211,8 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     // as unsaved work for the dirty-close guard.
     const trimmedBudget = draftBudget.trim();
     const budgetChanged = savedBudget !== (budgetEnabled && trimmedBudget ? Number(trimmedBudget) : null);
-    const dirty = open && !mutating && (draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged || changedConditions !== null);
+    const unsaved = draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged || changedConditions !== null;
+    const dirty = open && !mutating && unsaved;
 
     const guardedRequestClose = React.useCallback(async () => {
         const lifetime = mutationLifetimeRef.current;
@@ -374,7 +373,8 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     goal={goal}
                     goalActionCapabilityProfile={params.goalActionCapabilityProfile ?? null}
                     draftObjective={draftObjective}
-                    onDraftObjectiveChange={setDraftObjective}
+                    onDraftObjectiveChange={(objective) => write({ objective })}
+                    unsaved={unsaved}
                     budgetEnabled={budgetEnabled}
                     draftBudget={draftBudget}
                     budgetChanged={budgetChanged}
@@ -383,9 +383,9 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     onResetBudget={resetBudget}
                     conditions={{
                         ...conditionViews,
-                        drafts: conditionEdit?.drafts ?? goalConditionDrafts(goal),
-                        onDraftsChange: (drafts) => setConditionEdit(edit => ({ goal: edit ? edit.goal : goal, drafts })),
-                        onReset: resetConditions,
+                        drafts: edit?.conditions ?? goalConditionDrafts(goal),
+                        onDraftsChange: (conditions) => write({ conditions }),
+                        onReset: resetEdit,
                         onLeaveOut: leaveOutCondition,
                     }}
                     onSave={(budgetDraft) => {
@@ -404,7 +404,13 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                         }
                         if (changedConditions !== null) {
                             request.conditions = [...changedConditions];
-                            if (conditionEdit?.goal) request.expectedRevision = conditionEdit.goal.revision ?? null;
+                            if (edit?.goal) request.expectedRevision = edit.goal.revision ?? null;
+                        }
+                        // With the revision, the owner refuses. A first Goal or a sentence alone carries none.
+                        if (edit && request.expectedRevision === undefined
+                            && (edit.goal?.id !== goal?.id || edit.goal?.title !== goal?.title)) {
+                            Modal.alert(t('session.workState.notChangedTitle'), t('goalControl.conditions.changedMeanwhile'));
+                            return;
                         }
                         void runGoalMutation(request);
                     }}

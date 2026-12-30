@@ -35,6 +35,8 @@ export function SessionGoalControlContent(props: Readonly<{
     goal: SessionWorkStateItem | null;
     draftObjective: string;
     onDraftObjectiveChange: (value: string) => void;
+    /** The form holds words that aren't saved: a Goal arriving from elsewhere doesn't close it. */
+    unsaved?: boolean;
     budgetEnabled: boolean;
     draftBudget: string;
     budgetChanged: boolean;
@@ -103,7 +105,7 @@ export function SessionGoalControlContent(props: Readonly<{
     const [budgetError, setBudgetError] = React.useState(false);
 
     React.useEffect(() => {
-        setEditing(!props.goal);
+        if (props.unsaved !== true) setEditing(!props.goal);
     }, [props.goal?.id]);
 
     React.useEffect(() => {
