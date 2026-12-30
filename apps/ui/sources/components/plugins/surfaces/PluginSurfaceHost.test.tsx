@@ -11855,6 +11855,11 @@ describe('PluginSurfacePlacementHost', () => {
                     // Only a live canvas app page draws the host's Back and Machine chip itself.
                     && method !== 'openPageMachinePicker'
                     && method !== 'pageBack'
+                    // Only an HTML page inside a question proposes an answer.
+                    && method !== 'proposeAnswer'
+                    // Only a hosted file viewer puts commands into the file header.
+                    && method !== 'setHead'
+                    && method !== 'onHeadPress'
                 ),
             ),
         });
