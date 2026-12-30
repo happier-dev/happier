@@ -550,7 +550,11 @@ it('opens Review records with admitted requester custody on an installed custodi
   }));
 
 it('allows a guest-owned Workflow step to run review.prepare_round and review.settle_round under guest custody on a shared Machine while refusing cross-person and custodian borrowing', () =>
-  withConfiguredDaemonTestHome({ prefix: 'guest-workflow-review-custody-', machineId: 'machine' }, async ({ homeDir }) => {
+  withConfiguredDaemonTestHome({
+    prefix: 'guest-workflow-review-custody-',
+    machineId: 'machine',
+    env: { HAPPIER_ACTIVE_SERVER_ID: 'home', HAPPIER_SERVER_URL: 'https://home.example.test' },
+  }, async ({ homeDir }) => {
     const issueToken = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const guestToken = issueToken('guest');
     const custodianToken = issueToken('custodian');
