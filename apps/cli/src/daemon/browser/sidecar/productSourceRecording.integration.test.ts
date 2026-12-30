@@ -148,6 +148,9 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
                 return capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
                     params: { expression, returnByValue: true, awaitPromise: true, userGesture: true } });
             };
+            // Open answers before the page has loaded.
+            const pageRuns = () => vi.waitFor(async () => expect(await evaluate('ticks > 0')).toMatchObject({ result: { value: true } }), 5_000);
+            await pageRuns();
             let frames = 0;
             let liveFrames = 0;
             let rawFrames = 0;
@@ -224,6 +227,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             handle = capture.resolvePageHandle(view);
             expect(handle).not.toEqual(previousHandle);
             if (!handle) throw new Error('Reopened view is not bound');
+            await pageRuns();
             const secondBefore = secondFrames;
             const reopened = await measure('ordinary-reopen-with-two-existing-viewers');
             expect(reopened.liveFrames).toBeGreaterThan(1);
@@ -333,6 +337,8 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             if (!handle) throw new Error('Human view not bound');
             const evaluate = (expression: string) => capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
                 params: { expression, returnByValue: true, awaitPromise: true, userGesture: true } });
+            // Open answers before the page has loaded.
+            await vi.waitFor(async () => expect(await evaluate('ticks > 0')).toMatchObject({ result: { value: true } }), 5_000);
             await evaluate('new Promise(resolve=>setTimeout(resolve,500))');
             expect(images).toBeGreaterThan(1);
             const imagesBeforeRecording = images;
