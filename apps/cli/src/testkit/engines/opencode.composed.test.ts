@@ -10,6 +10,7 @@ import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import { pageOpenCodeTranscript } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/pageTranscript';
@@ -173,6 +174,132 @@ it.each([['Session', openSession], ['Run', startRun]] as const)(
     }
   }),
 );
+
+async function readBackgroundShellCards(
+  conversation: Pick<Awaited<ReturnType<typeof openSession>>, 'readAppTranscriptSources'>
+    | Pick<Awaited<ReturnType<typeof startRun>>, 'readAppTranscript' | 'readRun'>,
+  callId: string,
+) {
+  const { rows, agentState } = 'readAppTranscript' in conversation ? {
+    rows: normalizeRawMessages((await conversation.readAppTranscript()).transcript?.messages.flatMap(row =>
+      row.content.t === 'plain' ? [{
+        id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+        messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+      }] : []) ?? []),
+    agentState: null,
+  } : conversation.readAppTranscriptSources();
+  const { messages } = reducer(createReducer(), rows, agentState);
+  const sidechainId = 'readRun' in conversation ? conversation.readRun()?.sidechainId : undefined;
+  const toolId = sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId: callId }) : callId;
+  return messages.flatMap(message => message.kind === 'tool-call' && message.tool.id === toolId ? [message.tool] : []);
+}
+
+const startBackgroundShellRun = (engine: Parameters<typeof startRun>[0], text: string) =>
+  startRun(engine, text, { delegate: true, provedStarter: true });
+
+describe.each([['Session', openSession], ['Run', startBackgroundShellRun]] as const)('OpenCode V2 background shell in a %s', (_surface, start) => {
+  it.each([
+    { state: 'completed', exit: 0, cardState: 'completed', output: 'SHELL_DONE\n' },
+    { state: 'completed', exit: 7, cardState: 'error' },
+    { state: 'cancelled', exit: 143, cardState: 'error' },
+  ] as const)('settles the original card on $state (exit $exit)', result => withOpenCodeV2Engine(async engine => {
+    const conversation = await start(engine, 'Launch a background command');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const callId = engine.vendor.launchBackgroundShell('echo SHELL_DONE');
+      await engine.vendor.say('The shell has started.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      await vi.waitFor(async () => expect(await readBackgroundShellCards(conversation, callId)).toMatchObject([
+        { result: { metadata: { status: 'running' } } },
+      ]));
+      const output = 'output' in result ? result.output : undefined;
+      engine.vendor.finishBackgroundShell(callId, { state: result.state, exit: result.exit, output });
+      await vi.waitFor(async () => expect(await readBackgroundShellCards(conversation, callId)).toMatchObject([
+        { state: result.cardState, result: { metadata: { status: result.state, exit: result.exit } } },
+      ]));
+      const [card] = await readBackgroundShellCards(conversation, callId);
+      expect(card?.result).toMatchObject({ aggregated_output: output ?? '' });
+      if (result.state === 'cancelled') expect(resolveToolStatusIndicatorKind(card!)).toBe('stopped');
+    } finally { await conversation.dispose(); }
+  }));
+});
+
+it('replays a shell result from OpenCode history into the same Session card after opening again', () => withOpenCodeV2Engine(async engine => {
+  const first = await openSession(engine, 'Launch a background command');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const callId = engine.vendor.launchBackgroundShell('true');
+    await engine.vendor.say('The shell has started.');
+    await engine.vendor.finishTurn();
+    expect(await first.outcome()).toEqual(COMPLETED);
+    await vi.waitFor(async () => expect(await readBackgroundShellCards(first, callId)).toMatchObject([
+      { result: { metadata: { status: 'running' } } },
+    ]));
+    engine.vendor.finishBackgroundShell(callId, { state: 'completed', exit: 0 }, 'history-only');
+    const reopened = await first.reopen(null);
+    try {
+      await vi.waitFor(async () => expect(await readBackgroundShellCards(reopened, callId)).toMatchObject([
+        { state: 'completed', result: { metadata: { status: 'completed', exit: 0 } } },
+      ]));
+      expect(engine.vendor.syntheticPosts).toHaveLength(0);
+      await reopened.send('What happened?');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      await engine.vendor.say('The shell finished.');
+      await engine.vendor.finishTurn();
+      expect(await reopened.outcome()).toEqual(COMPLETED);
+      expect(reopened.shown()).toContain('The shell finished.');
+    } finally { await reopened.dispose(); }
+  } finally { await first.dispose(); }
+}));
+
+it('replays a shell result from OpenCode history into the same Run card after host exit', () => withOpenCodeV2Engine(async engine => {
+  const run = await startBackgroundShellRun(engine, 'Launch a background command');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const callId = engine.vendor.launchBackgroundShell('true');
+    await engine.vendor.say('The shell has started.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toEqual(COMPLETED);
+    await vi.waitFor(async () => expect(await readBackgroundShellCards(run, callId)).toMatchObject([
+      { result: { metadata: { status: 'running' } } },
+    ]));
+    engine.vendor.finishBackgroundShell(callId, { state: 'completed', exit: 0 }, 'history-only');
+    const reopened = await run.reopenAfterHostExit('What happened?');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      await engine.vendor.say('The shell finished.');
+      await engine.vendor.finishTurn();
+      expect(await reopened.outcome()).toEqual(COMPLETED);
+      await vi.waitFor(async () => expect(await readBackgroundShellCards(reopened, callId)).toMatchObject([
+        { state: 'completed', result: { metadata: { status: 'completed', exit: 0 } } },
+      ]));
+    } finally { await reopened.dispose(); }
+  } finally { await run.dispose(); }
+}));
+
+it('shows the OpenCode answer woken by a background shell without showing the internal message', () => withOpenCodeV2Engine(async engine => {
+  const session = await openSession(engine, 'Launch two background commands');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const finished = engine.vendor.launchBackgroundShell('echo SHELL_DONE');
+    const other = engine.vendor.launchBackgroundShell('sleep 5');
+    await engine.vendor.say('The commands have started.');
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toEqual(COMPLETED);
+    engine.vendor.finishBackgroundShell(finished, { state: 'completed', exit: 0, output: 'SHELL_DONE\n' }, 'wake');
+    await engine.vendor.say('One shell has finished.');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => {
+      expect(await readBackgroundShellCards(session, finished)).toMatchObject([{ result: { metadata: { status: 'completed' } } }]);
+      expect(await readBackgroundShellCards(session, other)).toMatchObject([{ result: { metadata: { status: 'running' } } }]);
+      expect(session.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : []))
+        .toContainEqual(expect.objectContaining({ type: 'text', text: 'One shell has finished.' }));
+    });
+    expect(session.shown()).not.toContain('<background-result');
+    expect(engine.vendor.prompts).toHaveLength(1);
+  } finally { await session.dispose(); }
+}));
 
 it('ends the same OpenCode background shell card after restart and queues one notice for the next turn', () => withOpenCodeV2Engine(async engine => {
   const first = await openSession(engine, 'Start an ongoing command');

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import { withGrokEngine } from './acp';
-import { openSession, startRun, withRuntimeObserver, type EngineConversation } from './host';
+import { createRunParentSession, openSession, startRun, withRuntimeObserver, type EngineConversation } from './host';
 
 const loadTimeoutMs = 60_000;
 const row = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
@@ -130,3 +130,78 @@ for (const surface of ['Session', 'retained Run'] as const) {
     }), 30_000,
   );
 }
+
+it('keeps ACP load replay out of the reopened Run transcript', () => withGrokEngine(async engine => {
+  const { vendor } = engine;
+  const priorAnswer = 'The first answer is already saved.';
+  const nextAnswer = 'The new answer after reopening.';
+  const toolCallId = 'saved-file-read';
+  const filePath = 'previous-file.txt';
+  const toolOutput = 'The saved file contents.';
+  const toolCall = {
+    sessionUpdate: 'tool_call', toolCallId, title: 'Read', kind: 'read',
+    status: 'in_progress', rawInput: { path: filePath },
+  };
+  const toolResult = { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput: toolOutput };
+  const run = await startRun(engine, 'Read the file', {
+    attached: createRunParentSession(engine), exposeDrafts: true,
+  });
+  const readRows = (conversation: EngineConversation) => {
+    const { rows, sidechainId } = conversation.readAppTranscriptSources();
+    const messages = rows.flatMap(row => row.role === 'agent' && row.sidechainId === sidechainId ? row.content : []);
+    const toolCalls = messages.flatMap(message => message.type === 'tool-call' && message.input?.path === filePath ? [message.id] : []);
+    return {
+      priorAnswers: messages.flatMap(message => message.type === 'text' && message.text.includes(priorAnswer) ? [message.text] : []),
+      toolCalls,
+      toolResults: messages.flatMap(message => message.type === 'tool-result'
+        && toolCalls.includes(message.tool_use_id) ? [{ result: message.content, isError: message.is_error }] : []),
+      nextAnswers: messages.flatMap(message => message.type === 'text' && message.text.includes(nextAnswer) ? [message.text] : []),
+    };
+  };
+  let opening: ReturnType<typeof run.reopen> | undefined;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 10_000 });
+    await vendor.acp!.notify('session/update', toolCall);
+    await vendor.acp!.notify('session/update', toolResult);
+    await vendor.say(priorAnswer);
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+
+    const priorRows = await vi.waitFor(() => {
+      const rows = readRows(run);
+      expect(rows.priorAnswers).toEqual([priorAnswer]);
+      expect(rows.toolCalls).toHaveLength(1);
+      expect(rows.toolResults).toEqual([{ result: expect.objectContaining({ output: toolOutput }), isError: false }]);
+      return rows;
+    }, { timeout: 5_000 });
+
+    const loading = vendor.holdNextLoad();
+    opening = run.reopen('Continue the work');
+    void opening.catch(() => undefined);
+    const load = await loading;
+    try {
+      expect(load.method).toBe('session/load');
+      expect(load.sessionId).toBe(vendor.prompts[0]!.conversation);
+      await load.update(row(priorAnswer));
+      await load.update(toolCall);
+      await load.update(toolResult);
+    } finally { load.finish(); }
+
+    const reopened = await opening;
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      resumed: load.sessionId, conversation: load.sessionId,
+    }), { timeout: 5_000 });
+    expect(readRows(reopened)).toEqual(priorRows);
+    await vendor.say(nextAnswer);
+    await vendor.finishTurn();
+    expect(await reopened.outcome()).toMatchObject({ status: 'completed' });
+
+    await vi.waitFor(() => {
+      expect(readRows(reopened).nextAnswers).toEqual([nextAnswer]);
+    }, { timeout: 5_000 });
+    expect(readRows(reopened)).toEqual({ ...priorRows, nextAnswers: [nextAnswer] });
+  } finally {
+    await run.dispose();
+    await (await opening?.catch(() => undefined))?.dispose();
+  }
+}), 30_000);

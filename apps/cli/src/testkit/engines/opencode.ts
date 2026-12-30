@@ -67,6 +67,9 @@ export type OpenCodeVendor = SimulatedVendor & {
   readonly syntheticPosts: readonly (Readonly<{ id: string; text: string; resume: boolean }>)[];
   readonly modelNotices: readonly string[];
   launchBackgroundShell(command: string): string;
+  finishBackgroundShell(callId: string, result: Readonly<{
+    state: 'completed' | 'error' | 'cancelled'; exit?: number; output?: string;
+  }>, delivery?: 'history-only' | 'wake'): void;
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(untilNextAssistant: Promise<void>): void;
   holdV2CancellationReportRequests(): ReadonlySet<string>;
@@ -126,7 +129,7 @@ export const withOpenCodeEngine = (
   const syntheticPosts: { id: string; text: string; resume: boolean }[] = [];
   const modelNotices: string[] = [];
   const notices = new Map<string, Readonly<{ id: string; sessionID: string; type: 'synthetic'; payload: Row; time: Row; delivery: string }>>();
-  const backgroundShells = new Map<string, Readonly<{ server: Server; sessionID: string }>>();
+  const backgroundShells = new Map<string, Readonly<{ server: Server; sessionID: string; callId: string; command: string }>>();
   const conversations = new Map<string, Message[]>();
   const managedExits = new WeakMap<Server, (order: OpenCodeExitOrder) => Promise<void>>();
   const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruptible: boolean; receivedInterrupt: boolean; settlement?: Promise<void> }>();
@@ -768,12 +771,34 @@ export const withOpenCodeEngine = (
         const input = { command, background: true };
         const output = `Command moved to the background (shell ID: ${shellID}).`;
         const metadata = { status: 'running', shellID };
-        backgroundShells.set(shellID, { server, sessionID });
+        backgroundShells.set(shellID, { server, sessionID, callId: callID, command });
         putPart(running, { type: 'tool', callID, tool: 'shell', state: { status: 'completed', input, output, metadata } });
         server.emit('session.tool.input.started', { ...call, name: 'shell' });
         server.emit('session.tool.called', { ...call, input, executed: false });
         server.emit('session.tool.success', { ...call, content: [{ type: 'text', text: output }], metadata, executed: false });
         return callID;
+      },
+      finishBackgroundShell(callId, { state, exit, output }, delivery) {
+        const entry = [...backgroundShells].find(([, shell]) => shell.callId === callId);
+        if (!entry) throw new Error(`No OpenCode shell for ${callId}`);
+        const [shellID, { server, sessionID, command }] = entry;
+        const text = `<background-result kind="shell" id="${shellID}" state="${state}" command="${command}">\n${output === undefined ? '' : `${output}\n`}</background-result>`;
+        const id = nextId('msg');
+        // OpenCode 2.7.0 native shell completion, LIVE47 row 4.
+        const metadata = { source: 'shell', shellID, jobID: shellID, state,
+          ...(exit === undefined ? {} : { exit }), truncated: false, outputLength: output?.length ?? 0 };
+        const user = store(server, sessionID, { role: 'synthetic', metadata }, [{ type: 'text', text }], id);
+        if (delivery !== 'history-only') {
+          server.emit('session.inbox.enqueued', { sessionID, inboxID: id,
+            item: { type: 'synthetic', payload: { text, metadata }, delivery: 'steer' } });
+        }
+        backgroundShells.delete(shellID);
+        if (delivery === 'wake') {
+          server.emit('session.execution.started', { sessionID });
+          server.emit('session.inbox.delivered', { sessionID, inboxID: id });
+          turn = { server, sessionID, user, assistant: beginAnswer(server, sessionID, user, MODEL),
+            model: MODEL, waiting: [], steered: [] };
+        }
       },
       freeze() {
         const { server } = readTurn();

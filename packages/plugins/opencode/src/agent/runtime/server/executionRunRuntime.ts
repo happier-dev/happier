@@ -188,6 +188,9 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     watch(listener) {
       if (!disposed) {
         if (providerIdentity) listener(providerIdentity);
+        for (const result of params.operations.readRecoveredBackgroundShellResults?.() ?? []) {
+          listener({ ...result, emittedAtMs: Date.now() });
+        }
         listeners.add(listener);
       }
       return { dispose: () => { listeners.delete(listener); } };

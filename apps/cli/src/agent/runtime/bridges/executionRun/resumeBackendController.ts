@@ -358,16 +358,6 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (writesSteps ? args.sendAcp : async () => {});
     const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
 
-    const loaded = await backend.provisionRuntime({
-      ...(providerSessionId ? { resumeRuntimeId: providerSessionId } : {}),
-      ...(wantsReplayCapture ? { captureReplay: true } : {}),
-    });
-    if (!isCurrentResumeOccurrence()) {
-      await backend.cancel(loaded.runtimeId).catch(() => {});
-      await retireResumeOccurrence();
-      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
-    }
-    resumeCtrl.runtimeId = loaded.runtimeId;
     const onMessage = createExecutionRunControllerMessageHandler({
       ctrl: resumeCtrl,
       runId: args.runId,
@@ -384,7 +374,18 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       onPublicStateUpdated: args.onPublicStateUpdated,
       onModelOutput: args.onModelOutput,
     });
+    // The resumed provider can report recovered transcript facts while opening.
     backend.subscribeMessages(onMessage);
+    const loaded = await backend.provisionRuntime({
+      ...(providerSessionId ? { resumeRuntimeId: providerSessionId } : {}),
+      ...(wantsReplayCapture ? { captureReplay: true } : {}),
+    });
+    if (!isCurrentResumeOccurrence()) {
+      await backend.cancel(loaded.runtimeId).catch(() => {});
+      await retireResumeOccurrence();
+      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
+    }
+    resumeCtrl.runtimeId = loaded.runtimeId;
     if (resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
       const attachment = args.attachRetainedRunSessionInput({
         runId: args.runId,

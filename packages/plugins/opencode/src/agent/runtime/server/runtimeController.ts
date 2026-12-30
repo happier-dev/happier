@@ -12,7 +12,7 @@ import { buildOpenCodeModesFromAgents } from '../../preflight/modes.js';
 import type { OpenCodeModelCatalogSnapshot, OpenCodeModeCatalogSnapshot, OpenCodePromptSendMeta } from './operations.js';
 import { publishOpenCodeNativeTodosWorkState } from '../workState.js';
 import type { ManagedServiceHandle, ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
-import type { OpenCodeRuntimeTurnOperations } from './operations.js';
+import type { OpenCodeBackgroundShellToolResult, OpenCodeRuntimeTurnOperations } from './operations.js';
 import { readOpenCodeTurnCheckpoint } from './turnCheckpoint.js';
 import {
   buildOpenCodeRuntimeIssue,
@@ -25,7 +25,14 @@ import {
 } from './openCodeRuntimeEvents.js';
 import type { OpenCodeServerClient, OpenCodeServerPermissionReply } from './openCodeServerClient.js';
 import { OpenCodeServerAbortTimeoutError, OpenCodeServerHttpError, OpenCodeServerUnsupportedOperationError } from './openCodeServerClient.js';
-import { OpenCodeSkillIdentityError, openCodeV2SelectionEvents, readOpenCodeV2ModelRef } from './openCodeV2Wire.js';
+import {
+  OpenCodeSkillIdentityError,
+  openCodeV2SelectionEvents,
+  readOpenCodeV2BackgroundShellInboxResult,
+  readOpenCodeV2BackgroundShellResult,
+  readOpenCodeV2ModelRef,
+  type OpenCodeV2BackgroundShellResult,
+} from './openCodeV2Wire.js';
 import { openCodeThinkingOptionId } from '../../config/thinking.js';
 import type { OpenCodeMcpRegistrationResult, OpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { OpenCodeMcpRegistrationError, resolveOpenCodeProjectedMcpToolName } from './mcpRegistration.js';
@@ -469,6 +476,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
   const retryProgress = createOpenCodeRetryProgress({ state, scope: params.scope, publish: publishRuntimeEvent });
   const publishToolPart = (part: OpenCodeToolPart, awaitingApproval = false): void | Promise<void> => {
+    if (readBackgroundShellLaunchId(part)) {
+      const key = readOpenCodeToolCallKey(part);
+      // The launch might first be seen in current-turn history after a stream gap.
+      if (state.publishedLaunchAcknowledgementKeys.has(key)) return;
+      state.publishedLaunchAcknowledgementKeys.add(key);
+      nativeToolParts.set(key, part);
+    }
     return publishOpenCodeToolPartRuntimeEvents({
       part, state, scope: params.scope,
       publishRuntimeEvent, awaitingApproval,
@@ -1008,6 +1022,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       const message = messages[index];
       const projection = classifyOpenCodeMessageForProjection(message);
+      observeBackgroundShellResult(readHistoryBackgroundShellResult(projection.info));
       if (projection.kind === 'user_transcript') {
         if (index === currentProviderUserMessageAnchorIndex && projection.messageId) {
           state.currentTurnProviderUserMessageIds.add(projection.messageId);
@@ -1388,6 +1403,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (!scopeCurrent()) return null;
           const projection = classifyOpenCodeMessageForProjection(message);
           if (isCopiedHistory(projection.createdAtMs)) continue;
+          const shellResult = readHistoryBackgroundShellResult(projection.info);
+          if (shellResult) {
+            observeBackgroundShellResult(shellResult);
+            // The following answer belongs to OpenCode's wake, not the last Happier prompt.
+            latestUserMessageOrigin = null;
+            continue;
+          }
           const messageId = projection.messageId;
           if (!messageId || compactions?.continuations.has(messageId)) continue;
           if (projection.kind === 'assistant_transcript' && nativeToolParts.size > 0) {
@@ -2329,69 +2351,108 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
+  function readBackgroundShellLaunchId(part: OpenCodeToolPart): string | null {
+    if (part.tool !== 'shell' || part.state.status !== 'completed') return null;
+    const metadata = asRecord(part.state.metadata);
+    return metadata?.status === 'running' ? readNonBlankOpaqueIdentifier(metadata.shellID) : null;
+  }
+
+  function readHistoryBackgroundShellResult(info: Readonly<Record<string, unknown>> | null): OpenCodeV2BackgroundShellResult | null {
+    return info?.synthetic === true ? readOpenCodeV2BackgroundShellResult(info.metadata, info.backgroundShellText) : null;
+  }
+
   // Shared initial resume snapshot for recovering background commands and native children.
   let earlierLaunchesHistory: readonly unknown[] | undefined;
-  const recoveredBackgroundShellCalls: string[] = [];
+  const recoveredBackgroundShellResults: OpenCodeBackgroundShellToolResult[] = [];
   const restartNoticeId = (shellId: string): string => `msg_happier_background_shell_${shellId}`;
+
+  function settleBackgroundShell(
+    part: OpenCodeToolPart,
+    native: OpenCodeV2BackgroundShellResult | null,
+    recovering = false,
+  ): void {
+    nativeToolParts.delete(readOpenCodeToolCallKey(part));
+    const result: OpenCodeBackgroundShellToolResult = {
+      kind: 'tool-result',
+      toolCallId: part.callID,
+      isError: native === null || native.state !== 'completed' || (native.exit !== undefined && native.exit !== 0),
+      output: native ? {
+        status: native.state,
+        aggregated_output: native.output ?? '',
+        metadata: { shellID: native.shellId, status: native.state, ...(native.exit === undefined ? {} : { exit: native.exit }) },
+      } : { errorCode: 'opencode_background_shell_restarted' },
+    };
+    if (recovering) recoveredBackgroundShellResults.push(result);
+    else publishRuntimeEvent({ ...result, ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: Date.now() });
+  }
+
+  function observeBackgroundShellResult(result: OpenCodeV2BackgroundShellResult | null): void {
+    if (!result) return;
+    for (const part of nativeToolParts.values()) {
+      if (part.sessionID !== state.providerSessionId || readBackgroundShellLaunchId(part) !== result.shellId) continue;
+      settleBackgroundShell(part, result);
+      return;
+    }
+  }
 
   const recoverBackgroundShells = async (sessionId: string): Promise<void> => {
     const shells = client.v2BackgroundShells;
+    if (!shells) return;
     const snapshot = params.readManagedServiceSnapshot?.();
-    const startedAtMs = snapshot?.mode === 'spawn' ? snapshot.startedAtMs : null;
-    if (!shells || !startedAtMs || params.scope.kind !== 'session') return;
+    const startedAtMs = params.scope.kind === 'session' && snapshot?.mode === 'spawn' ? snapshot.startedAtMs : null;
 
     const history = await client.sessionMessages({ sessionId, directory: params.directory });
     if (state.disposed || state.providerSessionId !== sessionId) return;
     earlierLaunchesHistory = history;
-    const nativeResults = new Set<string>();
     const notices = new Set<string>();
-    const observeSynthetic = (id: unknown, metadata: unknown): void => {
-      if (typeof id === 'string') notices.add(id);
-      const record = asRecord(metadata);
-      if (record?.source === 'shell' && typeof record.shellID === 'string'
-        && (record.state === 'completed' || record.state === 'error' || record.state === 'cancelled')) {
-        nativeResults.add(record.shellID);
-      }
+    const earlierShells = new Map<string, { part: OpenCodeToolPart; createdAtMs: number }>();
+    const settleNative = (result: OpenCodeV2BackgroundShellResult | null): void => {
+      if (!result) return;
+      const launch = earlierShells.get(result.shellId);
+      if (!launch) return;
+      earlierShells.delete(result.shellId);
+      settleBackgroundShell(launch.part, result, true);
     };
-    const observeHistory = (messages: readonly unknown[]): void => {
-      for (const message of messages) {
-        const info = asRecord(asRecord(message)?.info);
-        if (info?.synthetic === true) observeSynthetic(info.id, info.metadata);
-      }
-    };
-    observeHistory(history);
-
-    const earlierShells = new Map<string, string>();
     for (const message of history) {
-      const projection = classifyOpenCodeMessageForProjection(message);
-      if (!(projection.createdAtMs > 0 && projection.createdAtMs < startedAtMs)) continue;
+      const { info, createdAtMs } = classifyOpenCodeMessageForProjection(message);
+      if (info?.synthetic === true && typeof info.id === 'string') notices.add(info.id);
+      settleNative(readHistoryBackgroundShellResult(info));
       const parts = asRecord(message)?.parts;
       for (const rawPart of Array.isArray(parts) ? parts : []) {
         const part = readOpenCodeToolPart(rawPart);
-        if (!part || part.tool !== 'shell' || part.state.status !== 'completed') continue;
-        const metadata = asRecord(part.state.metadata);
-        const shellId = readNonBlankOpaqueIdentifier(metadata?.shellID);
-        if (metadata?.status === 'running' && shellId && !nativeResults.has(shellId)) earlierShells.set(shellId, part.callID);
+        if (!part || part.sessionID !== sessionId) continue;
+        const shellId = readBackgroundShellLaunchId(part);
+        if (!shellId) continue;
+        state.publishedLaunchAcknowledgementKeys.add(readOpenCodeToolCallKey(part));
+        earlierShells.set(shellId, { part, createdAtMs });
       }
     }
-    const missing: [string, string][] = [];
-    for (const [shellId, toolCallId] of earlierShells) {
+
+    const missing: [string, OpenCodeToolPart][] = [];
+    for (const [shellId, { part, createdAtMs }] of earlierShells) {
+      if (state.disposed || state.providerSessionId !== sessionId) return;
+      nativeToolParts.set(readOpenCodeToolCallKey(part), part);
+      // Only a replaced managed Session service can prove a command was lost.
+      if (!startedAtMs || createdAtMs <= 0 || createdAtMs >= startedAtMs) continue;
       if (notices.has(restartNoticeId(shellId))) {
-        recoveredBackgroundShellCalls.push(toolCallId);
+        settleBackgroundShell(part, null, true);
       } else if (await shells.isMissing(shellId)) {
-        missing.push([shellId, toolCallId]);
+        missing.push([shellId, part]);
       }
     }
     if (!missing.length || state.disposed || state.providerSessionId !== sessionId) return;
     // OpenCode admits the native result before releasing a settled shell.
-    for (const rawItem of await shells.readInbox(sessionId)) {
+    const inbox = await shells.readInbox(sessionId);
+    if (state.disposed || state.providerSessionId !== sessionId) return;
+    for (const rawItem of inbox) {
       const item = asRecord(rawItem);
-      if (item?.type === 'synthetic') observeSynthetic(item.id, asRecord(item.payload)?.metadata);
+      if (item?.type === 'synthetic' && typeof item.id === 'string') notices.add(item.id);
+      settleNative(readOpenCodeV2BackgroundShellInboxResult(rawItem));
     }
-    for (const [shellId, toolCallId] of missing) {
+    for (const [shellId, part] of missing) {
       if (state.disposed || state.providerSessionId !== sessionId) return;
-      if (nativeResults.has(shellId)) continue;
-      recoveredBackgroundShellCalls.push(toolCallId);
+      if (!earlierShells.has(shellId)) continue;
+      settleBackgroundShell(part, null, true);
       const noticeId = restartNoticeId(shellId);
       if (!notices.has(noticeId)) {
         await shells.queueRestartNotice(sessionId, noticeId).catch(error => {
@@ -2554,7 +2615,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
       if (!part) return;
       const inputFrame = type.endsWith('.input.started') || type.endsWith('.input.delta') || type.endsWith('.input.ended');
-      if (inputFrame || !part.nativeChildLaunch) nativeToolParts.set(key, part);
+      if (inputFrame || (!part.nativeChildLaunch && !readBackgroundShellLaunchId(part))) nativeToolParts.set(key, part);
       if (inputFrame) return;
       await handleProviderEvent({ payload: { type: 'message.part.updated', properties: { part: { type: 'tool', ...part } } } });
       return;
@@ -2572,6 +2633,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return;
     }
 
+    if (type === 'session.inbox.enqueued' && dialect === 'v2' && eventSessionId === state.providerSessionId) {
+      observeBackgroundShellResult(readOpenCodeV2BackgroundShellInboxResult(properties.item));
+      return;
+    }
     if (type === 'session.inbox.delivered' && eventSessionId && eventSessionId === state.providerSessionId) {
       const messageId = readNonBlankOpaqueIdentifier(properties.inboxID);
       if (messageId) await projectDeliveredUserMessageBestEffort(eventSessionId, messageId);
@@ -3282,7 +3347,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     },
     async openSession(request) {
       earlierLaunchesHistory = undefined;
-      recoveredBackgroundShellCalls.length = 0;
+      recoveredBackgroundShellResults.length = 0;
       if (request.kind === 'resume') {
         // OpenCode minted this id: resume the exact session, never a re-minted one.
         state.providerSessionId = readNonBlankOpaqueIdentifier(request.providerSessionId);
@@ -3405,6 +3470,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       handledPermissionRequestKeys.clear();
       retireNativeChildren();
       earlierLaunchesBeforeMs = request.kind === 'resume' ? Date.now() : null;
+      recoveredBackgroundShellResults.length = 0;
       abortPendingPermissionDecisions('OpenCode provider session reset');
       pendingPermissionRequestKeys.clear();
       handledQuestionRequestKeys.clear();
@@ -3875,7 +3941,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     async listSkills(input = {}) {
       return await client.appSkills({ directory: input.directory ?? params.directory });
     },
-    readRecoveredBackgroundShellCalls: () => recoveredBackgroundShellCalls,
+    readRecoveredBackgroundShellResults: () => recoveredBackgroundShellResults,
     readSessionIdentity() {
       return { sessionId: state.providerSessionId };
     },

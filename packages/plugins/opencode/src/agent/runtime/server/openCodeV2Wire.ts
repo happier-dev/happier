@@ -319,6 +319,36 @@ export function combineOpenCodeV2Providers(
   return parsedProviders;
 }
 
+export type OpenCodeV2BackgroundShellResult = Readonly<{
+  shellId: string;
+  state: 'completed' | 'error' | 'cancelled';
+  exit?: number;
+  output?: string;
+}>;
+
+/** Read the same provider result from a synthetic inbox item or its committed message. */
+export function readOpenCodeV2BackgroundShellResult(metadata: unknown, text: unknown): OpenCodeV2BackgroundShellResult | null {
+  const record = asRecord(metadata);
+  if (record?.source !== 'shell') return null;
+  const shellId = readNonBlankOpaqueIdentifier(record.shellID);
+  const { state, exit } = record;
+  if (!shellId || (state !== 'completed' && state !== 'error' && state !== 'cancelled')) return null;
+  // The model notification wraps the shell's output. Only its body belongs on the card.
+  const bodyStart = typeof text === 'string' ? text.indexOf('\n') : -1;
+  const closing = '\n</background-result>';
+  const output = typeof text === 'string' && text.startsWith('<background-result kind="shell" ')
+    && bodyStart > 0 && text[bodyStart - 1] === '>' && text.endsWith(closing)
+    ? text.slice(bodyStart + 1, -closing.length) : '';
+  return { shellId, state, ...(typeof exit === 'number' && Number.isInteger(exit) ? { exit } : {}),
+    ...(output ? { output } : {}) };
+}
+
+export function readOpenCodeV2BackgroundShellInboxResult(value: unknown): OpenCodeV2BackgroundShellResult | null {
+  const item = asRecord(value);
+  const payload = item?.type === 'synthetic' ? asRecord(item.payload) : null;
+  return payload ? readOpenCodeV2BackgroundShellResult(payload.metadata, payload.text) : null;
+}
+
 type NormalizedOpenCodeMessage = Readonly<{
   info: Readonly<Record<string, unknown>>;
   parts: readonly unknown[];
@@ -472,7 +502,9 @@ export function normalizeOpenCodeV2Message(params: Readonly<{
     // V1 marked provider-authored filler with `synthetic`, which the projection
     // already treats as internal.
     return {
-      info: { ...base, role: 'user', sessionID: params.sessionId, synthetic: true },
+      info: { ...base, role: 'user', sessionID: params.sessionId, synthetic: true,
+        ...(asRecord(record.metadata)?.source === 'shell' && typeof record.text === 'string'
+          ? { backgroundShellText: record.text } : {}) },
       parts: [],
     };
   }
