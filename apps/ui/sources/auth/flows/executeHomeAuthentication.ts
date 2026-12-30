@@ -958,9 +958,10 @@ async function runExecutableHomeAuthentication(
         if (options.chooseAnotherCertificate) {
             const address = certificateTarget.applicationUrl;
             const attempt = await presentHomeCertificateChoice({ address, signal: options.signal });
-            if (!attempt || options.signal?.aborted) return;
-            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            if (!attempt) return;
             trial = { address, attempt };
+            if (options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
         }
         const signIn = (provisionPlain?: true) => withApprovedHomeCertificateDispatch({
             target: certificateTarget,

@@ -780,6 +780,58 @@ describe('executeHomeAuthentication native mTLS', () => {
         },
     );
 
+    it.each(['the saved Home is forgotten', 'Welcome closes at chooser handoff'] as const)(
+        'releases the certificate choice before sign-in when %s', async decision => {
+            const gateway = 'https://edge.example.test';
+            boundary.approvedCertificateOrigin.current = gateway;
+            boundary.trial.enabled = true;
+            const home = await adoptHomeProfile({ descriptor: target.descriptor, source: 'url' });
+            const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+            const controller = new AbortController();
+            const loginWithCredentials = vi.fn();
+            const screen = await renderScreen(createElement(ModalProvider));
+            const hide = vi.mocked(Modal.hide);
+            const hideModal = hide.getMockImplementation()!;
+            const forgotten = decision === 'the saved Home is forgotten';
+            let ongoing!: ReturnType<typeof executeHomeAuthentication>;
+            await act(async () => {
+                ongoing = executeHomeAuthentication({
+                    request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
+                    loginWithCredentials,
+                    returnTo: '/',
+                    signal: controller.signal,
+                    chooseAnotherCertificate: true,
+                });
+            });
+            try {
+                await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+                if (forgotten) {
+                    await removeServerProfile(home.id);
+                } else {
+                    hide.mockImplementationOnce(id => {
+                        controller.abort();
+                        hideModal(id);
+                    });
+                }
+                await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+
+                expect(await ongoing).toEqual(forgotten
+                    ? { kind: 'certificate_failed', reason: 'destination_unavailable' }
+                    : { kind: 'handled' });
+                expect(boundary.trial.chosen).not.toBe('');
+                expect(boundary.request).not.toHaveBeenCalled();
+                expect(loginWithCredentials).not.toHaveBeenCalled();
+                expect(boundary.trial.saved).toBe('original');
+                expect(boundary.trial.cancelled).toEqual([boundary.trial.chosen]);
+            } finally {
+                controller.abort();
+                await ongoing;
+                await screen.unmount();
+                if (!forgotten) await removeServerProfile(home.id);
+            }
+        },
+    );
+
     it('continues a direct keyless certificate request through ordinary encrypted Account recovery', async () => {
         const originalOs = Platform.OS;
         Platform.OS = 'web';
