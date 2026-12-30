@@ -1786,6 +1786,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const reportText = selectedOutput !== undefined && finalProducer?.blockKind === 'action' && finalProducer.runId === runId
           ? await deps.settleFinalActionReport?.({ runId, recordId: finalProducer.recordId, result: selectedOutput, signal })
           : undefined;
+        signal?.throwIfAborted();
         const finalOutput = reportText ?? selectedOutput;
         const finalResult = selectedOutput === undefined || !finalProducer
           ? undefined

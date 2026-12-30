@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -7,7 +7,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
-import { SessionUpdatePostOutputV1Schema, type SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { SessionUpdatePostInputV1Schema, SessionUpdatePostOutputV1Schema, type SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
@@ -248,20 +248,27 @@ describe('Stop while keeping a worker report', () => {
 
   it('uses the edition returned by a Session post in a Workflow report with one stored Artifact', async () => {
     const executor = createActionExecutor(createCliActionDeps(sessionActionParams()));
+    const sourcePath = 'reports/first.txt';
+    await mkdir(join(directory, 'reports'));
+    await writeFile(join(directory, sourcePath), 'accepted bytes of first.txt');
+    const missing = report.deliverables[1]!;
+    await rm(join(directory, missing.path));
     const receipt = await executor.execute(SESSION_UPDATE_POST_ACTION_ID_V1, {
-      summary: report.summary, deliverables: report.deliverables.slice(0, 1),
+      summary: report.summary, deliverables: [{ ...report.deliverables[0]!, path: sourcePath }, missing],
     }, {
       surface: 'agent', authority: 'account_automation', actionRequestId: 'same-report', defaultSessionId: sessionId,
       actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
     });
     const [artifactId] = home.rows.keys();
-    const edition = { kind: 'artifact', artifactId, bodyVersion: 1 };
-    expect(receipt).toMatchObject({ ok: true, result: { persisted: true, deliverables: [edition] } });
-    expect(committed).toMatchObject([{ report: { deliverables: [edition] } }]);
+    const edition = { kind: 'artifact', artifactId, bodyVersion: 1, title: 'first.txt', sourcePath };
     if (!receipt.ok) throw new Error('The worker update was refused');
-    const { deliverables } = SessionUpdatePostOutputV1Schema.parse(receipt.result);
-    await rm(join(directory, filePaths[0]!));
+    const { deliverables, filesNotKept } = SessionUpdatePostOutputV1Schema.parse(receipt.result);
+    expect(deliverables).toEqual([edition]);
+    expect(filesNotKept).toEqual([{ path: missing.path, code: 'ENOENT' }]);
+    expect(committed).toMatchObject([{ report: { deliverables: [edition, { ...missing, notKept: { code: 'ENOENT' } }] } }]);
+    const repost = SessionUpdatePostInputV1Schema.parse({ summary: report.summary, deliverables });
+    await rm(join(directory, sourcePath));
 
     const settle = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
       credentials: home.credentials, accountId, machineId, serverId: 'return-home',
@@ -270,8 +277,8 @@ describe('Stop while keeping a worker report', () => {
     expect(await runWithServerHttpBaseUrl(homeUrl, () => settle({
       step: { kind: 'step', id: 'report', document: { text: 'Report', references: [], attachments: [] },
         input: [], result: { kind: 'text' } },
-      result: JSON.stringify({ summary: report.summary, deliverables }), directory, runId, recordId: 'report-step', sessionId,
-    }))).toContain(`version 1 (Artifact ${artifactId})`);
+      result: JSON.stringify(repost), directory, runId, recordId: 'report-step', sessionId,
+    }))).toContain(`first.txt, version 1 (Artifact ${artifactId})`);
     await expectStored(1, 'session');
 
     const legacyReceipt = await dispatchActionFromRpc({

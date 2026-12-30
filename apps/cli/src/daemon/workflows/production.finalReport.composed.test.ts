@@ -18,6 +18,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { openWorkflowFinalResultStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -55,8 +56,8 @@ const listDefinitions = () => [ActionDefinitionV1Schema.parse({
 
 afterEach(() => vi.restoreAllMocks());
 
-it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no project', 'foreign', 'restart', 'receipt', 'json',
-  'workspace file', 'wrong sign-in'] as const)(
+it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no project', 'foreign', 'restart', 'lost claim', 'receipt', 'json',
+  'workspace file', 'wrong sign-in', 'null requester'] as const)(
   'settles a selected Action output through the Run result (%s)', async scenario => {
     const people = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId: 'guest' },
       foreign: { accountId: 'other-owner' }, sessionId: 'unrelated-session' });
@@ -77,21 +78,34 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       return readHome(url, config);
     });
 
+    const nullRequester = scenario === 'null requester';
+    const existing = nullRequester ? await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
+      const { artifactId } = await store.create(createDocument);
+      return { artifactId, stored: { ...artifacts.rows.get(artifactId) } };
+    }) : undefined;
+    artifacts.writes.mockClear();
+    read.mockClear();
+
     const scheduled = scenario === 'automation scheduled';
     const automationCause = scheduled ? scheduledCause
       : scenario === 'automation manual' ? { kind: 'manual' as const, invokedAt: 1 } : undefined;
     const origin = automationCause ? { kind: 'automation' as const, automationId, cause: automationCause } : { kind: 'direct' as const };
     const acceptedOrigin = { kind: 'direct' as const,
       ...(scheduled ? {} : { authenticatedStarterV1: { requestRef: 'start-report', requester: { accountId, serverId } } }),
+      ...(nullRequester ? { actionRequestAttributionV1: {
+        requestRef: 'start-report', requester: null, persona: { serverId, sessionId: people.agentSession.sessionId }, origin: null,
+      } } : {}),
     };
     const finalBlock = scenario === 'receipt' ? 'create' : 'close';
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
-      { kind: 'action', id: 'create', actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: {
-        header: { kind: 'literal', value: createDocument.header },
-        body: { kind: 'literal', value: createDocument.body },
-      } },
+      ...(existing ? [] : [{ kind: 'action' as const, id: 'create', actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: {
+        header: { kind: 'literal' as const, value: createDocument.header },
+        body: { kind: 'literal' as const, value: createDocument.body },
+      } }]),
       ...(scenario === 'receipt' ? [] : [{ kind: 'action' as const, id: 'close', actionId, input: {
-        artifactId: { kind: 'result' as const, producer: { blockId: 'create', scope: { kind: 'current' as const } }, path: ['artifactId'] },
+        artifactId: existing ? { kind: 'literal' as const, value: existing.artifactId }
+          : { kind: 'result' as const, producer: { blockId: 'create', scope: { kind: 'current' as const } }, path: ['artifactId'] },
       } }]),
     ], finalOutput: { kind: 'result', producer: { blockId: finalBlock, scope: { kind: 'current' } }, path: [] } };
     const project = { machineId, directory: '/accepted/docs', checkoutRootPath: '/accepted',
@@ -126,6 +140,8 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       storage: boundary, nativeAccountId: accountId,
       resolveEncryption: async () => ({ witness: accountCurrentness, runCrypto: { mode: 'plain' } }),
     });
+    const lease = new AbortController();
+    const leaseLost = new Error('test claim lost its lease');
     const writeHome = artifacts.writes.getMockImplementation()!;
     artifacts.writes.mockImplementation(async (url, input, config) => {
       const { pathname } = new URL(url);
@@ -144,25 +160,33 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
         return { status: 200, data: { success: false, error: 'version-mismatch',
           currentHeaderVersion: current.headerVersion, currentBodyVersion: current.bodyVersion } };
       }
+      if (scenario === 'lost claim' && !lease.signal.aborted) {
+        lease.abort(leaseLost);
+        throw leaseLost;
+      }
       artifacts.rows.set(id, { ...current, header: update.header, headerVersion: headerVersion + 1,
         ...(update.provenance === undefined ? {} : { provenance: update.provenance }) });
       return { status: 200, data: { success: true, headerVersion: headerVersion + 1, bodyVersion } };
     });
-    const checks = [{ name: 'Opened the document', outcome: 'passed' }] as const;
+    const checks = [
+      { name: 'Opened the document', outcome: 'passed' },
+      { name: 'Compared its data with the source', outcome: 'failed' },
+    ] as const;
     const ordinary = { summary: 'Ordinary JSON', deliverables: [{ kind: 'preview_url', url: 'https://report-home.test/' }], value: [7, null, 'x'] };
     let artifactId = '';
     const invokeContributedAction = vi.fn(async ({ input, context }: Parameters<NonNullable<
       Parameters<typeof createActionExecutor>[0]['invokeContributedAction']>>[0]) => {
       expect(context.actionCaller).toMatchObject({ kind: 'workflowRun', runId,
         ...(automationCause ? { automation: { automationId, cause: automationCause } } : {}),
-        ...(scheduled ? {} : { authenticatedStarterV1: { requester: { accountId } } }) });
-      if (scheduled) expect(context.actionCaller).not.toHaveProperty('authenticatedStarterV1');
+        ...(scheduled || nullRequester ? {} : { authenticatedStarterV1: { requester: { accountId } } }) });
+      if (scheduled || nullRequester) expect(context.actionCaller).not.toHaveProperty('authenticatedStarterV1');
+      if (nullRequester) expect(context.actionRequestAttributionV1).toMatchObject({ requester: null });
       artifactId = String(Reflect.get(input as object, 'artifactId'));
       if (scenario === 'foreign') {
         artifacts.rows.set(artifactId, { ...artifacts.rows.get(artifactId), ownerAccountId: people.foreign.accountId, access: 'view' });
       }
       return { ok: true as const, result: scenario === 'json' ? ordinary : { summary: 'Finished', deliverables: [
-        { kind: 'artifact', artifactId, bodyVersion: 1, title: 'The document', ...(scenario === 'restart' ? {} : { checks }) },
+        { kind: 'artifact', artifactId, bodyVersion: 1, title: 'The document', checks },
         ...(scenario === 'workspace file' ? [{ kind: 'workspace_file', sessionId: people.agentSession.sessionId, path: 'report.md' }] : []),
       ] } };
     });
@@ -208,10 +232,27 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     const claim = () => ({ runId, attempt: 0, expectedRevision: boundary.run().revision, acceptedEnvelope, accountCurrentness,
       ...(automationCause ? { automationId, automationCause, causeWorkDepth: 0 } : {}) });
     const header = (id = artifactId) => decodePlainArtifactStoredContent(String(artifacts.rows.get(id)?.header));
+    const expectStoredChecks = () => {
+      const provenance = artifacts.rows.get(artifactId)?.provenance;
+      expect(provenance).toEqual(expect.any(String));
+      expect(decodePlainArtifactStoredContent(String(provenance))).toMatchObject({
+        artifactId, bodyVersion: 1, provenance: { checks: { items: checks } },
+      });
+    };
+    let firstReturn: ReturnType<typeof readArtifactReturnedV1> = null;
     if (scenario === 'restart') {
       await expect(coordinate(claim())).rejects.toBe(interrupted);
       expect(boundary.resultEnvelope()).toBeNull();
-      expect(readArtifactReturnedV1(header()), JSON.stringify(log.mock.calls)).toMatchObject({ by: { kind: 'workflow_run', id: runId }, bodyVersion: 1 });
+      firstReturn = readArtifactReturnedV1(header());
+      expect(firstReturn, JSON.stringify(log.mock.calls)).toMatchObject({ by: { kind: 'workflow_run', id: runId }, bodyVersion: 1 });
+      expectStoredChecks();
+    }
+
+    if (scenario === 'lost claim') {
+      await expect(coordinate({ ...claim(), signal: lease.signal })).rejects.toBe(leaseLost);
+      expect(boundary.resultEnvelope()).toBeNull();
+      expect(boundary.run().state).toBe('running');
+      expect(readArtifactReturnedV1(header())).toBeNull();
     }
 
     const outcome = await coordinate(claim());
@@ -229,6 +270,14 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       expect(JSON.stringify(persisted.content.result)).toBe(JSON.stringify({ kind: 'json', value: scenario === 'json' ? ordinary
         : { artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 } } }));
       expect(readArtifactReturnedV1(header(id))).toBeFalsy();
+    } else if (existing) {
+      expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', {
+        code: 'workflow_report_requester_account_mismatch',
+      });
+      expect(artifactId).toBe(existing.artifactId);
+      expect(artifacts.rows.get(artifactId)).toEqual(existing.stored);
+      expect(readArtifactReturnedV1(header())).toBeNull();
+      expect(read.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/artifacts'))).toEqual([]);
     } else if (scenario === 'foreign' || scenario === 'wrong sign-in') {
       expect(persisted.content.result).toEqual({ kind: 'text', value: 'Finished\nThe document: It couldn’t be added to the results.' });
       expect(readArtifactReturnedV1(header())).toBeFalsy();
@@ -243,16 +292,17 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       else expect(header()).toHaveProperty('projectKey', 'accepted-project');
       expect(readArtifactReturnedV1(header())?.by).toEqual({ kind: 'workflow_run', id: runId });
       expect(readArtifactReturnedV1(header())?.forSessionId).toBeUndefined();
-      if (scenario !== 'restart') {
-        const provenance = artifacts.rows.get(artifactId)?.provenance;
-        expect(provenance).toEqual(expect.any(String));
-        expect(decodePlainArtifactStoredContent(String(provenance))).toMatchObject({
-          artifactId, bodyVersion: 1, provenance: { checks: { items: checks } },
-        });
+      expectStoredChecks();
+      if (scenario === 'restart') {
+        expect(readArtifactReturnedV1(header())).toEqual(firstReturn);
+        expect(artifacts.rows.get(artifactId)?.bodyVersion).toBe(1);
       }
     }
     const mutations = artifacts.writes.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/artifacts') && new URL(url).pathname !== '/v1/artifacts/read');
-    expect(mutations).toHaveLength(['receipt', 'json', 'foreign', 'wrong sign-in'].includes(scenario) ? 1 : 2);
+    const expectedWrites = existing ? 0
+      : scenario === 'lost claim' || scenario === 'restart' ? 3
+        : ['receipt', 'json', 'foreign', 'wrong sign-in'].includes(scenario) ? 1 : 2;
+    expect(mutations).toHaveLength(expectedWrites);
     for (const [url, , config] of mutations) {
       expect(new URL(url).origin).toBe(serverHttpBaseUrl);
       expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);

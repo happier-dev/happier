@@ -15,7 +15,7 @@ import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarati
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
-import { keepReportFiles } from '@/session/services/keepReportFiles';
+import { isVersionedArtifact, keepReportFiles } from '@/session/services/keepReportFiles';
 import type { createCliArtifactsActionDeps } from '../actions/cliActionDeps/artifacts';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -146,8 +146,10 @@ export function createCliMetadataActionDeps(
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
       // App clients parse the older strict receipt over Session RPC.
       const workerReply = context.surface === 'agent' || context.surface === 'mcp' || context.surface === 'voice';
-      const deliverables = workerReply ? report.deliverables?.flatMap(ref => ref.kind === 'artifact' && ref.bodyVersion !== undefined
-        ? [{ kind: ref.kind, artifactId: ref.artifactId, bodyVersion: ref.bodyVersion }]
+      const deliverables = workerReply ? report.deliverables?.flatMap(ref => isVersionedArtifact(ref)
+        ? [{ kind: ref.kind, artifactId: ref.artifactId, bodyVersion: ref.bodyVersion,
+          ...(ref.title !== undefined ? { title: ref.title } : {}),
+          ...(ref.sourcePath !== undefined ? { sourcePath: ref.sourcePath } : {}) }]
         : []) : undefined;
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true,
         ...(workerReply && filesNotKept ? { filesNotKept } : {}),
