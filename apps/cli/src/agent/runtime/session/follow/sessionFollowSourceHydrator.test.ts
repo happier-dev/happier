@@ -1,4 +1,5 @@
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionFollowUpdateEnvelopeV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
 import type { SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol';
@@ -387,6 +388,36 @@ describe('Session Follow source hydrator', () => {
     expect(acknowledgements[0]).toMatchObject({ localInputId: 'accepted-notice', consumed: observed });
   });
 
+  it('hydrates the exact admitted quiet notice for the lead', async () => {
+    const summary = 'The helper is still working on the draft.';
+    const original = {
+      id: 'quiet-row', localId: 'quiet-original', seq: 2, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+      content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: {
+        type: 'helper-quiet-v1', summary, permissionCeiling: 'default',
+        requester: { requestRef: 'turn', requester: null, persona: { serverId: 'home', sessionId: 'source' }, origin: null },
+      } } } },
+    } satisfies SessionMessagePageRowV1;
+    const hydrate = createSessionFollowSourceHydrator({
+      session: destinationSession,
+      credentials: { token: 'token', encryption: null },
+      deps: {
+        resolveSourceTransport: async () => plainSourceTransport(),
+        fetchTranscriptPage: async () => ({ messages: [original], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }),
+        projectSourceAwareness: () => awareness,
+      },
+    });
+    const envelope = await hydrate({
+      signal: new AbortController().signal,
+      observation: { kind: 'admitted_input', localInputId: 'accepted-quiet', effectiveDelivery: 'wake',
+        sourceSessionId: 'source', destinationSessionId: 'destination',
+        delivered: observation.delivered, observed: { ...observation.delivered, transcriptSeq: 2 },
+        delivery: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: 'helper_quiet' },
+          original: { sourceSessionId: 'source', sourceMessage: { localId: 'quiet-original', seq: 2 } } }) },
+    });
+    expect(envelope?.workerUpdate).toMatchObject({
+      ownerState: 'running', result: summary, transcriptPointer: { kind: 'session', sessionId: 'source', seq: 2 },
+    });
+  });
   it('represents an admitted original report and its deliverables without consuming a later report or terminal turn', async () => {
     const reportText = 'Complete published report é😀'.repeat(240);
     const hydrate = createSessionFollowSourceHydrator({

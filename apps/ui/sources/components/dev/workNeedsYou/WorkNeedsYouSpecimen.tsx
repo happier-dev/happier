@@ -285,7 +285,7 @@ function GroupScene() {
         />
       ))}
       <SessionWorkSourcesProvider value={sources}>
-        <SessionWorkerQuestion sessionId="bot-rc" scopeId={null} />
+        <SessionWorkerQuestion scopeId={null} sources={sources} needsYou={WORK_GROUPS.needsYou} />
       </SessionWorkSourcesProvider>
     </>
   );

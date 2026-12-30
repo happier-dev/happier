@@ -576,7 +576,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             : null
         : null;
       let workerText: Readonly<{ text: string; seq: number; agentId?: string }> | null = null;
-      const quietOriginal = isManager && 'kind' in observation && 'event' in observation.delivery
+      const quietOriginal = 'kind' in observation && 'event' in observation.delivery
         && observation.delivery.event.kind === 'helper_quiet' && 'sourceMessage' in observation.delivery.original
         ? observation.delivery.original.sourceMessage : null;
       let quietReport: Readonly<{ text: string; seq: number }> | null = null;

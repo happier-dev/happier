@@ -40,7 +40,7 @@ export function createScopedSessionFollowTransport(input: Readonly<{
           || kept.attribution.installationId !== binding.installationId || kept.homeServerIdentityId !== binding.serverIdentityId) return null;
         // The signed source Start serves only the exact Session hosted here. Require the
         // destination's current relation grant before reading any of that Session's data.
-        const routes: SessionFollowSessionPendingObservationV1[] = [];
+        const routes: Exclude<SessionFollowSessionPendingObservationV1, { relation: 'rule' }>[] = [];
         let key: Uint8Array | undefined;
         try {
           for (const route of observations) {

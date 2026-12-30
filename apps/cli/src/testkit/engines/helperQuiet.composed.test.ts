@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { redactSessionMessageContentSecrets } from '@happier-dev/agent-session-host/transcriptContentProtection';
 import { readOpenedSessionFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowOriginalV1';
 import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { requireTranscriptMessageAppendProvenance } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -130,6 +131,9 @@ it('wakes a lead once per silent stretch and carries the helper’s requester af
         const originalRow = retained.find(row => Array.isArray(row) && row[1]?.type === 'helper-quiet-v1');
         if (!Array.isArray(originalRow)) throw new Error('The active Session owed a committed Follow original');
         const envelope = buildAcpAgentMessageEnvelope({ provider: 'happier', body: originalRow[1] });
+        expect(requireTranscriptMessageAppendProvenance(originalRow[2].provenance)).toEqual({
+          kind: 'non_dependent', source: 'background',
+        });
         const opened = redactSessionMessageContentSecrets(envelope, () => '[masked]');
         expect(opened).toEqual(buildAcpAgentMessageEnvelope({ provider: 'happier',
           body: { ...originalRow[1], summary: '[masked]' } }));

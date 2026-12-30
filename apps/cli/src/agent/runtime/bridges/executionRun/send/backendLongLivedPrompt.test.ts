@@ -699,9 +699,7 @@ describe('sendBackendLongLivedRun (resume)', () => {
       writeActivityMarker: async () => undefined,
     });
 
-    expect(res.ok).toBe(false);
-    expect(res.errorCode).toBe('execution_run_not_allowed');
-    expect(res.error).toBe('Turn limit exceeded');
+    expect(res).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'Turn limit exceeded' });
   });
 
   it('checks connected-service generation after resume and before sending to the provider', async () => {

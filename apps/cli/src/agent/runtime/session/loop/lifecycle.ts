@@ -539,7 +539,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           ? witness.causalPermissionAuthority?.admittedPermissionCeiling ?? 'default' : 'default';
         void session.enqueueAgentMessageCommitted('happier', {
           type: 'helper-quiet-v1', summary: formatHelperQuietForLead(redactTranscriptSecrets(evidence)), requester, permissionCeiling,
-        }, { localId: randomUUID() }).then(result => result.whenCommitted)
+        }, { localId: randomUUID(), provenance: { kind: 'non_dependent', source: 'background' } })
+          .then(result => result.whenCommitted)
           .catch(() => logger.debug('[Session Follow] Quiet occurrence could not be retained'));
       },
     });
