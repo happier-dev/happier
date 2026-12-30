@@ -18,8 +18,8 @@ clear answer about whether a feature is available, it treats it as unavailable.
 That is why a feature can seem to vanish when a server is unreachable, and why
 a misconfigured self-hosted server hides features rather than half-enabling them.
 
-There are 166 features in the catalog. 30 of them have a switch you can
-reach; the other 136 are decided before you get there.
+There are 167 features in the catalog. 30 of them have a switch you can
+reach; the other 137 are decided before you get there.
 
 ## Features you can turn on yourself
 
@@ -156,6 +156,7 @@ behaviour but still needs the server to advertise the capability.
 | `machines.restrictedChoice` | Offer Restricted as a selectable Machine access class (choice only). | server | `machines` | — |
 | `machines.rpc` | Machine RPC direct-route control plane. | client | `machines` | — |
 | `machines.rpc.directPeer` | Direct peer machine RPC capability. | server | `machines.rpc` | `HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED` |
+| `machines.sessionHelperAccountLoans` | Optional Connected Account grants at encrypted scoped Session start. | server | `machines` | — |
 | `machines.transfer` | Same-account machine transfer control plane. | client | `machines` | — |
 | `machines.transfer.directPeer` | Direct peer machine transfer capability. | server | `machines.transfer` | `HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED` |
 | `machines.transfer.serverRouted` | Server-routed machine transfer fallback capability. | server | `machines.transfer` | `HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__ENABLED` |
