@@ -26,7 +26,6 @@ export const askSomebody = createAskSomebodyTranslations({
     },
     otherAccount: "屬於其他人，對方也能看到這些內容",
     somebodyElse: "其他對象…",
-    somebodyElseDescription: "你的所有代理、工作階段、機器人和聯絡人",
     somebodyElseTitle: "想請誰看看？",
     nobody: "現在沒有可以幫忙看的對象。",
     sendMode: "由誰傳送回答",

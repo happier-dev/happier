@@ -26,7 +26,6 @@ export type AskSomebodyCopy = Readonly<{
     /** Joined after the reading line. */
     otherAccount: string;
     somebodyElse: string;
-    somebodyElseDescription: string;
     somebodyElseTitle: string;
     nobody: string;
     sendMode: string;

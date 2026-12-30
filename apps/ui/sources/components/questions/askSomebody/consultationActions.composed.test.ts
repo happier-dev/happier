@@ -295,6 +295,17 @@ it.each(['invite', 'post'] as const)("goes on after the %s of somebody else's Bo
     expect(sent('/messages')).toHaveLength(step === 'invite' ? 1 : 2);
 });
 
+it("says an agent whose start never came back is not known, instead of asking for an approval nobody can give", async () => {
+    const { serverId, scope, input } = await fixture();
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { status: 409, body: { error: 'outcome_unknown' } });
+    const asked = await createConsultationActions(scope).ask({ ...input, share: false, adviser: { kind: 'agent', name: 'Codex',
+        selection: { kind: 'model', launch: { executionTarget: { serverId, machineId: 'machine-a' }, directory: { kind: 'path', path: '/workspace' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } } });
+    expect(asked).toMatchObject({ ok: false, failure: { errorCode: 'outcome_unknown' }, consultation: { state: 'notConfirmed' } });
+    expect(homes.requests.filter(row => row.method === 'POST' && row.path.endsWith('/messages'))).toHaveLength(0);
+});
+
 it.each([false, true])('asking again starts with sharing off (storage interrupted: %s)', async storageInterrupted => {
     const { serverId, scope, input } = await fixture();
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { conversations: { enabled: true } } } });

@@ -84,8 +84,9 @@ async function admitQuestions(scope: ServerAccountScope, occurrences: readonly P
     });
 }
 
-function discussionFailure(outcome: Exclude<DiscussionClientOutcome<unknown>, { kind: 'succeeded' }>): ConsultationFailure {
+function discussionFailure(outcome: Exclude<DiscussionClientOutcome<unknown>, { kind: 'succeeded' }> | Readonly<{ kind: 'checking' }>): ConsultationFailure {
     if (outcome.kind === 'failed') return outcome;
+    if (outcome.kind === 'checking') return failure('outcome_unknown');
     return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: { artifactId: outcome.artifactId } };
 }
 
@@ -143,7 +144,7 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
         messageId: created.value.firstMessage.id,
         ...(target?.kind === 'session' ? { adviserSessionId: target.sessionId } : {}),
     };
-    if (adviser.kind === 'asker' || adviser.kind === 'person' || (target && !borrowedFrom)) return { route };
+    if (adviser.kind === 'person' || (target && !borrowedFrom)) return { route };
     if (!stillAsking()) return { failure: failure('canceled'), route };
     const invited = await client.inviteExecutableParticipant({
         discussionId: route.discussionId, selection: adviser.selection,
@@ -154,9 +155,10 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
         : invited.value.modelParticipant?.sessionId;
     if (!sessionId) return { failure: failure('outcome_unknown'), route };
     if (!stillAsking()) return { failure: failure('canceled'), route };
-    const post = await client.post(prepareSecondOpinionQuestionV1({
+    const { localId, content, replyTarget } = prepareSecondOpinionQuestionV1({
         discussionId: route.discussionId, sessionId, question: text, questionLocalId: id + ':question', quoteMessageId: route.messageId,
-    }));
+    });
+    const post = await client.post({ discussionId: route.discussionId, localId, content, replyTarget });
     if (post.kind !== 'succeeded') return { failure: discussionFailure(post), route };
     return { route: { ...route, adviserSessionId: sessionId, messageId: post.value.message.id } };
 }
@@ -353,7 +355,7 @@ export function createConsultationActions(scope: ServerAccountScope): Consultati
                 offset += item.lines.length;
                 return [item.key, position];
             }));
-            const posting = submit({ id, scope, askedAt: Date.now(), occurrences: waiting, positions, questionCount: offset - 1,
+            const posting = submit({ id, scope, askedAt: Date.now(), occurrences: [...waiting], positions, questionCount: offset - 1,
                 adviser: input.adviser, route: null, share: input.share === true,
                 ...(input.share ? { sourceSessionCount: consultationSourceSessionIds(waiting).size } : {}),
                 state: 'asking', sealed }, draft, lifetime);

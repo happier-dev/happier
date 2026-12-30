@@ -1219,6 +1219,7 @@ describe("Session access grant service (SQLite integration)", () => {
         expect(repeat.ok).toBe(true);
         if (!repeat.ok) return;
         expect(repeat.changed).toBe(false);
+        if (!("transition" in repeat)) throw new Error("Expected the stored grant");
         expect(repeat.transition).toBe("unchanged");
         expect(await db.accountChange.count()).toBe(changesAfterFirst);
     });
@@ -1390,7 +1391,7 @@ describe("Session access grant service (SQLite integration)", () => {
             await db.accountChange.deleteMany();
             const changed = await mutate();
             expect(changed).toMatchObject({ ok: true, changed: true });
-            if (!changed.ok) throw new Error("Expected grant mutation to succeed");
+            if (!changed.ok || !("effects" in changed)) throw new Error("Expected grant mutation to succeed");
             expect([...changed.effects.rosterManagerAccountIds].sort()).toEqual(expectedManagers);
             const rosterChanges = await db.accountChange.findMany({
                 where: { kind: "share", entityId: fixture.session.id }, select: { accountId: true },

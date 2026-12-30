@@ -129,6 +129,7 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
             },
             sharing: {
                 session: { enabled: true },
+                sessionMinimumView: { enabled: false },
                 public: { enabled: true },
                 contentKeys: { enabled: true },
                 pendingQueueV2: { enabled: false },

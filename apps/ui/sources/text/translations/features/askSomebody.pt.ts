@@ -26,7 +26,6 @@ export const askSomebody = createAskSomebodyTranslations({
     },
     otherAccount: "É de outra pessoa, que também pode ler isto",
     somebodyElse: "Outra pessoa…",
-    somebodyElseDescription: "Todos os seus agentes, sessões, bots e contatos",
     somebodyElseTitle: "Quem pode dar uma olhada?",
     nobody: "No momento, ninguém está disponível para dar uma olhada.",
     sendMode: "Quem envia a resposta",

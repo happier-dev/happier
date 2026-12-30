@@ -89,7 +89,7 @@ export function AskSomebodyForm(props: Readonly<{
                 loadingRows={{ count: 4, leading: true, testID: 'ask-somebody.loading' }} onChange={id => onChange({ pick: id })} />
                 : <Text variant="body" style={styles.quiet}>{t('askSomebody.nobody')}</Text>}
             <TextLinkButton testID="ask-somebody.somebody-else" size="meta" label={t('askSomebody.somebodyElse')} disabled={props.disabled}
-                accessibilityHint={t('askSomebody.somebodyElseDescription')} onPress={props.onSomebodyElse} />
+                onPress={props.onSomebodyElse} />
         </View>
         {pick ? <View style={styles.mode}>
             {props.canGive ? <SegmentedTabBar<'mine' | 'theirs'> role="radiogroup" accessibilityLabel={t('askSomebody.sendMode')}

@@ -128,7 +128,7 @@ export function useConsultationAdvice(consultation: Consultation | null, target?
         visibleStatus = runStatus.phase === 'offline' ? 'waitingForComputer'
             : runStatus.phase === 'answered' ? text ? 'advised' : privateResult?.failure ? 'failed' : 'sent'
             : runStatus.phase === 'running' ? 'working' : runStatus.phase;
-        if (cause) failure = { ok: false, errorCode: cause.code, error: cause.message, details: cause.runtimeIssueV1 };
+        if (cause) failure = { ok: false, errorCode: cause.code, error: cause.message ?? cause.code, details: cause.runtimeIssueV1 };
         if (privateResult?.failure) failure = privateResult.failure;
         if (visibleStatus === 'advised' && text) {
             advice = [{ text, author: consultation.adviser.name, at: header?.run?.finishedAtMs ?? consultation.askedAt }];

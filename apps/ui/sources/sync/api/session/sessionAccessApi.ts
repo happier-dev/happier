@@ -286,7 +286,7 @@ async function materializeSessionGrant(params: Readonly<{
     if (!key) {
         // Only Home commit can decide whether a retained tuple can carry this grant.
         return { mutation: params.mutation,
-            missingSessionKey: params.mutation.atLeastView ? null : classifyMissingShareSessionKey(snapshot),
+            missingSessionKey: 'atLeastView' in params.mutation && params.mutation.atLeastView ? null : classifyMissingShareSessionKey(snapshot),
             checkCurrentness: checkEncryptionScope };
     }
     const recipientAccountId = params.mutation.subject.accountId;
