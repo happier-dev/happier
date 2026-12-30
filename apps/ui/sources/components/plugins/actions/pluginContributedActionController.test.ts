@@ -6,6 +6,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { createHydratedPlainMachineFixture, createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -2102,7 +2103,7 @@ describe('plugin contributed Action controller', () => {
         storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({
             v: 1, actions: { [`${pluginId}/actions/${id}`]: { approvalRequiredSurfaces: ['ui'] } },
         }) } }));
-        const reviewing = Promise.withResolvers<() => void>();
+        const reviewing = createDeferred<() => void>();
         vi.mocked(Modal.show).mockImplementationOnce(({ props }) => {
             const confirm = props?.onConfirm;
             if (typeof confirm !== 'function') throw new Error('Expected confirmation');
