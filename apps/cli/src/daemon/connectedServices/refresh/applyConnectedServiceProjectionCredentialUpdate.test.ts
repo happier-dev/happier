@@ -21,28 +21,46 @@ function target() {
   };
 }
 
+async function unexpectedPresenceRead(): Promise<never> {
+  throw new Error('Current credential presence read was unnecessary');
+}
+
 describe('applyConnectedServiceProjectionCredentialUpdate', () => {
-  it('settles authoritative deletion through the session lifecycle even when refresh is disabled', async () => {
-    let targets = [target()];
-    const stopSession = vi.fn(async () => {
-      targets = [];
-      return { status: 'stopped' as const };
-    });
+  it.each(['absent', 'present', 'unavailable', 'rebound', 'new-recipient'] as const)(
+    'settles projected deletion against current profile presence with refresh disabled (%s)',
+    async (state) => {
+      let targets = [target()];
+      const readCurrentCredentialPresence = vi.fn(async (): Promise<'present' | 'absent'> => {
+        if (state === 'unavailable') throw new Error('Current profile presence unavailable');
+        if (state === 'rebound') targets = [{ ...target(), bindings: [{ serviceId: 'openai-codex', profileId: 'other' }] }];
+        if (state === 'new-recipient') targets.push({ ...target(), pid: 43, sessionId: 'session-43', materializationKey: 'materialization-43' });
+        return state === 'present' ? 'present' : 'absent';
+      });
+      const stopSession = vi.fn(async (sessionId: string) => {
+        targets = targets.filter((target) => target.sessionId !== sessionId);
+        return { status: 'stopped' as const };
+      });
 
-    await expect(applyConnectedServiceProjectionCredentialUpdate({
-      input: {
-        serviceId: 'openai-codex',
-        profileId: 'work',
-        credentialPresence: { status: 'absent' },
-        executionAuthority: 'passive_projection',
-      },
-      listSessionRuntimeTargets: () => targets,
-      stopSession,
-      getRefreshCoordinator: () => null,
-    })).resolves.toBeUndefined();
+      const delivery = applyConnectedServiceProjectionCredentialUpdate({
+        input: {
+          serviceId: 'openai-codex',
+          profileId: 'work',
+          credentialPresence: { status: 'absent' },
+          executionAuthority: 'passive_projection',
+        },
+        listSessionRuntimeTargets: () => targets,
+        readCurrentCredentialPresence,
+        stopSession,
+        getRefreshCoordinator: () => null,
+      });
 
-    expect(stopSession).toHaveBeenCalledWith('session-42');
-  });
+      if (state === 'unavailable') await expect(delivery).rejects.toThrow('Current profile presence unavailable');
+      else await expect(delivery).resolves.toBeUndefined();
+      if (state === 'absent' || state === 'new-recipient') expect(stopSession).toHaveBeenCalledExactlyOnceWith('session-42');
+      else expect(stopSession).not.toHaveBeenCalled();
+      expect(readCurrentCredentialPresence).toHaveBeenCalledOnce();
+    },
+  );
 
   it('keeps the parent Session running when the removed binding belongs only to its Run', async () => {
     const registry = new ConnectedServiceRuntimeRegistry();
@@ -69,6 +87,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
     });
     const deps = {
       listSessionRuntimeTargets: () => registry.listRefreshTargets().filter(target => registry.isSessionTarget(target)),
+      readCurrentCredentialPresence: async () => 'absent' as const,
       stopSession,
       getRefreshCoordinator: () => coordinator,
     };
@@ -103,6 +122,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         executionAuthority: 'passive_projection',
       },
       listSessionRuntimeTargets: () => [target()],
+      readCurrentCredentialPresence: unexpectedPresenceRead,
       stopSession: vi.fn(),
       getRefreshCoordinator: () => null,
     })).rejects.toThrow('connected_service_credential_projection_materialization_owner_unavailable');
@@ -123,6 +143,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
     await applyConnectedServiceProjectionCredentialUpdate({
       input,
       listSessionRuntimeTargets: () => [target()],
+      readCurrentCredentialPresence: unexpectedPresenceRead,
       stopSession: vi.fn(),
       getRefreshCoordinator: () => ({ handleExternalCredentialUpdate }),
     });
@@ -157,6 +178,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
     } as const;
     await applyConnectedServiceProjectionCredentialUpdate({
       input, listSessionRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
+      readCurrentCredentialPresence: unexpectedPresenceRead,
       stopSession: async () => { throw new Error('Present credential must not stop the lifecycle'); },
       getRefreshCoordinator: () => coordinator,
     });
@@ -203,6 +225,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         executionAuthority: 'passive_projection' } as const;
       const apply = () => applyConnectedServiceProjectionCredentialUpdate({
         input, listSessionRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
+        readCurrentCredentialPresence: unexpectedPresenceRead,
         stopSession: async () => { throw new Error('Present credential must not stop the lifecycle'); },
         getRefreshCoordinator: () => coordinator,
       });
@@ -253,6 +276,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         input: { serviceId, profileId: 'work', credentialPresence: { status: 'present', credentialRevision: revision },
           executionAuthority: 'passive_projection' },
         listSessionRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
+        readCurrentCredentialPresence: unexpectedPresenceRead,
         stopSession: async () => { throw new Error('Present credential must not stop the lifecycle'); },
         getRefreshCoordinator: () => coordinator,
       });
@@ -270,6 +294,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         executionAuthority: 'runtime_recovery',
       },
       listSessionRuntimeTargets: () => [target()],
+      readCurrentCredentialPresence: unexpectedPresenceRead,
       stopSession,
       getRefreshCoordinator: () => null,
     })).resolves.toBeUndefined();

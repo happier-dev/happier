@@ -6699,6 +6699,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       input: { serviceId: 'happier.agent.claude/anthropic', profileId: 'member-work',
         credentialPresence: { status: 'absent' }, executionAuthority: 'passive_projection' },
       listSessionRuntimeTargets: () => accountTargets.listRefreshTargets().filter(target => accountTargets.isSessionTarget(target)),
+      readCurrentCredentialPresence: async () => { throw new Error('Requester account presence is outside the owner projection'); },
       stopSession: async id => { stopped.push(id); return { status: 'stopped' }; },
       getRefreshCoordinator: () => null,
     });

@@ -4285,7 +4285,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
         materializationKey: `session-${authorityState}-purpose-authority`,
       });
 
-      await coordinator.handleExternalCredentialUpdate({
+      const delivery = coordinator.handleExternalCredentialUpdate({
         serviceId: 'openai-codex',
         profileId: 'work',
         credentialPresence: {
@@ -4295,14 +4295,18 @@ describe('ConnectedServiceRefreshCoordinator', () => {
         executionAuthority: 'fresh_user_action',
       });
 
-      expect(resolveQualifiedPurposeBindingSnapshot).toHaveBeenCalledOnce();
       if (authorityState === 'valid') {
+        await delivery;
         expect(materializer).toHaveBeenCalledOnce();
         expect(onAuthUpdated).toHaveBeenCalledOnce();
       } else {
+        await expect(delivery).rejects.toMatchObject({
+          diagnostic: { providerErrorCode: 'connected_service_qualified_purpose_authority_unavailable' },
+        });
         expect(materializer).not.toHaveBeenCalled();
         expect(onAuthUpdated).not.toHaveBeenCalled();
       }
+      expect(resolveQualifiedPurposeBindingSnapshot).toHaveBeenCalledOnce();
     },
   );
 

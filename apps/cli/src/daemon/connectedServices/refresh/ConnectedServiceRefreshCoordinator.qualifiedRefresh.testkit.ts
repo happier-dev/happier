@@ -337,7 +337,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
 
 /** Real selection, purpose resolution and file materialization over the same HTTP/storage fixture. */
 export async function createBuiltInQualifiedNativeRefreshHarness(
-  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'isAccountRuntimeCurrent' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds'> & Readonly<{
+  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'isAccountRuntimeCurrent' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds' | 'readGroup'> & Readonly<{
     groupBinding?: boolean;
     groupPolicy?: ConnectedServiceAuthGroupPolicyV2;
   }> = {},
@@ -369,11 +369,11 @@ export async function createBuiltInQualifiedNativeRefreshHarness(
   const listeners = new Set<() => void>();
   let api!: ApiClient;
   const harness = await createBuiltInQualifiedRefreshHarness({ ...resources,
-    readGroup: async ({ service: requestedService, groupId }) => (
+    readGroup: resources.readGroup ?? (async ({ service: requestedService, groupId }) => (
       requestedService.pluginId === service.pluginId
       && requestedService.localId === service.localId
       && groupId === group.ref.groupId ? group : null
-    ),
+    )),
     createPurposeRuntime(prepared) {
       readCurrentCredential = prepared.readCredential;
       api = Object.assign(prepared.api, {

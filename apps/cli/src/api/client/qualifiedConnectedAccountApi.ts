@@ -553,7 +553,10 @@ export async function readQualifiedConnectedAccountGroupV4(
             ...(params.signal ? { signal: params.signal } : {}),
         },
     );
-    if (response.status === 404) return null;
+    if (response.status === 404) {
+        if (z.object({ error: z.literal('connect_group_not_found') }).safeParse(response.data).success) return null;
+        throw new QualifiedConnectedAccountCompatibilityError('connected_account_v4_contract_violation');
+    }
     if (response.status !== 200) {
         throw new Error(
             `Qualified Connected Account group read returned ${response.status}`,

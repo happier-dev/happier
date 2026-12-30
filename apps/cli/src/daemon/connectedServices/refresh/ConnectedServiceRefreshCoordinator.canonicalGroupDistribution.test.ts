@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol';
 
 import type { ApiClient } from '@/api/api';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import {
   HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
   type ConnectedServiceChildSelection,
@@ -17,7 +18,7 @@ import {
   ConnectedServiceRefreshCoordinator,
   type QualifiedConnectedAccountRefreshRuntime,
 } from './ConnectedServiceRefreshCoordinator';
-import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
+import { createBuiltInQualifiedNativeRefreshHarness, createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 
 const sourceRevision = ConnectedServiceCredentialRevisionV1Schema.parse(
   'csr_aaaaaaaaaaaaaaaaaaaaaa',
@@ -221,4 +222,65 @@ describe('ConnectedServiceRefreshCoordinator canonical group distribution', () =
       await harness.dispose();
     }
   });
+
+  it.each(['missing', 'unselected', 'unavailable'] as const)(
+    'applies a projected credential to a direct Session with a %s sibling pool',
+    async (poolState) => {
+      const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+      const onAuthUpdated = vi.fn();
+      const group = qualifiedGroupForCanonicalRefresh({ activeAccountId: 'work', generation: 7 });
+      const harness = await createBuiltInQualifiedNativeRefreshHarness({
+        controller: pluginReloadController,
+        runtimeRegistry,
+        onAuthUpdated,
+        registerSessionTranscriptSecrets: async () => {},
+        readGroup: async () => {
+          if (poolState === 'unavailable') throw new Error('Group reader unavailable');
+          return poolState === 'missing' ? null : { ...group, activeConnectedAccountId: null };
+        },
+      });
+      try {
+        runtimeRegistry.registerTarget({
+          pid: 506,
+          agentId: 'codex',
+          sessionId: 'direct-session',
+          materializationKey: 'direct-session',
+          connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+            'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
+          } },
+        });
+        runtimeRegistry.registerTarget({
+          pid: 507,
+          agentId: 'codex',
+          sessionId: 'pool-session',
+          materializationKey: 'pool-session',
+          connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+            'openai-codex': { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'work' },
+          } },
+          connectedServiceSelectionsEnv: selectionEnv([{
+            kind: 'group', serviceId: 'openai-codex', groupId: 'pool', activeProfileId: 'work',
+            fallbackProfileId: 'backup', generation: 7, policy: null, credentialRevision: sourceRevision,
+          }]),
+        });
+        const delivery = harness.coordinator.handleExternalCredentialUpdate({
+          serviceId: 'openai-codex',
+          profileId: 'work',
+          credentialPresence: { status: 'present', credentialRevision: harness.firstRevision },
+          executionAuthority: 'passive_projection',
+        });
+        if (poolState === 'unavailable') {
+          await expect(delivery).rejects.toMatchObject({
+            diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
+          });
+        } else {
+          await expect(delivery).resolves.toBeUndefined();
+        }
+        expect(onAuthUpdated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          affectedTargets: [expect.objectContaining({ sessionId: 'direct-session' })],
+        }));
+      } finally {
+        await harness.dispose();
+      }
+    },
+  );
 });

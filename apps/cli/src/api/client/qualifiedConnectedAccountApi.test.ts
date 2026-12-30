@@ -401,6 +401,14 @@ describe("qualified Connected Account V4 API", () => {
         );
     });
 
+    it("does not report a group as missing when the group route is unavailable", async () => {
+        getResponse.mockResolvedValueOnce({ status: 404, data: { error: "route_not_found" } });
+        await expect(readQualifiedConnectedAccountGroupV4({
+            token: "token",
+            group: { service, groupId: "primary-group" },
+        })).rejects.toMatchObject({ code: "connected_account_v4_contract_violation" });
+    });
+
     it("rejects a group read projection for a different qualified identity", async () => {
         getResponse.mockResolvedValueOnce({
             status: 200,

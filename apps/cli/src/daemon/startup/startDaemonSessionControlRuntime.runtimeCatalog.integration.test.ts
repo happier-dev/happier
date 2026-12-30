@@ -23902,7 +23902,7 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it.each(['reattach', 'catch-up retry'] as const)('settles direct profile delivery without daemon secret projection (%s)', async (scenario) => {
+    it.each(['reattach', 'catch-up retry', 'pool failure'] as const)('settles direct profile delivery without daemon secret projection (%s)', async (scenario) => {
         const materializationBaseDir = await mkdtemp(
             join(tmpdir(), 'happier-reattached-direct-projection-'),
         );
@@ -24046,10 +24046,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 machineId: 'machine-reattached-direct',
                 credentials: {
                     token: 'token-daemon',
-                    encryption: {
-                        type: 'legacy',
-                        secret: new Uint8Array(32).fill(1),
-                    },
+                    encryption: null,
                 },
                 api: api as never,
                 connectedServicesMaterializationBaseDir: materializationBaseDir,
@@ -24106,19 +24103,15 @@ describe('startDaemonSessionControlRuntime', () => {
             const deliveryError = new Error('fixture credential delivery failed');
             const onAuthUpdated = vi.fn(async () => {});
             onAuthUpdated.mockImplementationOnce(async () => {
-                if (scenario !== 'catch-up retry') return;
                 started.resolve();
                 await releaseDelivery.promise;
-                throw deliveryError;
+                if (scenario === 'catch-up retry') throw deliveryError;
             });
             refreshCoordinator = new ConnectedServiceRefreshCoordinator({
                 api: api as never,
                 credentials: {
                     token: 'token-daemon',
-                    encryption: {
-                        type: 'legacy',
-                        secret: new Uint8Array(32).fill(1),
-                    },
+                    encryption: null,
                 },
                 machineIdProvider: () => 'machine-reattached-direct',
                 activeServerDir,
@@ -24131,33 +24124,71 @@ describe('startDaemonSessionControlRuntime', () => {
                 onAuthUpdated,
             });
             if (scenario === 'reattach') {
+                releaseDelivery.resolve();
                 await runtime.reconcileReattachedConnectedServiceCredentialProjection();
                 expect(readQualifiedCredential).toHaveBeenCalledTimes(2);
             } else {
+                if (scenario === 'pool failure') {
+                    // One Session's pool cannot acknowledge. The other Session holds the direct binding.
+                    const target = connectedServiceRuntimeRegistry.updateTarget({
+                        pid: 7811,
+                        connectedServicesBindingsRaw: {
+                            v: 1,
+                            bindingsByServiceId: {
+                                [serviceId]: { source: 'connected', selection: 'group', groupId: 'missing-pool' },
+                            },
+                        },
+                    });
+                    expect(target).toBeTruthy();
+                    vi.mocked(callSessionRpc).mockRejectedValue(new Error('pool runner unreachable'));
+                }
                 const notification = {
                     ...emptyConnectedServicesProjection,
                     source: 'reconnect' as const, executionAuthority: 'passive_projection' as const,
                     signal: new AbortController().signal,
-                    connectedServicesV2: [{ serviceId, profiles: [{ profileId, status: 'connected' as const, kind: 'oauth' as const }], groups: [] }],
+                    connectedServicesV2: [
+                        { serviceId, profiles: [{ profileId, status: 'connected' as const, kind: 'oauth' as const }], groups: [] },
+                    ],
                     connectedServiceCredentialRevisionsV1: [{ serviceId, profileId, credentialRevision: currentCredentialRevision }],
                 };
-                const first = runtime.reconcileConnectedServicesProjection(notification).then(
-                    () => ({ status: 'applied' as const }),
-                    (error: unknown) => ({ status: 'failed' as const, error }),
-                );
-                let settled = false;
-                void first.then(() => { settled = true; });
-                try {
-                    await Promise.race([started.promise, first]);
-                    await new Promise(resolve => setImmediate(resolve));
-                    expect.soft(settled).toBe(false);
-                } finally {
-                    releaseDelivery.resolve();
+                if (scenario === 'pool failure') {
+                    const reconciliation = runtime.reconcileConnectedServicesProjection(notification);
+                    const outcome = reconciliation.then(() => 'acknowledged', () => 'rejected');
+                    let settled = false;
+                    void outcome.then(() => { settled = true; });
+                    try {
+                        expect(await Promise.race([started.promise.then(() => 'delivering'), outcome])).toBe('delivering');
+                        await new Promise(resolve => setImmediate(resolve));
+                        expect(settled).toBe(false);
+                    } finally {
+                        releaseDelivery.resolve();
+                    }
+                    await expect(reconciliation).rejects.toMatchObject({ reason: 'group_unavailable_admission_failed' });
+                    expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
+                        credentialPresence: { status: 'present', credentialRevision: currentCredentialRevision },
+                        affectedTargets: expect.arrayContaining([expect.objectContaining({
+                            sessionId: 'sess-reattached-direct-b', materializedCredentialRevision: currentCredentialRevision,
+                        })]),
+                    }));
+                } else {
+                    const first = runtime.reconcileConnectedServicesProjection(notification).then(
+                        () => ({ status: 'applied' as const }),
+                        (error: unknown) => ({ status: 'failed' as const, error }),
+                    );
+                    let settled = false;
+                    void first.then(() => { settled = true; });
+                    try {
+                        await Promise.race([started.promise, first]);
+                        await new Promise(resolve => setImmediate(resolve));
+                        expect.soft(settled).toBe(false);
+                    } finally {
+                        releaseDelivery.resolve();
+                    }
+                    expect(await first).toEqual({ status: 'failed', error: deliveryError });
+                    const firstDeliveryCount = onAuthUpdated.mock.calls.length;
+                    await runtime.reconcileConnectedServicesProjection(notification);
+                    expect(onAuthUpdated.mock.calls.length).toBeGreaterThan(firstDeliveryCount);
                 }
-                expect(await first).toEqual({ status: 'failed', error: deliveryError });
-                const firstDeliveryCount = onAuthUpdated.mock.calls.length;
-                await runtime.reconcileConnectedServicesProjection(notification);
-                expect(onAuthUpdated.mock.calls.length).toBeGreaterThan(firstDeliveryCount);
             }
             const codexAuthPath = join(
                 activeServerDir,

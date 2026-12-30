@@ -3150,6 +3150,7 @@ export class ConnectedServiceRefreshCoordinator {
   }
 
   async handleExternalCredentialUpdate(input: Readonly<{
+    signal?: AbortSignal;
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
     credentialPresence: Extract<
@@ -3158,7 +3159,7 @@ export class ConnectedServiceRefreshCoordinator {
     >;
     executionAuthority: ConnectedServiceExecutionAuthorityV1;
   }>): Promise<void> {
-    await this.assertAccountRuntimeCurrent();
+    await this.assertAccountRuntimeCurrent(input.signal);
     const profileId = String(input.profileId ?? '').trim();
     if (!profileId) return;
     const legacyIngress = ConnectedServiceIdSchema.safeParse(input.serviceId);
@@ -3172,18 +3173,33 @@ export class ConnectedServiceRefreshCoordinator {
       && target.activeBindings.find((active) => active.serviceId === candidate.serviceId
         && active.profileId === candidate.profileId)?.credentialRevision !== input.credentialPresence.credentialRevision));
     if (changedTargets.length === 0) return;
-    const affectedTargets = legacyServiceId
-      ? (await this.rematerializeTargetsForBindingDetailed({ serviceId: legacyServiceId, profileId }, undefined, changedTargets)).rematerializedTargets
-      : changedTargets;
-    if (affectedTargets.length === 0) return;
-    // Repeated by its caller until every Session has the credential.
-    throwFirstFailedApplication(await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({
-      binding,
-      affectedTargets,
-      trigger: 'reconnect_propagation',
-      credentialPresence: input.credentialPresence,
-      executionAuthority: input.executionAuthority,
-    })));
+    const rematerialization = legacyServiceId
+      ? await this.rematerializeTargetsForBindingDetailed({ serviceId: legacyServiceId, profileId }, input.signal, changedTargets)
+      : null;
+    input.signal?.throwIfAborted();
+    const affectedTargets = rematerialization?.rematerializedTargets ?? changedTargets;
+    if (affectedTargets.length > 0) {
+      throwFirstFailedApplication(await this.runCurrentAccountOperation(async () => this.params.onAuthUpdated?.({
+        ...(input.signal ? { signal: input.signal } : {}),
+        binding,
+        affectedTargets,
+        trigger: 'reconnect_propagation',
+        credentialPresence: input.credentialPresence,
+        executionAuthority: input.executionAuthority,
+      }), false, input.signal));
+    }
+    for (const failure of rematerialization?.failedTargets ?? []) {
+      const classification = classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh(failure.diagnostic);
+      if (isReauthRequiredFailure(classification.category)) continue;
+      throw new ConnectedServiceCredentialRefreshError(buildRefreshDiagnostic({
+        binding: failure.binding,
+        reason: 'runtime_auth_failure',
+        status: 'refresh_failed',
+        ...classification,
+        now: this.params.now(),
+        refreshWindowMs: this.params.refreshWindowMs,
+      }));
+    }
   }
 
   private async rematerializeTargetsForBindingAfterRefresh(binding: BoundProfile, signal?: AbortSignal): Promise<RematerializedTargetsResult> {
@@ -3259,7 +3275,8 @@ export class ConnectedServiceRefreshCoordinator {
     const failed: RematerializedTargetFailure[] = [];
     for (const rawTarget of affected) {
       const target = await this.canonicalizeTargetSelectionsForRefresh(rawTarget, signal);
-      if (!target) {
+      if (target === null) continue;
+      if (target === undefined) {
         failed.push({
           target: rawTarget,
           binding,
@@ -3668,51 +3685,44 @@ export class ConnectedServiceRefreshCoordinator {
   private async refreshCanonicalGroupStateForRefresh(
     input: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>,
     signal?: AbortSignal,
-  ): Promise<CanonicalGroupStateForRefresh | null> {
+  ): Promise<CanonicalGroupStateForRefresh | null | undefined> {
     signal?.throwIfAborted();
-    let group: CanonicalGroupStateForRefresh | null = null;
     const runtime = this.params.qualifiedConnectedAccountRuntime;
     const service =
       resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceInput(
         input.serviceId,
       );
+    if (!runtime || runtime.resolvePeerClass() !== 'advertised_v4' || !runtime.readGroup || !service) return undefined;
     try {
+      const value = await runtime.readGroup({ ...(signal ? { signal } : {}), service, groupId: input.groupId });
+      signal?.throwIfAborted();
+      if (value === null) return null;
       if (
-        runtime
-        && runtime.resolvePeerClass() === 'advertised_v4'
-        && runtime.readGroup
-        && service
+        !value
+        || value.ref.groupId !== input.groupId
+        || value.ref.service.pluginId !== service.pluginId
+        || value.ref.service.localId !== service.localId
       ) {
-        const value = await runtime.readGroup({ ...(signal ? { signal } : {}),
-          service,
-          groupId: input.groupId,
-        });
-        if (
-          value
-          && value.ref.groupId === input.groupId
-          && value.ref.service.pluginId === service.pluginId
-          && value.ref.service.localId === service.localId
-        ) {
-          const activeConnectedAccountId = value.activeConnectedAccountId;
-          group = activeConnectedAccountId && value.members.some(member =>
-            isOwnedQualifiedConnectedAccountGroupMemberV4(member)
-            && member.connectedAccountId === activeConnectedAccountId
-            && member.enabled)
-            ? { activeProfileId: activeConnectedAccountId, generation: value.generation }
-            : null;
-        }
+        return undefined;
       }
+      const activeConnectedAccountId = value.activeConnectedAccountId;
+      return activeConnectedAccountId && value.members.some(member =>
+        isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+        && member.connectedAccountId === activeConnectedAccountId
+        && member.enabled)
+        ? { activeProfileId: activeConnectedAccountId, generation: value.generation }
+        : null;
     } catch {
       signal?.throwIfAborted();
-      group = null;
+      return undefined;
     }
-    return group;
   }
 
+  /** Null skips a group with no applicable active profile. Undefined leaves unreadable state unsettled. */
   private async canonicalizeTargetSelectionsForRefresh(
     target: SpawnTarget,
     signal?: AbortSignal,
-  ): Promise<SpawnTarget | null> {
+  ): Promise<SpawnTarget | null | undefined> {
     signal?.throwIfAborted();
     if (!target.childSelectionsByServiceId || target.childSelectionsByServiceId.size === 0) {
       return target;
@@ -3728,9 +3738,10 @@ export class ConnectedServiceRefreshCoordinator {
       }
       const legacyServiceId =
         resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(serviceId);
-      if (!legacyServiceId) return null;
+      if (!legacyServiceId) return undefined;
       const groupIdentity = { serviceId: legacyServiceId, groupId: selection.groupId };
       const canonical = await this.refreshCanonicalGroupStateForRefresh(groupIdentity, signal);
+      if (canonical === undefined) return undefined;
       if (!canonical?.activeProfileId) return null;
       const canonicalActiveProfileId = canonical.activeProfileId;
 

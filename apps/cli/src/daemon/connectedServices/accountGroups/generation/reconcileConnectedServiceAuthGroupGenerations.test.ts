@@ -43,6 +43,38 @@ function createConsumer() {
 }
 
 describe('live connected-service projection reconciliation', () => {
+  it('attempts another pool for the same recipient before reporting a retryable pool read', async () => {
+    const { consumer, applyCommittedGeneration } = createConsumer();
+    const unavailableService = 'happier.agent.claude/claude-subscription';
+    const healthyService = 'happier.agent.codex/openai-codex';
+    const poolReadError = new Error('pool read temporarily unavailable');
+
+    await expect(reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget({
+      consumer,
+      target: {
+        sessionId: 'live',
+        connectedServicesBindingsRaw: null,
+        activeBindings: [unavailableService, healthyService].map((serviceId) => ({
+          serviceId, groupId: 'team', profileId: 'old', generation: 1,
+        })),
+      },
+      listCurrentGroups: async (serviceId) => {
+        if (serviceId === unavailableService) throw poolReadError;
+        return [{ serviceId, groupId: 'team', activeProfileId: 'current', generation: 2 }];
+      },
+      resolveCredentialRevision: () => 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+      resolveCredentialPresence: revisionedCredentialPresence,
+      executionAuthority,
+    })).rejects.toBe(poolReadError);
+
+    expect(applyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'live',
+      committedGeneration: expect.objectContaining({
+        decisionCommittedTarget: expect.objectContaining({ serviceId: healthyService, generation: 2 }),
+      }),
+    }));
+  });
+
   it.each([
     ['passive_projection', 'unsupported', true],
     ['passive_projection', 'unavailable', false],
