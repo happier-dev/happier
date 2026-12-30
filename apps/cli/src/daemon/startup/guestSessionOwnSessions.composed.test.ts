@@ -3208,15 +3208,18 @@ it("takes an outside issue through Triage for a guest Agent on the owner's compu
   expect(task).toMatchObject(taskAddress);
   if (task.content.t !== 'plain') throw new Error('Expected a plain Task for the guest');
   const todo = TodoItemV1StoredSchema.parse(task.content.v);
-  expect(todo.state).toBe('started');
-  expect(todo.attemptBinding).toEqual({ sessionId });
+  // The Home refuses this message, so the Take of the same call is given back and the answer holds no claim.
+  expect(todo.state).toBe('unstarted');
+  expect(todo.attemptBinding).toBeUndefined();
   expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
     type: 'openPending', sessionId, retryDelivery: true, delivery: 'rejected',
     deliveryResult: { status: 'rejected', code: 'session_input_unauthorized',
       failureCause: { phase: 'home.authorization.effect_family', errorCode: 'action_forbidden' } },
-    taskClaim: { task: taskAddress, attempt: { sessionId } },
   } });
+  expect(result).not.toHaveProperty('result.taskClaim');
+  // Giving back succeeded: a failure would stand beside the refusal.
+  expect(result).not.toHaveProperty('result.failure');
 }, 180_000);
 
 // Last in this file: afterwards the process no longer finds the bundled plugins, which other tests here need.
