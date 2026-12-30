@@ -43,7 +43,11 @@ import {
     resolveTranscriptEventEmphasisByMessageId,
     resolveTranscriptHostWakeCountByMessageId,
 } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
-import { resolveTranscriptRuntimeIssueRepeatCountByMessageId } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import {
+    resolveTranscriptRuntimeIssueRepeatCountByMessageId,
+    type TranscriptRuntimeIssueRepeatCountByMessageId,
+} from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import type { TranscriptMessageSelectionProviderProps } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import type { Message } from "@happier-dev/session-core/messages";
 import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
@@ -116,7 +120,17 @@ function buildNumericRecordSignature(record: Readonly<Record<string, number>>): 
     return signature;
 }
 
-export function useChatListRootState(props: ChatListProps) {
+type ChatListRootState = Readonly<{
+    boundary: Required<Pick<TranscriptMessageSelectionProviderProps, 'sessionId' | 'eligibleMessageIdsInOrder'>> & {
+        key: ChatListProps['sessionSurfaceKey'];
+        selectionEnabled: boolean;
+    };
+    pluginMessageActionHost: PluginMessageActionHost | null;
+    runtimeIssueRepeatCountByMessageId: TranscriptRuntimeIssueRepeatCountByMessageId;
+    internalProps: ChatListInternalProps;
+}>;
+
+export function useChatListRootState(props: ChatListProps): ChatListRootState {
     const sessionSurfaceKey = props.sessionSurfaceKey;
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const destinationNavigation = usePluginSurfaceDestinationNavigationBinding();
@@ -670,7 +684,7 @@ export function useChatListRootState(props: ChatListProps) {
             messageDisplayCommon: transcriptSessionCommon.messageDisplay,
             toolChromeCommon,
             toolRouteCommon: transcriptSessionCommon.toolRoute,
-        } satisfies ChatListInternalProps,
+        },
     };
 }
 
