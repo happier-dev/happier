@@ -113,6 +113,7 @@ export type NativeAgentSessionDirectFacets = Readonly<{
         readSetter: () => string | undefined;
         beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
         beginEdit?: (goalEdit: NonNullable<NativeSessionGoalOptions['goalEdit']>) => () => void;
+        beginFinishedClear?: () => () => void;
     }>;
     prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
     catalog?: AgentSessionCatalogControl;
@@ -174,7 +175,7 @@ type NativeAgentSessionDirectHostControls = Readonly<{
         objective: string | undefined,
         options?: NativeSessionGoalOptions,
     ) => Promise<unknown>;
-    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) => Promise<unknown>;
+    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>) => Promise<unknown>;
     listVendorPlugins?: () => Promise<unknown>;
     listSkills?: () => Promise<unknown>;
     checkUsageLimitRecoveryNow?: (request: Readonly<{
@@ -1796,7 +1797,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             ? result
                             : directControlFailureResult(result);
                     },
-                    async clearGoal(options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) {
+                    async clearGoal(options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>) {
                         if (activeControlUnavailable()) {
                             return directControlFailureResult({
                                 status: 'unavailable',
@@ -1806,7 +1807,19 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         }
                         const result = await runGoalMutation({ mutation: null }, options?.onWaitsForTurn, async (_goal, context) => {
                             directFacets.goalTurnAuthority?.beginWrite();
-                            return liveGoals.clear(context, { signal: context.signal });
+                            // An Agent that can finish its Goal says so itself; another one can only forget it.
+                            const settable = directFacets.capabilities.goals?.active?.set;
+                            if (options?.keepsFinishedGoal && settable?.fields.includes('status')
+                                && (settable.writableStatuses?.includes('complete') ?? true)) {
+                                return liveGoals.set({ status: 'complete' }, context, { signal: context.signal });
+                            }
+                            const endFinishedClear = options?.keepsFinishedGoal
+                                ? directFacets.goalTurnAuthority?.beginFinishedClear?.() : undefined;
+                            try {
+                                return await liveGoals.clear(context, { signal: context.signal });
+                            } finally {
+                                endFinishedClear?.();
+                            }
                         });
                         return result.status === 'applied'
                             || result.status === 'unchanged'

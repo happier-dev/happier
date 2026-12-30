@@ -1,6 +1,6 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { randomUUID } from 'node:crypto';
-import { readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readSessionWorkStateV1FromMetadata, type SessionWorkStateItemV1, SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { admitSessionGoalEditV1, completeSessionGoalByPersonV1, matchesAdmittedSessionGoalEditV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { type AdmittedSessionGoalEditV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalSetRequestV1Schema, SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
@@ -345,7 +345,9 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   if (isSessionGoalCompletionAlreadyAppliedV1(goal, request)) {
     return { workState, nativeGoalOwner: adapter !== happierSessionGoalControlAdapter };
   }
-  if (presentPerson && goal?.conditions?.length && request.status === 'complete') {
+  // A person can finish any Goal, and Happier keeps that. An Agent that can finish its own is asked first.
+  const finishesByPerson = presentPerson && request.status === 'complete';
+  const finishGoalByPerson = async (goal: SessionWorkStateItemV1) => {
     if (!params.credentials) return stableError('not_authenticated');
     if (!('id' in params.rawSession)) return stableError('session_goal_control_work_state_custody_unavailable');
     if (request.tokenBudget !== undefined && request.tokenBudget !== goal.tokenBudget) return stableError('invalid_parameters');
@@ -364,7 +366,8 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     if (!completion) throw new Error('Goal completion updater did not run');
     if (!completion.ok) return stableError(completion.errorCode);
     return { workState: readSessionWorkStateV1FromMetadata(committed.metadata), nativeGoalOwner: adapter !== happierSessionGoalControlAdapter };
-  }
+  };
+  if (finishesByPerson && goal?.conditions?.length) return await finishGoalByPerson(goal);
   if (request.expectedRevision !== undefined) {
     const expectedRevision = request.expectedRevision;
     if (!goalEdit && inactiveSession && adapter === happierSessionGoalControlAdapter && goal?.conditions?.length
@@ -389,6 +392,8 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     request,
   });
   phase('native_control');
+  if (finishesByPerson && goal && result && typeof result === 'object'
+    && 'status' in result && result.status === 'unsupported') return await finishGoalByPerson(goal);
   const needsLiveGoal = result !== null && typeof result === 'object'
     && 'status' in result && result.status === 'unsupported'
     && 'errorCode' in result && result.errorCode === 'inactive_agent_control_unsupported';

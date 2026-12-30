@@ -80,6 +80,8 @@ export type NativeSessionGoalOptions = Readonly<{
     /** Return a typed refusal at the write boundary after any incumbent turn settles. */
     checkCurrentGoal?: () => string | undefined;
     goalEdit?: NativeSessionGoalEdit;
+    /** A person finished this Goal: the Agent ends its own, and Happier's finished Goal stays. */
+    keepsFinishedGoal?: boolean;
 }>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
@@ -132,7 +134,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     refreshGoal?: () => unknown;
     refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
     setGoal?: (objective: string | undefined, options?: NativeSessionGoalOptions) => unknown;
-    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) => unknown;
+    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>) => unknown;
     listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
     listSkills?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
     checkUsageLimitRecoveryNow?: (request: Readonly<{ sessionId: string; agentId?: string; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1 }>) => Promise<unknown> | unknown;

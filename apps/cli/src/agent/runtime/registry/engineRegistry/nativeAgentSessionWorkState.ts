@@ -209,6 +209,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
         readSetter: () => string | undefined;
         beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
         beginEdit: (goalEdit: NativeSessionGoalEdit) => () => void;
+        beginFinishedClear: () => () => void;
     }>;
 }> {
     const declarations = new Map(params.declarations.map((declaration) => [declaration.id, declaration]));
@@ -217,12 +218,17 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
     let nativeGoal: Readonly<{ objective: string; active: boolean }> | null = null;
     let goalSetter: string | undefined;
     let pendingGoalEdit: NativeSessionGoalEdit | undefined;
+    let clearsFinishedGoal = false;
 
     return Object.freeze({
         goalTurnAuthority: {
             beginEdit(goalEdit: NativeSessionGoalEdit) {
                 pendingGoalEdit = goalEdit;
                 return () => { if (pendingGoalEdit === goalEdit) pendingGoalEdit = undefined; };
+            },
+            beginFinishedClear() {
+                clearsFinishedGoal = true;
+                return () => { clearsFinishedGoal = false; };
             },
             readSetter: () => nativeGoal?.active && params.isCurrent() ? goalSetter : undefined,
             beginWrite(setter?: NativeSessionGoalOptions['setter']) {
@@ -267,6 +273,9 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                 ) {
                     const goalEdit = declaredSourceId === params.nativeGoalSourceId && request.goalControl === 'set'
                         ? pendingGoalEdit : undefined;
+                    // The Agent let go of a Goal a person had finished: the finished Goal stays as saved.
+                    const keepsFinishedGoal = declaredSourceId === params.nativeGoalSourceId
+                        && request.goalControl === 'clear' && clearsFinishedGoal;
                     // Order steps by the transcript position at publication, not by when the queued write lands.
                     const transcriptSeq = readStepSeq(params.session.getLastObservedMessageSeq?.());
                     let resolveResult!: (result: Awaited<ReturnType<WorkStatePublisher['publish']>>) => void;
@@ -361,7 +370,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                                 ...(transcriptSeq === undefined ? {} : { transcriptSeq }),
                             };
                             // A protected runner holds only the Session key; its daemon merges the same publication.
-                            await writeSessionOwnerRuntimeFacts({
+                            if (!keepsFinishedGoal) await writeSessionOwnerRuntimeFacts({
                                 session: { canWriteOwnerMetadata: () => params.session.canWriteOwnerMetadata?.() ?? true,
                                     hasOwnerMetadataAuthority: () => params.session.hasOwnerMetadataAuthority?.() ?? true },
                                 facts: { workState: publication },

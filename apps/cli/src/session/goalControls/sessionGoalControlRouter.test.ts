@@ -80,12 +80,14 @@ describe('routeSessionGoalControl', () => {
       runtimeDescriptorV1: { v: 1, agentId: 'custom-acp', agent: { definitionId: 'configured-test' } },
       acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'configured-test', title: 'Configured Agent' },
     };
+    let resolveAdapter: Parameters<typeof routeSessionGoalControl>[0]['resolveAdapter'];
     let active = true;
     const route = (operation: 'get' | 'set' | 'clear',
       request?: SessionGoalSetRequestV1, executionAuthority?: 'present_user') => routeSessionGoalControl({
       token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
       rawSession: createRawSession({ active }), metadata, currentMachineId: 'machine-local',
       operation, ...(request ? { request } : {}), ...(executionAuthority ? { executionAuthority } : {}),
+      ...(resolveAdapter ? { resolveAdapter } : {}),
       callLiveSessionRpc: async () => ({ ok: false, errorCode: 'unsupported_session_runtime_method' }),
       stageWorkStateMutation: async ({ op }) => {
         if (op.kind === 'set' && op.goalEdit) {
@@ -163,6 +165,19 @@ describe('routeSessionGoalControl', () => {
     });
     await expect(route('get')).resolves.toMatchObject({
       workState: { items: [expect.not.objectContaining({ conditionAnswers: expect.anything() })] },
+    });
+    // An Agent that can't finish its own Goal never stands in the way of the person who does.
+    resolveAdapter = async () => ({
+      setGoal: async () => ({ ok: false, status: 'unsupported', errorCode: 'inactive_agent_goal_field_unsupported' }),
+    });
+    metadata = { ...metadata, sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 1, primaryItemId: 'goal:claude', items: [{
+      id: 'goal:claude', kind: 'goal', origin: 'vendor', title: 'Finish the work', status: 'active', updatedAt: 1, revision: 'plain',
+    }] } };
+    mocks.updateSessionMetadataWithRetry.mockImplementationOnce(async ({ updater }) => ({
+      version: 4, metadata: metadata = await updater(metadata),
+    }));
+    await expect(route('set', { status: 'complete' }, 'present_user')).resolves.toMatchObject({
+      workState: { items: [{ title: 'Finish the work', status: 'complete', completedAt: expect.any(Number) }] },
     });
   });
 

@@ -1995,6 +1995,18 @@ describe('native Agent session host adapter', () => {
                         })));
                     };
                     await setAndReadGoal();
+                    // Claude can only forget a Goal. A person's Finish ends its work and stays in Happier.
+                    const finishedGoal = { kind: 'goal', title: 'Keep the native objective', status: 'complete' };
+                    await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET,
+                        { status: 'complete' }, { verifiedPeerAuthority: 'present_user' })).resolves.toMatchObject({
+                        workState: { items: [expect.objectContaining(finishedGoal)] },
+                    });
+                    expect(sdkUserPrompts).toContainEqual(expect.objectContaining({
+                        message: expect.objectContaining({ content: '/goal clear' }),
+                    }));
+                    await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, {})).resolves.toMatchObject({
+                        workState: { items: [expect.objectContaining(finishedGoal)] },
+                    });
                     await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR, {})).resolves.toMatchObject({
                         workState: { items: [] },
                     });
@@ -6647,7 +6659,7 @@ describe('native Agent session host adapter', () => {
             rollbackConversation(request: import('@happier-dev/protocol/sessions/rollback').SessionRollbackRpcParams): Promise<unknown>;
             refreshGoal(): Promise<unknown>;
             setGoal(objective?: string, options?: Readonly<{ status?: string; tokenBudget?: number | null }>): Promise<unknown>;
-            clearGoal(): Promise<unknown>;
+            clearGoal(options?: Readonly<{ keepsFinishedGoal?: boolean }>): Promise<unknown>;
             listVendorPlugins(): Promise<unknown>;
             listSkills(): Promise<unknown>;
             checkUsageLimitRecoveryNow(request: Readonly<{ sessionId: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>): Promise<unknown>;
@@ -6838,6 +6850,12 @@ describe('native Agent session host adapter', () => {
                 goalControlFailure: { phase: 'native_effect' } });
         }
 
+        // A person finished the Goal: an Agent that can finish its own does so, and isn't made to forget it.
+        const cleared = clearGoal.mock.calls.length;
+        await controls.clearGoal({ keepsFinishedGoal: true });
+        expect(setGoal).toHaveBeenLastCalledWith({ status: 'complete' }, expect.any(Object), expect.any(Object));
+        expect(clearGoal).toHaveBeenCalledTimes(cleared);
+
         await created.operations.resetOrDisposeRuntime();
         await expect(controls.refreshGoal()).resolves.toEqual({
             ok: false,
@@ -6864,7 +6882,7 @@ describe('native Agent session host adapter', () => {
         } as never);
         expect(openedWithoutGoals.nativeRuntime).not.toHaveProperty('setGoal');
         expect(openedWithoutGoals.nativeRuntime).not.toHaveProperty('clearGoal');
-        expect(nativeGoalRetirements).toBe(4);
+        expect(nativeGoalRetirements).toBe(5);
         await openedWithoutGoals.operations.resetOrDisposeRuntime();
         for (const code of ['target_unavailable', 'action_outcome_unknown']) {
             const detachRefusal = Object.assign(new Error(code), { code });

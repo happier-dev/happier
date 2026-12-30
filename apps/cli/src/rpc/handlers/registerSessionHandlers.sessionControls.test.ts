@@ -467,12 +467,13 @@ describe('registerSessionHandlers session controls', () => {
     const goal = { id: 'goal:thread-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship checkout',
       updatedAt: 1, revision: 'goal-1', conditions: [condition] };
     const setGoal = vi.fn(async () => {});
+    const clearGoal = vi.fn(async (_options?: unknown): Promise<unknown> => undefined);
     let metadata: Record<string, unknown> = {
       sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [goal] },
     };
     registerSessionControlHandlers(registrar, {
       getSessionMetadata: () => metadata as Metadata,
-      sessionRuntimeControls: { setGoal },
+      sessionRuntimeControls: { setGoal, clearGoal },
       goalConditionWriter: {
         canWriteOwnerMetadata: () => true,
         canWriteGoalConditions: () => true,
@@ -501,6 +502,16 @@ describe('registerSessionHandlers session controls', () => {
     })).resolves.toMatchObject({ workState: { items: [{ status: 'complete', completedAt: 2, conditions: [condition] }] } });
     expect(metadata.sessionWorkStateV1).toMatchObject({ items: [expect.not.objectContaining({ conditionAnswers: expect.anything() })] });
     expect(setGoal).not.toHaveBeenCalled();
+    // The refused automations never reach the Agent. The person's Finish does: with its own Goal still
+    // open, Codex would keep working on what the person has finished.
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+
+    // The saved Finish stands when the Agent can't be told, and the failure is reported beside it.
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [goal] } };
+    clearGoal.mockResolvedValueOnce({ ok: false, error: 'gone', errorCode: 'codex_goal_thread_unavailable' });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({ status: 'complete' }, {
+      ...automate, callerAuthority: 'present_user',
+    })).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] }, agentGoalFailure: 'codex_goal_thread_unavailable' });
   });
 
   it('acknowledges guarded completion of a Goal already settled by native evidence', async () => {
