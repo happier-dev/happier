@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { t } from '@/text';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
@@ -38,6 +40,8 @@ export function useTriggerScheduleCommands(props: Readonly<{
     onChange: (next: TriggerWhenValue) => void;
 }>) {
     const { when, currentUiContextCommandScope: scope } = props;
+    const expressionDraftRef = useRef<(() => string) | null>(null);
+    const customCron = when.once === undefined && when.schedule === null && when.everyMs === undefined;
     const timezone = when.timezone ?? 'UTC';
     const canChangeTimezone = when.once === undefined && when.everyMs === undefined && props.recurringTimezoneFixed !== true;
     const repeatValue = when.once ? 'once' : when.schedule?.repeat ?? (when.everyMs === undefined ? 'custom' : 'interval');
@@ -113,9 +117,17 @@ export function useTriggerScheduleCommands(props: Readonly<{
         },
     };
     const changeExpression = (expression: string) => {
-        if (when.once !== undefined || when.schedule !== null || when.everyMs !== undefined) return false;
+        if (!customCron) return false;
         props.onChange({ ...when, expression });
         return true;
+    };
+    const changeTimezone = (value: string) => {
+        const next = readScheduleTimezone(value);
+        if (next === null || next === timezone) return next;
+        // A zone pick can happen while cron text is still focused. Carry both edits to the draft together.
+        const expression = expressionDraftRef.current?.() ?? when.expression;
+        props.onChange({ ...when, expression, timezone: next });
+        return next;
     };
     const changeInterval = (amount: string, unit: TriggerIntervalUnit) => {
         if (interval === null) return false;
@@ -154,17 +166,14 @@ export function useTriggerScheduleCommands(props: Readonly<{
             description: JSON.stringify({ control: `${scope}.schedule.at`, value: formatScheduleTimeInput(when.schedule),
                 input: { value: when.schedule.repeat === 'hourly' ? ':MM' : 'HH:MM' } }),
             invoke: (input?: PluginUiJsonValueV1) => { const value = readValue(input); return value !== null && changeTime(value); } }] : []),
-        ...(when.once === undefined && when.schedule === null && when.everyMs === undefined ? [{ key: 'expression', title: t('workflows.triggers.popover.expression'),
+        ...(customCron ? [{ key: 'expression', title: t('workflows.triggers.popover.expression'),
             description: JSON.stringify({ control: `${scope}.schedule.expression`, value: when.expression, input: { value: 'cron expression' } }),
             invoke: (input?: PluginUiJsonValueV1) => { const value = readValue(input); return value !== null && changeExpression(value); } }] : []),
         ...(canChangeTimezone ? [{ key: 'timezone', title: t('workflows.triggers.popover.timezone'),
             description: JSON.stringify({ control: `${scope}.schedule.timezone`, value: timezone, input: { value: 'IANA time zone' } }),
             invoke: (input?: PluginUiJsonValueV1) => {
                 const value = readValue(input);
-                const next = value === null ? null : readScheduleTimezone(value);
-                if (next === null) return false;
-                props.onChange({ ...when, timezone: next });
-                return true;
+                return value !== null && changeTimezone(value) !== null;
             } }] : []),
         ...(interval === null ? [] : [
             { key: 'period', title: t('workflows.triggers.popover.interval.period'),
@@ -188,12 +197,13 @@ export function useTriggerScheduleCommands(props: Readonly<{
         interval,
         timezone,
         canChangeTimezone,
+        expressionDraftRef,
         changeTimezone: (value: string) => {
             if (!canChangeTimezone || value === timezone) return;
+            if (scope === undefined) return changeTimezone(value) ?? timezone;
             const next = readScheduleTimezone(value);
             if (next === null) return timezone;
-            if (scope === undefined) props.onChange({ ...when, timezone: next });
-            else void commands.invoke('timezone', { value: next });
+            void commands.invoke('timezone', { value: next });
             return next;
         },
         changeIntervalUnit: (value: string) => {
@@ -220,6 +230,9 @@ export function useTriggerScheduleCommands(props: Readonly<{
             if (scope === undefined) { if (!changeTime(value)) return formatScheduleTimeInput(when.schedule); }
             else { void commands.invoke('at', { value }); if (parseScheduleTime(when.schedule, value) === null) return formatScheduleTimeInput(when.schedule); }
         },
-        commitExpression: (value: string) => { if (scope === undefined) changeExpression(value); else void commands.invoke('expression', { value }); },
+        commitExpression: (value: string) => {
+            if (scope !== undefined) return commands.invoke('expression', { value });
+            if (!changeExpression(value)) return when.expression;
+        },
     };
 }

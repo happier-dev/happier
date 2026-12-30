@@ -49,6 +49,8 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
     saveButton?: Readonly<{ note?: string }>;
     /** Called with each draft as the field keeps it (e.g. to clear a refusal the user is correcting). */
     onDraftChange?: (draft: string) => void;
+    /** Lets a related edit include the text still held by this field. */
+    readDraftRef?: React.Ref<() => string>;
     /** `integer` and `decimal` keep the draft to digits and return an empty draft to the saved value. */
     kind?: FieldValueKind;
     /** A number that may be negative: the draft keeps one leading minus. */
@@ -108,6 +110,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         onCommit,
         saveButton,
         onDraftChange,
+        readDraftRef,
         kind = 'text',
         signed = false,
         allowEmpty,
@@ -140,6 +143,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         return answer;
     };
     const field = useHappierFieldValueDraft({ value, committedValue, onCommit: save, onDraftChange, kind, signed, allowEmpty, stepper });
+    React.useImperativeHandle(readDraftRef, () => () => field.draft, [field.draft]);
     const unsaved = saveButton !== undefined && field.draft !== (committedValue ?? value);
     const { theme } = useUnistyles();
 

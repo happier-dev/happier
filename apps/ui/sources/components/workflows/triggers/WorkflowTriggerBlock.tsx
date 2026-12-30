@@ -17,6 +17,7 @@ import {
   HappierPressable,
   resolveHappierFieldBoxLabel,
   useHappierFieldValueDraft,
+  type HappierFieldValueDraftInput,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
@@ -990,6 +991,7 @@ function ScheduleTrackRows(
               value={when.expression}
               monospace
               error={scheduleError}
+              readDraftRef={commands.expressionDraftRef}
               onCommit={commands.commitExpression}
             />
             {scheduleError === null && next !== null ? <Text style={styles.note}>{next}</Text> : null}
@@ -1045,7 +1047,8 @@ function TrackTextField(
     testID: string;
     label: string;
     value: string;
-    onCommit: (value: string) => string | void;
+    onCommit: HappierFieldValueDraftInput['onCommit'];
+    readDraftRef?: React.Ref<() => string>;
     monospace?: boolean;
     clock?: boolean;
     error?: string | null;
@@ -1056,6 +1059,7 @@ function TrackTextField(
     onCommit: props.onCommit,
     kind: 'text',
   });
+  React.useImperativeHandle(props.readDraftRef, () => () => field.draft, [field.draft]);
   return (
     <FieldTextInput
       testID={props.testID}

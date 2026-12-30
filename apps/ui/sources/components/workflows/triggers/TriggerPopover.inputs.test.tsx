@@ -1047,6 +1047,47 @@ describe('Run a workflow trigger inputs', () => {
         });
     });
 
+    it.each(['after blur', 'without blur', 'with a refused draft'] as const)(
+        'saves and reopens edited cron and zone (%s)', async interaction => {
+            const { readScheduleWhen } = await import('./sessionTriggerForm');
+            const zone = 'Pacific/Auckland';
+            const expression = '*/2 * * * *';
+            const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Amsterdam' });
+            const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+            const renderEditor = (when: typeof initial, key: string) => <TriggerPopover key={key} testID="cron-zone"
+                anchorRef={React.createRef()} onRequestClose={() => {}} whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when, then: { kind: 'sendPrompt', prompt: '' } }}
+                workflowOptions={[]} onSubmit={submit} />;
+            const screen = await renderScreen(renderEditor(initial, 'first-open'));
+            const cronField = () => screen.findAll(node => node.props.accessibilityLabel === 'workflows.triggers.popover.expression'
+                && typeof node.props.onChangeText === 'function')[0]!;
+            const zoneMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'cron-zone-timezone')!;
+            await screen.pressByTestIdAsync('cron-zone-repeat:custom');
+            const text = interaction === 'with a refused draft' ? '' : expression;
+            await act(async () => cronField().props.onChangeText(text));
+            expect(cronField().props.value).toBe(text);
+            if (interaction === 'after blur') await act(async () => cronField().props.onBlur());
+            await act(async () => { zoneMenu().props.onOpenChange(true); });
+            expect(zoneMenu().props.items).toContainEqual(expect.objectContaining({ id: zone }));
+            await act(async () => { zoneMenu().props.onSelect(zone); });
+
+            if (interaction === 'with a refused draft') {
+                expect(cronField().props.value).toBe('');
+                expect(screen.findByTestId('cron-zone-submit')?.props.disabled).toBe(true);
+                await act(async () => cronField().props.onChangeText(expression));
+                await act(async () => cronField().props.onBlur());
+            }
+
+            await screen.pressByTestIdAsync('cron-zone-submit');
+            const saved = submit.mock.calls[0]?.[1].trigger;
+            expect(saved).toMatchObject({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: expression, timezone: zone } });
+            if (saved?.kind !== 'schedule') throw new Error('Expected the saved schedule');
+            await screen.update(renderEditor(readScheduleWhen(saved.schedule), 'reopened'));
+            expect(cronField().props.value).toBe(expression);
+            expect(zoneMenu().props.selectedId).toBe(zone);
+        },
+    );
+
     it.each(['attached', 'popover'] as const)('shows the cron field error and valid next occurrence on blur in the %s editor', async surface => {
         const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
         const { AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } =
@@ -1735,7 +1776,7 @@ describe('Run a workflow trigger inputs', () => {
         const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
         const { deriveAutomationOccurrenceKeyV1, buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
         const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
-        const { AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
         const { createWorkflowDefinitionFixture, createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
@@ -1792,7 +1833,7 @@ describe('Run a workflow trigger inputs', () => {
         expect(screen.getTextContent()).toContain('workflows.triggers.activity.previewThen');
         expect(screen.getTextContent()).toContain('review security labels');
         expect(screen.getTextContent()).not.toContain('old triage');
-        expect(home.requestsFor(route)).toHaveLength(1);
+        expect(home.requestsFor(`${route}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`)).toHaveLength(1);
         expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
     });
 

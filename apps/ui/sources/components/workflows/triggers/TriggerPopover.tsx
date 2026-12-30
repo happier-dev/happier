@@ -1152,7 +1152,7 @@ export function ScheduleRows(props: Readonly<{
             accessoryLayout={accessoryLayout} testID={`${props.testID}-expression`}
             title={t('workflows.triggers.popover.expression')}
             value={when.expression} monospace autoCapitalize="none" error={props.cronError}
-            onCommit={commands.commitExpression} />{timezoneRow}</>;
+            readDraftRef={commands.expressionDraftRef} onCommit={commands.commitExpression} />{timezoneRow}</>;
     }
     return (
         <>
