@@ -9,7 +9,7 @@ type Words = Readonly<{
   goOn: string; stop: string; startAgain: string; stoppedNotice: string; undoFailed: string; stopFailed: string; startFailed: string;
   openFailed: string; pauseFailed: string; readFailed: string; noMatch: string; byOthers: string; emptyNumber: string; unnamed: string;
   needsOne: string; needsMany: string; addNumber: string; addNumberHint: string; addAddress: string; addAddressHint: string; addJob: string; addJobHint: string; pickTitle: string;
-  pickSearch: string; pickEmpty: string; pickFailed: string; since: string;
+  pickSearch: string; pickEmpty: string; pickFailed: string; change: string; openIt: string; since: string;
 }>;
 
 /** Numbers in Monitoring: the row of a check that reads a number, its menu, and the page's filter. */
@@ -31,7 +31,7 @@ const words = {
     needsOne: '{count} needs you', needsMany: '{count} need you', addNumber: 'A number or a list…', addNumberHint: 'Tells you when it’s past your limit',
     addAddress: 'An address…', addAddressHint: 'Whether it answers', addJob: 'A nightly job…', addJobHint: 'Whether it was heard from', pickTitle: 'What should I look at?', pickSearch: 'Search your numbers',
     pickEmpty: 'You have no saved numbers yet. Save one from a chart first.', pickFailed: 'Your numbers couldn’t be read',
-    since: 'Since {time}',
+    change: 'Change…', openIt: 'Open the chart', since: 'Since {time}',
   },
   de: {
     group: 'Zahlen und Listen', addresses: 'Adressen und Jobs', kind: 'Art',
@@ -50,7 +50,7 @@ const words = {
     needsOne: '{count} braucht dich', needsMany: '{count} brauchen dich', addNumber: 'Eine Zahl oder Liste…', addNumberHint: 'Sagt dir, wenn sie deine Grenze überschreitet',
     addAddress: 'Eine Adresse…', addAddressHint: 'Ob sie antwortet', addJob: 'Ein nächtlicher Job…', addJobHint: 'Ob er sich gemeldet hat', pickTitle: 'Was soll ich prüfen?', pickSearch: 'Deine Zahlen durchsuchen',
     pickEmpty: 'Du hast noch keine gespeicherten Zahlen. Speichere zuerst eine aus einem Diagramm.', pickFailed: 'Deine Zahlen konnten nicht gelesen werden',
-    since: 'Seit {time}',
+    change: 'Ändern…', openIt: 'Diagramm öffnen', since: 'Seit {time}',
   },
   fr: {
     group: 'Nombres et listes', addresses: 'Adresses et tâches', kind: 'Type',
@@ -69,7 +69,7 @@ const words = {
     needsOne: '{count} a besoin de vous', needsMany: '{count} ont besoin de vous', addNumber: 'Un nombre ou une liste…', addNumberHint: 'Vous prévient quand il dépasse votre limite',
     addAddress: 'Une adresse…', addAddressHint: 'Si elle répond', addJob: 'Une tâche de nuit…', addJobHint: 'Si elle a donné signe de vie', pickTitle: 'Que dois-je vérifier ?', pickSearch: 'Rechercher dans vos nombres',
     pickEmpty: 'Vous n’avez pas encore de nombre enregistré. Enregistrez-en un depuis un graphique.', pickFailed: 'Vos nombres n’ont pas pu être lus',
-    since: 'Depuis {time}',
+    change: 'Modifier…', openIt: 'Ouvrir le graphique', since: 'Depuis {time}',
   },
   es: {
     group: 'Números y listas', addresses: 'Direcciones y tareas', kind: 'Tipo',
@@ -88,7 +88,7 @@ const words = {
     needsOne: '{count} te necesita', needsMany: '{count} te necesitan', addNumber: 'Un número o una lista…', addNumberHint: 'Te avisa cuando pasa tu límite',
     addAddress: 'Una dirección…', addAddressHint: 'Si responde', addJob: 'Una tarea nocturna…', addJobHint: 'Si ha dado señales', pickTitle: '¿Qué debo comprobar?', pickSearch: 'Buscar en tus números',
     pickEmpty: 'Aún no tienes números guardados. Guarda uno desde un gráfico primero.', pickFailed: 'No se han podido leer tus números',
-    since: 'Desde {time}',
+    change: 'Cambiar…', openIt: 'Abrir el gráfico', since: 'Desde {time}',
   },
   it: {
     group: 'Numeri ed elenchi', addresses: 'Indirizzi e attività', kind: 'Tipo',
@@ -107,7 +107,7 @@ const words = {
     needsOne: '{count} ha bisogno di te', needsMany: '{count} hanno bisogno di te', addNumber: 'Un numero o un elenco…', addNumberHint: 'Ti avvisa quando supera il tuo limite',
     addAddress: 'Un indirizzo…', addAddressHint: 'Se risponde', addJob: 'Un’attività notturna…', addJobHint: 'Se ha dato notizie', pickTitle: 'Che cosa devo controllare?', pickSearch: 'Cerca tra i tuoi numeri',
     pickEmpty: 'Non hai ancora numeri salvati. Salvane prima uno da un grafico.', pickFailed: 'Impossibile leggere i tuoi numeri',
-    since: 'Da {time}',
+    change: 'Modifica…', openIt: 'Apri il grafico', since: 'Da {time}',
   },
   pt: {
     group: 'Números e listas', addresses: 'Endereços e tarefas', kind: 'Tipo',
@@ -126,7 +126,7 @@ const words = {
     needsOne: '{count} precisa de ti', needsMany: '{count} precisam de ti', addNumber: 'Um número ou uma lista…', addNumberHint: 'Avisa-te quando passa o teu limite',
     addAddress: 'Um endereço…', addAddressHint: 'Se responde', addJob: 'Uma tarefa noturna…', addJobHint: 'Se deu notícias', pickTitle: 'O que devo verificar?', pickSearch: 'Procurar nos teus números',
     pickEmpty: 'Ainda não tens números guardados. Guarda primeiro um a partir de um gráfico.', pickFailed: 'Não foi possível ler os teus números',
-    since: 'Desde {time}',
+    change: 'Alterar…', openIt: 'Abrir o gráfico', since: 'Desde {time}',
   },
   ca: {
     group: 'Números i llistes', addresses: 'Adreces i tasques', kind: 'Tipus',
@@ -145,7 +145,7 @@ const words = {
     needsOne: '{count} et necessita', needsMany: '{count} et necessiten', addNumber: 'Un nombre o una llista…', addNumberHint: 'T’avisa quan passa el teu límit',
     addAddress: 'Una adreça…', addAddressHint: 'Si respon', addJob: 'Una tasca nocturna…', addJobHint: 'Si ha donat senyals', pickTitle: 'Què he de comprovar?', pickSearch: 'Cerca en els teus nombres',
     pickEmpty: 'Encara no tens nombres desats. Desa’n un des d’un gràfic primer.', pickFailed: 'No s’han pogut llegir els teus nombres',
-    since: 'Des de {time}',
+    change: 'Canvia…', openIt: 'Obre el gràfic', since: 'Des de {time}',
   },
   pl: {
     group: 'Liczby i listy', addresses: 'Adresy i zadania', kind: 'Rodzaj',
@@ -164,7 +164,7 @@ const words = {
     needsOne: 'Czeka na ciebie: {count}', needsMany: 'Czekają na ciebie: {count}', addNumber: 'Liczba lub lista…', addNumberHint: 'Powie ci, gdy przekroczy twój limit',
     addAddress: 'Adres…', addAddressHint: 'Czy odpowiada', addJob: 'Nocne zadanie…', addJobHint: 'Czy dało znak życia', pickTitle: 'Co mam sprawdzać?', pickSearch: 'Szukaj w swoich liczbach',
     pickEmpty: 'Nie masz jeszcze zapisanych liczb. Najpierw zapisz jedną z wykresu.', pickFailed: 'Nie udało się odczytać twoich liczb',
-    since: 'Od {time}',
+    change: 'Zmień…', openIt: 'Otwórz wykres', since: 'Od {time}',
   },
   ru: {
     group: 'Числа и списки', addresses: 'Адреса и задания', kind: 'Тип',
@@ -183,7 +183,7 @@ const words = {
     needsOne: 'Ждёт тебя: {count}', needsMany: 'Ждут тебя: {count}', addNumber: 'Число или список…', addNumberHint: 'Скажет, когда выйдет за твой предел',
     addAddress: 'Адрес…', addAddressHint: 'Отвечает ли он', addJob: 'Ночная задача…', addJobHint: 'Дала ли она о себе знать', pickTitle: 'Что мне проверять?', pickSearch: 'Поиск по твоим числам',
     pickEmpty: 'У тебя пока нет сохранённых чисел. Сначала сохрани одно из графика.', pickFailed: 'Не удалось прочитать твои числа',
-    since: 'С {time}',
+    change: 'Изменить…', openIt: 'Открыть график', since: 'С {time}',
   },
   ja: {
     group: '数値とリスト', addresses: 'アドレスとジョブ', kind: '種類',
@@ -202,7 +202,7 @@ const words = {
     needsOne: '{count} 件が対応待ち', needsMany: '{count} 件が対応待ち', addNumber: '数値またはリスト…', addNumberHint: '上限・下限を外れたらお知らせします',
     addAddress: 'アドレス…', addAddressHint: '応答するかどうか', addJob: '夜間ジョブ…', addJobHint: '連絡があったかどうか', pickTitle: '何を確認しますか？', pickSearch: '数値を検索',
     pickEmpty: '保存した数値はまだありません。まずグラフから保存してください。', pickFailed: '数値を読み込めませんでした',
-    since: '{time} から',
+    change: '変更…', openIt: 'グラフを開く', since: '{time} から',
   },
   'zh-Hans': {
     group: '数字和列表', addresses: '地址和任务', kind: '类型',
@@ -221,7 +221,7 @@ const words = {
     needsOne: '{count} 项需要你处理', needsMany: '{count} 项需要你处理', addNumber: '一个数字或列表…', addNumberHint: '超出你的界限时告诉你',
     addAddress: '一个地址…', addAddressHint: '是否有响应', addJob: '一个夜间任务…', addJobHint: '是否收到它的消息', pickTitle: '我该检查什么？', pickSearch: '搜索你的数字',
     pickEmpty: '你还没有保存的数字。请先从图表中保存一个。', pickFailed: '无法读取你的数字',
-    since: '自 {time} 起',
+    change: '更改…', openIt: '打开图表', since: '自 {time} 起',
   },
   'zh-Hant': {
     group: '數字和清單', addresses: '位址和工作', kind: '類型',
@@ -240,7 +240,7 @@ const words = {
     needsOne: '{count} 項需要你處理', needsMany: '{count} 項需要你處理', addNumber: '一個數字或清單…', addNumberHint: '超出你的界限時告訴你',
     addAddress: '一個位址…', addAddressHint: '是否有回應', addJob: '一個夜間工作…', addJobHint: '是否收到它的消息', pickTitle: '我該檢查什麼？', pickSearch: '搜尋你的數字',
     pickEmpty: '你還沒有儲存的數字。請先從圖表儲存一個。', pickFailed: '無法讀取你的數字',
-    since: '自 {time} 起',
+    change: '變更…', openIt: '開啟圖表', since: '自 {time} 起',
   },
 } satisfies Record<SupportedLanguage, Words>;
 

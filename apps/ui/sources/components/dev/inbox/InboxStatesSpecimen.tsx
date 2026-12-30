@@ -13,6 +13,10 @@ import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createQuestionAttentionFixture } from './questionAttentionFixtures';
@@ -25,7 +29,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'failedStep' | 'questions' | 'questionsOldest' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'failedStep' | 'questions' | 'questionsOldest' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -118,7 +122,29 @@ function failedStep(id: string, at: number, sessionId: string | null, facts: Rea
     body: JSON.stringify(request), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: at - MINUTE, updatedAt: at };
 }
 
-function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
+const FELL = [62, 61, 63, 60, 62, 61, 58, 60, 62, 62, 63, 41];
+const DAY = 86_400_000;
+
+/** Notices of numbers as the Home stores them: two that crossed need the person, one that is back is an update. */
+function numberNotices(now: number, scope: ServerAccountScope | null) {
+  const today = Math.floor(now / DAY) * DAY;
+  const notice = (id: string, title: string, body: string, values: readonly number[], at: number, limit?: WorkflowMetricNoticeCurveV1['limit'], type: 'blocked' | 'update' = 'blocked') => {
+    const source = { kind: 'host', topic: 'notify_me', actionRequestId: id, open: { kind: 'data_view', artifactId: `view-${id}`, revision: 1 } } as const;
+    const artifact = createAccountNoticeArtifactFixture({ id, createdAt: at, sourceServerId: scope?.serverId ?? SERVER,
+      ...(scope ? { ownerAccountId: scope.accountId } : {}), header: { title, body, source, page: undefined, type },
+      body: JSON.stringify(AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source, type, resolved: false, body, metricCurve: {
+        points: values.map((value, index) => ({ value, periodStart: today - (values.length - index) * DAY, periodEnd: today - (values.length - 1 - index) * DAY })),
+        pointIndex: values.length - 1, ...(limit ? { limit } : {}) } })) });
+    return { artifact, header: artifact.header };
+  };
+  return [
+    notice('specimen-baskets', 'Fewer baskets are bought', '41 on Tuesday. You wanted to know below 50.', FELL, now - 4 * 60 * MINUTE, { value: 50, side: 'below' }),
+    notice('specimen-signups', 'Newsletter signups', '12 on Tuesday, unlike the days before it.', [31, 28, 34, 30, 37, 12], now - 5 * 60 * MINUTE),
+    notice('specimen-refunds', 'Money paid back', 'Back to 240 on Tuesday. You wanted to know above 1,000.', [120, 90, 1180, 1240, 240], now - 6 * 60 * MINUTE, { value: 1000, side: 'above' }, 'update'),
+  ];
+}
+
+function buildModel(scene: InboxStatesSpecimenScene, scope: ServerAccountScope | null = null): InboxModel {
   const now = Date.now();
   const items: InboxItem[] = [
     mention({
@@ -173,6 +199,11 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
       order, workGroups, sessionPresentation, workflowServerId: null,
       accountServerId: SERVER, notices: [], sessionsById: source.sessionsById,
     }));
+  }
+  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : [];
+  if (numbers.length > 0) {
+    items.splice(0, items.length, ...buildInboxItems({ sessionPresentation, workGroups: [], workflowServerId: null,
+      accountServerId: scope?.serverId ?? SERVER, notices: numbers }));
   }
   if (scene === 'managedComputer') {
     const artifact = createAccountNoticeArtifactFixture({ sourceServerId: SERVER, createdAt: now - 14 * MINUTE, header: {
@@ -241,6 +272,7 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
     openApprovals: [],
     dismissFailedReceipt: () => {},
     openUsageNotices: [],
+    ...(numbers.length > 0 ? { accountNotices: numbers } : {}),
     friendRequests: [],
     actionOperationEntries: [],
     sessionPresentation,
@@ -266,15 +298,16 @@ export function InboxStatesSpecimen(
 ) {
   const accountCause = props.scene === 'accountCause' || props.scene === 'accountCauseSignedIn';
   const accountCauses = useAccountCauseFixture(accountCause ? props.scene === 'accountCause' ? 'signedOut' : 'signedIn' : null);
-  const built = React.useMemo(() => buildModel(props.scene), [props.scene]);
+  const scope = useActiveServerAccountScope();
+  const built = React.useMemo(() => buildModel(props.scene, scope), [props.scene, scope]);
   const model = React.useMemo(() => accountCause ? { ...built, sharedCauses: accountCauses } : built, [accountCause, accountCauses, built]);
   const machineCause = props.scene === 'machineCause' || props.scene === 'machineCauseRepaired';
   useMachineCauseNames(machineCause);
-  const needsYou = props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
+  const needsYou = props.scene === 'number' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
   if (props.detail && model.sharedCauses[0]) return <InboxCauseDetail cause={model.sharedCauses[0]} />;
   // The question scenes are read as the Inbox page draws them: its rows in the page's own sheets.
   if (machineCause || accountCause || props.scene === 'questions' || props.scene === 'questionsOldest') {
     return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;
   }
-  return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} />;
+  return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' || props.scene === 'numberBack' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} />;
 }

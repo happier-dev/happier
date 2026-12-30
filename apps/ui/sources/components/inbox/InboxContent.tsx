@@ -32,16 +32,17 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { UsageNoticeInboxRow } from '@/components/inbox/cards/UsageNoticeInboxRow';
 import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
-import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
+import { InboxNumberCard, InboxNumberMark, InboxNumberNotice, readNumberNoticeView } from '@/components/inbox/cards/InboxNumberNotice';
 import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { FollowSessionMark } from '@/components/sessions/follow/FollowSessionMark';
-import { useSessionListRowSelector } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSessionListRowSelector } from '@/sync/store/hooks';
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -171,6 +172,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     /** A pending machine sign-in's answer; beneath the text on a phone's page, as the approval rows decide. */
     confirmMachineSignIn?: InboxModel['confirmMachineSignIn'];
     decideBelow?: boolean;
+    /** The page has room for a number's own curve under its row; the rail's popover keeps the row alone. */
+    page: boolean;
 }>) {
     const { theme } = useUnistyles();
     const { item, navigate, onSelectItem, markOpened, dismissNotice } = props;
@@ -202,6 +205,10 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     }, [dismissNotice, item]);
     // Where it comes from leads the line, unless the title already says it.
     const source = item.sourceLabel ?? (item.source.displayName && item.source.displayName !== item.title ? item.source.displayName : null);
+    const numberView = props.page ? readNumberNoticeView(noticeEntry?.header) : null;
+    const numberScope = useActiveServerAccountScope(item.source.serverId, numberView !== null);
+    const curve = React.useMemo(() => numberView !== null && noticeEntry
+        ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, numberView]);
     const confirmation = useMachineSignInConfirmation(item.machineSignIn, props.confirmMachineSignIn);
     const signIn = item.machineSignIn && props.confirmMachineSignIn ? (
         <MachineSignInAction confirmation={confirmation} onOpen={() => { void open(); }} testID={`inbox.item.${item.key}.confirm`} />
@@ -210,15 +217,20 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const signInFailure = confirmation.failure ? (
         <MachineSignInFailureLine failure={confirmation.failure} testID={`inbox.item.${item.key}.failure`} />
     ) : undefined;
-    return <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
+    const noticeMenu = item.producer === 'notice' ? (
+        <InboxDismissRowMenu testID={`inbox.item.${item.key}.dismiss`} onDismiss={dismiss}
+            reminder={noticeEntry ? { entry: noticeEntry,
+                onSetReminder: (remindAt, signal) => props.setNoticeReminder(noticeEntry, remindAt, signal) } : undefined} />
+    ) : undefined;
+    const row = <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
         : item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}`
         : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={item.title}
         facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null,
             item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, fact]}
         byline={byline}
-        selected={props.selected} showDivider={props.showDivider} narrow={props.narrow}
-        wrapNoticeCopy={item.wrapNoticeCopy}
-        phase={item.phase ?? (item.view === 'needs_you' ? 'attention' : 'finished')} status={item.workStatus}
+        selected={props.selected} showDivider={props.showDivider && !curve} narrow={props.narrow}
+        wrapNoticeCopy={curve ? true : item.wrapNoticeCopy}
+        phase={item.phase ?? (item.view === 'needs_you' || curve ? 'attention' : 'finished')} status={item.workStatus}
         time={item.createdAt > 0 ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
         // Who wrote it leads a written item (lab P4-Mp: the author's face); otherwise the item's type glyph.
         mark={item.author?.avatar ? <InboxFaceMark avatar={item.author.avatar} />
@@ -226,13 +238,10 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         : item.workStatus?.tone === 'danger' ? (
             // A failing item says so by its rose mark alone (InboxWorkRow keeps the word in quiet ink).
             <WorkStatusRowMark status={item.workStatus} testIDSuffix={`inbox.item.${item.key}`} />
-        ) : <Icon name={item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : GROUP_MARKS[inboxNeedsYouGroupOf(item) ?? item.type]} size={18}
+        ) : curve ? <InboxNumberMark />
+        : <Icon name={item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : GROUP_MARKS[inboxNeedsYouGroupOf(item) ?? item.type]} size={18}
             color={item.view === 'needs_you' ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />}
-        trailingAccessory={item.producer === 'notice' ? (
-            <InboxDismissRowMenu testID={`inbox.item.${item.key}.dismiss`} onDismiss={dismiss}
-                reminder={noticeEntry ? { entry: noticeEntry,
-                    onSetReminder: (remindAt, signal) => props.setNoticeReminder(noticeEntry, remindAt, signal) } : undefined} />
-        ) : props.decideBelow ? undefined : signIn}
+        trailingAccessory={noticeMenu ? curve ? undefined : noticeMenu : props.decideBelow ? undefined : signIn}
         belowAccessory={signInFailure || (props.decideBelow && signIn) ? <>{signInFailure}{props.decideBelow ? signIn : null}</>
             : item.pluginSessionRows?.length ? (
             <InboxPluginSessionLines rows={item.pluginSessionRows} invoke={props.invokePluginSessionControl}
@@ -242,6 +251,11 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
                 testID={`inbox.item.${item.key}.recovery`} />
         ) : undefined}
         onPress={open} />;
+    return curve && numberView !== null ? <InboxNumberCard>
+        {row}
+        <InboxNumberNotice testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} artifactId={numberView}
+            serverId={item.source.serverId} phone={props.narrow} menu={noticeMenu} onOpen={() => { void open(); }} />
+    </InboxNumberCard> : row;
 });
 
 /** Somebody asks this person: who and why as the row, then the questions to answer right here. */
@@ -503,7 +517,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 selected={selected} showDivider={showDivider} navigate={navigate} onSelectItem={props.onSelectItem} />;
         }
         return (
-            <InboxItemRow key={item.key} item={item} narrow={narrow} showDivider={showDivider}
+            <InboxItemRow key={item.key} item={item} narrow={narrow} page={page} showDivider={showDivider}
                 selected={selected}
                 navigate={navigate} onSelectItem={props.onSelectItem} markOpened={model.markItemOpened} dismissNotice={dismissNotice}
                 setNoticeReminder={model.setAccountNoticeReminder}
