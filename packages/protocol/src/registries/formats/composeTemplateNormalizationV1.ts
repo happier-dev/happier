@@ -264,6 +264,13 @@ export function normalizeComposeTemplateV1(input: Readonly<{ document: string; t
       }
     } else if (config?.file !== undefined) issue(`configs.${id}.file`, 'sidecar_file_requires_review');
   }
+  // An app needs its address before the first start only when its own Compose reads the name.
+  // Otherwise it runs without one, and the address can follow under Domains.
+  for (const domain of domains.values()) {
+    const named = [...variables.values()].filter(variable => variable.valueFrom?.domainKey === domain.key);
+    domain.required = named.some(variable => variable.required && variable.sites.length > 0);
+    if (!domain.required) for (const variable of named) variable.required = false;
+  }
   // Prefer the application's own environment name for a direct binding.
   // Multiple distinct aliases do not establish one display label.
   for (const variable of variables.values()) {

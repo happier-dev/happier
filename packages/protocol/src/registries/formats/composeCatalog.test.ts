@@ -169,7 +169,7 @@ describe('Compose catalog through the registered registry owner', () => {
     expect(selected.op).toBe('read');
     if (selected.op !== 'read' || selected.item.payload.kind !== 'app' || selected.item.payload.state !== 'ready') throw new Error('Expected app');
     expect(selected.item.summary.problem).toBeUndefined();
-    expect(selected.item.payload.app.domains).toEqual([{ key: 'SERVICE_URL_UPTIMEKUMA_3001', service: 'uptime-kuma', containerPort: 3001, protocol: 'http', required: true, healthCheck: { path: '/api/entry-page', expectStatus: 200 } }]);
+    expect(selected.item.payload.app.domains).toEqual([{ key: 'SERVICE_URL_UPTIMEKUMA_3001', service: 'uptime-kuma', containerPort: 3001, protocol: 'http', required: false, healthCheck: { path: '/api/entry-page', expectStatus: 200 } }]);
     const effective = parse(selected.item.payload.app.compose.document);
     expect(effective.services['uptime-kuma']).toMatchObject({ image: 'louislam/uptime-kuma:2', volumes: ['uptime-kuma-data:/app/data'], healthcheck: { test: ['CMD-SHELL', 'test "$(curl -s -o /dev/null -w \'%{http_code}\' http://localhost:3001/api/entry-page)" = 200'], retries: 10 } });
     expect(effective.services['uptime-kuma'].environment ?? []).not.toContain('SERVICE_URL_UPTIMEKUMA_3001');
@@ -425,7 +425,7 @@ services:
     <<: *base
 `);
     expect(problem).toBeUndefined();
-    expect(app.domains).toEqual([{ key: 'SERVICE_URL_WEB_8080', service: 'web', containerPort: 8080, protocol: 'http', required: true, healthCheck: { path: '/ready', expectStatus: 204 } }]);
+    expect(app.domains).toEqual([{ key: 'SERVICE_URL_WEB_8080', service: 'web', containerPort: 8080, protocol: 'http', required: false, healthCheck: { path: '/ready', expectStatus: 204 } }]);
     expect(app.variables).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'TOKEN', required: true,
       sites: [{ service: 'web', path: ['environment', 'TOKEN'] }] })]));
     expect(parse(app.compose.document).services.web).toMatchObject({ image: 'example/app:1', environment: { TOKEN: '${TOKEN:?required}' } });

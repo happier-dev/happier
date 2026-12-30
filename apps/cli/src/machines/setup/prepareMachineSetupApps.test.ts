@@ -58,7 +58,7 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'paral
         snapshot: { source: 'network', settings: accountSettingsParse({ deploymentDefaultsV1: { retainPreviousDeployments: 7 } }),
             settingsVersion: 1, loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
     const normalized = normalizeComposeTemplateV1({ title: 'Redis Insight', document:
-        'services:\n  redisinsight:\n    image: redis/redisinsight:2.70\n    environment:\n      - SERVICE_URL_REDISINSIGHT_5540\n      - RI_ENCRYPTION_KEY=${SERVICE_PASSWORD_RI_ENCRYPTION_KEY}\n      - RI_LOG_LEVEL=${RI_LOG_LEVEL:-info}\n' });
+        'services:\n  redisinsight:\n    image: redis/redisinsight:2.70\n    environment:\n      - SERVICE_URL_REDISINSIGHT_5540\n      - RI_ENCRYPTION_KEY=${SERVICE_PASSWORD_RI_ENCRYPTION_KEY}\n      - RI_LOG_LEVEL=${RI_LOG_LEVEL:-info}\n      - RI_PUBLIC_URL=${SERVICE_URL_REDISINSIGHT_5540}\n' });
     if (normalized.state !== 'ready') throw new Error(JSON.stringify(normalized.diagnostics));
     const descriptor = requiredAddress ? normalized.app : DeploymentTemplateV1Schema.parse({ schemaVersion: 1, title: 'App', compose: {
         document: 'services:\n  web:\n    image: nginx:1\n', profiles: [], services: ['web'] },

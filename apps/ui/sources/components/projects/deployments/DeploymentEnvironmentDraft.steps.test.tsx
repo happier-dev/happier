@@ -664,10 +664,13 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       if (domains.length) {
         expect(screen.findByTestId('project-deployments.draft.map.code')).not.toBeNull();
         expect(screen.findByTestId(domainTestId)).not.toBeNull();
-        expect(frame().primary.disabled).toBe(true);
-        expect(frame().waitingFor).toBe(t('capabilities.store.appPage.domainRequired'));
-        await act(async () => frame().press());
-        expect(authored).toHaveLength(0);
+        // Umami never reads its own address, so nothing waits for one.
+        if (!umami) {
+          expect(frame().primary.disabled).toBe(true);
+          expect(frame().waitingFor).toBe(t('capabilities.store.appPage.domainRequired'));
+          await act(async () => frame().press());
+          expect(authored).toHaveLength(0);
+        }
         await act(async () => screen.changeTextByTestId(domainTestId, 'app.example.test'));
       } else {
         expect(screen.findByTestId('project-deployments.draft.map.code')).toBeNull();
