@@ -645,6 +645,8 @@ export function enableAuthentication(app: Fastify) {
         } else if (tokenKind === "account" || tokenKind === "terminal") {
             request.restrictedMachineRunAdmission = await resolvePressedFullMachineRunAdmission(request);
         }
+        const filmRequester = request.restrictedMachineRunAdmission?.filmRequesterAccountId;
+        if (filmRequester) request.userId = filmRequester;
         const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
         if (pressedRun) {
             request.userId = pressedRun.binding.accountId;

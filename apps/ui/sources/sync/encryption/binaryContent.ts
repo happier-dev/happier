@@ -17,6 +17,7 @@ const MAX_NATIVE_SYNC_DIGEST_BYTES = 0xffff_ffff;
 export type BinaryContentEncryption = Readonly<{
     encryptBytes: (bytes: Uint8Array) => Promise<string>;
     encryptRawBytes?: (bytes: Uint8Array) => Promise<Uint8Array>;
+    decryptRawBytes?: (bytes: Uint8Array) => Promise<Uint8Array>;
     decryptBytes: (ciphertext: string) => Promise<Uint8Array>;
 }>;
 
@@ -26,6 +27,7 @@ export function createBinaryContentEncryption(dataKey: Uint8Array): BinaryConten
     return {
         encryptBytes: async bytes => encodeBase64(await cipher.encryptBytes(bytes), 'base64'),
         encryptRawBytes: bytes => cipher.encryptBytes(bytes),
+        decryptRawBytes: bytes => cipher.decryptBytes(bytes),
         decryptBytes: ciphertext => cipher.decryptBytes(decodeBase64(ciphertext, 'base64')),
     };
 }
@@ -76,6 +78,32 @@ export async function openBinaryContent(input: Readonly<{
     } catch {
         throw new HappyError('File content is unavailable', false, { code: 'binary_content_unavailable' });
     }
+    return verifyBinaryContent(reference, bytes);
+}
+
+/** Raw transports use the persisted resource mode and the same plaintext integrity check. */
+export async function openBinaryBytes(input: Readonly<{
+    reference: BinaryBlobReferenceV1;
+    bytes: Uint8Array;
+    mode: 'plain' | 'e2ee';
+    encryption: BinaryContentEncryption | null;
+}>): Promise<Uint8Array> {
+    const reference = BinaryBlobReferenceV1Schema.parse(input.reference);
+    let bytes = input.bytes;
+    if (input.mode === 'e2ee') {
+        try {
+            if (!input.encryption) throw new Error('Encryption material unavailable');
+            bytes = input.encryption.decryptRawBytes
+                ? await input.encryption.decryptRawBytes(bytes)
+                : await input.encryption.decryptBytes(encodeBase64(bytes, 'base64'));
+        } catch {
+            throw new HappyError('File content is unavailable', false, { code: 'binary_content_unavailable' });
+        }
+    }
+    return verifyBinaryContent(reference, bytes);
+}
+
+function verifyBinaryContent(reference: BinaryBlobReferenceV1, bytes: Uint8Array): Uint8Array {
     if (bytes.length !== reference.sizeBytes || hashBinaryContent(bytes) !== reference.sha256) throw new HappyError('File integrity check failed', false,
         { code: 'binary_content_unavailable' });
     return bytes;

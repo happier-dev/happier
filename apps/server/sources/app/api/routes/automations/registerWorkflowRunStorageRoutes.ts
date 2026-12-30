@@ -1,3 +1,4 @@
+import { WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunStorageHttpOperationSchema } from '@/app/workflows/runs/workflowRunStorageHttpOperation';
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
 import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
@@ -52,6 +53,8 @@ import {
 } from "@/app/workflows/workflowRunService";
 import { listStoredWorkflowRuns, readStoredWorkflowRunSummaries } from "@/app/workflows/runs/listStorage";
 import { WorkflowStoredContentError } from "@/app/workflows/runs/storedContent";
+import { readWorkflowRunFile } from "@/app/workflows/workflowRunFileService";
+import { PrivateStorageUnavailableError } from "@/storage/blob/files";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { log } from "@/utils/logging/log";
@@ -69,10 +72,39 @@ import {
     type ExactAutomationWorkerPublisher,
 } from "./automationWorkerPublisher";
 
+import { registerWorkflowRunFilmUpload } from "./registerWorkflowRunFilmUpload";
+
+function workflowRunAccessStatus(error: WorkflowRunAccessError): 403 | 404 | 409 | 422 {
+    return error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : error.code === "currentness_conflict" ? 409 : 422;
+}
+
 export function registerWorkflowRunStorageRoutes(
     app: Fastify,
     dependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
 ): void {
+    registerWorkflowRunFilmUpload(app, dependencies);
+    app.get(WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH, {
+        preHandler: app.authenticate,
+        schema: { params: z.strictObject({ runId: z.string().check(z.minLength(1)), fileId: z.uuid() }) },
+    }, async (request, reply) => {
+        if (isRestrictedAuthTokenKind(request.authTokenKind)) return reply.code(401).send(null);
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        try {
+            const bytes = await readWorkflowRunFile({
+                actorAccountId: request.userId, ...request.params, authentication,
+                ...(authentication.verifiedPresentAccountCredential === true ? { retainedHistory: true } : {}),
+            });
+            return reply.type('application/octet-stream').header('Cache-Control', 'private, no-store').send(Buffer.from(bytes));
+        } catch (error) {
+            if (error instanceof WorkflowRunAccessError) {
+                return reply.code(workflowRunAccessStatus(error)).send({ error: error.code });
+            }
+            if (error instanceof PrivateStorageUnavailableError) {
+                return reply.code(503).send({ error: error.code, reason: error.reason });
+            }
+            throw error;
+        }
+    });
     app.post('/v3/automations/runs/:runId/requester-custody-unavailable', {
         preHandler: app.authenticate,
         schema: { params: z.strictObject({ runId: z.string().check(z.minLength(1)) }),
@@ -346,7 +378,7 @@ export function registerWorkflowRunStorageRoutes(
                 });
             }
             if (error instanceof WorkflowRunAccessError) {
-                return reply.code(error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : error.code === "currentness_conflict" ? 409 : 422).send({ error: error.code });
+                return reply.code(workflowRunAccessStatus(error)).send({ error: error.code });
             }
             if (error instanceof WorkflowStoredContentError) return reply.code(422).send({ error: error.code });
             const prisma = getActivePrismaRuntime();

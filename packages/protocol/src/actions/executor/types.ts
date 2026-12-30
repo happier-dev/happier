@@ -744,6 +744,16 @@ export type ActionExecutorContext = Readonly<{
     }>;
     automaticBrowser?: {
       pendingOpens: Set<Promise<unknown>>;
+      film?: {
+        requesterAccountId: string;
+        retainFinish(finish: () => Promise<
+          | Readonly<{ kind: 'unavailable'; reason: import('../../browser/recording/v1.js').BrowserRecordingOutcomeReasonV1 }>
+          | Readonly<{ kind: 'captured'; recordingId: string; mime: string; path: string;
+            chapters: readonly import('../../browser/recording/v1.js').BrowserRecordingActionChapterV1[];
+            discard(): Promise<void> }>
+        >): void;
+        started?: true;
+      };
       finish?: () => Promise<void>;
     };
     workspace: Readonly<{ directory: string; machineId: string }>;

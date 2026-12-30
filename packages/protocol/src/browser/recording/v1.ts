@@ -228,7 +228,7 @@ export function validateRecordingSessionV1(session: RecordingSessionFieldsV1, co
     }
 }
 
-export const BrowserRecordingSessionV1Schema = lazyZodSchema(() => z.strictObject({
+const BrowserRecordingSessionFieldsV1Schema = lazyZodSchema(() => z.strictObject({
     ...RecordingSessionFieldsV1Schema.shape,
     browserSessionId: IdSchema,
     viewId: IdSchema,
@@ -239,18 +239,33 @@ export const BrowserRecordingSessionV1Schema = lazyZodSchema(() => z.strictObjec
     fidelity: BrowserDiagnosticFidelityV1Schema,
     navigationGenerationStart: NonNegativeIntSchema,
     navigationGenerationEnd: z.optional(NonNegativeIntSchema),
-  }).check(z.superRefine((session, context) => {
+}));
+type BrowserRecordingSessionFieldsV1 = z.infer<typeof BrowserRecordingSessionFieldsV1Schema>;
+
+function validateBrowserRecordingNavigation(session: BrowserRecordingSessionFieldsV1, context: {
+  addIssue(issue: { code: 'custom'; path: string[]; message: string }): void;
+}): void {
+  if (session.navigationGenerationEnd != null && session.navigationGenerationEnd < session.navigationGenerationStart) {
+    context.addIssue({
+      code: 'custom',
+      path: ['navigationGenerationEnd'],
+      message: 'Browser recording navigationGenerationEnd must not be before navigationGenerationStart.',
+    });
+  }
+}
+
+export const BrowserRecordingSessionV1Schema = lazyZodSchema(() =>
+  BrowserRecordingSessionFieldsV1Schema.check(z.superRefine((session, context) => {
     validateRecordingSessionV1(session, context);
-    if (
-      session.navigationGenerationEnd != null
-      && session.navigationGenerationEnd < session.navigationGenerationStart
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ['navigationGenerationEnd'],
-        message: 'Browser recording navigationGenerationEnd must not be before navigationGenerationStart.',
-      });
-    }
+    validateBrowserRecordingNavigation(session, context);
+  })));
+
+export const BrowserStandaloneCaptureSessionV1Schema = lazyZodSchema(() =>
+  z.extend(BrowserRecordingSessionFieldsV1Schema, {
+    destination: z.strictObject({ kind: z.literal('capture') }),
+  }).check(z.superRefine((session, context) => {
+    validateRecordingSessionV1(session, context, 'capture');
+    validateBrowserRecordingNavigation(session, context);
   })));
 export type BrowserRecordingSessionV1 = z.infer<typeof BrowserRecordingSessionV1Schema>;
 

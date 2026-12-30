@@ -185,7 +185,7 @@ function generateProviderSchemaFromPostgres(
             body = body.replace(/^(\s*(?:runLifecycleConfigurationJson|causeRunLifecycleEvidenceJson|causeActionEvidenceJson|causePluginEventEvidenceJson|actionIdsJson)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*workflowAcceptedSnapshotEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*workflowCheckpointEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
-	        body = body.replace(/^(\s*workflowDisplaySummaryEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
+	        body = body.replace(/^(\s*(?:workflowDisplaySummaryEnvelope|filmEnvelope)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*(?:workflowInvocationJson|automationLifecycleFactsJson)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*contentEnvelope\s+String\b)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*missedIssueEvidenceEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");

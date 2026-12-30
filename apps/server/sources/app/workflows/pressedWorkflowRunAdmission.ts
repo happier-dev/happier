@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { WorkflowRunProviderSignInsV1Schema, type WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1,
+import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
@@ -120,6 +120,32 @@ export async function discardSettledWorkflowRunStartMaterialInTx(tx: Tx, runIds:
             });
         }
     }
+}
+
+/** Film settlement uses the retained assignment after the Run releases its execution lease. */
+export async function readWorkflowFilmRequesterInTx(reader: Pick<Tx, 'automationRunAssignment'>, input: Readonly<{
+    runId: string; custodianAccountId: string; machineId: string; installationId: string; homeId?: string;
+    hostedForAccount?: boolean;
+}>): Promise<string | undefined> {
+    const assignment = await reader.automationRunAssignment.findFirst({
+        where: { runId: input.runId, machineId: input.machineId, admittedMachineInstallationId: input.installationId,
+            run: { workflowCustodyState: { not: null },
+                ...(input.hostedForAccount ? { accountId: input.custodianAccountId } : {}) } },
+        select: { restrictedRunGrant: true, run: { select: { accountId: true } } },
+    });
+    if (!assignment) return undefined;
+    const { accountId } = assignment.run;
+    if (input.hostedForAccount) return accountId;
+    const raw = assignment.restrictedRunGrant;
+    const kept = readKeptWorkflowRunAssignment(raw, { ...input, accountId });
+    if (kept && (input.homeId === undefined || kept.homeId === input.homeId)) return accountId;
+    const binding = ExternalActionExecutionAuthorizationBindingV1Schema.safeParse(readRecord(raw).binding);
+    if (!binding.success || !isRestrictedWorkflowStartBindingV1(binding.data)) return undefined;
+    const pressed = binding.data;
+    return pressed.accountId === accountId && pressed.custodianAccountId === input.custodianAccountId
+        && pressed.machineId === input.machineId && pressed.installationId === input.installationId
+        && pressed.workflowRequesterConfirmation?.runId === input.runId
+        && (input.homeId === undefined || pressed.serverIdentityId === input.homeId) ? accountId : undefined;
 }
 
 export { readPressedWorkflowStepRecordId } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';

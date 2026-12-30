@@ -2,14 +2,24 @@ import { AccountEncryptionMigrateWorkflowRunDirectiveSchema, type AccountEncrypt
   type AccountEncryptionMigrateWorkflowRunDirective } from '../account/encryptionMigrate.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import type { VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from './workflowRunDataKeyV1.js';
+import type { BinaryBlobReferenceV1 } from '../storage/binaryBlobV1.js';
+import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, type WorkflowRunDataKeyV1 } from './workflowRunDataKeyV1.js';
 import {
   parseWorkflowStoredContentEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   openWorkflowCheckpointStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowDestinationProgressV1,
   openWorkflowFinalResultStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
+  openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1,
 } from './workflowStoredContentV1.js';
+
+type FilmMigration = NonNullable<AccountEncryptionMigrateWorkflowRunDirective['invocations'][number]['film']>;
+export type StageWorkflowRunFilmConversionV1 = (input: Readonly<{
+  runId: string;
+  reference: BinaryBlobReferenceV1;
+  source: WorkflowRunDataKeyV1;
+  target: WorkflowRunDataKeyV1;
+}>) => Promise<Omit<NonNullable<FilmMigration['file']>, 'fileId'>>;
 
 /** Stages all current private Run rows under one replacement key in the active V4 directive. */
 export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
@@ -18,6 +28,7 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
   sourceEncryption: AvailableAutomationAccountEncryptionV1;
   homeId?: string;
   randomBytes: (length: number) => Uint8Array;
+  stageFilm?: StageWorkflowRunFilmConversionV1;
 }> & (
   // The target does not activate or override the persisted Account mode.
   | Readonly<{ targetEncryption: AvailableAutomationAccountEncryptionV1; targetAccountRecipient?: never }>
@@ -67,7 +78,8 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
       ...sealMode, binding: { ...binding, purpose: 'final_result' }, finalResult: finalResult.content,
     }));
   }
-  const invocations = source.invocations.map(row => {
+  const invocations: AccountEncryptionMigrateWorkflowRunDirective['invocations'] = [];
+  for (const row of source.invocations) {
     const { index } = row;
     if (index.runId !== params.run.runId) throw unavailable();
     const rowBinding = { ...binding, purpose: 'invocation_progress' as const,
@@ -88,12 +100,33 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
     } else if (row.destinationEnvelopes?.length) {
       throw unavailable();
     }
-    return { id: index.id, expectedContentRevision: index.contentRevision, sourceContentEnvelope: row.contentEnvelope,
+    let film: FilmMigration | undefined;
+    if (row.filmEnvelope !== undefined) {
+      const filmBinding = { ...binding, purpose: 'invocation_film' as const, recordId: index.id };
+      const openedFilm = openWorkflowInvocationFilmStoredEnvelopeV1({ ...openMode, binding: filmBinding,
+        envelope: parseWorkflowStoredContentEnvelopeV1(row.filmEnvelope) });
+      if (openedFilm.kind !== 'available') throw unavailable();
+      const content = openedFilm.content.status === 'saving'
+        ? { status: 'not_kept', reason: 'storage_unavailable' } as const
+        : openedFilm.content;
+      let file: FilmMigration['file'];
+      if (content.status === 'kept') {
+        if (!params.stageFilm) throw unavailable();
+        file = { fileId: content.download.blobId, ...await params.stageFilm({
+          runId: binding.runId, reference: content.download, source: openMode, target: prepared.runCrypto,
+        }) };
+      }
+      film = { sourceEnvelope: row.filmEnvelope, envelope: serializeWorkflowStoredContentEnvelopeV1(
+        sealWorkflowInvocationFilmStoredEnvelopeV1({ ...sealMode, binding: filmBinding, film: content })),
+        ...(file ? { file } : {}) };
+    }
+    invocations.push({ id: index.id, expectedContentRevision: index.contentRevision, sourceContentEnvelope: row.contentEnvelope,
       contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         ...sealMode, binding: rowBinding, progress,
       })),
-      ...(destinationEnvelopes?.length ? { destinationEnvelopes } : {}) };
-  });
+      ...(destinationEnvelopes?.length ? { destinationEnvelopes } : {}),
+      ...(film ? { film } : {}) });
+  }
   return { resultEnvelope, workflow: AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse({
     sourceAcceptedSnapshotEnvelope: source.acceptedSnapshotEnvelope, acceptedSnapshotEnvelope,
     sourceCheckpointEnvelope: source.checkpointEnvelope, checkpointEnvelope,

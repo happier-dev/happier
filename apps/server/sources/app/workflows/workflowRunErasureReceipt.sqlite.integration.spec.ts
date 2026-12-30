@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
@@ -11,7 +12,9 @@ import {
 } from '@happier-dev/protocol';
 import { ArtifactCreateHttpResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows';
+import { sealWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { readPrivateFile, writePrivateFile } from '@/storage/blob/files';
+import { sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
@@ -123,6 +126,32 @@ describe('Workflow receipts after Account erasure', () => {
             };
             const retained = await finishReceipt(teamWorkflow.id);
             const erased = await finishReceipt(personalWorkflow.id);
+            const invocationId = crypto.randomUUID();
+            const fileId = crypto.randomUUID();
+            const storageKey = `workflow-runs/${fileId}/${crypto.randomUUID()}`;
+            const bytes = Uint8Array.of(7, 11, 13);
+            const binding = { v: 1, accountId: requester.id, runId: retained.runId, recordId: invocationId } as const;
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { ...binding, purpose: 'invocation_progress', sequence: '1',
+                    parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                    invocationPath: { blockId: 'retain-content', scope: [] }, logicalInvocationRecordId: invocationId },
+            }));
+            const filmEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+                mode: 'plain', binding: { ...binding, purpose: 'invocation_film' },
+                film: { status: 'kept', chapters: [], download: { blobId: fileId, mime: 'video/webm',
+                    sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } },
+            }));
+            await writePrivateFile(storageKey, bytes);
+            await db.workflowRunFile.create({ data: { id: fileId, runId: retained.runId, storageKey,
+                encryptionMode: 'plain', storedSizeBytes: BigInt(bytes.length) } });
+            await db.workflowRunInvocation.create({ data: { id: invocationId, runId: retained.runId, sequence: 1n,
+                memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope, filmEnvelope } });
+            const readInvocation = () => app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                headers: survivorHeaders, payload: { operation: 'invocations.get', runId: retained.runId, invocationId } });
+            const invocationBefore = await readInvocation();
+            expect(invocationBefore.statusCode, invocationBefore.body).toBe(200);
+            expect(invocationBefore.json()).toMatchObject({ invocation: { filmEnvelope } });
             const profileBefore = await readRequester();
             expect(profileBefore.statusCode).toBe(200);
             expect(profileBefore.json()).toMatchObject({ users: [{ id: requester.id, name: 'Workflow requester', avatar }] });
@@ -142,6 +171,11 @@ describe('Workflow receipts after Account erasure', () => {
             expect(retainedReceipt.statusCode, 'the signed surviving Team reader reopens the same receipt').toBe(200);
             expect(retainedReceipt.json()).toMatchObject({ run: { id: retained.runId, state: 'cancelled' },
                 acceptedEnvelope: retained.acceptedEnvelope });
+            expect(await db.workflowRunFile.findUnique({ where: { id: fileId } })).toBeNull();
+            await expect(readPrivateFile(storageKey)).rejects.toThrow();
+            const invocationAfter = await readInvocation();
+            expect(invocationAfter.statusCode, invocationAfter.body).toBe(200);
+            expect(invocationAfter.json().invocation.filmEnvelope).toBeUndefined();
         }, { authentication: 'real' });
     });
 

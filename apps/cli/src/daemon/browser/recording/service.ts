@@ -1,4 +1,4 @@
-import { BrowserRecordingSessionV1Schema } from '@happier-dev/protocol/browser/recording/v1';
+import { BrowserRecordingSessionV1Schema, BrowserStandaloneCaptureSessionV1Schema } from '@happier-dev/protocol/browser/recording/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveBrowserRecordingAvailability } from '@happier-dev/protocol/browser/recording/captureProfiles';
@@ -10,7 +10,9 @@ import { createRecordingDaemonService, type BrowserRecordingRuntimeStartInput, t
 // Lifecycle updates clear optional members with undefined. Admit their native JSON
 // projection once here so state, Action results and strict IPC readers share one record.
 function parseRecordingSession(value: unknown): BrowserRecordingSessionV1 {
-  return BrowserRecordingSessionV1Schema.parse(projectNativeJsonValueForTransport(value));
+  const projected = projectNativeJsonValueForTransport(value);
+  return value && typeof value === 'object' && 'destination' in value
+    ? BrowserStandaloneCaptureSessionV1Schema.parse(projected) : BrowserRecordingSessionV1Schema.parse(projected);
 }
 
 function resolveStartUnavailable(
@@ -47,6 +49,7 @@ export function createBrowserRecordingDaemonService(input: Readonly<{
     sessionFields: start => ({ browserSessionId: start.browserSessionId, viewId: start.viewId,
       profileId: start.profileId, targetKind: start.targetKind, adapterKind: start.adapterKind,
       renderEngineKind: start.renderEngineKind, fidelity: start.fidelity,
-      navigationGenerationStart: start.navigationGeneration }),
+      navigationGenerationStart: start.navigationGeneration,
+      ...(start.captureRequesterAccountId ? { destination: { kind: 'capture' } } : {}) }),
   } });
 }

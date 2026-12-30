@@ -27,6 +27,8 @@ import type { BrowserAutomationRoutes } from '../automation/routes';
 import type { BrowserDiagnosticsActionRoutes } from '../diagnostics/actionRoutes';
 import type { BrowserRecordingActionRoutes } from '../recording/actionRoutes';
 import type { BrowserDaemonFeatureGate } from '../featureGate';
+import type { BrowserRecordingRoutes } from '../recording/routes';
+import { RECORDING_VIDEO_MIME_TYPE } from '../../recording/ffmpegStreamEncoder';
 import { executeManagedChromiumSandboxInstall } from '../sidecar/sandbox';
 import { harFailure } from '../diagnostics/saveHar';
 import type {
@@ -79,6 +81,7 @@ export type CreateBrowserDaemonRuntimeActionExecutorInput = Readonly<{
   control?: BrowserDaemonControlRoutes;
   /** Re-read the same route owner after provisioning replaces its routes. */
   resolveControl?: () => BrowserDaemonControlRoutes | null | undefined;
+  resolveRunFilmRecorder?: () => BrowserRecordingRoutes['beginRunFilm'];
   bridge?: BrowserBridgeActionHandler;
   context?: BrowserContextRoutes;
   automation?: BrowserAutomationRoutes;
@@ -343,7 +346,23 @@ async function executeBrowserControlAction(
     }
     if (failed) throw new Error('Automatic Browser cleanup failed.');
   };
-  const pending = owner.dispatchCommand(opened, args.context);
+  const pending = owner.dispatchCommand(opened, args.context).then(result => {
+    const film = automatic.film;
+    if (!film || film.started || result.status !== 'dispatched' || !input.featureGate.isEnabled('browser.recording')) return result;
+    const view = result.events.find(event => event.kind === 'viewOpened' && event.viewId === opened.viewId);
+    if (!view || view.kind !== 'viewOpened' || view.adapterKind !== 'chromiumSidecar') return result;
+    const recorder = input.resolveRunFilmRecorder?.();
+    if (!recorder) return result;
+    film.started = true;
+    const handle = Promise.resolve().then(() => recorder({
+      browserSessionId, viewId: view.viewId, profileId: opened.profileId,
+      targetKind: view.target.kind, adapterKind: view.adapterKind, renderEngineKind: view.engineKind,
+      captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: view.navigationGeneration ?? 0,
+      mimeType: RECORDING_VIDEO_MIME_TYPE, retentionClass: 'preSend',
+    }, film.requesterAccountId)).catch(() => undefined);
+    film.retainFinish(async () => (await handle)?.finish() ?? { kind: 'unavailable', reason: 'capture_unavailable' });
+    return result;
+  });
   automatic.pendingOpens.add(pending);
   try { return await pending; }
   finally { automatic.pendingOpens.delete(pending); }

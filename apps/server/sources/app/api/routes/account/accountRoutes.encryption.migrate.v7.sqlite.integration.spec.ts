@@ -106,6 +106,14 @@ import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import { openPrivateBinaryContent, preparePrivateBinaryContent } from '@/storage/privateFiles/privateBinaryContent';
+import { BinaryBlobAccountEncryptionStageV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
+import { WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1,
+    bindWorkflowRunFileHttpPathV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { encodeBinaryUploadMetadataV1 } from '@happier-dev/transfers';
+import { workflowRunFileContentPath } from '@/app/workflows/workflowRunFileService';
+import { openAesGcmPayloadWebCrypto, sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { frameSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import * as privateFiles from '@/storage/blob/files';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -115,6 +123,7 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 
+import { openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
@@ -1471,7 +1480,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
-    it.each(["complete", "retained"] as const)("preserves Workflow Run steps through both conversions and replay with %s history", async (history) => {
+    it.each(["complete", "retained", "film", "kept film"] as const)("preserves Workflow Run steps through both conversions and replay with %s history", async (history) => {
         const retainFinished = history === "retained";
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -1513,8 +1522,26 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId }, acceptedSnapshot: snapshot,
             })),
         } });
+        const filmBinding = { v: 1 as const, purpose: "invocation_film" as const, accountId, runId, recordId: rootId };
+        const hasFilm = history === "film" || history === "kept film";
+        const kept = history === "kept film";
+        const movie = Buffer.from("The private film of a failed test");
+        const reference = { blobId: randomUUID(), mime: "video/mp4", sizeBytes: movie.length,
+            sha256: createHash("sha256").update(movie).digest("hex") };
+        const path = workflowRunFileContentPath(accountId, runId, reference.blobId);
+        const firstStorageKey = `workflow-runs/${reference.blobId}/${randomUUID()}`;
+        const film = kept ? { status: "kept", chapters: [], download: reference } as const :
+            { status: "dropped", reason: "passed" } as const;
+        if (kept) {
+            const stored = preparePrivateBinaryContent(path, { t: "plain", v: movie.toString("base64") }).stored;
+            await privateFiles.writePrivateFile(firstStorageKey, stored);
+            await db.workflowRunFile.create({ data: { id: reference.blobId, runId, storageKey: firstStorageKey,
+                encryptionMode: "plain", storedSizeBytes: BigInt(stored.byteLength) } });
+        }
         await db.workflowRunInvocation.create({ data: {
             id: rootId, runId, sequence: 0n, memberOrdinal: 0n, attempt: 0n, lifecycle: "completed",
+            ...(hasFilm ? { filmEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowInvocationFilmStoredEnvelopeV1({ mode: "plain", binding: filmBinding, film })) } : {}),
             contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: "plain", binding, progress })),
         } });
         await db.workflowRunDestination.createMany({ data: [...destinationWrites].reverse().map(row => ({ rootRecordId: rootId, ...row })) });
@@ -1580,6 +1607,20 @@ describe("account encryption migration .7 SQLite matrix", () => {
             const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: visible.keyCensus });
             if (resolved.kind !== "available") throw new Error(resolved.kind);
             expect(resolved.encryption.runCrypto.mode).toBe(mode);
+            if (hasFilm) {
+                const invocation = await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: rootId } });
+                expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...resolved.encryption.runCrypto, binding: filmBinding,
+                    envelope: parseWorkflowStoredContentEnvelopeV1(invocation.filmEnvelope) })).toEqual({ kind: "available", content: film });
+                if (kept) {
+                    const row = await db.workflowRunFile.findUniqueOrThrow({ where: { id: reference.blobId } });
+                    expect(row.encryptionMode).toBe(mode);
+                    const bytes = await openPrivateBinaryContent(path, row);
+                    if (resolved.encryption.runCrypto.mode === "e2ee") {
+                        expect(Buffer.from(bytes)).not.toEqual(movie);
+                        expect(Buffer.from(await openAesGcmPayloadWebCrypto(bytes.subarray(1), resolved.encryption.runCrypto.runDataKey))).toEqual(movie);
+                    } else expect(Buffer.from(bytes)).toEqual(movie);
+                }
+            }
             expect(openWorkflowProgressSnapshotV1({ ...resolved.encryption.runCrypto, binding,
                 envelope: parseWorkflowStoredContentEnvelopeV1(visible.rootProgress?.contentEnvelope),
                 destinationEnvelopes: visible.rootProgress?.destinationEnvelopes,
@@ -1643,7 +1684,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     expect(all).not.toHaveProperty("finishedRuns");
                 }
                 const inventory = await app.inject({ method: "GET", headers,
-                    url: retainFinished ? `${inventoryUrl}?toMode=${toMode}` : inventoryUrl });
+                    url: hasFilm ? `${inventoryUrl}?runFilms=1`
+                        : retainFinished ? `${inventoryUrl}?toMode=${toMode}` : inventoryUrl });
+                if (hasFilm) {
+                    expect(inventory.json().runs.find((run: { runId: string }) => run.runId === runId)?.workflow.invocations[0])
+                        .toHaveProperty("filmEnvelope", (await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: rootId } })).filmEnvelope);
+                }
                 expect(inventory.statusCode, inventory.body).toBe(200);
                 const { runs, finishedRuns } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(inventory.json());
                 expect(runs.map(run => run.runId).sort()).toEqual((retainFinished ? [runId] : [runId, comparisonRunId]).sort());
@@ -1655,6 +1701,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const selectedFinished = retainFinished && firstSwitch ? finishedRuns!.items.slice(0, 1) : [];
                 const retainedFinishedRuns = retainFinished ? { afterRunId: selectedFinished[0]?.runId ?? null,
                     count: finishedRuns!.total - selectedFinished.length } : undefined;
+                const replacedFile = kept ? await db.workflowRunFile.findUniqueOrThrow({ where: { id: reference.blobId } }) : null;
                 const targets = await Promise.all([...runs, ...selectedFinished].map(async (run) => {
                     const witness = run.workflow!.keyCensus.ownerAccountCurrentness;
                     const converted = await convertWorkflowRunAccountEncryptionV1({ accountId, homeId, run,
@@ -1663,6 +1710,22 @@ describe("account encryption migration .7 SQLite matrix", () => {
                             : { targetEncryption: { kind: "available" as const,
                                 witness: { mode: "plain" as const, version: witness.version + 1, contentKeyFingerprint: null } } }),
                         randomBytes: owner.randomBytes,
+                        stageFilm: async ({ source, target }) => {
+                            const oldBytes = await openPrivateBinaryContent(path, replacedFile!);
+                            const raw = source.mode === "plain" ? oldBytes : await openAesGcmPayloadWebCrypto(oldBytes.subarray(1), source.runDataKey);
+                            expect(Buffer.from(raw)).toEqual(movie);
+                            const bytes = target.mode === "plain" ? raw : frameSessionDataKeyBundle(await sealAesGcmPayloadWebCrypto(raw, target.runDataKey), 0);
+                            const t = target.mode === "plain" ? "plain" : "encrypted";
+                            const response = await app.inject({
+                                method: "POST",
+                                url: bindWorkflowRunFileHttpPathV1(WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH, runId, reference.blobId),
+                                headers: { ...headers, "content-type": WORKFLOW_RUN_FILM_CONTENT_TYPE_V1 },
+                                payload: Buffer.concat([encodeBinaryUploadMetadataV1({ t, storedSizeBytes: bytes.length }), bytes]),
+                            });
+                            expect(response.statusCode, response.body).toBe(200);
+                            return { expectedContentSha256: createHash("sha256").update(oldBytes).digest("hex"),
+                                content: BinaryBlobAccountEncryptionStageV1Schema.parse(response.json()) };
+                        },
                     });
                     return {
                         runId: run.runId, expectedRunRevision: run.expectedRunRevision, resultEnvelope: converted.resultEnvelope,
@@ -1684,6 +1747,37 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     v: 1, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding,
                 } } }) : unsigned;
                 const request = { method: "POST" as const, url: "/v1/account/encryption/migrate", headers, payload };
+                if (kept && toMode === "e2ee") {
+                    const legacy = await app.inject({ method: "GET", headers, url: inventoryUrl });
+                    expect(legacy.statusCode, legacy.body).toBe(200);
+                    const legacyInventory = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(legacy.json());
+                    const legacyInvocation = legacyInventory.runs.find(run => run.runId === runId)?.workflow?.invocations
+                        .find(invocation => invocation.index.id === rootId);
+                    expect(legacyInvocation).toBeDefined();
+                    expect(legacyInvocation).not.toHaveProperty("filmEnvelope");
+                    const legacyPayload = await signRetainedPlainToE2eeRequest(owner, { request: {
+                        ...unsigned,
+                        automations: { ...unsigned.automations, runs: targets.map(target => ({
+                            ...target, workflow: { ...target.workflow, invocations: target.workflow.invocations.map(
+                                ({ film: _film, ...invocation }) => invocation),
+                            },
+                        })) },
+                        keyProof: { v: 1, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding },
+                    } });
+                    const readState = () => Promise.all([
+                        db.account.findUniqueOrThrow({ where: { id: accountId } }),
+                        db.automationRun.findMany({ where: { accountId }, orderBy: { id: "asc" } }),
+                        db.workflowRunInvocation.findUniqueOrThrow({ where: { id: rootId } }),
+                        readStoredRows(),
+                        db.workflowRunFile.findMany({ where: { runId } }),
+                        privateFiles.readPrivateFile(replacedFile!.storageKey),
+                    ]);
+                    const before = await readState();
+                    const refused = await app.inject({ ...request, payload: legacyPayload });
+                    expect(refused.statusCode, refused.body).toBe(400);
+                    expect(refused.json()).toEqual({ error: "automations_not_empty" });
+                    expect(await readState()).toEqual(before);
+                }
                 const beforeOldest = retainFinished ? await readRun(oldestId) : null;
                 const beforeNewest = retainFinished ? await readRun(newestId) : null;
                 if (!retainFinished && toMode === "e2ee") {
@@ -1757,6 +1851,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 expect(stored.map(row => [row.ordinal, parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope)?.t]))
                     .toEqual([[0, tag], [1, tag]]);
                 await expectReadableProgress(toMode);
+                if (replacedFile) await expect(privateFiles.readPrivateFile(replacedFile.storageKey)).rejects.toThrow();
                 const replay = await app.inject(request);
                 expect(replay.statusCode, replay.body).toBe(200);
                 expect(replay.json()).toEqual(response.json());

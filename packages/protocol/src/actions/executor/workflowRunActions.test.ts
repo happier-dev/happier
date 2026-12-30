@@ -56,8 +56,8 @@ import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
-import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFilmV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
 import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
@@ -1274,6 +1274,36 @@ it('starts a new private period from a completed Discussion Run', async () => {
   await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
     .resolves.toMatchObject({ admission: 'existing', run: { id: nextRunId } });
   expect(admitted).toHaveLength(2);
+});
+
+it.each([true, false])('keeps passed test films only when the Home supports the explicit request (%s)', async supported => {
+  let stored: unknown;
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({
+    supportsTestFilms: async () => supported,
+    execute: async operation => {
+      if (operation.operation !== 'admit') throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+      stored = operation.acceptedEnvelope;
+      return { kind: 'created', run: runSnapshot().run };
+    },
+  }), resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: {
+      machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: projectTarget.directory } } }),
+  });
+  const request = { actionId: 'workflow.run.start' as const,
+    input: { runId, source: { kind: 'inline' as const, definition }, keepPassedTestFilms: true as const },
+    context: { surface: 'cli' as const, authority: 'present_user' as const, callerPermissionMode: 'default' as const,
+      externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a',
+        project: { machineId: 'machine-a', directory: '/repo' } } } };
+  if (!supported) {
+    await expect(owner.execute(request)).rejects.toMatchObject({ code: 'target_unavailable' });
+    expect(stored).toBeUndefined();
+    return;
+  }
+  await expect(owner.execute(request)).resolves.toMatchObject({ admission: 'created' });
+  expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(String(stored)),
+  })).toMatchObject({ kind: 'available', content: { keepPassedTestFilms: true } });
 });
 
 it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'settings-withheld', 'available', 'personal-task', 'withheld', 'withheld-foreign-ref'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
@@ -10059,5 +10089,35 @@ definition:
       { runId: replayBId, parentRecordId: rootBIndex.id, blockId: evaluate!.id, result: 'evaluate-from-B' },
       { runId: replayBId, parentRecordId: rootBIndex.id, blockId: report!.id, result: undefined },
     ]));
+  });
+});
+
+describe('exact Workflow invocation film detail', () => {
+  it.each([
+    { status: 'saving' },
+    { status: 'dropped', reason: 'passed' },
+    { status: 'not_kept', reason: 'quota_exceeded' },
+    { status: 'kept', chapters: [{ v: 1, chapterId: 'chapter-a', startOffsetMs: 200, endOffsetMs: 600,
+      actionKind: 'click', status: 'failed', requesterClass: 'agent', diagnosticsRefs: [] }],
+      download: { blobId: '77777777-7777-4777-8777-777777777777', mime: 'video/webm', sizeBytes: 3,
+        sha256: 'a'.repeat(64) } },
+  ] as const)('opens a Run film receipt with status $status', async (film) => {
+    const snapshot = runSnapshot();
+    const root = storedRootInvocation(snapshot);
+    const filmEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_film', accountId: 'account-1', runId, recordId: root.index.id },
+      film: WorkflowInvocationFilmV1Schema.parse(film),
+    }));
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') return snapshot;
+      if (operation.operation === 'invocations.get') return { invocation: {
+        index: root.index, contentEnvelope: root.contentEnvelope, parentRevision: 0, filmEnvelope,
+      } };
+      throw new Error('unexpected_storage_operation');
+    } }));
+    const result = await owner.execute({
+      actionId: 'workflow.run.invocations.get', input: { runId, invocationId: root.index.id }, context: {},
+    });
+    expect(result).toMatchObject({ film });
   });
 });

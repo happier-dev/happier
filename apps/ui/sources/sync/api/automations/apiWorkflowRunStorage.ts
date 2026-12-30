@@ -1,4 +1,4 @@
-import { isWorkflowRunExecutorStorageOperationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { isWorkflowRunExecutorStorageOperationV1, supportsWorkflowRunFilmV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -45,6 +45,12 @@ function resolveWorkflowStorageReadBinding(params: Readonly<{
     const credentialScopeKey = resolveAuthCredentialsScopeKey(params.credentials);
     const bindingKey = JSON.stringify([serverId, credentialScopeKey, readHomeAccountReadRevision(params.serverId)]);
     return { bindingKey, scope: bindingKey };
+}
+
+export async function readWorkflowRunFilmCapability(request: ServerFetch, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
+    const response = await request(WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, { method: 'GET', signal }, { includeAuth: false, retry: 'none' });
+    return response.ok && supportsWorkflowRunFilmV1(await response.json().catch(() => null));
 }
 
 /** Account storage carries opaque content and durable intent, never worker publication. */
@@ -133,6 +139,12 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
         },
     };
     return {
+        supportsTestFilms: async (signal?: AbortSignal): Promise<boolean> => {
+            params.assertCurrent();
+            const supported = await readWorkflowRunFilmCapability(params.request, signal);
+            params.assertCurrent();
+            return supported;
+        },
         execute: async (...[operation, options]: Parameters<typeof storage.execute>) => {
             try {
                 return await storage.execute(operation, options);

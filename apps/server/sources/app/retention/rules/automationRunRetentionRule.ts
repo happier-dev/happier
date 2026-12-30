@@ -13,6 +13,7 @@ import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyType
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
 import { publishDeletedWorkflowRunsFollowWakesInTx } from '@/app/session/follow/changes';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
+import { cleanupDeletedWorkflowRunFiles, deleteWorkflowRunsWithFilesInTx } from '@/app/workflows/workflowRunFileDeletion';
 import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
@@ -206,13 +207,12 @@ async function deleteAutomationRunHistoriesInTx(
             interrupted = true;
             break;
         }
-        const deleted = await tx.automationRun.deleteMany({
-            where: {
-                accountId,
-                ...terminalWhere,
-                OR: chunk.map((row) => ({ id: row.id, revision: row.revision })),
-            },
+        const deleted = await deleteWorkflowRunsWithFilesInTx(tx, accountId, {
+            accountId,
+            ...terminalWhere,
+            OR: chunk.map((row) => ({ id: row.id, revision: row.revision })),
         });
+        if (deleted.uploads.length > 0) afterTx(tx, () => { void cleanupDeletedWorkflowRunFiles(deleted.uploads); });
         if (deleted.count === 0) continue;
         removed += deleted.count;
         if (deleted.count === chunk.length) {

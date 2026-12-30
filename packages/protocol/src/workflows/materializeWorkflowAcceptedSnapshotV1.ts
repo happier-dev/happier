@@ -82,6 +82,7 @@ export type WorkflowMaterializationContextV1 = Readonly<{
   source: WorkflowAcceptedSnapshotV1['source']; inputs: WorkflowResolvedInputsV1;
   subject?: WorkflowAcceptedSnapshotV1['subject'];
   testSelection?: WorkflowAcceptedSnapshotV1['testSelection'];
+  keepPassedTestFilms?: true;
   /** The saved trigger target used when previewing a Run before it has a source. */
   triggerWorkflowRef?: string;
   machineId: string; executionTarget: WorkflowRunExecutionTargetV1; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1;

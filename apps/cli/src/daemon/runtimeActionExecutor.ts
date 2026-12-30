@@ -169,6 +169,7 @@ export function createDaemonRuntimeActionExecutor(
     const browserRuntimeActionExecutor = createBrowserDaemonRuntimeActionExecutor({
       ...(routes.browserControl ? { control: routes.browserControl } : {}),
       resolveControl: () => input.resolveRouteOwners().browserControl,
+      resolveRunFilmRecorder: () => input.resolveRouteOwners().browserRecording?.beginRunFilm,
       ...(routes.browserContext ? { context: routes.browserContext } : {}),
       ...(routes.browserAutomation ? { automation: routes.browserAutomation } : {}),
       resolveAutomation: () => input.resolveRouteOwners().browserAutomation,

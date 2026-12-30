@@ -484,7 +484,7 @@ Not covered:
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 
-For encrypted Accounts, the Home can tell which repository Workflow Runs belong together within an Account without seeing their file, Project or branch. It can also read a Run's optional public catalog starter key. At direct admission and accepted-snapshot resolution, the Home treats an unrecognized starter key as absent and omits the Run from starter-filtered results. The Workflow definition, display summary, and results use the Run's encrypted content path.
+For encrypted Accounts, the Home can tell which repository Workflow Runs belong together within an Account without seeing their file, Project or branch. It can also read a Run's optional public catalog starter key. At direct admission and accepted-snapshot resolution, the Home treats an unrecognized starter key as absent and omits the Run from starter-filtered results. The Workflow definition, display summary, and results use the Run's encrypted content path. The Home can see whether the Run has a film file, its stored size, and its encryption mode. The Machine encrypts the picture, the moments marked in the film, and the reason a film was unavailable or was not kept.
 
 ## Account-mode invariant
 

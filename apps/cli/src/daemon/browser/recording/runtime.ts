@@ -229,6 +229,7 @@ export function createBrowserRecordingDaemonRuntime(
       return result;
     },
 
+    beginRunFilm: baseRoutes.beginRunFilm,
     getRecordingStatus: baseRoutes.getRecordingStatus,
     listRecordingsForView: baseRoutes.listRecordingsForView,
 

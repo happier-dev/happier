@@ -47,7 +47,11 @@ export async function detachTeamOwnedWorkflowReceiptsInTx(tx: Tx, accountId: str
     }
     for (const { sourceArtifactId, visibleTeamId } of candidates) {
         if (!sourceArtifactId || !visibleTeamId || ownerTeamByArtifact.get(sourceArtifactId) !== visibleTeamId) continue;
-        await tx.automationRun.updateMany({ where: { ...receipts, sourceArtifactId, visibleTeamId },
+        const where = { ...receipts, sourceArtifactId, visibleTeamId };
+        await tx.workflowRunInvocation.updateMany({
+            where: { filmEnvelope: { not: null }, run: where }, data: { filmEnvelope: null },
+        });
+        await tx.automationRun.updateMany({ where,
             data: { ...RELEASED_PERSONAL_START, linkedAccountId: null, detachedOwnerCurrentness } });
     }
 }

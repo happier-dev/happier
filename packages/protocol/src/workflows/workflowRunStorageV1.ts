@@ -12,7 +12,47 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js';
 import { SessionInputEnqueueResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { WorkflowInvocationRecordIdSchema } from './workflowIdsV1.js';
+import { BinaryBlobContentKindV1Schema } from '../storage/binaryBlobV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
+
+export const WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH = '/v3/workflow-runs/film-capability';
+export function supportsWorkflowRunFilmV1(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'workflowRunFilm' in value && value.workflowRunFilm === 1;
+}
+
+export const WORKFLOW_RUN_FILM_HTTP_PATH = '/v3/workflow-runs/:runId/invocations/:invocationId/film';
+export const WORKFLOW_RUN_FILM_CONTENT_TYPE_V1 = 'application/vnd.happier.workflow-run-film-v1';
+
+export function bindWorkflowRunFilmHttpPathV1(runId: string, invocationId: string): string {
+  return WORKFLOW_RUN_FILM_HTTP_PATH.replace(':runId', encodeURIComponent(runId))
+    .replace(':invocationId', encodeURIComponent(invocationId));
+}
+
+export const WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH = '/v3/workflow-runs/:runId/files/:fileId';
+export const WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH = '/v3/workflow-runs/:runId/files/:fileId/conversion';
+export const WORKFLOW_RUN_FILE_CANCEL_CONVERSION_HTTP_PATH = '/v3/workflow-runs/file-conversions/:uploadId';
+
+export function bindWorkflowRunFileHttpPathV1(path: typeof WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH | typeof WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH,
+  runId: string, fileId: string): string {
+  return path.replace(':runId', encodeURIComponent(runId)).replace(':fileId', encodeURIComponent(fileId));
+}
+
+export const WorkflowRunFileUploadSegmentV1Schema = lazyZodSchema(() => z.strictObject({
+  t: BinaryBlobContentKindV1Schema,
+  storedSizeBytes: z.number().check(z.int(), z.nonnegative()),
+}));
+
+export const WorkflowRunFilmUploadV1Schema = lazyZodSchema(() => z.strictObject({
+  publisherMachineId: z.string().check(z.minLength(1)),
+  parentAttempt: z.number().check(z.int(), z.nonnegative()),
+  filmEnvelope: z.string().check(z.minLength(1)),
+  previousEnvelope: z.optional(z.string()),
+  file: z.optional(z.strictObject({
+    id: z.uuid(),
+    ...WorkflowRunFileUploadSegmentV1Schema.shape,
+  })),
+}));
+export type WorkflowRunFilmUploadV1 = z.infer<typeof WorkflowRunFilmUploadV1Schema>;
 
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   reserved: z.boolean(),

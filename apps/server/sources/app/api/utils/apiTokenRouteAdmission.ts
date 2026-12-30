@@ -23,7 +23,7 @@ import { readCurrentSessionAccessForOperation, type AdmittedSessionRoutingFacts,
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
 import { PluginInstallationPublisherProofError, readPluginInstallationPublisherHeader } from "@/app/plugins/installations/publisherProof";
-import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId } from "@/app/workflows/pressedWorkflowRunAdmission";
+import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId, readWorkflowFilmRequesterInTx } from "@/app/workflows/pressedWorkflowRunAdmission";
 import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
 import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
@@ -32,7 +32,7 @@ import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/mach
 import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
 import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
-import { PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { bindWorkflowRunFilmHttpPathV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_FILM_HTTP_PATH, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
     AUTOMATION_WORKER_CLAIM_HTTP_PATH,
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
@@ -548,7 +548,7 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
-    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins" | "run-team";
+    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins" | "run-team" | "film";
 
 const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
 const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
@@ -561,6 +561,7 @@ export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
     publisher: ExactAutomationWorkerPublisher;
     hostedClaim?: HostedRestrictedWorkflowClaimTarget;
+    filmRequesterAccountId?: string;
     pressedClaim?: Readonly<{ custodianAccountId: string; rental?: Readonly<{ requestId: string; managedId: string }> }>;
     pressedRun?: Readonly<{ runId: string }> & NonNullable<Awaited<ReturnType<typeof readActivePressedWorkflowRunInTx>>>;
 }>;
@@ -586,6 +587,7 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (readEnrolledRunStepActionId(request) !== undefined) return "started";
     if (isNamedPluginRead(request)) return "named-plugins";
     if (request.routeOptions?.url === TEAM_READ_ROUTE) return "run-team";
+    if (request.routeOptions?.url === WORKFLOW_RUN_FILM_HTTP_PATH) return "film";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
     if (startedRestrictedRunOperations.has(operation)) return "started";
@@ -658,8 +660,28 @@ async function resolvePressedMachineRunAdmission(
         ? { route, publisher, pressedRun: { ...authorization, runId } } : undefined;
 }
 
+async function resolveWorkflowFilmMachineAdmission(
+    request: FastifyRequest, scope?: NonNullable<VerifiedAuthToken["restrictedMachine"]>,
+): Promise<RestrictedMachineRunAdmission | undefined> {
+    const { runId, invocationId } = readRecord(request.params) ?? {};
+    const machineId = readRecord(request.body)?.publisherMachineId;
+    if (typeof runId !== "string" || typeof invocationId !== "string" || typeof machineId !== "string") return undefined;
+    if (scope ? scope.machineId !== machineId
+        || (scope.managedEnrollment && scope.managedEnrollment.requestId !== runId)
+        : request.headers[PRESSED_WORKFLOW_RUN_HEADER_V1] !== runId) return undefined;
+    const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+        accountId: request.userId, request, machineId, path: bindWorkflowRunFilmHttpPathV1(runId, invocationId) });
+    if (!publisher || (scope && publisher.machineInstallationId !== scope.installationId)) return undefined;
+    const filmRequesterAccountId = await readWorkflowFilmRequesterInTx(db, {
+        runId, custodianAccountId: request.userId, machineId, installationId: publisher.machineInstallationId,
+        homeId: scope?.homeId, hostedForAccount: Boolean(scope?.managedEnrollment && !scope.managedEnrollment.pressedWorkflow),
+    });
+    return filmRequesterAccountId ? { route: "film", publisher, filmRequesterAccountId } : undefined;
+}
+
 export async function resolvePressedFullMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
     const route = readRestrictedMachineRunRoute(request);
+    if (route === "film") return resolveWorkflowFilmMachineAdmission(request);
     if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
     const body = readRecord(request.body);
     return body ? resolvePressedMachineRunAdmission(request, route, body) : undefined;
@@ -671,6 +693,7 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     const route = readRestrictedMachineRunRoute(request);
     const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
     if (!route || !scope) return undefined;
+    if (route === "film") return resolveWorkflowFilmMachineAdmission(request, scope);
     if (route === "named-plugins") {
         // This read names no Run and no computer: the sign-in does. One made for a Run asks only while it holds that Run.
         if ((await readMachineIdsMadeForOneRunInTx(db, [scope.machineId])).size > 0

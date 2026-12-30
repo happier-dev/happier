@@ -20,6 +20,8 @@ import {
   WorkflowDecimalV1Schema,
   WorkflowFinalResultV1Schema,
   WorkflowInvocationRecordIdSchema,
+  WorkflowInvocationFilmV1Schema,
+  type WorkflowInvocationFilmV1,
   WorkflowProgressEnvelopeV1Schema,
   WorkflowRunIdV1Schema,
   WorkflowRunDestinationProgressV1Schema,
@@ -63,10 +65,18 @@ const WorkflowDestinationStoredBindingV1Schema = lazyZodSchema(() => z.strictObj
   ordinal: z.number().check(z.int(), z.nonnegative()),
 }));
 
+const WorkflowInvocationFilmStoredBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowStoredBindingBaseV1Schema.shape,
+  purpose: z.literal('invocation_film'),
+  recordId: WorkflowInvocationRecordIdSchema,
+}));
+type WorkflowInvocationFilmStoredBindingV1 = z.infer<typeof WorkflowInvocationFilmStoredBindingV1Schema>;
+
 export const WorkflowStoredContentBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
   WorkflowAcceptedSnapshotStoredBindingV1Schema,
   WorkflowDisplaySummaryStoredBindingV1Schema,
   WorkflowInvocationProgressStoredBindingV1Schema,
+  WorkflowInvocationFilmStoredBindingV1Schema,
   WorkflowCheckpointStoredBindingV1Schema,
   WorkflowDestinationStoredBindingV1Schema,
   WorkflowFinalResultStoredBindingV1Schema,
@@ -120,6 +130,10 @@ const WorkflowDisplaySummaryStoredPayloadV1Schema = lazyZodSchema(() => z.strict
 const WorkflowInvocationProgressStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowInvocationProgressStoredBindingV1Schema,
   content: WorkflowProgressEnvelopeV1Schema,
+}));
+const WorkflowInvocationFilmStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2), binding: WorkflowInvocationFilmStoredBindingV1Schema,
+  content: WorkflowInvocationFilmV1Schema,
 }));
 const WorkflowDestinationStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowDestinationStoredBindingV1Schema,
@@ -183,6 +197,7 @@ type ParsedWorkflowStoredPayloadV1 =
   | Readonly<{ purpose: 'accepted_snapshot_listing'; payload: z.infer<typeof WorkflowAcceptedSnapshotListingStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'display_summary'; payload: z.infer<typeof WorkflowDisplaySummaryStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'invocation_progress'; payload: z.infer<typeof WorkflowInvocationProgressStoredPayloadV1Schema> }>
+  | Readonly<{ purpose: 'invocation_film'; payload: z.infer<typeof WorkflowInvocationFilmStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'run_destination'; payload: z.infer<typeof WorkflowDestinationStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'checkpoint'; payload: z.infer<typeof WorkflowCheckpointStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'final_result'; payload: z.infer<typeof WorkflowFinalResultStoredPayloadV1Schema> }>;
@@ -217,6 +232,10 @@ function parsePayloadForBinding(
       if (parsed.data.binding.attempt === '0'
         && parsed.data.content.logicalInvocationRecordId !== parsed.data.binding.recordId) return null;
       return { purpose: binding.purpose, payload: parsed.data };
+    }
+    case 'invocation_film': {
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowInvocationFilmStoredPayloadV1Schema) : WorkflowInvocationFilmStoredPayloadV1Schema).safeParse(value, parseContext);
+      return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'run_destination': {
       const parsed = (storedRead ? createStoredReadSchema(WorkflowDestinationStoredPayloadV1Schema) : WorkflowDestinationStoredPayloadV1Schema).safeParse(value, parseContext);
@@ -503,6 +522,26 @@ export function openWorkflowProgressStoredEnvelopeV1(params: Readonly<{
   return opened.payload.purpose === 'invocation_progress'
     ? { kind: 'available' as const, content: opened.payload.payload.content }
     : { kind: 'contentInvalid' as const };
+}
+
+export function sealWorkflowInvocationFilmStoredEnvelopeV1(params: Readonly<{
+  binding: WorkflowInvocationFilmStoredBindingV1;
+  film: WorkflowInvocationFilmV1;
+}> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
+  return sealWorkflowStoredEnvelopeV1({
+    ...params, payload: { v: 2, binding: params.binding, content: params.film },
+  });
+}
+
+export function openWorkflowInvocationFilmStoredEnvelopeV1(params: Readonly<{
+  mode: 'plain' | 'e2ee'; binding: WorkflowInvocationFilmStoredBindingV1;
+  envelope: unknown; runDataKey?: Uint8Array;
+}>): Readonly<{ kind: 'available'; content: WorkflowInvocationFilmV1 }> | WorkflowStoredContentOpenFailureV1 {
+  const opened = openWorkflowStoredEnvelopeV1(params);
+  if (opened.kind !== 'available') return opened;
+  return opened.payload.purpose === 'invocation_film'
+    ? { kind: 'available', content: opened.payload.payload.content }
+    : { kind: 'contentInvalid' };
 }
 
 function digestWorkflowDestinations(destinations: readonly WorkflowRunDestinationProgressV1[]): string {

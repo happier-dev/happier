@@ -98,6 +98,7 @@ import {
   WorkflowInvocationRefV1Schema,
   WorkflowReviewFollowUpV1Schema,
   WorkflowInvocationDetailV1Schema,
+  WorkflowInvocationFilmV1Schema,
   WorkflowInvocationLifecycleV1Schema,
   WorkflowInvocationRecordIdSchema,
   WorkflowInvocationPathV1Schema,
@@ -266,6 +267,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
 ]));
 export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
+  keepPassedTestFilms: z.optional(z.literal(true)),
   testSelection: z.optional(WorkflowTestSelectionRequestV1Schema),
   brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
   /** Exact Triage observation address. The Triage admission owner validates the source-owned locator. */
@@ -1065,12 +1067,15 @@ export const WorkflowInvocationListResultV1Schema: z.ZodMiniObject<{
   /** Present for a content page, with matching known revisions omitted. */
   invocationDetails: z.optional(z.array(WorkflowInvocationDetailV1Schema)),
 }));
+
 export const WorkflowInvocationGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, invocationId: WorkflowInvocationRecordIdSchema }));
 export const WorkflowInvocationGetResultV1Schema: z.ZodMiniObject<{
     invocation: typeof WorkflowInvocationDetailV1Schema;
     discussionResultDelivery: z.ZodMiniOptional<typeof WorkflowDiscussionResultDeliveryV1Schema>;
+    film: z.ZodMiniOptional<typeof WorkflowInvocationFilmV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   invocation: WorkflowInvocationDetailV1Schema,
+  film: z.optional(WorkflowInvocationFilmV1Schema),
   /** Opened from this Run's accepted snapshot, never inferred from origin or caller content. */
   discussionResultDelivery: z.optional(WorkflowDiscussionResultDeliveryV1Schema),
 }));

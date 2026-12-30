@@ -81,6 +81,10 @@ export function createCliWorkflowRunStorage(
       }
     };
     const storage: WorkflowAccountRunActionDeps['storage'] = {
+    supportsTestFilms: signal => {
+      assertRetainedRequester();
+      return createWorkflowRunStorageClient({ token, serverHttpBaseUrl }).supportsTestFilms(signal);
+    },
     observeChanges: (runId, onChange, onError, options) => {
       if (!combined && !retainedRequesterContext) return createWorkflowRunStorageClient({ token, serverHttpBaseUrl }).observeChanges(runId, onChange, onError, options);
       let disposed = false;

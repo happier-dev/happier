@@ -606,6 +606,7 @@ type AccountErasureBlobLocators = Readonly<{
     privateUploads: readonly AccountErasurePrivateBlobLocator[];
     artifactBlobs: readonly (AccountErasurePrivateBlobLocator & { artifactId: string })[];
     discussionAttachments: readonly AccountErasurePrivateBlobLocator[];
+    workflowRunFiles: readonly AccountErasurePrivateBlobLocator[];
 }>;
 
 function coversAccountErasureBlobLocators(current: AccountErasureBlobLocators, captured: AccountErasureBlobLocators): boolean {
@@ -617,14 +618,15 @@ function coversAccountErasureBlobLocators(current: AccountErasureBlobLocators, c
         && covers(current.privatePetAssets, captured.privatePetAssets, row => row.objectKey)
         && covers(current.privateUploads, captured.privateUploads, row => row.objectKey)
         && covers(current.artifactBlobs, captured.artifactBlobs, row => row.objectKey)
-        && covers(current.discussionAttachments, captured.discussionAttachments, row => row.objectKey);
+        && covers(current.discussionAttachments, captured.discussionAttachments, row => row.objectKey)
+        && covers(current.workflowRunFiles, captured.workflowRunFiles, row => row.objectKey);
 }
 
 async function captureAccountErasureBlobLocatorsInTx(
     tx: Tx,
     accountId: string,
 ): Promise<AccountErasureBlobLocators> {
-    const [uploadedFiles, privatePetAssets, privateArtifactBlobs, privateDiscussionAttachments] = await Promise.all([
+    const [uploadedFiles, privatePetAssets, privateArtifactBlobs, privateDiscussionAttachments, workflowRunFiles] = await Promise.all([
         tx.uploadedFile.findMany({
             where: { accountId },
             select: { id: true, path: true, reuseKey: true },
@@ -641,6 +643,7 @@ async function captureAccountErasureBlobLocatorsInTx(
         }),
         tx.discussionAttachment.findMany({ where: { removedByAccountId: null, message: { discussion: { ownerAccountId: accountId } } },
             select: { blobId: true, storageKey: true }, orderBy: [{ storageKey: 'asc' }, { blobId: 'asc' }] }),
+        tx.workflowRunFile.findMany({ where: { run: { accountId } }, select: { id: true, storageKey: true } }),
     ]);
     return Object.freeze({
         publicFiles: Object.freeze(uploadedFiles.filter(row => !isAccountPrivateFileUpload(row))
@@ -649,6 +652,7 @@ async function captureAccountErasureBlobLocatorsInTx(
         privateUploads: uploadedFiles.filter(isAccountPrivateFileUpload).map(({ id, path }) => ({ id, objectKey: path })),
         artifactBlobs: privateArtifactBlobs.map(({ id, artifactId, storageKey }) => ({ id, artifactId, objectKey: storageKey })),
         discussionAttachments: privateDiscussionAttachments.map(({ blobId, storageKey }) => ({ id: blobId, objectKey: storageKey })),
+        workflowRunFiles: workflowRunFiles.map(({ id, storageKey }) => ({ id, objectKey: storageKey })),
     });
 }
 
@@ -659,14 +663,15 @@ async function deleteAccountErasureBlobLocators(
         const results = await Promise.allSettled(rows.map(async row => await remove(row)));
         return rows.filter((_, index) => results[index]?.status === "fulfilled");
     };
-    const [publicFiles, privatePetAssets, privateUploads, artifactBlobs, discussionAttachments] = await Promise.all([
+    const [publicFiles, privatePetAssets, privateUploads, artifactBlobs, discussionAttachments, workflowRunFiles] = await Promise.all([
         deleted(locators.publicFiles, ({ path }) => deletePublicFile(path)),
         deleted(locators.privatePetAssets, ({ objectKey }) => deleteDefaultAccountPetPrivateObject(objectKey)),
         deleted(locators.privateUploads, ({ objectKey }) => deletePrivateFile(objectKey)),
         deleted(locators.artifactBlobs, ({ objectKey }) => deletePrivateFile(objectKey)),
         deleted(locators.discussionAttachments, ({ objectKey }) => deletePrivateFile(objectKey)),
+        deleted(locators.workflowRunFiles, ({ objectKey }) => deletePrivateFile(objectKey)),
     ]);
-    return { publicFiles, privatePetAssets, privateUploads, artifactBlobs, discussionAttachments };
+    return { publicFiles, privatePetAssets, privateUploads, artifactBlobs, discussionAttachments, workflowRunFiles };
 }
 
 /** Run under the erasure fence after checking that the captured locators still cover the Account. */
@@ -1247,6 +1252,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const admission = await admitDeletion(tx, preflight.retiringEnvironmentControllerIds, preflight.deploymentContentSourceIds,
             preflight.retiringEnvironmentIds, preflight.erasedEnvironmentAudiences.flatMap(({ accountIds }) => accountIds));
         if (admission.status === "stopped") return admission;
+        // Run deletion cascades the only locator, including for Team receipts.
+        const deletedRunFileIds = new Set(deletedLocators.workflowRunFiles.map(({ id }) => id));
+        if (admission.currentLocators.workflowRunFiles.some(({ id }) => !deletedRunFileIds.has(id))) {
+            return stopped({ status: "disabled_pending_completion" });
+        }
         // The deployment owner validates closure before its first mutation, so a refusal changes nothing.
         const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
             accountId: input.accountId, endingTeamIds: admission.endingTeamIds,
@@ -1264,6 +1274,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         });
         if (deploymentCleanup.status === "rejected") {
             return stopped({ status: "failed", code: deploymentCleanup.code, blocker: deploymentCleanup.blocker });
+        }
+        for (const ids of portableQueryChunks({
+            values: deletedLocators.workflowRunFiles.map(({ id }) => id), bindingsPerValue: 1, fixedBindings: 1,
+        })) {
+            await tx.workflowRunFile.deleteMany({ where: { run: { accountId: input.accountId }, id: { in: [...ids] } } });
         }
         // Before the Sessions and Automations these receipts point to are deleted.
         await detachTeamOwnedWorkflowReceiptsInTx(tx, input.accountId);

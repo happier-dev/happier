@@ -54,22 +54,31 @@ async function* base64JsonChunks(prefix: string, chunks: AsyncIterable<Uint8Arra
     yield CLOSING_JSON_SUFFIX;
 }
 
+function plainBinaryLayout(sizeBytes: number) {
+    const sealed = readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest !== 'none';
+    const prefix = sealed ? '{"t":"sealed_v1","c":"' : '{"t":"plain","v":"';
+    const wrappedBytes = sizeBytes + (sealed ? symmetricEnvelopeOverheadBytes : 0);
+    return { sealed, prefix, byteLength: prefix.length + 4 * Math.ceil(wrappedBytes / 3) + CLOSING_JSON_SUFFIX.length };
+}
+
+export function readStagedPrivateBinaryStoredSize(t: BinaryBlobStoredContentV1['t'], sizeBytes: number): number {
+    return t === 'encrypted' ? sizeBytes : plainBinaryLayout(sizeBytes).byteLength;
+}
+
 /** Resource adapters supply their established at-rest namespace, never authorization. */
 export function preparePrivateBinaryContent(path: string[], content: PrivateBinaryContentInput): Readonly<{
     stored: PrivateFileWrite; sizeBytes: number; contentSha256: string;
 }> {
-    const sealed = content.t === 'plain' && readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest !== 'none';
     if ('staged' in content) {
         const { tempPath, sizeBytes, sha256 } = content.staged;
         const chunks = stagedFileChunks(tempPath);
         if (content.t === 'encrypted') return { stored: { chunks, byteLength: sizeBytes }, sizeBytes, contentSha256: sha256 };
-        const prefix = sealed ? '{"t":"sealed_v1","c":"' : '{"t":"plain","v":"';
-        const wrappedBytes = sizeBytes + (sealed ? symmetricEnvelopeOverheadBytes : 0);
-        const stored = { chunks: base64JsonChunks(prefix, sealed ? encryptBytesChunks(path, chunks) : chunks),
-            byteLength: prefix.length + 4 * Math.ceil(wrappedBytes / 3) + 2 };
+        const { sealed, prefix, byteLength } = plainBinaryLayout(sizeBytes);
+        const stored = { chunks: base64JsonChunks(prefix, sealed ? encryptBytesChunks(path, chunks) : chunks), byteLength };
         return { stored, sizeBytes, contentSha256: sha256 };
     }
 
+    const sealed = content.t === 'plain' && readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest !== 'none';
     const bytes = asArrayBufferBytes(privacyKit.decodeBase64(content.t === 'plain' ? content.v : content.c));
     const wrapper = sealed ? { t: 'sealed_v1', c: encodeBase64Buffer(encryptBytes(path, bytes)) } : content;
     const stored = content.t === 'encrypted' ? bytes : textEncoder.encode(JSON.stringify(wrapper));

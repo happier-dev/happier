@@ -109,6 +109,7 @@ import {
   WorkflowRunInvocationIndexV1Schema,
   WorkflowRunStoredEnvelopeStringSchema,
 } from '../workflows/workflowProgressV1.js';
+import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobReferenceV1Schema } from '../storage/binaryBlobV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import {
@@ -403,6 +404,15 @@ export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(
     expectedContentRevision: WorkflowRunInvocationIndexV1Schema.shape.contentRevision,
     sourceContentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
     contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    film: z.optional(z.strictObject({
+      sourceEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+      envelope: WorkflowRunStoredEnvelopeStringSchema,
+      file: z.optional(z.strictObject({
+        fileId: BinaryBlobReferenceV1Schema.shape.blobId,
+        expectedContentSha256: BinaryBlobReferenceV1Schema.shape.sha256,
+        content: BinaryBlobAccountEncryptionStageV1Schema,
+      })),
+    })),
     destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
   })),
 }));
@@ -482,6 +492,7 @@ const AutomationRunMigrationInventoryItemSchema = lazyZodSchema(() =>
       invocations: z.array(z.strictObject({
         index: WorkflowRunInvocationIndexV1Schema,
         contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+        filmEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
         destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),

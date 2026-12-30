@@ -306,6 +306,7 @@ export type WorkflowRunExecutionSeedV1 = z.infer<typeof WorkflowRunExecutionSeed
 const workflowRunSealedTeam = () => z.optional(z.string().check(z.minLength(1)));
 
 const workflowMaterializationFields = () => ({
+  keepPassedTestFilms: z.optional(z.literal(true)),
   testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
   approvedOperation: z.optional(WorkflowApprovedOperationV1Schema),

@@ -77,7 +77,7 @@ import { resolveMachineRpcRoutePolicy } from '../../machines/peer/mediation/rpc/
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '../../workflows/workflowRunReadingsV1.js';
 import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.js';
-import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
@@ -360,6 +360,7 @@ async function admitRunTriageSubject(input: NonNullable<WorkflowActionExecuteArg
 }
 
 type Storage = Readonly<{
+  supportsTestFilms?: (signal?: AbortSignal) => Promise<boolean>;
   /** Existing Account feed, including a current-facts invalidation on reconnect. */
   observeChanges?: (
     runId: string,
@@ -2149,6 +2150,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && value.sessionId === existing.accepted.origin?.originSessionId) expectedInputs[field.name] = value;
       }
       if (!sameSource || !sameSeed
+        || existing.accepted.keepPassedTestFilms !== (input.keepPassedTestFilms ?? replayAccepted?.keepPassedTestFilms)
         || !sameStrictJsonValue(existing.accepted.testSelection?.request, replayAccepted?.testSelection?.request ?? input.testSelection)
         || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replayAccepted?.subject : input.subject?.entryRef)
         || (combined !== undefined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent))
@@ -2405,6 +2407,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // A repository review holds the exact accepted graph and workspace. Rebind the
     // chosen inputs to that graph without reopening the reviewed files or folder.
     const reviewedSnapshot = reviewedSources?.accepted;
+    const keepPassedTestFilms = reviewedSnapshot ? reviewedSnapshot.keepPassedTestFilms
+      : input.keepPassedTestFilms ?? replaySource?.accepted.keepPassedTestFilms;
+    if (keepPassedTestFilms && !reviewedSnapshot && !await storage.supportsTestFilms?.(args.context.signal)) {
+      args.context.signal?.throwIfAborted();
+      throw workflowError('target_unavailable', { reason: 'run_film_unsupported' });
+    }
     const startBinding = args.context.externalActionExecutionAuthorization?.binding;
     const hasRequesterPress = requesterConfirmation?.requesterDisclosure.effectiveAccessClass === 'full'
       && startBinding?.fullRequesterStart === true && startBinding.accountEncryptionMode === 'e2ee'
@@ -2815,6 +2823,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         actionCaller: args.context.actionCaller ?? { kind: 'host' },
         ...(metadata ? { metadata } : {}), source, inputs: resolvedInputs, machineId: projectTarget.machineId,
         ...(testSelection ? { testSelection } : {}),
+        ...(keepPassedTestFilms ? { keepPassedTestFilms } : {}),
         ...(subject === undefined ? {} : { subject }),
         executionTarget,
         workspaceTarget: preparedWorkspace.workspaceTarget,
@@ -3360,6 +3369,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return { ...state, execution: correspondence };
   };
 
+  type PriorInvocationRow = {
+    accountId: string;
+    enc: WorkflowRunEncryptionV1;
+    index: ReturnType<typeof readWorkflowInvocationIndex.parse>;
+    parentRevision: number;
+    progress: WorkflowProgressEnvelopeV1;
+    filmEnvelope?: unknown;
+  };
+
   const readPriorProgress = async (
     runId: string,
     invocationId: string,
@@ -3369,7 +3387,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }>,
     signal?: AbortSignal,
     prefetched?: Promise<unknown>,
-  ) => {
+  ): Promise<PriorInvocationRow> => {
     const { accountId, enc } = resolvedEncryption;
     let detail: unknown;
     try {
@@ -3386,6 +3404,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       index,
       parentRevision: readProgressParentRevision(invocation.parentRevision),
       progress: openProgress(runId, index, invocation.contentEnvelope, resolvedEncryption),
+      filmEnvelope: invocation.filmEnvelope,
     };
   };
 
@@ -3416,7 +3435,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   }
 
   // Reuse the same scoped graph shape whether read via full scan or targeted recovery lineage.
-  type PriorInvocationRow = Awaited<ReturnType<typeof readPriorProgress>>;
   type InvocationGraph = Map<string, PriorInvocationRow> & {
     currentParents: Map<string, string | null>;
     resolveInvocation?: (id: string) => Promise<PriorInvocationRow | undefined>;
@@ -3999,7 +4017,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
   const recoveryEvidence = async (
     run: WorkflowRunSummaryV1,
-    prior: Awaited<ReturnType<typeof readPriorProgress>>,
+    prior: PriorInvocationRow,
     signal?: AbortSignal,
     observeCache?: Map<string, Promise<WorkflowInvocationRecoveryEvidence>>,
   ) => {
@@ -4032,7 +4050,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   const resolveRestoreWorkspaces = async (opened: Awaited<ReturnType<typeof openAccepted>>,
-    prior: Awaited<ReturnType<typeof readPriorProgress>>, signal?: AbortSignal): Promise<readonly WorkflowWorkspaceProgressV1[]> => {
+    prior: PriorInvocationRow, signal?: AbortSignal): Promise<readonly WorkflowWorkspaceProgressV1[]> => {
     // A leaf's own correspondence is exact, including an inherited pair copied
     // at admission. Only an unmaterialized leaf needs its qualified frame root.
     if (prior.progress.blockKind !== 'workflow' && prior.progress.workspace?.descriptor) return [prior.progress.workspace];
@@ -4061,7 +4079,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return workspace ? [workspace] : [];
   };
 
-  const recoveryAvailability = async (run: WorkflowRunSummaryV1, prior: Awaited<ReturnType<typeof readPriorProgress>>, signal?: AbortSignal,
+  const recoveryAvailability = async (run: WorkflowRunSummaryV1, prior: PriorInvocationRow, signal?: AbortSignal,
     retryCausalSet?: WorkflowInvocationRecoveryAvailabilityV1['retry'], graph?: Awaited<ReturnType<typeof readInvocationGraph>>,
     restoreWorkspaces?: readonly WorkflowWorkspaceProgressV1[],
     observeCache?: Map<string, Promise<WorkflowInvocationRecoveryEvidence>>) => {
@@ -4435,7 +4453,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const signal = args.context.signal;
     const resolvedEncryption = { accountId: openedAccepted.accountId, enc: openedAccepted.enc };
     const makeRecoveryProgress = (
-      prior: Awaited<ReturnType<typeof readPriorProgress>>,
+      prior: PriorInvocationRow,
       choice: (typeof args.input.invocations)[number],
     ): WorkflowProgressEnvelopeV1 => {
       if (choice.kind === 'reattach') throw workflowError('invalid_input');
@@ -4571,7 +4589,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       'workflow.run.resume.recover', args.context.actionRequestId ?? args.input, args.input.runId, priorId, choiceIndex, args.input.expectedRevision,
     ]);
     const replacementByPriorId = new Map(continuing.map(({ prior, choiceIndex }) => [prior.index.id, replacementId(prior.index.id, choiceIndex)]));
-    const replacementParent = (prior: Awaited<ReturnType<typeof readPriorProgress>>) => prior.index.parentRecordId === null
+    const replacementParent = (prior: PriorInvocationRow) => prior.index.parentRecordId === null
       ? null : replacementByPriorId.get(prior.index.parentRecordId) ?? prior.index.parentRecordId;
     if (continuing.some(({ prior }) => prior.index.lifecycle === 'superseded')) {
       if (!checkpoint
@@ -4601,7 +4619,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const start = BigInt(checkpoint.nextSequence);
     const recoveries: Array<{ invocationId: string; newInvocationId: string; contentEnvelope: string }> = [];
     const preparedRecoveries: Array<Readonly<{
-      prior: Awaited<ReturnType<typeof readPriorProgress>>;
+      prior: PriorInvocationRow;
       newId: string;
       newSequence: string;
       newAttempt: string;
@@ -4678,7 +4696,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
   type ReviewArgs = Extract<RunArgs, { actionId: 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.complete_review' }>;
   type OpenedRun = Awaited<ReturnType<typeof openAccepted>>;
-  type OpenedRow = Awaited<ReturnType<typeof readPriorProgress>>;
+  type OpenedRow = PriorInvocationRow;
 
   const reviewStructure = async (opened: OpenedRun, row: OpenedRow, signal?: AbortSignal) => {
     const structure = await resolveWorkflowInvocationStructureV1({ definition: opened.accepted.definition,
@@ -5303,6 +5321,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         runId: retryId,
         source: rerunSource, inputs: accepted.inputs, executionTarget: accepted.executionTarget,
         roleOverrides: accepted.roleOverrides, testSelection: accepted.testSelection?.request,
+        ...(accepted.keepPassedTestFilms ? { keepPassedTestFilms: true } : {}),
       }, placement);
       if (!rerun.ok) throw createActionExecuteFailureError(rerun);
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(rerun.result);
@@ -6185,7 +6204,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         rawInvocationPromise,
       );
       const progressForCaller = projectProgressForCaller(opened.progress, args.context);
+      const openedFilm = opened.filmEnvelope == null ? undefined : openWorkflowInvocationFilmStoredEnvelopeV1({
+        envelope: parseWorkflowStoredContentEnvelopeV1(opened.filmEnvelope),
+        ...openMode(enc), binding: { v: 1, purpose: 'invocation_film',
+          accountId, runId: args.input.runId, recordId: args.input.invocationId },
+      });
+      const film = openedFilm === undefined ? {} : { film: openedFilm.kind === 'available' ? openedFilm.content
+        : { status: 'not_kept' as const, reason: 'storage_unavailable' as const } };
       if (acceptedRun.historyOnly) return WorkflowActionOutputSchemasV1[args.actionId].parse({
+        ...film,
         invocation: { index: opened.index, progress: progressForCaller, parentRevision: opened.parentRevision },
       });
       const run = snapshot.run;
@@ -6205,6 +6232,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
         ...(acceptedRun.accepted.resultDelivery?.kind === 'originating_discussion'
           ? { discussionResultDelivery: acceptedRun.accepted.resultDelivery } : {}),
+        ...film,
         invocation: {
           index: opened.index,
           progress: progressForCaller,

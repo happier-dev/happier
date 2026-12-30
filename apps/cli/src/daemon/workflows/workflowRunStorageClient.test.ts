@@ -4,10 +4,10 @@ import { encodeBase64 } from '@happier-dev/protocol';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema } from '@happier-dev/protocol/plugins/installations/manifests';
 import * as currentMachineInstallation from '@/daemon/identity/currentMachineInstallation';
 
-const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('axios', async importOriginal => {
   const { default: axios } = await importOriginal<typeof import('axios')>();
-  return { default: { defaults: {}, getUri: axios.getUri.bind(axios), isAxiosError: axios.isAxiosError, interceptors: { request: { use: vi.fn() } }, post } };
+  return { default: { defaults: {}, getUri: axios.getUri.bind(axios), isAxiosError: axios.isAxiosError, interceptors: { request: { use: vi.fn() } }, get, post } };
 });
 
 import type { CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -17,7 +17,28 @@ import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { captureServerHttpBaseUrl, publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 describe('workflow Run storage client', () => {
-  beforeEach(() => { post.mockReset(); });
+  beforeEach(() => { get.mockReset(); post.mockReset(); });
+
+  it('only sends the film format to a Home advertising it', async () => {
+    const client = createWorkflowRunStorageClient({
+      token: 'requester', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => 'signed-publisher',
+    });
+    const target = { runId: 'test-run', invocationId: 'test-invocation' };
+    const receipt = { parentAttempt: 1, filmEnvelope: 'receipt' };
+    get.mockRejectedValueOnce({ response: { status: 404 } });
+    await expect(client.writeFilm(target, receipt)).resolves.toEqual('unsupported');
+    expect(post).not.toHaveBeenCalled();
+
+    get.mockResolvedValueOnce({ data: { workflowRunFilm: 1 } });
+    post.mockResolvedValueOnce({ data: { saved: true } });
+    await expect(client.writeFilm(target, receipt)).resolves.toEqual('saved');
+    expect(post.mock.calls[0]?.[0]).toBe('https://home.test/v3/workflow-runs/test-run/invocations/test-invocation/film');
+    expect(post.mock.calls[0]?.[2].headers).toMatchObject({
+      Authorization: 'Bearer requester',
+      [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: 'signed-publisher',
+    });
+  });
 
   it('follows an explicit live Home binding when its carrier is replaced', async () => {
     let release = publishServerHttpRuntimeOrigin('https://first-home.test', 'https');

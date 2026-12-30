@@ -155,6 +155,7 @@ import {
   type WorkflowAcceptedAuthorizationCurrentness,
   type WorkflowStepExecutor,
 } from './coordinator';
+import { publishWorkflowTestFilm } from './workflowRunFilms';
 import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
@@ -208,7 +209,9 @@ import {
   type WorkflowDetachedExecutionRunStepExecutorDeps,
 } from './executionRunStepExecutor';
 
-type StorageClient = ReturnType<typeof createWorkflowRunStorageClient>;
+type WorkflowRunStorageClient = ReturnType<typeof createWorkflowRunStorageClient>;
+type FilmStorageMethods = 'writeFilm' | 'supportsTestFilms';
+type StorageClient = Omit<WorkflowRunStorageClient, FilmStorageMethods> & Partial<Pick<WorkflowRunStorageClient, FilmStorageMethods>>;
 
 /** Durable correspondence failures keep their original generic-error routing. */
 function workflowConversationResolverUnavailable(...args: Parameters<typeof workflowConversationUnavailable>) {
@@ -4629,6 +4632,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       retainAnswerRecording(recording) { answerRecording = recording; },
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,
+      keepPassedTestFilms: accepted.keepPassedTestFilms,
+      ...(storage.writeFilm ? { publishTestFilm: film => publishWorkflowTestFilm({
+        ...film, accountId: initial.keyCensus.ownerAccountId, runId: claim.runId, parentAttempt: claim.attempt,
+        crypto: encryption.runCrypto, writeFilm: storage.writeFilm!,
+      }) } : {}),
       storageSignal: settlementSignal,
       cannotBeContinued,
       ...(takeStartCapacity ? { takeStartCapacity } : {}),

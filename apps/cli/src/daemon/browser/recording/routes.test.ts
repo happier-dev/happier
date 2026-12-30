@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   BrowserEvidenceSessionMediaReferenceV1,
   BrowserRecordingCapabilities,
@@ -57,6 +60,41 @@ function createStartInput(viewId = 'view_1') {
 }
 
 describe('browser recording daemon routes', () => {
+  it('keeps the Run capture in the Recorder for the admitted requester until consumed', async () => {
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const { createBrowserRecordingRoutes } = await import('./routes');
+    const directory = await mkdtemp(join(tmpdir(), 'happier-workflow-film-'));
+    const path = join(directory, 'film.webm');
+    const bytes = Buffer.from('real recorder output');
+    const service = createBrowserRecordingDaemonService({
+      captureAdapters: [{
+        captureKind: 'streamFrameCapture',
+        start: async () => ({ status: 'started' }),
+        async stop() {
+          await writeFile(path, bytes);
+          return { durationMs: 1000, byteSize: bytes.length, frameCount: 12, fps: 12, mimeType: 'video/webm',
+            source: { ...recordingArtifactSource, path }, cleanup: async () => { await rm(path); } };
+        },
+        discard: async () => {},
+      }],
+      mediaWriter: { persistRecording: async () => { throw new Error('Unexpected Session media save'); }, discardRecording: async () => {} },
+    });
+    try {
+      const routes = createBrowserRecordingRoutes({ service, resolveStartContext: () => ({ browserRecordingEnabled: true, recordingCapabilities }) });
+      const handle = await routes.beginRunFilm!(createStartInput(), 'admitted-requester');
+      const film = await handle.finish();
+      expect(film).toMatchObject({ kind: 'captured', mime: 'video/webm' });
+      if (film.kind !== 'captured') throw new Error('Recording unavailable');
+      expect(service.readRetainedCaptureForRequester(film.recordingId, 'installed-account')).toBeNull();
+      expect(await readFile(film.path)).toEqual(bytes);
+      await film.discard();
+      await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await service.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['capture', 'persistence'] as const)('carries %s failure and invocation identity through the strict Stop reader and replay', async phase => {
     const { createBrowserRecordingDaemonService } = await import('./service');
     const { createBrowserRecordingRoutes } = await import('./routes');

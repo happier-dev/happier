@@ -21,7 +21,9 @@ export const publicProfilePictureAppliedReuseKey = 'public-profile-picture-appli
 
 export const homeSessionInputPictureUploadPrefix = 'home-session-input-picture-v1:';
 
-const privatePrefixes = [homeSessionInputPictureUploadPrefix, artifactBlobWritingUploadPrefix, discussionAttachmentWritingUploadPrefix,
+export const workflowRunFileUploadPrefix = 'workflow-run-file-v1:';
+
+const privatePrefixes = [workflowRunFileUploadPrefix, homeSessionInputPictureUploadPrefix, artifactBlobWritingUploadPrefix, discussionAttachmentWritingUploadPrefix,
     publicProfilePictureWritingReuseKey, artifactBlobRejectedUploadPrefix, artifactBlobConversionUploadPrefix,
     discussionAttachmentRejectedUploadPrefix, discussionAttachmentConversionUploadPrefix,
     publicProfilePictureRejectedReuseKey, publicProfilePictureAppliedReuseKey];

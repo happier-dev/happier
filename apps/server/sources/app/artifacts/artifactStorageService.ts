@@ -114,6 +114,14 @@ function communityListingByteRows(scope: Sql) {
         WHERE ${scope}`;
 }
 
+function workflowRunFileByteRows(scope: Sql) {
+    const { sql, identifier: name } = storageSql();
+    return sql.sql`
+        SELECT a.${name("accountId")} AS ${name("accountId")}, f.${name("storedSizeBytes")} AS ${name("contentBytes")}
+        FROM ${name("WorkflowRunFile")} f INNER JOIN ${name("AutomationRun")} a ON f.${name("runId")} = a.${name("id")}
+        WHERE ${scope}`;
+}
+
 /** Batch Account-scoped byte snapshot for the operator's daily background rollup. */
 export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readonly string[]): Promise<Map<string, number>> {
     if (accountIds?.length === 0) return new Map();
@@ -133,6 +141,8 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
                 ${communityListingByteRows(chunk
                     ? sql.sql`a.${identifier("publisherAccountId")} IN (${sql.join(chunk)})`
                     : sql.sql`a.${identifier("publisherAccountId")} IS NOT NULL`)}
+                UNION ALL
+                ${workflowRunFileByteRows(accounts)}
             ) content GROUP BY ${identifier("accountId")}`);
     };
     if (!accountIds) {
@@ -142,7 +152,7 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
     const uniqueAccountIds = [...new Set(accountIds)];
     const fixedBindings = 4 * billed.values.length;
     const bytesByAccount = new Map<string, number>();
-    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 6, fixedBindings })) {
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 7, fixedBindings })) {
         for (const row of await queryScope(chunk)) {
             bytesByAccount.set(row.accountId, storageSize(row.usedBytes));
         }
@@ -226,6 +236,8 @@ async function countArtifactStorageInTx(tx: Tx, owner: ArtifactOwnerV1, { config
     const publishedByAccount = accountScope(sql.sql`a.${identifier("publisherAccountId")}`);
     if (publishedByAccount) byteRows.push(sql.sql`SELECT ${identifier("contentBytes")}
         FROM (${communityListingByteRows(publishedByAccount)}) community`);
+    if (ownedByAccount) byteRows.push(sql.sql`SELECT ${identifier("contentBytes")}
+        FROM (${workflowRunFileByteRows(ownedByAccount)}) run_files`);
     const rows = await tx.$queryRaw<Array<{ usedBytes: ByteCount }>>(sql.sql`
         ${billedAccounts}
         SELECT COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
@@ -496,6 +508,9 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             UNION ALL
             SELECT ${name("contentBytes")}
             FROM (${communityListingByteRows(sql.sql`a.${name("publisherAccountId")} = ${accountId}`)}) listings
+            UNION ALL
+            SELECT ${name("contentBytes")}
+            FROM (${workflowRunFileByteRows(sql.sql`a.${name("accountId")} = ${accountId}`)}) run_files
         ) quota_content` : sql.empty;
     const totals = sql.sql`
         SELECT 'summary' AS ${name('rowType')}, kind,
@@ -679,11 +694,24 @@ export async function projectArtifactStorageWriteInTx(tx: Tx, input: ArtifactSto
 
 async function checkProjectedArtifactLimitsInTx(tx: Tx, owner: ArtifactOwnerV1, budget: ArtifactBudget,
     documentBytes: number, billedBytesDelta: number, enforceAccountLimit: boolean): Promise<ArtifactQuotaExceeded | null> {
-    const { config, limitBytes } = budget;
+    const { config } = budget;
     if (config.documentLimitBytes !== null && documentBytes > config.documentLimitBytes) {
         return { error: "quota_exceeded", budget: "document", limitBytes: config.documentLimitBytes, usedBytes: documentBytes };
     }
-    if (!enforceAccountLimit || limitBytes === null) return null;
+    return enforceAccountLimit ? checkProjectedArtifactAccountLimitInTx(tx, owner, budget, billedBytesDelta) : null;
+}
+
+export async function checkWorkflowRunFileStorageBudgetInTx(tx: Tx, accountId: string, storedBytes: number) {
+    const owner = { kind: 'account', accountId } as const;
+    const budget = await readArtifactBudgetInTx(tx, owner, await readHomeEffectiveEnv({ tx }));
+    return checkProjectedArtifactAccountLimitInTx(tx, owner, budget, storedBytes);
+}
+
+async function checkProjectedArtifactAccountLimitInTx(
+    tx: Tx, owner: ArtifactOwnerV1, budget: ArtifactBudget, billedBytesDelta: number,
+): Promise<ArtifactQuotaExceeded | null> {
+    const { limitBytes } = budget;
+    if (limitBytes === null) return null;
     const usage = await countArtifactStorageInTx(tx, owner, budget);
     const usedBytes = storageSize(usage.usedBytes + billedBytesDelta);
     return usedBytes > limitBytes

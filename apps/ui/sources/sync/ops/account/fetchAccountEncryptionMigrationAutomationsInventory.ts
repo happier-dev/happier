@@ -11,11 +11,13 @@ export async function fetchAccountEncryptionMigrationAutomationsInventory(params
     request?: MigrationInventoryRequest;
     toMode?: 'plain' | 'e2ee';
     beforeRunId?: string;
+    includeRunFilms?: true;
     signal?: AbortSignal;
 }> = {}): Promise<AccountEncryptionMigrateAutomationsInventoryResponse> {
     const query = new URLSearchParams();
     if (params.toMode) query.set('toMode', params.toMode);
     if (params.beforeRunId !== undefined) query.set('beforeRunId', params.beforeRunId);
+    if (params.includeRunFilms) query.set('runFilms', '1');
     const path = query.size ? `${ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH}?${query}`
         : ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH;
     const response = await (params.request ?? serverFetch)(path,

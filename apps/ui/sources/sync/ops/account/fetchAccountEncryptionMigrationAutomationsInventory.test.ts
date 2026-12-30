@@ -24,6 +24,16 @@ describe('complete Automation encryption migration inventory', () => {
             { method: 'GET' }, { includeAuth: true, retry: 'none' },
         );
     });
+    it('requests film receipts on each page when the captured Home advertised support', async () => {
+        const request = vi.fn(async () => Response.json({ templates: [], runs: [] }));
+        await fetchAccountEncryptionMigrationAutomationsInventory({
+            request, toMode: 'plain', beforeRunId: 'earlier', includeRunFilms: true,
+        });
+        expect(request).toHaveBeenCalledWith(
+            '/v1/account/encryption/migrate/automations/inventory?toMode=plain&beforeRunId=earlier&runFilms=1',
+            { method: 'GET' }, { includeAuth: true, retry: 'none' },
+        );
+    });
     it.each([404, 403])('refuses a failed inventory operation (%s) without claiming an empty census', async (status) => {
         const request = async () => Response.json({ error: 'refused' }, { status, headers: { 'x-request-id': 'inventory-request' } });
         await expect(fetchAccountEncryptionMigrationAutomationsInventory({ request })).rejects.toMatchObject({ status, requestId: 'inventory-request' });

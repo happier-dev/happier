@@ -7,7 +7,7 @@ import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protoc
 import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Schema, type AutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
+import { convertWorkflowRunAccountEncryptionV1, type StageWorkflowRunFilmConversionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
 import { createAccountScopedBlobHistoryReader, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1,
@@ -218,6 +218,7 @@ type AutomationMigrationPrerequisites = Readonly<{
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     targetRecipientHomeId?: string;
     resolveSession?: MigrationTemplateSessionResolver;
+    stageFilm?: StageWorkflowRunFilmConversionV1;
 }>;
 
 type AutomationMigrationRun = AccountEncryptionMigrateAutomationsInventoryResponse['runs'][number];
@@ -388,7 +389,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
                 : { kind: 'available', witness: { ...witness, mode: 'plain', contentKeyFingerprint: null } };
             // Account activation remains owned by the signed V4 transaction.
             const workflowParams = { accountId: params.accountId, run: row, sourceEncryption,
-                homeId: params.targetRecipientHomeId, randomBytes: getRandomBytes };
+                homeId: params.targetRecipientHomeId, randomBytes: getRandomBytes, stageFilm: params.stageFilm };
             if (params.targetAccountRecipient) {
                 const targetContentRoot = target?.material.contentRoot;
                 if (!targetContentRoot) throw new AutomationTemplateEncryptionMaterialUnavailableError();

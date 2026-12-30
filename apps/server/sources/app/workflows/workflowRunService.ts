@@ -107,8 +107,9 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portab
 import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { updateRowsFromValuesInTx } from "@/storage/updateRowsFromValues";
 import { log } from '@/utils/logging/log';
+import { cleanupDeletedWorkflowRunFiles, deleteWorkflowRunsWithFilesInTx } from './workflowRunFileDeletion';
 
-import { assertWorkflowStoredEnvelopeOuterForMode, WorkflowStoredContentError } from "./runs/storedContent";
+import { assertWorkflowStoredEnvelopeOuterForMode, readWorkflowStoredEnvelopeMode, WorkflowStoredContentError } from "./runs/storedContent";
 import { workflowInvocationAttentionWhere, workflowRunAttentionWhere, workflowRunSqlIdentifier, workflowRunFailureAt, workflowRunFailureUnseen,
     readWorkflowRunAttentionIndexInTx, workflowRunCanHaveInterruptedFailure, workflowRunAttentionSql,
     workflowRunFailureUnseenSql, workflowRunInvocationAttentionSql, workflowRunSqlEnumList, workflowRunSqlEnumValue } from "./workflowRunAttention";
@@ -4021,14 +4022,16 @@ export async function getWorkflowRunInvocation(params: Readonly<{ accountId: str
             where => tx.automationRun.findUnique({ where, select: { revision: true, ...preExecutionFailureSelect, ...workflowRunKeyFactsSelect } })));
         refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
         const mode = keyCensus.encryptionMode;
-        const row = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationId, runId: params.runId }, select: invocationSelect }) as InvocationRow | null;
+        const row = await tx.workflowRunInvocation.findFirst({ where: { id: params.invocationId, runId: params.runId }, select: { ...invocationSelect, filmEnvelope: true } });
         if (!row) throw new WorkflowRunServiceError("run_not_found");
         assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
         const destinationEnvelopes = row.parentRecordId === null
             ? (await readWorkflowDestinationEnvelopesByRootInTx(tx, [row.id])).get(row.id)
             : undefined;
+        const filmEnvelope = row.filmEnvelope && readWorkflowStoredEnvelopeMode(row.filmEnvelope) === mode
+            ? row.filmEnvelope : undefined;
         return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope, parentRevision: run.revision,
-            ...(destinationEnvelopes ? { destinationEnvelopes } : {}) }, keyCensus };
+            ...(destinationEnvelopes ? { destinationEnvelopes } : {}), ...(filmEnvelope ? { filmEnvelope } : {}) }, keyCensus };
     }, { transactionClass: "workflow-get-run-invocation" });
 }
 
@@ -5584,14 +5587,12 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
         const followAudience = candidate
             ? await readWorkflowRunsFollowAudienceInTx(tx, [candidate.id])
             : { accountFollowAccountIds: [], sessionFollowReceiverAccountIds: [] };
-        const deleted = await tx.automationRun.deleteMany({
-            where: {
-                id: params.runId,
-                accountId: params.accountId,
-                revision: params.expectedRevision + settled.length,
-                ...automationRunCustodyTerminalWhere(),
-                workflowCustodyState: "settled",
-            },
+        const deleted = await deleteWorkflowRunsWithFilesInTx(tx, params.accountId, {
+            id: params.runId,
+            accountId: params.accountId,
+            revision: params.expectedRevision + settled.length,
+            ...automationRunCustodyTerminalWhere(),
+            workflowCustodyState: "settled",
         });
         if (deleted.count !== 1) {
             const exists = await tx.automationRun.findFirst({
@@ -5636,12 +5637,13 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
         }
         await publishDeletedWorkflowRunsFollowWakesInTx(tx, followAudience);
         await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
-        return { deleted: true as const, runId: params.runId };
+        return { runId: params.runId, uploads: deleted.uploads };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
         transactionClass: "workflow-delete-run",
     });
     if (result === null) throw new WorkflowRunServiceError("custody_pending");
-    return result;
+    await cleanupDeletedWorkflowRunFiles(result.uploads);
+    return { deleted: true as const, runId: result.runId };
 }

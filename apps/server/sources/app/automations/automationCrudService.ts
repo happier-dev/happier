@@ -1,5 +1,6 @@
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
+import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -28,6 +29,7 @@ import type { Prisma } from "@prisma/client";
 import { publishQueuedAutomationRuleMachineWakesInTx, readWorkflowRunMachineTargetsInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { decodeScheduleTriggerPolicyEnvelopeV1, encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { cleanupDeletedWorkflowRunFiles, deleteWorkflowRunsWithFilesInTx } from "@/app/workflows/workflowRunFileDeletion";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx, stageManagedSep3415WebhookEndpointTx } from '@/app/plugins/webhooks/endpointStore';
 import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -2049,13 +2051,14 @@ async function loadAutomationMigrationDirectiveRunsInTx(params: Readonly<{
 }
 
 type MigrationInvocationRow = InvocationRow & {
+    filmEnvelope: string | null;
     destinations: WorkflowRunDestinationWriteV1[];
 };
 
 async function loadWorkflowRunInvocationsByRunIdInTx(
     tx: Tx,
     runIds: readonly string[],
-    options?: Readonly<{ ordered?: boolean }>,
+    options?: Readonly<{ ordered?: boolean; omitFilms?: boolean }>,
 ): Promise<Map<string, MigrationInvocationRow[]>> {
     const byRunId = new Map<string, MigrationInvocationRow[]>();
     if (runIds.length === 0) return byRunId;
@@ -2070,13 +2073,15 @@ async function loadWorkflowRunInvocationsByRunIdInTx(
             ...(options?.ordered ? { orderBy: [{ sequence: "asc" }, { id: "asc" }] } : {}),
             select: {
                 ...invocationSelect,
+                filmEnvelope: options?.omitFilms !== true,
                 destinations: { select: { ordinal: true, contentEnvelope: true }, orderBy: { ordinal: "asc" } },
             },
         });
         for (const row of rows) {
             const existing = byRunId.get(row.runId);
-            if (existing) existing.push(row);
-            else byRunId.set(row.runId, [row]);
+            const invocation = { ...row, filmEnvelope: row.filmEnvelope ?? null };
+            if (existing) existing.push(invocation);
+            else byRunId.set(row.runId, [invocation]);
         }
     }
     return byRunId;
@@ -2110,6 +2115,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     tx: Tx;
     accountId: string;
     transition?: Readonly<{ toMode: MigrationMode; beforeRunId?: string }>;
+    includeRunFilms?: true;
 }>) {
     const { tx, accountId, transition } = params;
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
@@ -2139,7 +2145,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     const invocationsByRunId = await loadWorkflowRunInvocationsByRunIdInTx(
         params.tx,
         workflowInvocationRunIds,
-        { ordered: true },
+        { ordered: true, omitFilms: params.includeRunFilms !== true },
     );
     const assertWorkflowEnvelope = createWorkflowStoredEnvelopeBatchAssertion();
     for (const row of runs) {
@@ -2191,6 +2197,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
                     keyCensus: keyCensusByRunId.get(row.id)!,
                     invocations: invocations.map((invocation) => ({
                         index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
+                        ...(invocation.filmEnvelope !== null ? { filmEnvelope: invocation.filmEnvelope } : {}),
                         ...(invocation.destinations.length ? {
                             destinationEnvelopes: invocation.destinations.map(({ contentEnvelope }) => contentEnvelope),
                         } : {}),
@@ -3351,6 +3358,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     directive: AccountEncryptionMigrateAutomationsDirectiveInput;
     ownerContentPublicKeyFingerprint?: string;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
+    preparedRunFiles?: PreparedWorkflowRunFileConversions;
 }>): Promise<AutomationAccountEncryptionMigrationResult> {
     const accountFence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "exclusive");
     if (accountFence.status !== "ready") return { status: "invalid_content", check: "Account is not ready" };
@@ -3495,6 +3503,12 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         }
         for (const invocation of invocations) {
             const target = byId.get(invocation.id)!;
+            if ((invocation.filmEnvelope === null) !== (target.film === undefined)) {
+                return { status: "migration_incomplete" };
+            }
+            if (target.film && invocation.filmEnvelope !== target.film.sourceEnvelope) {
+                throw new AutomationAccountEncryptionMigrationConflictError();
+            }
             if (invocation.destinations.length !== (target.destinationEnvelopes?.length ?? 0)) {
                 return { status: "migration_incomplete" };
             }
@@ -3512,6 +3526,10 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         }
         workflowInvocationsByRunId.set(row.id, invocations);
     }
+    const fileWrites = await matchWorkflowRunFileConversionsInTx({
+        tx: params.tx, accountId: params.accountId, toMode: params.toMode, runs: directiveRuns, prepared: params.preparedRunFiles,
+    });
+    if (fileWrites === null) return { status: "migration_incomplete" };
     const writes: AccountScopedWrite[] = [];
     try {
         const sourceMode = requiresSourceMode
@@ -3590,6 +3608,12 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                         assertWorkflowEnvelope({ raw: invocation.contentEnvelope, mode: sourceMode!, binding });
                         const target = byId.get(invocation.id)!;
                         assertWorkflowEnvelope({ raw: target.contentEnvelope, mode: params.toMode, binding });
+                        if (target.film) {
+                            const filmBinding = { v: 1 as const, purpose: "invocation_film" as const,
+                                accountId: params.accountId, runId: row.id, recordId: invocation.id };
+                            assertWorkflowEnvelope({ raw: target.film.sourceEnvelope, mode: sourceMode!, binding: filmBinding });
+                            assertWorkflowEnvelope({ raw: target.film.envelope, mode: params.toMode, binding: filmBinding });
+                        }
                         for (const [index, { ordinal, contentEnvelope }] of invocation.destinations.entries()) {
                             if (ordinal !== index) throw new WorkflowStoredContentError("invalid_input");
                             const destinationBinding = { v: 1 as const, purpose: "run_destination" as const,
@@ -3782,8 +3806,9 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             const invocation = targetInvocations.get(source.id)!;
             invocationUpdates.push({
                 where: { id: invocation.id, runId: row.id,
-                    contentRevision: BigInt(invocation.expectedContentRevision), contentEnvelope: invocation.sourceContentEnvelope },
-                set: { contentEnvelope: invocation.contentEnvelope },
+                    contentRevision: BigInt(invocation.expectedContentRevision), contentEnvelope: invocation.sourceContentEnvelope,
+                    ...(invocation.film ? { filmEnvelope: invocation.film.sourceEnvelope } : {}) },
+                set: { contentEnvelope: invocation.contentEnvelope, ...(invocation.film ? { filmEnvelope: invocation.film.envelope } : {}) },
             });
             for (const { ordinal, contentEnvelope } of source.destinations) {
                 destinations.push({ rootRecordId: invocation.id, ordinal, sourceContentEnvelope: contentEnvelope,
@@ -3800,7 +3825,8 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         increment: "contentRevision",
         updatedAt,
     });
-    if (!invocationsUpdated || !await rewriteWorkflowDestinationsInTx(params.tx, destinations)) {
+    if (!invocationsUpdated || !await rewriteWorkflowDestinationsInTx(params.tx, destinations)
+        || !await activateWorkflowRunFileConversionsInTx(params.tx, params.accountId, fileWrites)) {
         throw new AutomationAccountEncryptionMigrationConflictError();
     }
     try {
@@ -3868,6 +3894,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
         accountId: string;
         toMode: "plain" | "e2ee";
         directive: AccountEncryptionMigrateAutomationsDirectiveInput;
+        preparedRunFiles?: PreparedWorkflowRunFileConversions;
     }>,
 ): Promise<AutomationAccountEncryptionMigrationPostStateResult> {
     const directive = AccountEncryptionMigrateAutomationsDirectiveSchema.parse(
@@ -3977,6 +4004,10 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                 actorAccountId: params.accountId,
                 runIds: workflowRunIds,
             });
+        if (await matchWorkflowRunFileConversionsInTx({
+            tx: params.tx, accountId: params.accountId, toMode: params.toMode, runs: directiveRuns,
+            prepared: params.preparedRunFiles, replay: true,
+        }) === null) return { status: "mismatch" };
         const assertWorkflowEnvelope = createWorkflowStoredEnvelopeBatchAssertion();
         for (const row of runRows) {
             assertAutomationRunStoredContentForAccountMode({
@@ -4001,6 +4032,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                     const target = byId.get(invocation.id);
                     if (!target || invocation.contentRevision !== BigInt(target.expectedContentRevision) + 1n
                         || invocation.contentEnvelope !== target.contentEnvelope
+                        || invocation.filmEnvelope !== (target.film?.envelope ?? null)
                         || invocation.destinations.length !== (target.destinationEnvelopes?.length ?? 0)
                         || invocation.destinations.some(({ ordinal, contentEnvelope }, index) =>
                             ordinal !== index || contentEnvelope !== target.destinationEnvelopes?.[index])) return { status: "mismatch" };
@@ -4178,7 +4210,9 @@ export async function clearAutomationRunHistory(params: {
     accountId: string;
     automationId: string;
 }): Promise<ClearAutomationRunHistoryResult> {
-    return await inTx(async (tx) => {
+    const result = await inTx<Extract<ClearAutomationRunHistoryResult, { status: "not_found" }> | {
+        status: "cleared"; clearedRuns: number; uploads: Awaited<ReturnType<typeof deleteWorkflowRunsWithFilesInTx>>["uploads"];
+    }>(async (tx) => {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
             runWhere: { accountId: params.accountId, automationId: params.automationId } });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
@@ -4209,15 +4243,18 @@ export async function clearAutomationRunHistory(params: {
         const runIdsToDelete = candidates.filter(run => !retainedRunIds.has(run.id)).map(run => run.id);
         const followAudience = await readWorkflowRunsFollowAudienceInTx(tx, runIdsToDelete);
         let clearedRuns = 0;
+        const uploads: Awaited<ReturnType<typeof deleteWorkflowRunsWithFilesInTx>>["uploads"][number][] = [];
         for (const ids of automationPortableQueryChunks({
             values: runIdsToDelete,
             bindingsPerValue: 1,
             fixedBindings: 3 + AUTOMATION_RUN_TERMINAL_STATES.length + AUTOMATION_RUN_REPLY_HANDOFF_TERMINAL_STATES.length,
         })) {
-            clearedRuns += (await tx.automationRun.deleteMany({ where: {
+            const deletion = await deleteWorkflowRunsWithFilesInTx(tx, params.accountId, {
                 id: { in: [...ids] }, accountId: params.accountId, automationId: automation.id,
                 ...automationRunCustodyTerminalWhere(),
-            } })).count;
+            });
+            clearedRuns += deletion.count;
+            uploads.push(...deletion.uploads);
         }
         if (clearedRuns > 0) {
             await publishDeletedWorkflowRunsFollowWakesInTx(tx, followAudience);
@@ -4227,8 +4264,11 @@ export async function clearAutomationRunHistory(params: {
                 publication: { previous: automation, current: automation },
             });
         }
-        return { status: "cleared", clearedRuns };
+        return { status: "cleared" as const, clearedRuns, uploads };
     }, { transactionClass: "automation-history-clear" });
+    if (result.status !== "cleared") return { status: "not_found" };
+    await cleanupDeletedWorkflowRunFiles(result.uploads);
+    return { status: "cleared", clearedRuns: result.clearedRuns };
 }
 
 function emitAssignmentUpdates(params: {

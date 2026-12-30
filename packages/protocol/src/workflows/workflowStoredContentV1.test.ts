@@ -22,12 +22,14 @@ import {
   openWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowFinalResultStoredEnvelopeV1,
   openWorkflowProgressStoredEnvelopeV1,
+  openWorkflowInvocationFilmStoredEnvelopeV1,
   openWorkflowProgressSnapshotV1,
   prepareWorkflowDestinationPublicationV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowFinalResultStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
+  sealWorkflowInvocationFilmStoredEnvelopeV1,
   createWorkflowStoredEnvelopeBatchValidatorV1,
   validateWorkflowStoredEnvelopeOuterForModeV1,
   parseWorkflowStoredContentEnvelopeV1,
@@ -72,6 +74,27 @@ const finalResultBinding = {
 };
 
 describe('Workflow stored Account content', () => {
+  it('opens film evidence only under the exact Run occurrence and stored mode', () => {
+    const binding = { v: 1 as const, purpose: 'invocation_film' as const,
+      accountId: 'film-owner', runId: 'film-run', recordId: 'film-attempt' };
+    const mode = { mode: 'e2ee' as const, runDataKey, randomBytes };
+    const film = { status: 'not_kept' as const, reason: 'storage_unavailable' as const };
+    const envelope = sealWorkflowInvocationFilmStoredEnvelopeV1({ ...mode, binding, film });
+    expect(envelope).toMatchObject({ t: 'encrypted' });
+    expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...mode, binding, envelope }))
+      .toEqual({ kind: 'available', content: film });
+    expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...mode, binding: { ...binding, recordId: 'other-attempt' }, envelope }))
+      .toEqual({ kind: 'bindingMismatch' });
+    expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...mode, binding: { ...binding, runId: 'rerun' }, envelope }))
+      .toEqual({ kind: 'bindingMismatch' });
+    expect(openWorkflowInvocationFilmStoredEnvelopeV1({ mode: 'plain', binding, envelope }))
+      .toEqual({ kind: 'modeMismatch' });
+
+    const plainEnvelope = sealWorkflowInvocationFilmStoredEnvelopeV1({ mode: 'plain', binding, film });
+    expect(openWorkflowInvocationFilmStoredEnvelopeV1({ mode: 'plain', binding, envelope: plainEnvelope }))
+      .toEqual({ kind: 'available', content: film });
+  });
+
   it('opens exact encrypted destination deltas across restart and rejects missing, swapped or rolled-back rows', () => {
     let nonce = 0;
     const sealMode = { mode: 'e2ee' as const, runDataKey,

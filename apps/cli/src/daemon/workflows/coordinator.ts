@@ -1393,12 +1393,28 @@ class WorkflowReviewHolds {
   close(): void { this.closed = true; if (this.scheduled) clearImmediate(this.scheduled); this.onActivityChanged(); }
 }
 
+type TestFilmCapture = Promise<import('../browser/recording/routes').RunBrowserFilm>;
+
+type TestFilmOccurrence = Readonly<{
+  invocationId: string;
+  fullyPassed: boolean;
+  capture?: TestFilmCapture;
+}>;
+
+type PublishTestFilm = (film: Readonly<{
+  invocationId: string;
+  keep: boolean;
+  capture: TestFilmCapture;
+}>) => Promise<void>;
+
 type BrowserAnswersStatus = NonNullable<WorkflowProgressEnvelopeV1['answerRecording']>;
 type RetainedBrowserAnswers = Parameters<NonNullable<WorkflowBrowserActionContext['answerRecording']>['retain']>[0];
 
 export type WorkflowCoordinatorDependencies = Readonly<{
   /** Accept custody for publication after committing the passed verdict. */
   retainAnswerRecording?: (recording: RetainedBrowserAnswers) => void;
+  publishTestFilm?: PublishTestFilm;
+  keepPassedTestFilms?: boolean;
   serverId?: string;
   /** Owner of the admitted Run, including starts without an originating Session. */
   browserAccountId?: string;
@@ -1520,7 +1536,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       const observedTurns = () => turnObservation.fromStart && turnObservation.unresolvedLeaves === 0
         ? { observedAgentTurns: turnObservation.ids.size } : {};
       let settlePurposeFailure: ((facts: WorkflowPurposeFailureFacts) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
-      const browserRun = createWorkflowBrowserRun(runId);
+      const browserRun = createWorkflowBrowserRun(runId, definition.purpose === 'test' ? deps : undefined);
+      let fullyPassed = false;
       const outsideServiceOrigins = definition.purpose === 'suite' ? new Set<string>() : undefined;
       const observeOutsideServiceOrigin = outsideServiceOrigins
         ? (origin: string) => { outsideServiceOrigins.add(origin); }
@@ -1752,6 +1769,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ? undefined
           : createWorkflowFinalResult(selectedStep, finalOutput, finalProducer, runId);
         const completedWithFailures = root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store);
+        fullyPassed = !completedWithFailures;
         if (recording && retainAnswerRecording && !completedWithFailures && !signal?.aborted) {
           retainAnswerRecording(recording);
           handedOverRecording = true;
@@ -1830,6 +1848,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             logger.warn('[workflows] Browser outside service origins could not be published.');
           }
         }
+        if (browserRun.automatic.film) {
+          publishTestFilm(deps, { invocationId: rootOwnerKey, fullyPassed, capture: browserRun.film.capture });
+        }
         if (!handedOverRecording && changedSuite) {
           const prior = await trackedStore.readInvocationBindingRow(rootOwnerKey).catch(() => undefined);
           if (recording || prior?.progress.answerRecording?.status === 'recording') {
@@ -1875,6 +1896,11 @@ type ExecutionContext = Readonly<{
   browserRun: ReturnType<typeof createWorkflowBrowserRun>;
   answerRecording?: WorkflowBrowserActionContext['answerRecording'];
   observeOutsideServiceOrigin?: WorkflowBrowserActionContext['observeOutsideServiceOrigin'];
+  wrappedTestFilm?: Readonly<{
+    parentKey: string;
+    blockId: string;
+    retain: (occurrence: TestFilmOccurrence) => void;
+  }>;
   hasBrowserSet: boolean;
   browserPreparations: ReturnType<typeof createWorkflowBrowserPreparations>;
   browserPreparationScope: ExecutionContext['browserPreparations']['root'];
@@ -1891,10 +1917,31 @@ type ExecutionContext = Readonly<{
 
 type WorkflowBrowserActionContext = NonNullable<ActionExecutorContext['browserRequestRulesRun']>;
 
-function createWorkflowBrowserRun(invocationId: string) {
+const unavailableTestFilm = { kind: 'unavailable', reason: 'capture_unavailable' } as const;
+
+function createWorkflowBrowserRun(invocationId: string, test?: WorkflowCoordinatorDependencies) {
   const automatic: NonNullable<WorkflowBrowserActionContext['automaticBrowser']> = { pendingOpens: new Set() };
   const rulesFinishes: RetainedWorkflowBrowserRules = new Map();
-  return { invocationId, automatic, rulesFinishes };
+  const film: {
+    finish?: () => TestFilmCapture;
+    capture?: TestFilmCapture;
+  } = {};
+  if (test?.publishTestFilm && test.browserAccountId) {
+    automatic.film = { requesterAccountId: test.browserAccountId, retainFinish: finish => { film.finish = finish; } };
+  }
+  return { invocationId, automatic, rulesFinishes, film };
+}
+
+function publishTestFilm(deps: WorkflowCoordinatorDependencies, occurrence: TestFilmOccurrence) {
+  if (!deps.publishTestFilm) return;
+  void deps.publishTestFilm({ invocationId: occurrence.invocationId, keep: deps.keepPassedTestFilms === true || !occurrence.fullyPassed,
+    capture: occurrence.capture ?? Promise.resolve(unavailableTestFilm) })
+    .catch(() => logger.warn('[workflows] Test film publication failed.'));
+}
+
+function readSuiteTestFilmSink(context: ExecutionContext, parentKey: string | undefined, blockId: string) {
+  const sink = context.wrappedTestFilm;
+  return sink && sink.parentKey === parentKey && sink.blockId === blockId ? sink.retain : undefined;
 }
 
 async function settlePreparedBrowsers(browser: ExecutionContext['browserRun']) {
@@ -1902,8 +1949,15 @@ async function settlePreparedBrowsers(browser: ExecutionContext['browserRun']) {
   browser.automatic.finish = undefined;
   if (finish) {
     await Promise.allSettled(browser.automatic.pendingOpens);
-    try { await finish(); }
-    catch { logger.warn('[workflows] Automatic Browser cleanup failed.'); }
+    const close = async () => {
+      try { await finish(); }
+      catch { logger.warn('[workflows] Automatic Browser cleanup failed.'); }
+    };
+    if (browser.film.finish) {
+      // The capture source stays alive until Recorder has saved its final frames.
+      browser.film.capture = Promise.resolve().then(browser.film.finish).catch(() => unavailableTestFilm);
+      void browser.film.capture.then(close);
+    } else await close();
   }
   return settlePreparedBrowserRules(browser.rulesFinishes);
 }
@@ -2895,6 +2949,9 @@ async function recordFailedLeaf(
   if (!isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) {
     await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', ...failure });
   }
+  if (failure.reason === WORKFLOW_NOT_SET_UP) {
+    readSuiteTestFilmSink(context, parentKey, block.id)?.({ invocationId: row.recordId, fullyPassed: false });
+  }
   return new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage, failure.failureCause);
 }
 
@@ -3317,12 +3374,23 @@ async function executeBlockBody(
         return;
       }
       const ownsBrowserPreparation = wrapped !== undefined && context.hasBrowserSet;
-      const groupContext = ownsBrowserPreparation ? { ...context,
-        browserRun: createWorkflowBrowserRun(recordId),
-        browserPreparationScope: context.browserPreparations.enter(key, context.browserPreparationScope),
+      let testFilm: TestFilmOccurrence | undefined;
+      const wrappedTestFilm = wrapped && context.deps.publishTestFilm && context.deps.browserAccountId ? {
+        parentKey: key,
+        blockId: wrapped.test.id,
+        retain: (occurrence: TestFilmOccurrence) => { testFilm = occurrence; },
+      } : undefined;
+      const groupContext: ExecutionContext = ownsBrowserPreparation || wrappedTestFilm ? {
+        ...context,
+        ...(ownsBrowserPreparation ? {
+          browserRun: createWorkflowBrowserRun(recordId),
+          browserPreparationScope: context.browserPreparations.enter(key, context.browserPreparationScope),
+        } : {}),
+        ...(wrappedTestFilm ? { wrappedTestFilm } : {}),
       } : context;
       const isSetup = groupContext.definition.purpose !== undefined && block.purpose === 'setup';
       let browserFailure: Awaited<ReturnType<typeof settlePreparedBrowsers>>;
+      let hooksSettled = false;
       try {
         await executeWorkflowHandlers({ context: groupContext, body: async () => {
           let index = 0;
@@ -3353,8 +3421,13 @@ async function executeBlockBody(
         }, ...(context.definition.purpose ? { onAlwaysFailure: () => { groupFrame.collectedFailures = true; } } : {}),
         ...(block.always?.length ? { always: (handlerContext) =>
           executeWorkflowHandlerBlocks(groupFrame.blocks, block.body.length, groupFrame.blocks.length, groupFrame, handlerContext, key) } : {}) });
+        hooksSettled = true;
       } finally {
         if (ownsBrowserPreparation) browserFailure = await settlePreparedBrowsers(groupContext.browserRun);
+        if (testFilm) {
+          publishTestFilm(context.deps, { ...testFilm,
+            fullyPassed: testFilm.fullyPassed && hooksSettled && !groupFrame.collectedFailures && !browserFailure });
+        }
       }
       if (browserFailure) throw new WorkflowLeafFailure('failed', browserFailure.reason, true, undefined, browserFailure.reasonMessage);
       if (groupFrame.collectedFailures) frame.collectedFailures = true;
@@ -5430,7 +5503,7 @@ async function executeWorkflowBlock(
       suiteBrowserProfileId: context.definition.purpose === 'suite'
         ? context.authoredDefinition.defaults.browserProfileId ?? context.suiteBrowserProfileId
         : context.suiteBrowserProfileId,
-      ...(ownBrowser ? { browserRun: createWorkflowBrowserRun(row.recordId) } : {}),
+      ...(ownBrowser ? { browserRun: createWorkflowBrowserRun(row.recordId, childPurpose === 'test' ? context.deps : undefined) } : {}),
       ...(context.hasBrowserSet && (ownBrowser || child.purpose === 'suite')
         ? { browserPreparationScope: context.browserPreparations.enter(key, context.browserPreparationScope) } : {}),
       projectWorkspace: { descriptor: workspace,
@@ -5438,44 +5511,55 @@ async function executeWorkflowBlock(
     const nextBlockOrdinal = row.container?.kind === 'body' ? Number(row.container.nextBlockOrdinal) : 0;
     let finalContainer: WorkflowContainerProgressV1 | undefined;
     let browserFailure: Awaited<ReturnType<typeof settlePreparedBrowsers>>;
+    let fullyPassed = false;
     try {
-      await executeWorkflowBody(childFrame, childContext, async () => {
-        for (let index = nextBlockOrdinal; index < child.blocks.length; index++) {
-          await executeSequenceBlock(child.blocks, index, childScope, childFrame, childContext, key);
-          const container: WorkflowContainerProgressV1 = {
-            kind: 'body', nextBlockOrdinal: String(index + 1), frameInputs: childInputs, frameProjectWorkspace,
-          };
-          if (index + 1 === child.blocks.length) {
-            finalContainer = container;
-          } else {
-            await context.deps.store.commitFact({ key, lifecycle: 'running', container });
+      try {
+        await executeWorkflowBody(childFrame, childContext, async () => {
+          for (let index = nextBlockOrdinal; index < child.blocks.length; index++) {
+            await executeSequenceBlock(child.blocks, index, childScope, childFrame, childContext, key);
+            const container: WorkflowContainerProgressV1 = {
+              kind: 'body', nextBlockOrdinal: String(index + 1), frameInputs: childInputs, frameProjectWorkspace,
+            };
+            if (index + 1 === child.blocks.length) {
+              finalContainer = container;
+            } else {
+              await context.deps.store.commitFact({ key, lifecycle: 'running', container });
+            }
+          }
+        }).finally(async () => {
+          if (ownBrowser) browserFailure = await settlePreparedBrowsers(childContext.browserRun);
+        });
+      } catch (error) {
+        if (childPurpose && !childContext.signal?.aborted) {
+          const thrown = workflowHandlerFailure(error);
+          if (thrown || error instanceof WorkflowFinishNoWorkTermination) {
+            const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure, thrownCode: thrown?.code });
+            if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
           }
         }
-      }).finally(async () => {
-        if (ownBrowser) browserFailure = await settlePreparedBrowsers(childContext.browserRun);
-      });
-    } catch (error) {
-      if (childPurpose && !childContext.signal?.aborted) {
-        const thrown = workflowHandlerFailure(error);
-        if (thrown || error instanceof WorkflowFinishNoWorkTermination) {
-          const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure, thrownCode: thrown?.code });
-          if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
-        }
+        throw error;
       }
-      throw error;
+      if (childPurpose && (browserFailure || childFrame.collectedFailures || nextBlockOrdinal > 0 || (ownBrowser && context.hasBrowserSet))) {
+        const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure });
+        if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
+      }
+      if (childPurpose) {
+        const reason = await readWorkflowPurposeNoWork(childContext, childFrame);
+        if (reason) throw new WorkflowFinishNoWorkTermination(reason);
+      }
+      if (childFrame.collectedFailures) frame.collectedFailures = true;
+      if (child.finalOutput && (context.seed?.kind !== 'test_step' || context.seed.classify({ blockId: leaf.id, scope }) !== 'enclosing')) await resolveWorkflowValueReference(child.finalOutput,
+        createResolutionRuntime(childInputs, childFrame, context.deps.store, context.deps.sessionContext));
+      fullyPassed = !childFrame.collectedFailures;
+      return finalContainer;
+    } finally {
+      if (ownBrowser && childContext.browserRun.automatic.film) {
+        const occurrence = { invocationId: row.recordId, fullyPassed, capture: childContext.browserRun.film.capture };
+        const retain = readSuiteTestFilmSink(context, parentKey, leaf.id);
+        if (retain) retain(occurrence);
+        else publishTestFilm(context.deps, occurrence);
+      }
     }
-    if (childPurpose && (browserFailure || childFrame.collectedFailures || nextBlockOrdinal > 0 || (ownBrowser && context.hasBrowserSet))) {
-      const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure });
-      if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
-    }
-    if (childPurpose) {
-      const reason = await readWorkflowPurposeNoWork(childContext, childFrame);
-      if (reason) throw new WorkflowFinishNoWorkTermination(reason);
-    }
-    if (childFrame.collectedFailures) frame.collectedFailures = true;
-    if (child.finalOutput && (context.seed?.kind !== 'test_step' || context.seed.classify({ blockId: leaf.id, scope }) !== 'enclosing')) await resolveWorkflowValueReference(child.finalOutput,
-      createResolutionRuntime(childInputs, childFrame, context.deps.store, context.deps.sessionContext));
-    return finalContainer;
   }, current?.container?.kind === 'body'
     ? { ...current.container, frameInputs: childInputs }
     : { kind: 'body', nextBlockOrdinal: '0', frameInputs: childInputs }, context.definition.purpose !== undefined);

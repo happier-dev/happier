@@ -4125,6 +4125,7 @@ model AutomationRun {
     events             AutomationRunEvent[]
     assignments        AutomationRunAssignment[]
     triggerDispositions AutomationTriggerDisposition[]
+    privateFiles               WorkflowRunFile[]
     workflowInvocations        WorkflowRunInvocation[]
     workflowDataKeyEnvelopes    WorkflowRunDataKeyEnvelope[]
     accountFollows AccountSessionFollow[] @relation("AccountFollowWorkflowRunSource")
@@ -4175,6 +4176,18 @@ model WorkflowRunDataKeyEnvelope {
     @@index([recipientAccountId])
 }
 
+/// Private binary content retained for the lifetime of a Workflow Run.
+model WorkflowRunFile {
+    id String @id
+    runId String
+    storageKey String @unique
+    encryptionMode String
+    storedSizeBytes BigInt
+    run AutomationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+    @@index([runId])
+}
+
 model WorkflowRunInvocation {
     id              String   @id @default(cuid())
     runId           String
@@ -4188,6 +4201,7 @@ model WorkflowRunInvocation {
     waitEndsAt      DateTime?
     waitDateOnly    Boolean?
     contentEnvelope String
+    filmEnvelope    String?
     createdAt       DateTime @default(now())
     updatedAt       DateTime @updatedAt
 

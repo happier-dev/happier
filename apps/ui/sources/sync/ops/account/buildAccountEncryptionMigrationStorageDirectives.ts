@@ -897,6 +897,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         plainBrokerReviewAuthority?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['plainBrokerReviewAuthority'];
         targetWritePolicy?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['targetWritePolicy'];
         resolveSession?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['resolveSession'];
+        stageWorkflowRunFilm?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['stageFilm'];
         sessionSourceCredentials: AuthCredentials;
         sessionTargetCredentials: AuthCredentials | null;
         targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
@@ -1042,6 +1043,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             sourceStorage: sourceAccountStorage, targetCredentials: params.sessionTargetCredentials,
             sourceCredentials: params.sessionSourceCredentials, sourceContentKeyFingerprint: sourceCurrentness?.contentKeyFingerprint,
             targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
+            stageFilm: params.stageWorkflowRunFilm,
             targetWritePolicy: params.targetWritePolicy, resolveSession: params.resolveSession,
             plainBrokerReviewAuthority: params.plainBrokerReviewAuthority })
         : undefined;

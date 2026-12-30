@@ -1,3 +1,4 @@
+import { cleanupReplacedWorkflowRunFiles, prepareWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1,
     type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
@@ -532,6 +533,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             querystring: z.object({
                 toMode: z.optional(z.enum(["plain", "e2ee"])),
                 beforeRunId: z.optional(z.string().check(z.minLength(1))),
+                runFilms: z.optional(z.literal("1")),
             }),
             response: {
                 200: AccountEncryptionMigrateAutomationsInventoryResponseSchema,
@@ -541,13 +543,14 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const { toMode, beforeRunId } = request.query;
+        const { toMode, beforeRunId, runFilms } = request.query;
         if (toMode === undefined && beforeRunId !== undefined) {
             return reply.code(400).send({ error: "invalid-params", reason: "migration_inventory_changed" });
         }
         try {
             const inventory = await inTx((tx) => readAutomationAccountEncryptionMigrationInventoryInTx({
                 tx, accountId: request.userId,
+                ...(runFilms === "1" ? { includeRunFilms: true } : {}),
                 ...(toMode === undefined ? {} : { transition: { toMode, beforeRunId } }),
             }), { isolationLevel: "Serializable" /* Migration inventory captures definition, source and Run envelopes as one Account-mode snapshot. */ });
             return reply.send(admitResponse(AccountEncryptionMigrateAutomationsInventoryResponseSchema, inventory));
@@ -743,6 +746,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         }
 
         try {
+            const preparedRunFiles = await prepareWorkflowRunFileConversions(userId, automations);
             const preparedArtifactBlobs = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: userId, directive: artifacts });
             const preparedDiscussionAttachments = await prepareDiscussionAttachmentAccountEncryptionConversions({ accountId: userId, directive: discussions });
             const result = await inTx(async (tx) => {
@@ -914,6 +918,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             accountId: userId,
                             toMode,
                             directive: replayRequest.automations,
+                            preparedRunFiles,
                         });
                     const machinesPostState =
                         await matchMachineAccountEncryptionMigrationPostStateInTx({
@@ -1702,6 +1707,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         targetAccountRecipient: targetRecipient,
                         directive:
                             migrationRequest.automations,
+                        preparedRunFiles,
                     });
                 if (automationMigration.status !== "applied") {
                     throw new AccountEncryptionMigrationAutomationRejectedError(
@@ -1872,6 +1878,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 );
             }
             // Activation has committed. A failed physical delete retains exact retry custody, not a failed mode change.
+            await cleanupReplacedWorkflowRunFiles(userId).catch(error => request.log.error({ err: error }, 'Run file conversion cleanup retained for retry'));
             await cleanupRejectedArtifactBlobUploads(userId).catch(error => request.log.error({ err: error }, 'Artifact conversion cleanup retained for retry'));
             await cleanupRejectedDiscussionAttachmentUploads(userId).catch(error => request.log.error({ err: error }, 'Discussion conversion cleanup retained for retry'));
             return reply.send(admitResponse(AccountEncryptionMigrateSuccessResponseSchema, {

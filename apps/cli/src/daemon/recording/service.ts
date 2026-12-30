@@ -184,6 +184,7 @@ export function combineRecordingStorageOwners(readOwners: () => readonly Recordi
 }
 
 export type BrowserRecordingRuntimeStartInput = Readonly<{
+  captureRequesterAccountId?: string;
   browserRecordingEnabled: boolean;
   recordingCapabilities: BrowserRecordingCapabilities;
   browserSessionId: string;

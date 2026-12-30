@@ -48,6 +48,9 @@ import { fetchAccountEncryptionMigrationKvInventory } from '@/sync/ops/account/f
 import { createArtifactAccessApi, fetchArtifactBlob, fetchArtifactReadBatch, stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/sync/api/artifacts/apiArtifacts';
 import { readStepSessionOwnerFactsForPlain } from '@/sync/api/session/claimWorkflowStepSession';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { cancelWorkflowRunFileConversion, createWorkflowRunFilmConversionTransport }
+    from '@/sync/api/automations/workflowRunFileTransport';
+import { readWorkflowRunFilmCapability } from '@/sync/api/automations/apiWorkflowRunStorage';
 import { MACHINE_POOL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -274,6 +277,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
     let capturedRequest: Awaited<ReturnType<typeof captureAccountSettingsRequest>> = null;
     const stagedArtifactUploads: string[] = [];
     const stagedDiscussionUploads: string[] = [];
+    const stagedRunFileUploads: string[] = [];
     let retainStagedArtifactUploads = false;
     let firstKeyArtifactCustody: Parameters<typeof shouldRetainAccountEncryptionMigrationArtifactUploads>[0]['firstKey'];
     let cancelStagedArtifactUploads: (() => Promise<void>) | null = null;
@@ -306,8 +310,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
             ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
         });
+        const cancelStagedRunFiles = () => stagedRunFileUploads.map(uploadId => cancelWorkflowRunFileConversion(cleanupRequest, uploadId));
         cancelStagedArtifactUploads = async () => {
             await Promise.allSettled([
+                ...cancelStagedRunFiles(),
                 ...stagedArtifactUploads.map(uploadId => cancelArtifactBlobAccountEncryptionConversion(credentials, uploadId, { request: cleanupRequest })),
                 ...stagedDiscussionUploads.map(uploadId => cancelDiscussionAttachmentAccountEncryptionConversion({ request: cleanupRequest, uploadId })),
             ]);
@@ -493,8 +499,15 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 savedSecretResources, savedSecretShares, savedSecretRecipientCensuses, shareRecords };
         };
         const confirmRunHistory = params.confirmFinishedRunHistory;
+        const includeRunFilms = await readWorkflowRunFilmCapability(homeRequest, params.signal);
+        requireCurrentScope();
+        const stageWorkflowRunFilm = includeRunFilms ? createWorkflowRunFilmConversionTransport({
+            request: homeRequest, signal: params.signal, assertCurrent: requireCurrentScope,
+            onStaged: uploadId => stagedRunFileUploads.push(uploadId),
+        }) : undefined;
         const fetchAutomationsInventory = (beforeRunId?: string) => fetchAccountEncryptionMigrationAutomationsInventory({
             request: homeRequest, signal: params.signal, toMode: nextMode, beforeRunId,
+            ...(includeRunFilms ? { includeRunFilms: true } : {}),
         });
         const reviewedInventory = await fetchAutomationsInventory();
         const finishedInventory = reviewedInventory.finishedRuns;
@@ -935,6 +948,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 reviewCommentsInventory,
                 sessionOrganizationInventory,
                 automationsInventory,
+                stageWorkflowRunFilm,
                 plainBrokerReviewAuthority: {
                     homeId: homeAudience?.serverIdentityId, accountId, credentials,
                     isCurrent: capturedRequest.isCurrent, signal: params.signal,
@@ -1227,7 +1241,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             const converter = createAccountEncryptionMigrationAutomationConverter({
                 accountId, fromMode: currentness.mode, toMode: nextMode, sourceStorage, sourceCredentials: credentials,
                 targetCredentials: preparedE2eeKey?.credentials ?? null, sourceContentKeyFingerprint: currentness.contentKeyFingerprint,
-                targetWritePolicy, ...targetRecipient, resolveSession: async sessionId => sessionModes.get(sessionId) ?? null,
+                targetWritePolicy, ...targetRecipient, stageFilm: stageWorkflowRunFilm, resolveSession: async sessionId => sessionModes.get(sessionId) ?? null,
             });
             async function* convertedFinishedRuns() {
                 let page = finishedInventory;
@@ -1368,6 +1382,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         }
         if (result === 'interaction_opened') return result;
         if (!result) return null;
+        // Kept history may be trimmed to fit the signed request. Activated uploads are already gone.
+        await Promise.allSettled(cancelStagedRunFiles());
         return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}) };
 
     } catch (error) {

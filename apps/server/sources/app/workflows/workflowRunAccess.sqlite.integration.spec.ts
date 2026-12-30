@@ -1,7 +1,13 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { getHappierTempRoot, readHappierTempDirOwner } from "@happier-dev/cli-common/tempDirs";
+import { createHash } from "node:crypto";
+import { encodeBinaryUploadMetadataV1 } from "@happier-dev/transfers";
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
@@ -41,6 +47,8 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { writePrivateFile } from "@/storage/blob/files";
+import { preparePrivateBinaryContent } from "@/storage/privateFiles/privateBinaryContent";
 import { inTx } from "@/storage/inTx";
 import { readWorkflowRunKeyProjectionsInTx, readWorkflowRunRecipientCensusInTx, resolveWorkflowRunAdmissionVisibilityInTx,
     resolveWorkflowRunRecipientAccountIdsInTx } from "./workflowRunAccess";
@@ -81,7 +89,7 @@ vi.mock('expo-server-sdk', () => ({ Expo: class {
 describe("Workflow Run live Team access (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-run-access-", initEncrypt: true, initAuth: true,
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-run-access-", initEncrypt: true, initAuth: true, initFiles: true,
             env: { HAPPIER_WEB_LATENCY_TRACE: "1" } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -344,8 +352,12 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
                 invocationPath: { blockId: 'answer', scope: [] }, logicalInvocationRecordId: invocationId },
         }));
+        const filmEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+            ...sealing, binding: { v: 1, purpose: 'invocation_film', accountId: f.owner.id, runId: f.runId, recordId: invocationId },
+            film: { status: 'not_kept', reason: 'capture_unavailable' },
+        }));
         await db.workflowRunInvocation.create({ data: { id: invocationId, runId: f.runId,
-            sequence: 1n, memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope } });
+            sequence: 1n, memberOrdinal: 0n, lifecycle: 'completed', contentEnvelope, filmEnvelope } });
         await db.automationRun.update({ where: { id: f.runId }, data: {
             state: 'succeeded', finishedAt: new Date(), workflowCustodyState: 'settled', revision: 5,
             originSessionId: originSession.id, originDeliveryAckRevision: 5,
@@ -359,7 +371,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             const get = { operation: 'get', runId: f.runId };
             const step = { operation: 'invocations.get', runId: f.runId, invocationId };
             expect((await send(get)).json()).toMatchObject({ acceptedEnvelope });
-            expect((await send(step)).json()).toMatchObject({ invocation: { contentEnvelope } });
+            expect((await send(step)).json()).toMatchObject({ invocation: { contentEnvelope, filmEnvelope } });
             await db.account.update({ where: { id: f.owner.id }, data: {
                 encryptionMode: currentMode, ...(currentMode === 'e2ee' ? ownerBinding : {}),
             } });
@@ -380,7 +392,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(list.json()).toMatchObject({ displayEnvelopesByRunId: { [f.runId]: displayEnvelope }, keyCensusByRunId: { [f.runId]: census } });
             const invocation = await send({ ...step, retainedHistory: true });
             expect(invocation.statusCode, invocation.body).toBe(200);
-            expect(invocation.json()).toMatchObject({ keyCensus: census, invocation: { contentEnvelope } });
+            expect(invocation.json()).toMatchObject({ keyCensus: census, invocation: { contentEnvelope, filmEnvelope } });
             const invocations = await send({ operation: 'invocations.list', runId: f.runId, limit: 10, progressEnvelopes: true,
                 retainedHistory: true, pageByteLimit: 1_000_000 });
             expect(invocations.statusCode, invocations.body).toBe(200);
@@ -941,6 +953,168 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
         await db.discussion.update({ where: { id: discussionId }, data: { archivedAt: new Date() } });
         await expect(admitWorkflowRun(input)).rejects.toMatchObject({ code: 'run_access_denied' });
+    });
+
+    it.each(["requester", "restricted", "composed", "quota"] as const)("stores an assigned Machine's film after the failed Run has settled (%s)", async authKind => {
+        const { owner, machine, viewer, runId } = await fixture();
+        const keyPair = tweetnacl.sign.keyPair();
+        const homeId = await getOrCreateServerIdentityId();
+        const signIn = authKind === 'restricted'
+            ? await db.accountSignIn.create({ data: { accountId: viewer.id, kind: 'terminal', method: 'approval' } })
+            : undefined;
+        await db.machine.update({ where: { id: machine.id }, data: {
+            accountId: viewer.id, ...(signIn ? { signInId: signIn.id, accessClass: 'restricted' } : {}), installationPublicKey: new Uint8Array(keyPair.publicKey),
+        } });
+        await db.automationRunAssignment.update({ where: { runId_machineId: { runId, machineId: machine.id } },
+            data: { admittedMachineInstallationId: machine.installationId, ...(signIn ? {
+                restrictedRunGrant: { keptStart: { v: 1, homeId, actorAccountId: owner.id,
+                    custodianAccountId: viewer.id, machineId: machine.id, installationId: machine.installationId,
+                    role: 'use', encryptionMode: 'plain', tokenEpoch: owner.tokenEpoch } },
+            } : {}) } });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: 'failed', finishedAt: new Date(), workflowCustodyState: 'settled', attempt: 1,
+        } });
+        const invocationId = authKind === 'composed' ? runId : crypto.randomUUID();
+        const fileId = crypto.randomUUID();
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId,
+                recordId: invocationId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                invocationPath: { blockId: 'answer', scope: [] }, logicalInvocationRecordId: invocationId },
+        }));
+        await db.workflowRunInvocation.create({ data: { id: invocationId, runId, sequence: 1n, memberOrdinal: 0n,
+            lifecycle: 'completed', contentEnvelope } });
+        const bytes = Buffer.from([7, 11, 13]);
+        const filmEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_film', accountId: owner.id, runId, recordId: invocationId },
+            film: { status: 'kept', chapters: [], download: { blobId: fileId, mime: 'video/webm',
+                sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } },
+        }));
+        const path = `/v3/workflow-runs/${runId}/invocations/${invocationId}/film`;
+        const body = { publisherMachineId: machine.id, parentAttempt: 1, filmEnvelope,
+            file: { id: fileId, t: 'plain', storedSizeBytes: bytes.length } };
+        const bearer = async (accountId: string) => ({
+            authorization: `Bearer ${await auth.createToken(accountId, undefined,
+                { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } })}`,
+        });
+        const credential = signIn ? { authorization: `Bearer ${await auth.createToken(viewer.id, {
+            restrictedMachine: { v: 1, homeId, machineId: machine.id, installationId: machine.installationId! },
+        }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } })}` }
+            : await bearer(owner.id);
+        await withAuthenticatedTestApp(registerWorkflowRunStorageRoutes, async app => {
+            const upload = async (headers: { authorization: string }) => app.inject({ method: 'POST', url: path,
+                headers: { ...headers, 'content-type': 'application/vnd.happier.workflow-run-film-v1',
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId: machine.id, installationId: machine.installationId!, path, body, nonce: crypto.randomUUID(),
+                    }) },
+                payload: Buffer.concat([encodeBinaryUploadMetadataV1(body), bytes]),
+            });
+            expect((await upload(await bearer(viewer.id))).statusCode).toBe(401);
+            if (authKind === 'quota') {
+                const root = getHappierTempRoot();
+                const transferDirectories = async () => {
+                    const entries = await readdir(root).catch(error => {
+                        if (error.code === 'ENOENT') return [];
+                        throw error;
+                    });
+                    return entries.filter(entry => {
+                        const owner = readHappierTempDirOwner(join(root, entry));
+                        return owner?.pid === process.pid && owner.purpose === 'file-transfers';
+                    }).sort();
+                };
+                const existing = await transferDirectories();
+                vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', '1');
+                try {
+                    const refused = await upload(credential);
+                    expect(refused.statusCode, refused.body).toBe(413);
+                    expect(refused.json()).toEqual({ error: 'quota_exceeded' });
+                    expect(await transferDirectories()).toEqual(existing);
+                    expect(await db.workflowRunFile.count({ where: { runId } })).toBe(0);
+                } finally {
+                    vi.unstubAllEnvs();
+                }
+                return;
+            }
+            if (authKind === 'composed') {
+                const { runFailingTestWithRecorder } = await import('../../../../cli/src/daemon/workflows/workflowRunFilm.testkit');
+                const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+                const run = await runFailingTestWithRecorder({ serverHttpBaseUrl,
+                    token: credential.authorization.slice('Bearer '.length), bytes, accountId: owner.id, runId,
+                    machineId: machine.id, createPublisherHeader: request => createSignedPluginInstallationPublisherHeader({
+                        ...request, keyPair, machineId: machine.id, installationId: machine.installationId!, nonce: crypto.randomUUID(),
+                    }),
+                });
+                expect(run.result).toMatchObject({ state: 'failed' });
+                expect(run.records).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ blockId: 'open', lifecycle: 'completed' }),
+                    expect.objectContaining({ blockId: 'check', lifecycle: 'failed', reason: 'test_failed' }),
+                ]));
+            } else {
+                const saved = await upload(credential);
+                expect(saved.statusCode, saved.body).toBe(200);
+                if (authKind === 'requester') {
+                    vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', '1');
+                    try {
+                        const replayed = await upload(credential);
+                        expect(replayed.statusCode, replayed.body).toBe(200);
+                        expect(replayed.json()).toEqual({ saved: true });
+                        expect(await db.workflowRunFile.count({ where: { runId } })).toBe(1);
+                    } finally {
+                        vi.unstubAllEnvs();
+                    }
+                }
+            }
+            const receipt = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                headers: await bearer(owner.id), payload: { operation: 'invocations.get', runId, invocationId } });
+            let downloadableId = fileId;
+            if (authKind === 'composed') {
+                const envelope = parseWorkflowStoredContentEnvelopeV1(receipt.json().invocation.filmEnvelope);
+                if (!envelope) throw new Error('Film receipt missing');
+                const opened = openWorkflowInvocationFilmStoredEnvelopeV1({
+                    mode: 'plain', envelope,
+                    binding: { v: 1, purpose: 'invocation_film', accountId: owner.id, runId, recordId: invocationId },
+                });
+                expect(opened, JSON.stringify(opened)).toMatchObject({ kind: 'available', content: { status: 'kept' } });
+                if (opened.kind !== 'available' || opened.content.status !== 'kept') throw new Error('Film could not be opened');
+                downloadableId = opened.content.download.blobId;
+            } else {
+                expect(receipt.json()).toMatchObject({ invocation: { filmEnvelope } });
+            }
+            const downloaded = await app.inject({ method: 'GET', url: `/v3/workflow-runs/${runId}/files/${downloadableId}`,
+                headers: await bearer(viewer.id) });
+            expect(downloaded.statusCode, downloaded.body).toBe(200);
+            expect(downloaded.rawPayload).toEqual(bytes);
+            expect(await db.automationRun.findUnique({ where: { id: runId } })).toMatchObject({ state: 'failed', attempt: 1 });
+        }, { authentication: 'real' });
+    });
+
+    it("downloads a Run file for a viewer on another Account only while their Run access is present", async () => {
+        const f = await fixture();
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fileId = crypto.randomUUID();
+        const storageKey = ['private', 'workflow-runs', f.runId, fileId].join('/');
+        const bytes = Buffer.from([7, 11, 13]);
+        const content = preparePrivateBinaryContent(['workflow-run-file', f.owner.id, f.runId, fileId],
+            { t: 'plain', v: bytes.toString('base64') });
+        await writePrivateFile(storageKey, content.stored);
+        await db.workflowRunFile.create({ data: { id: fileId, runId: f.runId, storageKey, encryptionMode: 'plain',
+            storedSizeBytes: BigInt(content.sizeBytes) } });
+        const [viewerToken, outsiderToken] = await Promise.all([f.viewer, outsider].map(account => auth.createToken(
+            account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } })));
+        expect(f.viewer.id).not.toBe(f.machine.accountId);
+        await withAuthenticatedTestApp(registerWorkflowRunStorageRoutes, async app => {
+            const download = (token: string) => app.inject({ method: "GET",
+                url: `/v3/workflow-runs/${f.runId}/files/${fileId}`,
+                headers: { authorization: `Bearer ${token}` } });
+            const allowed = await download(viewerToken);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.rawPayload).toEqual(bytes);
+            expect((await download(outsiderToken)).statusCode).toBe(404);
+            await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: "suspended" } });
+            const withdrawn = await download(viewerToken);
+            expect(withdrawn.statusCode).toBe(404);
+            expect(withdrawn.json()).toEqual({ error: "run_not_found" });
+        }, { authentication: "real" });
     });
 
     it("a Team viewer reads owner-bound content, cannot control it, and immediately loses visibility when membership is removed", async () => {
