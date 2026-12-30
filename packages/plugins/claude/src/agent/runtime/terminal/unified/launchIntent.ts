@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { countClaudeCliOptionValues } from '@happier-dev/plugin-sdk/agents';
-import { claudeCliNativeOptions } from '../../../cli/command';
+import { claudeCliNativeOptions } from '../../../cli/command.js';
 
 export type ClaudeUnifiedTerminalLaunchIntent =
   | Readonly<{ kind: 'new_session' }>
