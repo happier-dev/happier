@@ -44,7 +44,7 @@ import type { OwnServerDeploymentTransition, OwnServerDeploymentTargetHostInput 
 import { readDeploymentSourceIntentForHost } from '../readDeploymentSourceIntentForHost';
 import { readDeploymentTargetV1 } from './deploymentTargetCatalog';
 import { readDeploymentManagedHostedPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
-import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleEnvironment } from './admitDeploymentTargetRoleForHost';
+import { admitDeploymentTargetRoleForHost, readDeploymentLinkCredentialRef, type DeploymentTargetRoleEnvironment } from './admitDeploymentTargetRoleForHost';
 import type { TargetLinkEnvironment } from '../readTargetLinkForHost';
 import { projectDeploymentException, projectDeploymentFailure as failure, projectDeploymentReceiptFailure,
     readProviderTeardownAbsenceFailure } from '../deploymentFailure';
@@ -229,11 +229,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 ...(role !== 'observe' && role !== 'findPreview' && !role.includes('.') && descriptor.actions.observe
                     ? [{ action: readRoleAction(descriptor, 'observe', registry).action, role: 'observe' }] : [])];
             const principal = row.content?.credentialPrincipal;
-            const credentialRef = principal?.kind === 'team' && principal.selection.deliveryMode === 'direct'
-                ? principal.selection.disclosedMember
-                : principal?.kind === 'team' && principal.selection.deliveryMode === 'brokered'
-                    ? { teamId: principal.teamId, selection: principal.selection }
-                    : principal?.kind === 'account' && principal.target.kind === 'account' ? principal.target.account : undefined;
+            const credentialRef = readDeploymentLinkCredentialRef(principal);
             if (!principal || !credentialRef) return refuse('deployment_target_role_unavailable');
             const common = { ...DeploymentTargetRoleCommonInputV1Schema.parse({ v: 1, serverId: host.serverId,
                 environmentId: environment.environment.id, expectedRevision: environment.environment.revision,

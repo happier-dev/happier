@@ -123,6 +123,8 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   automationContext?: ActionExecutorContext;
   /** Private live inputs resume only in their original captured invoking host. */
   approvalInputCustody?: 'live_only';
+  /** Public description of operands retained by the live target admission. */
+  preparedInputDetail?: string;
   action: ResolvedTargetAction;
   /** The person's App this effect runs in, chosen before they are asked. */
   answeringApp?: TargetActionApprovalRequestV1['answeringApp'];

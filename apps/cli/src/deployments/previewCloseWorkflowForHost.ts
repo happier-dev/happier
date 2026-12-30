@@ -93,8 +93,8 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                 if (!isRecord(output) || output.kind !== 'deployment_data_created') continue;
                 const captured = readWorkflowDataCreationResult({ invocation }, { runId, invocationId: invocation.index.id });
                 // The Run may contain other effects; choose only this child's captured DATA creation.
-                if (captured.input.serverId !== header.serverId || captured.input.environmentId !== header.id) continue;
-                const row = child.targetLinks.find(row => row.targetLink.id === captured.input.targetLinkId);
+                if ((captured.input && captured.input.serverId !== header.serverId) || captured.link.environmentId !== header.id) continue;
+                const row = child.targetLinks.find(row => row.targetLink.id === captured.link.targetLinkId);
                 if (!row) {
                     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
                 }

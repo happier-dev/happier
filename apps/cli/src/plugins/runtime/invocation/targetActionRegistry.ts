@@ -20,7 +20,8 @@ import { ActionOperationProgressV1Schema } from '@happier-dev/protocol/actions/o
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { FileDownloadDestinationV1Schema, FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { ActionExecuteResult, ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { consumeApprovedEnvironmentApprovalScopeV1, readPersonsYesV1,
@@ -28,6 +29,8 @@ import { consumeApprovedEnvironmentApprovalScopeV1, readPersonsYesV1,
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionArtifactApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { DeploymentRunBranchCreateInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import { withMachineLocalDatabaseAgentLevelV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
@@ -179,7 +182,7 @@ type TargetActionFormAdmission = Readonly<{
     connectedAccountPurposeBindings?: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>;
     deploymentSource?: PluginInvocationServicesSeed['deploymentSource'];
     managedWorkloads?: PluginInvocationServicesSeed['managedWorkloads'];
-    branchCreationCorrelation?: import('@/deployments/targets/admitDeploymentTargetRoleForHost').DeploymentTargetRoleAdmissionForHost['branchCreationCorrelation'];
+    branchEffect?: import('@/deployments/targets/admitDeploymentTargetRoleForHost').DeploymentTargetRoleAdmissionForHost['branchEffect'];
     settleDataRemoval?: (remove: () => Promise<JsonValue | void>) => Promise<JsonValue | void>;
     /** Captured by target-role admission, never derived from handler input. */
     readDataRole?: PluginInvocationServicesSeed['readDataRole'];
@@ -614,6 +617,24 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         }
     };
 
+    function readFormAdmission(indexed: IndexedAction, invocation: InvokeTargetActionParams, input: unknown, signal: AbortSignal) {
+        const requesterAccountId = readAdmittedActionRequesterAccountId(
+            invocation.approvalContext, invocation.externalActionContext?.externalActionExecutionAuthorization,
+        );
+        return params.revalidateActionFormInput!({
+            pluginId: indexed.registration.pluginId,
+            localId: indexed.registration.localId,
+            input,
+            ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
+            ...(requesterAccountId === undefined ? {} : { requesterAccountId }),
+            signal,
+            isCurrent: indexed.isCurrent,
+            ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
+            ...(invocation.brokeredGrant ? { brokeredGrant: invocation.brokeredGrant } : {}),
+            ...(invocation.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: invocation.exactPurposeBindingSubjectId } : {}),
+        });
+    }
+
     async function invokeHandler(
         indexed: IndexedAction,
         preparedInput: Extract<ReturnType<IndexedAction['invocation']['prepare']>, { kind: 'ready' }>,
@@ -621,9 +642,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         serviceBinding: PluginInvocationServiceBinding,
         correlationId: string,
         lifetime: PluginInvocationLifetime,
+        assertSharedSaveCurrent: () => void,
         sharedSaveAdmission?: PluginSharedSaveAdmission,
         currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }>; scopedArtifactId?: string }>,
         approvedCollections?: PluginInvocationServicesSeed['approvedCollections'],
+        reviewedCreate?: TargetActionFormAdmission,
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
         const admittedContext = invocation.approvalContext;
@@ -646,7 +669,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
         let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
         let readDataRole: PluginInvocationServicesSeed['readDataRole'];
-        let branchCreationCorrelation: TargetActionFormAdmission['branchCreationCorrelation'];
+        let branchEffect: TargetActionFormAdmission['branchEffect'];
         let settleDataRemoval: TargetActionFormAdmission['settleDataRemoval'];
         const redactDiagnosticText = params.redactDiagnosticText;
         const qualifiedActionId = indexed.invocation.qualifiedId;
@@ -676,18 +699,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             ...(params.revalidateActionFormInput
                 ? {
                     preDispatch: async ({ input, signal }) => {
-                        const admission = await params.revalidateActionFormInput!({
-                            pluginId: registration.pluginId,
-                            localId: registration.localId,
-                            input,
-                            ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
-                            ...requester,
-                            signal,
-                            isCurrent: indexed.isCurrent,
-                            ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
-                            ...(invocation.brokeredGrant ? { brokeredGrant: invocation.brokeredGrant } : {}),
-                            ...(invocation.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: invocation.exactPurposeBindingSubjectId } : {}),
-                        });
+                        const admission = reviewedCreate ?? await readFormAdmission(indexed, invocation, input, signal);
                         if (admission?.status === 'admitted') {
                             admittedPurposeTarget = admission.connectedAccountPurposeTarget;
                             admittedTeamPrincipal = admission.connectedAccountTeamPrincipal;
@@ -698,7 +710,21 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             managedWorkloads = admission.managedWorkloads;
                             readDataRole = admission.readDataRole;
                             settleDataRemoval = admission.settleDataRemoval;
-                            branchCreationCorrelation = admission.branchCreationCorrelation;
+                            branchEffect = admission.branchEffect;
+                            if (reviewedCreate) {
+                                try {
+                                    await branchEffect?.createReview?.assertCurrent(signal);
+                                } catch (error) {
+                                    const failure = parseActionExecuteFailure(error);
+                                    if (!failure || signal.aborted) throw error;
+                                    return { status: 'unavailable' as const, code: failure.errorCode,
+                                        message: readDeploymentRefusalRecoveryV1(failure.errorCode)?.remedy ?? failure.error };
+                                }
+                            }
+                            if (branchEffect?.providerProjectId) {
+                                const context: WorkflowActionApprovalContext | undefined = invocation.approvalContext;
+                                await context?.retainDeploymentBranchProject?.(branchEffect.providerProjectId);
+                            }
                             return null;
                         }
                         return admission;
@@ -706,7 +732,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 }
                 : {}),
             handler: async ({ input, qualifiedId, signal, isReadOnly }) => {
-                const effectInput = branchCreationCorrelation && isJsonObject(input) ? { ...input, correlation: branchCreationCorrelation } : input;
+                const effectInput = branchEffect?.input ?? input;
+                const connectionSave = sharedSaveAdmission ?? (branchEffect?.privateConnectionSave
+                    ? readReviewedSharedSaveAdmission(effectInput, assertSharedSaveCurrent) : undefined);
                 const abortContext = () => {
                     lifetime.settleContext();
                 };
@@ -817,7 +845,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     }) } : {}),
                     ...(fileDownload ? { fileDownload } : {}),
                     ...(fileUpload ? { fileUpload } : {}),
-                    ...(sharedSaveAdmission ? { sharedSaveAdmission } : {}),
+                    ...(connectionSave ? { sharedSaveAdmission: connectionSave } : {}),
                     plugin: Object.freeze({ id: registration.pluginId, version: registration.pluginVersion }),
                     contribution: Object.freeze({ id: registration.localId, qualifiedId }),
                     occurrenceId: registration.occurrenceId,
@@ -916,7 +944,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
                         ...requester,
                         localId: registration.localId,
-                        input,
+                        input: effectInput,
                         correlationId,
                         ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
                         ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
@@ -1520,6 +1548,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     policyFingerprint: '',
                 });
             };
+            let reviewedCreate: TargetActionFormAdmission | undefined;
             const executor = createTargetActionExecutor({
                 rawDiagnosticConfidentiality,
                 ...(invocation.hostConsumesExecutedValue ? { hostConsumesExecutedValue: true as const } : {}),
@@ -1599,6 +1628,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         serviceBinding,
                         correlationId,
                         lifetime,
+                        assertSharedSaveCurrent,
                         // A host-reviewed parent (e.g. the app's carried confirmation of this exact
                         // action.invoke) admitted these operands instead of a current-intent round.
                         sharedSaveAdmission ?? (args.reviewedChild
@@ -1607,6 +1637,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         args.currentIntentAdmitted ?? (action.answeredBySavedAllow
                             ? { scopedArtifactId: artifactApprovalScope?.artifactId } : undefined),
                         approvedCollections,
+                        reviewedCreate,
                     );
                 },
                 ...(params.redactDiagnosticText
@@ -1658,9 +1689,22 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(invocation.requestCurrentIntent ? {
                         requestCurrentIntent: async (request: TargetActionCurrentIntentRequest) => {
                             const reviewedSave = readReviewedSharedSaveAdmission(request.action.input, assertSharedSaveCurrent);
-                            const result = await invocation.requestCurrentIntent!({ ...request, effectLifetime: lifetime.signal });
+                            let createAdmission: TargetActionFormAdmission | undefined;
+                            if (params.revalidateActionFormInput && !invocation.brokeredGrant
+                                && DeploymentRunBranchCreateInputV1Schema.safeParse(request.action.input).success) {
+                                const admission = await readFormAdmission(indexed, invocation, request.action.input, request.signal ?? lifetime.signal);
+                                if (admission && admission.status !== 'admitted') {
+                                    return { status: 'unavailable' as const, code: admission.code, message: admission.message };
+                                }
+                                if (admission?.branchEffect?.createReview) createAdmission = admission;
+                            }
+                            const detail = createAdmission?.branchEffect?.createReview?.detail;
+                            const result = await invocation.requestCurrentIntent!(detail ? {
+                                ...request, effectLifetime: lifetime.signal, approvalInputCustody: 'live_only', preparedInputDetail: detail,
+                            } : { ...request, effectLifetime: lifetime.signal });
                             approvedCollections = result.status === 'approved' && result.fingerprint === request.fingerprint
                                 ? result.approvedCollections : undefined;
+                            if (result.status === 'approved' && result.fingerprint === request.fingerprint) reviewedCreate = createAdmission;
                             sharedSaveAdmission = result.status === 'approved' && result.fingerprint === request.fingerprint
                                 ? reviewedSave : undefined;
                             if (result.status === 'approved' && result.fingerprint === request.fingerprint

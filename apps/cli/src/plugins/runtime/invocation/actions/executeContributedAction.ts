@@ -836,7 +836,7 @@ export async function executeContributedAction(params: Readonly<{
         const projectedInput = projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? []);
         // Declared live custody, confidential input, an open App and Account hosts
         // without a replay-placement producer belong to the existing live waiter.
-        const liveOnly = clientTarget || params.context.approvalInputCustody === 'live_only'
+        const liveOnly = clientTarget || request.approvalInputCustody === 'live_only' || params.context.approvalInputCustody === 'live_only'
           || action.definition.approvalInputCustody === 'live_only'
           || (projectedInput?.confidentialPaths.length ?? 0) > 0
           || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement);

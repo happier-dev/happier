@@ -503,6 +503,8 @@ export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.dis
     actionRequestId: preservedBoundedNfcString(191, 'Action request ids'),
     input: z.record(z.string(), StrictJsonValueSchema),
     canvasDiscussionCreation: zMini.optional(WorkflowCanvasDiscussionCreationV1Schema),
+    /** A public provider locator for a compact branch create whose reply may be lost. */
+    deploymentBranchProjectId: zMini.optional(z.string().check(z.minLength(1))),
     output: zMini.optional(ActionCompletionStateV1Schema.shape.output),
     awaitedRuns: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedRuns),
     awaitedOperations: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedOperations),

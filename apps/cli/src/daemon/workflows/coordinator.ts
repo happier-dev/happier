@@ -2521,28 +2521,30 @@ function readWorkflowActionTarget(actionId: string, input: Record<string, Workfl
   return wrapped?.success ? wrapped.data : parseQualifiedPluginActionId(actionId) ?? undefined;
 }
 
-async function cancelledBranchRemovalMessage(
+async function retainedBranchRemovalMessage(
   context: ExecutionContext,
   actionId: string,
   input: Record<string, WorkflowJsonValue>,
 ) {
   const remove = actionId === 'action.invoke' ? input.input : input;
-  if (!isWorkflowJsonObject(remove) || typeof remove.branchId !== 'string') return;
+  if (!isWorkflowJsonObject(remove)) return;
   const reference = DeploymentDataCreationReferenceV1Schema.safeParse(remove.correlation);
   if (!reference.success || reference.data.runId !== context.runId) return;
 
   const creation = await context.deps.store.readByLogicalInvocation(reference.data.invocationId);
   if (creation?.runId !== context.runId || creation.execution?.kind !== 'action') return;
   const captured = WorkflowDataCreationResultSchema.safeParse(creation.execution.output);
-  if (!captured.success || captured.data.operands.branchId !== remove.branchId) return;
+  if (!captured.success) return;
+  const branchId = captured.data.providerIdentity.providerEnvironment;
+  if (typeof branchId !== 'string' || (remove.branchId !== undefined && remove.branchId !== branchId)) return;
   const target = readWorkflowActionTarget(actionId, input);
   if (target?.pluginId !== captured.data.deleteAction.pluginId
     || target.localId !== captured.data.deleteAction.localId) return;
 
   const authored = creation.execution.actionId === 'action.invoke' ? creation.execution.input.input : creation.execution.input;
   const name = isWorkflowJsonObject(authored) && typeof authored.name === 'string' ? authored.name : undefined;
-  const branch = name ? `${name} (${remove.branchId})` : remove.branchId;
-  return `Database branch ${branch} wasn’t removed, because the question about it was cancelled. Delete it at the provider if it is still there.`;
+  const branch = name ? `${name} (${branchId})` : branchId;
+  return `Database branch ${branch} wasn’t removed. Delete it at the provider if it is still there.`;
 }
 
 export function projectStoppedBranchCreation(
@@ -2555,9 +2557,9 @@ export function projectStoppedBranchCreation(
   const branchId = typeof result?.branchId === 'string' ? result.branchId : details?.branchId;
   const input = execution.actionId === 'action.invoke' ? execution.input.input : execution.input;
   const { parentBranchRef, providerIdentity } = isWorkflowJsonObject(input) ? input : {};
-  const projectId = isWorkflowJsonObject(parentBranchRef) && typeof parentBranchRef.providerProjectId === 'string'
+  const projectId = execution.deploymentBranchProjectId ?? (isWorkflowJsonObject(parentBranchRef) && typeof parentBranchRef.providerProjectId === 'string'
     ? parentBranchRef.providerProjectId
-    : isWorkflowJsonObject(providerIdentity) ? providerIdentity.providerResourceId : undefined;
+    : isWorkflowJsonObject(providerIdentity) ? providerIdentity.providerResourceId : undefined);
   const branch = typeof branchId === 'string' ? `Database branch ${branchId}` : 'A database branch';
   const project = typeof branchId !== 'string' && typeof projectId === 'string' ? ` in Neon project ${projectId}` : '';
   return {
@@ -4178,6 +4180,9 @@ async function executeActionBlock(
         ...(message ? { reasonMessage: message } : {}) });
       throw new WorkflowFinishNoWorkTermination('no_work', message);
     }
+    if ((code === 'approval_canceled' || code === 'deployment_access_denied') && row!.execution?.kind === 'action') {
+      message = await retainedBranchRemovalMessage(context, actionId, row!.execution.input) ?? message;
+    }
     row = await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code,
       ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
       ...(capturedActionOutput !== undefined && row!.execution?.kind === 'action'
@@ -4487,6 +4492,15 @@ async function executeActionBlock(
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
       ...automaticDeploymentOwners,
+      ...(capturesSuiteDatabase ? {
+        retainDeploymentBranchProject: async (providerProjectId: string) => {
+          if (row?.execution?.kind !== 'action') throw new Error('workflow_invocation_fact_conflict');
+          if (row.execution.deploymentBranchProjectId !== providerProjectId) {
+            row = await context.deps.store.commitFact({ key: row.key, lifecycle: row.lifecycle,
+              execution: { ...row.execution, deploymentBranchProjectId: providerProjectId } });
+          }
+        },
+      } : {}),
       ...(actionId === REVIEW_START_ACTION_ID_V1 && context.reviewEngineAdmissionReads
         ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
@@ -4783,9 +4797,6 @@ async function executeActionBlock(
     if (settlement.kind === 'outcome_uncertain') {
       return await fail(settlement.code, 'outcome_uncertain', false, undefined, settlement.failureCause);
     }
-    const removalMessage = settlement.kind !== 'completed' && settlement.code === 'approval_canceled'
-      ? await cancelledBranchRemovalMessage(context, actionId, approvalExecution.input)
-      : undefined;
     if (settlement.kind === 'failed') {
       const result = projectSettledResult(row, settlement.result);
       await trySettleStaleSessionAttentionFailure({
@@ -4795,7 +4806,7 @@ async function executeActionBlock(
         errorCode: settlement.code,
         resultValue: result,
       });
-      return await fail(settlement.code, 'failed', true, result, settlement.failureCause, removalMessage ?? settlement.message);
+      return await fail(settlement.code, 'failed', true, result, settlement.failureCause, settlement.message);
     }
     const completionContext = frozen.actionContract.completion ? await context.deps.action.buildContext({
       runId: context.runId, invocationRecordId: row.recordId, authorization: context.authorization,

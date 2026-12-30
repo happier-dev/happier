@@ -28,6 +28,7 @@ export function withWorkflowActionFailureRequestId(cause: ActionFailureCauseV1 |
 /** In-process custody for approval and Machine execution within a Workflow Run. */
 export type WorkflowActionApprovalContext = ActionExecutorContext & Readonly<{
   workflowActionMachineTransport?: MachineActionDirectTargetTransport;
+  retainDeploymentBranchProject?(providerProjectId: string): Promise<void>;
   workflowActionApprovalHold?: Readonly<{
     actionRequestId: string;
     onRequested(artifactId: string): Promise<void>;

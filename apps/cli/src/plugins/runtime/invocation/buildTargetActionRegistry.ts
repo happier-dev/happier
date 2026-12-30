@@ -460,7 +460,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
             let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
             let settleDataRemoval: ((remove: () => Promise<JsonValue | void>) => Promise<JsonValue | void>) | undefined;
-            let branchCreationCorrelation: import('@/deployments/targets/admitDeploymentTargetRoleForHost').DeploymentTargetRoleAdmissionForHost['branchCreationCorrelation'];
+            let branchEffect: import('@/deployments/targets/admitDeploymentTargetRoleForHost').DeploymentTargetRoleAdmissionForHost['branchEffect'];
             if (input.brokeredGrant) {
                 const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
                 const expectedBrokeredRef = {
@@ -571,8 +571,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 if (executionTarget !== 'account' && executionTarget !== 'daemon') return unavailable();
                 try {
                     const admitted = await admitDeploymentTargetRoleForHost({ pluginId: input.pluginId, localId: input.localId,
-                        bindings: roles, executionTarget, input: input.input, context, purposeAuthorization }, host);
-                    branchCreationCorrelation = admitted.branchCreationCorrelation;
+                        bindings: roles, deploymentTargets: params.contributes.deploymentTargets, executionTarget, input: input.input, context, purposeAuthorization }, host);
+                    branchEffect = admitted.branchEffect;
                     if (admitted.runDataRemoval) {
                         const removal = admitted.runDataRemoval;
                         settleDataRemoval = async remove => {
@@ -721,7 +721,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         localId: input.localId,
                     }),
                 ),
-                value: input.input,
+                value: branchEffect?.input ?? input.input,
                 ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
                 ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
                 ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
@@ -736,7 +736,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 isCurrent: input.isCurrent,
             });
             if (revalidation) return revalidation;
-            return admittedPurposeTarget || admittedTeamPrincipal || admittedPurposeRuntime || managedWorkloads || branchCreationCorrelation || settleDataRemoval || admittedPurposeBindings.size > 0
+            return admittedPurposeTarget || admittedTeamPrincipal || admittedPurposeRuntime || managedWorkloads || branchEffect || settleDataRemoval || admittedPurposeBindings.size > 0
                 ? { status: 'admitted' as const,
                     ...(admittedPurposeTarget ? { connectedAccountPurposeTarget: admittedPurposeTarget } : {}),
                     ...(admittedTeamPrincipal ? { connectedAccountTeamPrincipal: admittedTeamPrincipal } : {}),
@@ -746,7 +746,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     ...(deploymentSource ? { deploymentSource } : {}),
                     ...(managedWorkloads ? { managedWorkloads } : {}),
                     ...(settleDataRemoval ? { settleDataRemoval } : {}),
-                    ...(branchCreationCorrelation ? { branchCreationCorrelation } : {}) } : null;
+                    ...(branchEffect ? { branchEffect } : {}) } : null;
         },
         bindConnectedAccountActionOperation: async (input) => {
             const actionFormConnectedAccounts = input.admittedPurposeRuntime ?? params.actionFormConnectedAccounts;

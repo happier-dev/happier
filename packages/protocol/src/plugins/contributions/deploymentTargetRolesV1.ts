@@ -16,6 +16,7 @@ import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, d
 import { ManagedServiceNativeLogCursorV1Schema, ManagedServiceNativeLogResultV1Schema } from '../../local/services/nativeLogsV1.js';
 import { MachineDeploymentServiceIdentityV1Schema } from '../../local/services/serviceIdentityV1.js';
 import { DeploymentDomainProviderResultV1Schema, DeploymentDomainProviderZoneV1Schema } from '../../deployments/deploymentDomainProviderResultV1.js';
+import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../../workflows/workflowIdsV1.js';
 import { DeploymentVolumeRemovalOutcomeV1Schema } from '../../deployments/deploymentVolumeRemovalV1.js';
 import type { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../actions/specs/deploymentPreparationScope.js';
 
@@ -158,6 +159,18 @@ export const DeploymentTargetRoleCommonInputV1Schema = lazyZodSchema(() => z.str
     preparedNative: z.optional(DeploymentTargetPreparedNativeV1Schema),
 }));
 export type DeploymentTargetRoleCommonInputV1 = z.infer<typeof DeploymentTargetRoleCommonInputV1Schema>;
+
+/** A Run selects its database link. The host resolves current private effect custody. */
+export const DeploymentRunBranchCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1), environmentId: id, targetLinkId: id,
+    initialization: z.enum(['parent-schema', 'parent-data']),
+}));
+export const DeploymentRunBranchDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    correlation: z.strictObject({ runId: WorkflowRunIdV1Schema, invocationId: WorkflowInvocationRecordIdSchema }),
+}));
+export const DeploymentRunBranchCreateInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentRunBranchCreateInputV1Schema);
+export const DeploymentRunBranchDeleteInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentRunBranchDeleteInputV1Schema);
 
 /** Product preparation extends this unrefined base before its own final semantic checks. */
 export const DeploymentTargetPreparationBaseV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentTargetRoleCommonInputV1Schema, {

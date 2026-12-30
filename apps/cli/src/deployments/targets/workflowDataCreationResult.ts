@@ -9,6 +9,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { z } from 'zod/mini';
+import { DeploymentRunBranchCreateInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { readDeploymentTargetV1 } from './deploymentTargetCatalog';
@@ -20,7 +21,7 @@ export function readSuiteDatabaseSetupRefusal(actionId: string,
     if (!readResolvedActionContribution(contributes, action)?.admittedTarget?.deploymentTargetRoles
         ?.some(role => role.role === 'branches.create')) return;
     return { code: 'deployment_data_suite_database_unsupported',
-        message: 'Supabase does not support a suite test database.' } as const;
+        message: 'Supabase does not support a suite test database. Choose a project script or a Neon database.' } as const;
 }
 
 const isArray: (value: unknown) => value is readonly unknown[] = Array.isArray;
@@ -107,8 +108,10 @@ export function readWorkflowDataCreationResult(opened: unknown, reference: Deplo
     const raw = envelope ? envelope.input : execution.input;
     if (!action || !raw || typeof raw !== 'object' || Array.isArray(raw)) return refuseTargetMismatch();
     const shape = DeploymentTargetRoleInputSchemasV1['branches.create'].shape;
-    const input = DeploymentTargetRoleInputSchemasV1['branches.create'].parse(Object.fromEntries(
+    const compact = DeploymentRunBranchCreateInputV1Schema.safeParse(raw);
+    const input = compact.success ? undefined : DeploymentTargetRoleInputSchemasV1['branches.create'].parse(Object.fromEntries(
         Object.keys(shape).filter(key => Object.hasOwn(raw, key)).map(key => [key, Reflect.get(raw, key)])));
+    const link = input ?? (compact.success ? compact.data : refuseTargetMismatch());
     const result = WorkflowDataCreationResultSchema.parse(execution.output);
     if (action.pluginId !== result.source.pluginId || action.pluginId !== result.deleteAction.pluginId) return refuseTargetMismatch();
     const correlation = result.operands.correlation;
@@ -118,9 +121,10 @@ export function readWorkflowDataCreationResult(opened: unknown, reference: Deplo
         || (run.data.invocationId !== undefined && run.data.invocationId !== record.index.id)
         || ((authoredCorrelation !== undefined || run.data.invocationId === undefined)
             && !sameStrictJsonValue(correlation, authoredCorrelation)))) return refuseTargetMismatch();
+    if (compact.success && (!run.success || run.data.invocationId !== record.index.id)) return refuseTargetMismatch();
     const parentBranchRef = run.success && Object.hasOwn(raw, 'parentBranchRef')
         ? DeploymentDataParentBranchRefV1Schema.parse(Reflect.get(raw, 'parentBranchRef')) : undefined;
-    return { input, result, action, runOwned: run.success, parentBranchRef };
+    return { input, link, result, action, runOwned: run.success, parentBranchRef };
 }
 
 export function workflowDataCreationTargetsSourceBranch(retained: ReturnType<typeof readWorkflowDataCreationResult>,
@@ -130,6 +134,6 @@ export function workflowDataCreationTargetsSourceBranch(retained: ReturnType<typ
         && identity.providerEnvironment === child.providerEnvironment;
     const parent = retained.parentBranchRef;
     const source = parent ? { providerResourceId: parent.providerProjectId, providerEnvironment: parent.branchId }
-        : retained.input.providerIdentity;
+        : retained.input?.providerIdentity;
     return retained.runOwned && (isChild(source) || isChild(current));
 }

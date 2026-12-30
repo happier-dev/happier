@@ -3,6 +3,7 @@ import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetPreparationBa
 import { defineProtocolArray as array, defineProtocolLiteral as literal, defineProtocolNumber as number,
   defineProtocolObject as object, defineProtocolString as string, defineProtocolUnion as union,
   ScmHostingRepositoryIdentityV1ProtocolSchema, DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewParentV1ProtocolSchema,
+  DeploymentRunBranchCreateInputV1ProtocolSchema, DeploymentRunBranchDeleteInputV1ProtocolSchema,
   DeploymentTargetPreviewChoicesV1ProtocolSchema, DeploymentTargetProviderNativePreviewV1ProtocolSchema,
   type ProtocolComposableSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
@@ -77,6 +78,7 @@ const authoredCreateBranch = { ...createBranch, correlation: correlationSchema.o
 export const authoredCreateBranchInput = union([
   object(authoredCreateBranch, closed), object({ ...authoredCreateBranch, ...branchSave }, closed),
 ]);
+const runBranchDelete = DeploymentRunBranchDeleteInputV1ProtocolSchema;
 export const deleteBranchInput = object({ branchId: identifier.optional(), correlation: correlationSchema.optional() }, closed);
 export const deleteProjectInput = object({}, closed);
 export const observeProjectInput = object({}, closed);
@@ -104,8 +106,14 @@ export function inputSchema(product: ProtocolComposableSchema<unknown>, selected
     type: 'object' as const, properties: { ...member.properties,
       ...DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema.properties, ...base.properties },
     required: [...new Set([...base.required ?? [], ...member.required ?? []])], additionalProperties: false as const }));
+  const runVariant = product === authoredCreateBranchInput ? DeploymentRunBranchCreateInputV1ProtocolSchema
+    : product === deleteBranchInput ? runBranchDelete : undefined;
+  if (runVariant) {
+    const { properties, required } = runVariant.jsonSchema;
+    variants.push({ type: 'object', properties: properties ?? {}, required: [...required ?? []], additionalProperties: false });
+  }
   if (variants.length === 1) return variants[0]!;
-  return { type: 'object', properties: Object.fromEntries(variants.flatMap(member => Object.entries(member.properties))),
+  return { type: 'object', properties: Object.fromEntries([...variants].reverse().flatMap(member => Object.entries(member.properties))),
     required: variants[0]!.required.filter(key => variants.every(member => member.required.includes(key))),
     additionalProperties: false, anyOf: variants };
 }

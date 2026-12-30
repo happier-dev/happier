@@ -17,6 +17,7 @@ import { isRecursivelyClosedPluginJsonSchemaV2 } from './jsonSchema.js';
 import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import type { PluginResourceContributionV2 } from './v2.js';
 import { DeploymentTargetRoleInputProtocolSchemasV1,
+    DeploymentRunBranchCreateInputV1ProtocolSchema, DeploymentRunBranchDeleteInputV1ProtocolSchema,
     DeploymentTargetDataRemovalResultV1ProtocolSchema,
     DeploymentTargetFindPreviewResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1ProtocolSchema, DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetLogsResultV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema,
@@ -451,11 +452,20 @@ export function* checkDeploymentTargetContributionsV1(
                     const base = normalizedDeploymentTargetRoleWithNativeSelectorV1(descriptor.role === 'data'
                         ? DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema
                         : DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema, readNormalizedNativeSelector());
-                    const valid = declared?.type === 'object' && (base.required ?? []).every(key =>
-                        declared.required?.includes(key) && declared.properties?.[key] !== undefined
-                        && pluginJsonValuesEqual(declared.properties[key], base.properties?.[key]))
-                        && Object.keys(base.properties ?? {}).every(key => declared.properties?.[key] === undefined
-                            || pluginJsonValuesEqual(declared.properties[key], base.properties?.[key]));
+                    const hasCanonicalCustody = (schema: PluginJsonSchemaV2) => schema.type === 'object' && (base.required ?? []).every(key =>
+                        schema.required?.includes(key) && schema.properties?.[key] !== undefined
+                        && pluginJsonValuesEqual(schema.properties[key], base.properties?.[key]))
+                        && Object.keys(base.properties ?? {}).every(key => schema.properties?.[key] === undefined
+                            || pluginJsonValuesEqual(schema.properties[key], base.properties?.[key]));
+                    const runInput = role === 'branches.create' ? DeploymentRunBranchCreateInputV1ProtocolSchema
+                        : role === 'branches.delete' ? DeploymentRunBranchDeleteInputV1ProtocolSchema : undefined;
+                    const variants = declared && runInput && declared.anyOf;
+                    const { $schema: _dialect, ...compact } = runInput ? normalizePluginJsonSchema(runInput.jsonSchema) : {};
+                    const valid = declared?.type === 'object' && (Array.isArray(variants)
+                        && variants.some(variant => pluginJsonValuesEqual(variant, compact))
+                        ? variants.some(hasCanonicalCustody)
+                            && variants.every(variant => hasCanonicalCustody(variant) || pluginJsonValuesEqual(variant, compact))
+                        : hasCanonicalCustody(declared));
                     if (!valid) context.addIssue({ code: 'custom', path: [...path],
                         message: 'Deployment preparation requires canonical shared custody fields; product scope and operands remain declared.' });
                 } catch {
