@@ -66,11 +66,12 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
 }
 
 /** The Home sent the browser back without a claim. The link is not proof of anything, so it only chooses the words. */
-function readBrowserRefusal(error: string, serverUrl: string): CertificateProblem {
+function readBrowserRefusal(error: string, serverId: string, serverUrl: string): CertificateProblem {
     if (error === 'mtls-required') return { kind: 'certificate-required' };
     if (error === 'not-eligible') return { kind: 'refused', cause: createAuthenticationFailure(403, { error }), serverUrl };
     if (error === 'method-off') return { kind: 'method-off' };
     if (error === 'invalid-code') return { kind: 'link-spent' };
+    if (error === 'different-home') return { kind: 'unverified-home', code: 'identity_mismatch', serverId };
     return { kind: 'invalid-link' };
 }
 
@@ -207,7 +208,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     })
                     : typeof pending.returnTo === 'string' && tryAdmitInternalRouteHref(pending.returnTo) ? pending.returnTo : '/';
                 if (typeof params.error === 'string' && params.error) {
-                    if (mounted) setFailure({ ...readBrowserRefusal(params.error, serverUrl), returnTo: failureReturnTo });
+                    if (mounted) setFailure({ ...readBrowserRefusal(params.error, serverId, serverUrl), returnTo: failureReturnTo });
                     return;
                 }
                 const callbackAdmissionReference = typeof params.admissionReference === 'string'

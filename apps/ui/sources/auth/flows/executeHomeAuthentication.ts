@@ -881,6 +881,7 @@ async function runExecutableHomeAuthentication(
             return;
         }
         if (needsBrowserHandoff) {
+            let gatewayUnreadable = false;
             if (needsGatewayConfirmation
                 || (resolvedTarget.certificateTargetFromObservation && applicationUrl !== resolvedTarget.endpointUrl)) {
                 const identity = await verifyHomeEndpointIdentity({
@@ -890,7 +891,13 @@ async function runExecutableHomeAuthentication(
                     redirect: 'error',
                     signal: options.signal,
                 });
-                if (identity.kind !== 'verified' || !targetIsCurrent()) {
+                // The verified Home declares this gateway and the person approved its exact address, but only
+                // their browser can read it. The Home there compares itself before it starts the sign-in.
+                gatewayUnreadable = needsGatewayConfirmation && !options.teamAdmission
+                    && identity.kind === 'unavailable' && identity.observation.status === 'error'
+                    && (identity.observation.reason === 'network'
+                        || (identity.observation.reason === 'response_status' && identity.observation.httpStatus === 400));
+                if (!targetIsCurrent() || (identity.kind !== 'verified' && !gatewayUnreadable)) {
                     return { kind: 'certificate_failed', reason: 'destination_unavailable' };
                 }
             }
@@ -907,7 +914,9 @@ async function runExecutableHomeAuthentication(
                 const { callbackUrl, proof, proofHash, desktopAttemptId } = await prepareCertificateBrowserProof(webOrigin, desktopHomeCertificate);
                 if (options.signal?.aborted) return;
                 const openBrowserHandoff = async (pending: PendingExternalAuth, startUrl: string) => {
-                    if (teamConnect && !targetIsCurrent()) throw new Error('Home authentication target changed');
+                    if ((teamConnect || gatewayUnreadable) && !targetIsCurrent()) {
+                        throw new Error('Home authentication target changed');
+                    }
                     if (!await TokenStorage.setPendingExternalAuth(pending, pendingTarget)) {
                         throw new Error('Failed to persist pending mTLS authentication');
                     }
@@ -939,6 +948,7 @@ async function runExecutableHomeAuthentication(
                     };
                     const startQuery = new URLSearchParams({ returnTo: callbackUrl.href, proofHash });
                     if (keyedEnrollment) startQuery.set('purpose', 'mtls_account_enrollment');
+                    if (gatewayUnreadable) startQuery.set('expectedHomeServerIdentityId', resolvedTarget.serverIdentityId);
                     const startUrl = resolveMtlsBrowserStartUrl(`/v1/auth/mtls/start?${startQuery}`, certificateTarget.applicationUrl);
                     if (!startUrl) throw new Error('Invalid mTLS start URL');
                     await openBrowserHandoff(pending, startUrl);

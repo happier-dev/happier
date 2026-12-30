@@ -18,6 +18,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invoc
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
@@ -213,6 +214,46 @@ describe("authRoutes (mTLS) (integration)", () => {
             expect(restored.statusCode, restored.body).toBe(200);
             expect(await auth.verifyToken(restored.json().token)).toMatchObject({ userId: alice });
         }
+    });
+
+    it("compares the expected Home before it starts a browser certificate sign-in", async () => {
+        const { app, enter } = useDeploymentCertificateMapping("keyless");
+        await app.ready();
+
+        const enrolled = await enter("alice@example.com", undefined, true);
+        expect(enrolled.statusCode, enrolled.body).toBe(200);
+        const account = await auth.verifyToken(enrolled.json().token);
+        const returnTo = "happier://auth/return";
+        const proof = "initiating-app-proof";
+        const proofHash = createHash("sha256").update(proof).digest("hex");
+        const query = new URLSearchParams({ returnTo, proofHash });
+        const homeId = await getOrCreateServerIdentityId();
+        const headers = { "x-happier-client-cert-upn": "alice@example.com" };
+        const attempts = await db.repeatKey.count();
+        const accounts = await db.account.count();
+        const wrong = await app.inject({ url: `/v1/auth/mtls/start?${query}&expectedHomeServerIdentityId=srv_other_home`, headers });
+        expect(wrong.statusCode, wrong.body).toBe(302);
+        const refused = new URL(String(wrong.headers.location));
+        expect(refused.searchParams.get("error")).toBe("different-home");
+        expect(refused.searchParams.get("code")).toBeNull();
+        expect(await db.repeatKey.count()).toBe(attempts);
+        expect(await db.account.count()).toBe(accounts);
+
+        const start = await app.inject({ url: `/v1/auth/mtls/start?${query}&expectedHomeServerIdentityId=${homeId}`, headers });
+        expect(start.statusCode, start.body).toBe(302);
+        const complete = new URL(String(start.headers.location), "https://gateway.example.test");
+        expect(complete.pathname).toBe("/v1/auth/mtls/complete");
+        expect(complete.searchParams.get("handoffReference")).toBeTruthy();
+
+        const completed = await app.inject({ url: `${complete.pathname}${complete.search}`, headers });
+        expect(completed.statusCode, completed.body).toBe(302);
+        const result = new URL(String(completed.headers.location));
+        expect(result.searchParams.get("error")).toBeNull();
+        const code = result.searchParams.get("code");
+        expect(code).toEqual(expect.any(String));
+        const claimed = await app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { code, proof } });
+        expect(claimed.statusCode, claimed.body).toBe(200);
+        expect(await auth.verifyToken(claimed.json().token)).toMatchObject({ userId: account?.userId });
     });
 
     it("tells two people with one common name apart by the field the Home reads now", async () => {

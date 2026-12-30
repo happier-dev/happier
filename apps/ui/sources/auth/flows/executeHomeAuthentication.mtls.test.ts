@@ -1143,6 +1143,87 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
+    it.each(['continue', 'cancel', 'request aborted', 'Home changed'] as const)('hands a gateway the App cannot read to the browser after %s', async decision => {
+        const suffix = decision.toLowerCase().replace(' ', '-');
+        const serverIdentityId = `srv_browser_mixed_${suffix}`;
+        const gateway = `https://${suffix}.mixed-browser-gateway.example.test:8443/happier`;
+        const kept = 'https://kept-browser-address.example.test:9443/other';
+        const home = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway,
+                endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId: 'a'.repeat(64) }] },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: gateway, useCanonical: false },
+        });
+        const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+        const originalOs = Platform.OS;
+        Platform.OS = 'web';
+        const location = { origin: 'https://app.example.test', assign: vi.fn() };
+        vi.stubGlobal('location', location);
+        vi.stubGlobal('window', { location });
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        const confirmation = vi.mocked(Modal.confirm);
+        const confirmGateway = () => confirmation.mockImplementationOnce(async (_title, message) => {
+            expect(message).toContain(gateway);
+            return decision !== 'cancel';
+        });
+        confirmGateway();
+        const abort = new AbortController();
+        const loginWithCredentials = vi.fn();
+        boundary.request.mockImplementation(async () => {
+            if (decision === 'Home changed') await removeServerProfile(home.id);
+            if (decision === 'request aborted') abort.abort();
+            throw new TypeError('Failed to fetch');
+        });
+        const signIn = () => executeHomeAuthentication({
+            request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
+            loginWithCredentials,
+            returnTo: '/',
+            confirmCertificateGateway: true,
+            signal: abort.signal,
+        });
+        try {
+            expect(await signIn()).toEqual(decision === 'Home changed'
+                ? { kind: 'certificate_failed', reason: 'destination_unavailable' }
+                : { kind: 'handled' });
+            if (decision === 'cancel') expect(boundary.request).not.toHaveBeenCalled();
+            else expect(boundary.request.mock.calls.map(([url]) => url)).toEqual([gateway + '/v1/features']);
+            expect(location.assign).toHaveBeenCalledTimes(decision === 'continue' ? 1 : 0);
+            expect(loginWithCredentials).not.toHaveBeenCalled();
+            if (decision === 'continue') {
+                const start = new URL(String(location.assign.mock.calls[0]?.[0]));
+                expect(start.origin + start.pathname).toBe(`${gateway}/v1/auth/mtls/start`);
+                expect(start.searchParams.get('returnTo')).toBe('https://app.example.test/mtls');
+                expect(start.searchParams.get('expectedHomeServerIdentityId')).toBe(serverIdentityId);
+                const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(gateway, { serverId: home.id });
+                expect(pending.value).toMatchObject({ provider: 'mtls', serverUrl: gateway, proof: expect.any(String) });
+                expect(start.searchParams.get('proofHash'))
+                    .toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
+
+                // Returning after a failed browser navigation has no callback to clear the old proof.
+                confirmGateway();
+                expect(await signIn()).toEqual({ kind: 'handled' });
+                expect(location.assign).toHaveBeenCalledTimes(2);
+                const retry = new URL(String(location.assign.mock.calls[1]?.[0]));
+                expect(retry.origin + retry.pathname).toBe(start.origin + start.pathname);
+                expect(retry.searchParams.get('proofHash')).not.toBe(start.searchParams.get('proofHash'));
+                const replacement = await TokenStorage.readPendingExternalAuthStateForServerUrl(gateway, { serverId: home.id });
+                expect(retry.searchParams.get('proofHash'))
+                    .toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(replacement.value!.proof!))).toLowerCase());
+            } else {
+                const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(gateway, { serverId: home.id });
+                expect(pending.value).toBeNull();
+            }
+        } finally {
+            Platform.OS = originalOs;
+            vi.unstubAllGlobals();
+            storage.restore();
+            locks.restore();
+            if (decision !== 'Home changed') await removeServerProfile(home.id);
+        }
+    });
+
     it('uses the certificate bound to the kept advertised address', async () => {
         const serverIdentityId = 'srv_kept_native_certificate';
         const named = 'https://named-native.example.test';

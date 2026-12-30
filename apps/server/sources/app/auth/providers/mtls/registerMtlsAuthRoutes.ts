@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol/auth/keyChallenge';
 
 import type { Fastify } from "@/app/api/types";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { renderPublicLinkNoticeHtml, wantsLinkNotice } from "@/app/api/routes/share/publicShareViewerLanding";
 import { db } from "@/storage/db";
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
@@ -332,6 +333,7 @@ function resolveMtlsPublicGateway(env: NodeJS.ProcessEnv): string | null {
 
 type MtlsBrowserStartQuery = Readonly<{
     returnTo: string;
+    expectedHomeServerIdentityId?: string;
     proofHash?: string;
     admissionReference?: string;
     handoffReference?: string;
@@ -345,7 +347,7 @@ type MtlsBrowserStartQuery = Readonly<{
 function returnBrowserWithRefusal(
     reply: FastifyReply,
     returnTo: string,
-    error: "mtls-required" | "not-eligible" | "invalid-code" | "method-off",
+    error: "mtls-required" | "not-eligible" | "invalid-code" | "method-off" | "different-home",
 ): FastifyReply {
     const url = new URL(returnTo);
     url.searchParams.set("error", error);
@@ -509,6 +511,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 querystring: z.object({
                     purpose: z.optional(MtlsBrowserPurposeSchema),
                     returnTo: z.string(),
+                    expectedHomeServerIdentityId: z.optional(z.string()),
                     proofHash: z.optional(MtlsProofHashSchema),
                     admissionReference: z.optional(z.string()),
                     handoffReference: z.optional(z.string()),
@@ -529,6 +532,11 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const { returnTo, proofHash, admissionReference, handoffReference, purpose } = query;
             if (!isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
                 return refuseReturnAddress(request, reply);
+            }
+            // The App could not read this gateway itself. Completion needs the reference this Home creates below.
+            if (query.expectedHomeServerIdentityId !== undefined
+                && query.expectedHomeServerIdentityId !== await readCurrentServerIdentityId()) {
+                return returnBrowserWithRefusal(reply, returnTo, "different-home");
             }
             const gateway = resolveMtlsPublicGateway(requestHomeEnv);
             if (!gateway) return returnBrowserWithRefusal(reply, returnTo, "method-off");

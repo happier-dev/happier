@@ -763,6 +763,12 @@ enrolls the Account's post-quantum keys and acknowledges them for this computer,
 as `happier auth recovery-key login` does. Both need the recovery key, and
 Sessions cannot start on this computer without them.
 
+When the App cannot read the gateway its verified Home declares, because the
+gateway answers only a browser that has the certificate, a confirmed sign-in
+adds `expectedHomeServerIdentityId` to `/v1/auth/mtls/start`. The Home compares
+it with its own identity before it creates the attempt and otherwise returns
+`error=different-home`. The code is still claimed at the address the person kept.
+
 In 0.3 development, the Team and Account preparations at
 `POST /v1/auth/mtls/start` return `startUrl` as a path and query relative to
 the selected Home base, including its port and mount path.
