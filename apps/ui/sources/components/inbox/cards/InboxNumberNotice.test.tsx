@@ -6,6 +6,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
+import type { InvestigationSource } from '@/components/inbox/investigation/investigation';
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -23,6 +24,9 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 const { InboxStatesSpecimen } = await import('@/components/dev/inbox/InboxStatesSpecimen');
 const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { InvestigationStart } = await import('@/components/inbox/investigation/InvestigationStart');
+const { registerInboxInvestigation } = await import('@/components/inbox/investigation/inboxInvestigationMembership');
 
 const TRIGGER = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
 const disposals: Array<() => Promise<void>> = [];
@@ -77,17 +81,15 @@ it('draws a number’s notice on the numbers it was written with, and lets the p
   expect(curves.map((curve) => curve.limit)).toEqual([undefined, { value: 50, side: 'below' }]);
   const buttons = (word: string) => [...new Set(screen.root.findAll((node) => String(node.props.testID ?? '').endsWith(`.number.${word}`))
     .map((node) => node.props.testID as string))];
-  expect(buttons('open')).toHaveLength(2);
+  expect(buttons('open')).toEqual([]);
+  expect(buttons('ask')).toHaveLength(2);
   await waitForHomeGovernance(() => expect(buttons('pause')).toEqual([expect.stringContaining('specimen-baskets')]));
   expect(buttons('change')).toEqual([expect.stringContaining('specimen-baskets')]);
   // The curve comes with the notice: neither its View nor the check's looks are read for it.
   expect(requested.filter((path) => path.includes('workflow-storage'))).toEqual([]);
-  for (const part of ['open', 'chart']) {
-    routerPush.mockClear();
-    const press = screen.root.findAll((node) => String(node.props.testID ?? '').endsWith(`specimen-baskets.number.${part}`) && typeof node.props.onPress === 'function')[0]!;
-    await act(async () => { await press.props.onPress(); });
-    expect(String(routerPush.mock.calls[0]?.[0])).toContain('view-specimen-baskets');
-  }
+  const press = screen.root.findAll((node) => String(node.props.testID ?? '').endsWith('specimen-baskets.number.chart') && typeof node.props.onPress === 'function')[0]!;
+  await act(async () => { await press.props.onPress(); });
+  expect(String(routerPush.mock.calls[0]?.[0])).toContain('view-specimen-baskets');
 }, 60_000);
 
 it('draws a number that is back within its limit under Updates', async () => {
@@ -98,4 +100,23 @@ it('draws a number that is back within its limit under Updates', async () => {
   const [curve] = drawnCurves(screen);
   expect(curve.points[curve.pointIndex].value).toBe(240);
   expect(curve.limit).toEqual({ value: 1000, side: 'above' });
+  // Nothing is wrong any more, so there is nothing to ask.
+  const has = (word: string) => screen.root.findAll((node) => String(node.props.testID ?? '').endsWith(`specimen-refunds.number.${word}`)).length > 0;
+  expect(has('ask')).toBe(false);
+  expect(has('open')).toBe(true);
+}, 60_000);
+
+it('asks an Agent why with what the notice says, once', async () => {
+  await home();
+  const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="number" /></ListPresentationProvider>);
+  disposals.push(() => screen.unmount());
+  const ask = () => screen.root.findAll((node) => String(node.props.testID ?? '').endsWith('specimen-baskets.number.ask') && typeof node.props.onPress === 'function')[0];
+  await waitForHomeGovernance(() => { expect(ask()).toBeDefined(); expect(ask()!.props.disabled).toBeFalsy(); });
+  act(() => { ask()!.props.onPress(); });
+  const source: InvestigationSource | undefined = screen.root.findAllByType(InvestigationStart)[0]?.props.sources[0];
+  expect(source).toMatchObject({ kind: 'notice', name: 'Fewer baskets are bought', noticeId: 'specimen-baskets', route: expect.stringContaining('view-specimen-baskets') });
+  expect(source!.evidence).toMatch(/Reported: 41 for .*\n.*Limit: below 50/s);
+  // Its Session exists: the row offers the chart, and nobody starts a second one here.
+  await act(async () => { registerInboxInvestigation(captureActiveServerAccountScopeLifetime()!.scope, 'asked-session', [source!.itemKey!]); });
+  await waitForHomeGovernance(() => expect(ask()).toBeUndefined());
 }, 60_000);

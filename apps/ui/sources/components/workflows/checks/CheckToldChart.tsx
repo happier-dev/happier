@@ -21,6 +21,12 @@ const VALUE_CHARACTER_PX = 9;
 const VALUE_HEIGHT_PX = 20;
 const VALUE_GAP_PX = 6;
 
+/** False for a notice that the number is back within its limit; one without a limit told of something unusual. */
+export function isToldPastLimit({ limit, pointIndex, points }: WorkflowMetricNoticeCurveV1): boolean {
+    const told = points[pointIndex]!.value;
+    return !limit || (limit.side === 'above' ? told > limit.value : told < limit.value);
+}
+
 /**
  * What a check told about, as its notice keeps it: the numbers read then, the limit as it was then with the side it
  * tells about in a light wash, and the number it told about with the one before it. Nothing is set or read here.
@@ -65,13 +71,14 @@ export const CheckToldChart = React.memo(function CheckToldChart(props: Readonly
 function ToldOverlay(props: Readonly<{ testID: string; plot: Plot; curve: WorkflowMetricNoticeCurveV1 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { plot, curve: { limit, pointIndex, points } } = props;
+    const { plot, curve } = props;
+    const { limit, pointIndex, points } = curve;
     const { min, max, yAt } = plot.scale;
     const ink = theme.colors.state.warning.textForeground;
     const told = points[pointIndex]!.value;
     const before = points[pointIndex - 1]?.value;
     // A notice that it is back within its limit marks its number too, only not as a warning.
-    const past = limit !== undefined && (limit.side === 'above' ? told > limit.value : told < limit.value);
+    const past = limit !== undefined && isToldPastLimit(curve);
     // It fell or rose to the number it told about, so that one is written on the far side and the one before it on the near one.
     const fell = before === undefined ? limit?.side === 'below' : told < before;
     const words = [{ index: pointIndex, value: told, under: fell }, ...(before === undefined ? [] : [{ index: pointIndex - 1, value: before, under: !fell }])];

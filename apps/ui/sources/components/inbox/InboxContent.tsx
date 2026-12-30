@@ -174,6 +174,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     decideBelow?: boolean;
     /** The page has room for a number's own curve under its row; the rail's popover keeps the row alone. */
     page: boolean;
+    /** An Agent was asked to look into this row. */
+    investigated: boolean;
 }>) {
     const { theme } = useUnistyles();
     const { item, navigate, onSelectItem, markOpened, dismissNotice } = props;
@@ -254,6 +256,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     return curve && numberView !== null ? <InboxNumberCard>
         {row}
         <InboxNumberNotice testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} artifactId={numberView}
+            itemKey={item.key} noticeId={item.source.id} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
             serverId={item.source.serverId} phone={props.narrow} menu={noticeMenu} onOpen={() => { void open(); }} />
     </InboxNumberCard> : row;
 });
@@ -440,6 +443,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         if (entry) await dismissAccountNotice(entry);
     }, [accountNoticesById, dismissAccountNotice]);
 
+    const investigations = useInboxInvestigations(model.items);
+    const investigatedKeys = React.useMemo(() => new Set(investigations.flatMap(({ itemKeys }) => itemKeys)), [investigations]);
+
     const renderRow = React.useCallback((item: InboxItem, index: number, count: number) => {
         const showDivider = index < count - 1;
         const settled = settledRows.get(item.key);
@@ -517,7 +523,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 selected={selected} showDivider={showDivider} navigate={navigate} onSelectItem={props.onSelectItem} />;
         }
         return (
-            <InboxItemRow key={item.key} item={item} narrow={narrow} page={page} showDivider={showDivider}
+            <InboxItemRow key={item.key} item={item} narrow={narrow} page={page} investigated={investigatedKeys.has(item.key)} showDivider={showDivider}
                 selected={selected}
                 navigate={navigate} onSelectItem={props.onSelectItem} markOpened={model.markItemOpened} dismissNotice={dismissNotice}
                 setNoticeReminder={model.setAccountNoticeReminder}
@@ -531,6 +537,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         dismissNotice,
         focusedRouteKey,
         identityDisplay,
+        investigatedKeys,
         model.automationAttention.serverId,
         model.confirmMachineSignIn,
         model.dismissFailedReceipt,
@@ -564,7 +571,6 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     // The first section with questions in it offers to answer them all in one go.
     const headQuestions = React.useMemo(() => filterInboxQuestionsToFirstHome(questions), [questions]);
     // Rows an Agent looks into together stand in a group of their own; once they are all answered its head stands alone.
-    const investigations = useInboxInvestigations(model.items);
     const needsYouParts = React.useMemo(() => groupInvestigatedRows(needsYouSections, investigations), [investigations, needsYouSections]);
     const loneInvestigations = React.useMemo(() => investigations.filter(group => !needsYouParts.some(part => part.investigation === group)), [investigations, needsYouParts]);
     const renderInvestigation = React.useCallback((group: InboxInvestigationGroup, alone = false) => <InboxInvestigationHead key={group.sessionId} sessionId={group.sessionId} serverId={group.serverId} alone={alone}
