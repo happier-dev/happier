@@ -20,6 +20,7 @@ it('turns one person’s words into English, or everybody’s, and back', async 
     const section = await scene();
     const all = [...section.querySelectorAll('button')].find((b) => b.textContent === 'Everything in English')!;
     const boxes = [...section.querySelectorAll<HTMLInputElement>('[data-said] input')];
+    expect(boxes.length).toBeGreaterThan(8);
     boxes[0].click();
     expect(boxes.map((b) => b.checked).filter(Boolean)).toHaveLength(1);
     expect(all.getAttribute('aria-pressed')).toBe('false');

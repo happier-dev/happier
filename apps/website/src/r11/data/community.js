@@ -118,7 +118,7 @@ export default {
       id: 'said',
       title: 'What people say.<br>In&nbsp;their&nbsp;own&nbsp;words.',
       lede: 'They wrote it in public, and every name leads to where it stands. If one of these is yours and you’d rather not be here, write to <a href="mailto:hello@happier.dev">hello@happier.dev</a> and it’s&nbsp;gone.',
-      html: `<div class="said-wall">${Object.keys(SAID).map((who, i) => said(who, { date: true, cls: i ? '' : 'said--first' })).join('')}</div>`,
+      html: `<div class="said-wall">${Object.keys(SAID).map((who) => said(who, { date: true })).join('')}</div>`,
       bleed: true,
     },
 

@@ -23,4 +23,3 @@
 /* Everybody (/community): columns, in the order they stand. */
 .said-wall { columns: 3 300px; column-gap: 16px; width: min(1160px, 100% - 2 * var(--gutter)); margin: 0 auto; padding: 0; list-style: none; }
 .said-wall .said { break-inside: avoid; margin-bottom: 16px; }
-.said-wall .said--first blockquote > p { font-size: 22px; line-height: 1.32; letter-spacing: -.02em; }

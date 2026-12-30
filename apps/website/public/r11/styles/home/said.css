@@ -1,30 +1,34 @@
 @import url("/r11/styles/shared/said.css");
-/* Home, what people say: one large bubble that stays, and four rows of others drifting by behind it. */
+/* Home, what people say: three bubbles that stay, side by side, and three rows of others drifting by below. */
 .sc--said { padding-bottom: clamp(72px, 9vh, 120px); }
 .sc--said .sd { position: relative; display: grid; gap: 16px; margin-top: clamp(40px, 5vh, 60px); }
+/* The three that stay. Each has its own colour; the one in the middle speaks a touch louder. */
+.sc--said .sd__front { display: grid; grid-template-columns: 1fr 1.14fr 1fr; align-items: center; gap: 18px; width: min(1160px, 100% - 2 * var(--gutter)); margin: 0 auto 44px; }
+.sc--said .sd__front .said { position: relative; padding: 24px 26px 14px; border-radius: 26px; background: var(--c); box-shadow: 0 22px 50px -26px rgba(0, 0, 0, .7); --c: #a9d8c4; --fg: #14231d; --fg-2: #35493f; --fill-2: rgba(0, 0, 0, .08); }
+.sc--said .sd__front .said:nth-child(2) { padding: 28px 30px 16px; --c: #ffd663; --fg: #221a05; --fg-2: #51430f; }
+.sc--said .sd__front .said:nth-child(3) { --c: #c9c0f2; --fg: #1d1836; --fg-2: #433c66; }
+:root[data-theme="light"] .sc--said .sd__front .said { box-shadow: 0 20px 44px -28px rgba(40, 30, 0, .5); }
+.sc--said .sd__front .said::after { content: ""; position: absolute; inset-inline-start: 44px; top: calc(100% - 1px); width: 30px; height: 23px; background: var(--c); clip-path: path("M0 0h30C26 11 15 20 2 23 6 15 6 8 0 0z"); }
+.sc--said .sd__front blockquote > p { font-size: 19px; line-height: 1.36; letter-spacing: -.015em; }
+.sc--said .sd__front .said__o:lang(ja) { font-size: 18px; }
+.sc--said .sd__front .said:nth-child(2) blockquote > p { font-size: 23px; line-height: 1.28; letter-spacing: -.022em; }
+/* Everybody else. */
 .sc--said .sd__r { min-width: 0; overflow: clip; overflow-clip-margin: 2px; touch-action: pan-y; cursor: grab; -webkit-mask: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); mask: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); }
+/* The rows' own heights, kept until their words arrive, so nothing moves. */
+.sc--said .sd__r { --h1: 195px; --h2: 173px; min-height: var(--h1); }
+.sc--said .sd__r:nth-of-type(3) { min-height: var(--h2); }
+.sc--said .sd__r:nth-of-type(4) { min-height: 168px; }
 .sc--said .sd__r:active { cursor: grabbing; }
 .sc--said .sd__in { display: flex; align-items: stretch; gap: 16px; width: max-content; margin: 0; padding: 1px 0; list-style: none; will-change: transform; user-select: none; }
 .sc--said .sd__in .said { flex: none; width: max-content; min-width: 260px; max-width: 372px; }
 .sc--said .sd__in .said blockquote > p { font-size: 15px; }
 .sc--said .sd__in .said:is([data-said="lantictac"], [data-said="train"], [data-said="oneplace"]) { max-width: 470px; }
-/* The one that stays, over the first two rows. */
-.sc--said .sd__front { position: relative; z-index: 2; grid-area: 1 / 1 / 3 / 2; display: grid; place-items: center; pointer-events: none; }
-.sc--said .sd__r--1 { grid-area: 1 / 1; }
-.sc--said .sd__r--2 { grid-area: 2 / 1; }
-.sc--said .sd__top { width: min(640px, 100% - 2 * var(--gutter)); padding: 34px 40px 22px; gap: 18px; pointer-events: auto; border-radius: 34px; background: #ffd34d; box-shadow: 0 30px 70px -24px rgba(0, 0, 0, .6); --fg: #221a05; --fg-2: #51430f; }
-:root[data-theme="light"] .sc--said .sd__top { box-shadow: 0 26px 60px -26px rgba(80, 60, 0, .5); }
-.sc--said .sd__top { position: relative; }
-.sc--said .sd__top::after { content: ""; position: absolute; left: 64px; top: calc(100% - 1px); width: 40px; height: 30px; background: #ffd34d; clip-path: path("M0 0h40C34 14 20 26 2 30 8 20 8 10 0 0z"); }
-.sc--said .sd__top blockquote > p { font-size: clamp(28px, 2.9vw, 42px); line-height: 1.14; letter-spacing: -.035em; text-wrap: balance; }
-.sc--said .sd__top figcaption { font-size: 16.500px; }
 .sc--said .sd__do { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 28px; }
 .sc--said .sd__do button { display: inline-flex; align-items: center; gap: 9px; height: 42px; padding: 0 16px; border-radius: 12px; font-size: 15px; font-weight: 500; color: var(--fg-2); transition: background .2s, color .2s; }
 .sc--said .sd__do button:hover, .sc--said .sd__do [aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
 .sc--said .sd__do [hidden] { display: none; }
 .sc--said .sd__stop[aria-pressed="false"] .sd__go, .sc--said .sd__stop[aria-pressed="true"] .sd__ii { display: none; }
-/* From here on the first two rows fade before they reach the big one, so nobody's sentence is cut in half. */
-@media (min-width: 820px) { .sc--said :is(.sd__r--1, .sd__r--2) { --e: calc(50% - 320px); -webkit-mask: linear-gradient(90deg, transparent, #000 5%, #000 calc(var(--e) - 60px), transparent var(--e), transparent calc(100% - var(--e)), #000 calc(100% - var(--e) + 60px), #000 95%, transparent); mask: linear-gradient(90deg, transparent, #000 5%, #000 calc(var(--e) - 60px), transparent var(--e), transparent calc(100% - var(--e)), #000 calc(100% - var(--e) + 60px), #000 95%, transparent); } }
-@media (max-width: 819px) { .sc--said :is(.sd__front, .sd__r) { grid-area: auto; } .sc--said .sd__top { width: calc(100% - 2 * var(--gutter)); margin-bottom: 26px; padding: 26px 26px 16px; border-radius: 28px; } .sc--said .sd__top::after { left: 40px; } .sc--said .sd__r--4 { display: none; } .sc--said .sd__in .said.said { max-width: 310px; } }
+@media (max-width: 1019px) { .sc--said .sd__front { grid-template-columns: minmax(0, 560px); justify-content: center; gap: 34px; } }
+@media (max-width: 819px) { .sc--said .sd__r { --h1: 255px; --h2: 230px; } .sc--said .sd__front { margin-bottom: 38px; } .sc--said .sd__in .said.said { max-width: 310px; } }
 /* Nothing moves: every row is pulled along by hand. */
 .sc--said .sd[data-still] .sd__r { overflow-x: auto; touch-action: auto; }

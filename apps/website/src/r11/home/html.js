@@ -151,14 +151,14 @@ const SCENES = [
   ...(ALPHA_MODE ? [] : [{ name: 'start', id: 'get-started', html: start }]),
 ];
 
-/** A scene's larger drawings come with its module when it is near (mount.js): the page keeps each one's place, all words and every
+/** A scene's drawings come with its module when it is near (mount.js): the page keeps each one's place, all words and every
  *  button, and a phone doesn't load forty drawings before the first screen. */
 export function light(html) {
   let out = '', from = 0, depth = 0, open; // `open`: the outermost <svg> we are in
   for (const tag of html.matchAll(/<svg\b[^>]*>|<\/svg>/g)) {
     if (tag[0] !== '</svg>') { if (!depth++) open = tag; continue; }
     const start = open.index + open[0].length;
-    if (--depth || !open[0].includes('aria-hidden="true"') || tag.index - start < 300) continue;
+    if (--depth || !open[0].includes('aria-hidden="true"') || tag.index === start) continue;
     out += html.slice(from, start); from = tag.index;
   }
   return out + html.slice(from);

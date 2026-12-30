@@ -8,6 +8,7 @@ import { createStage, STYLES } from '../engines/stage.js';
 import { createSky } from '../engines/moods.js';
 import { paintDotIcon, DOT_ICONS, markDots, paintMark } from '../engines/doticon.js';
 import { createMarks } from '../engines/marks.js';
+import { MARKS } from '../engines/marks-r11.js';
 import { createIntro } from '../engines/intro.js';
 import { mountHomeTree } from '../engines/home-tree.js';
 import { armLook, armRise, paintFigs, resetLook } from '../engines/figures.js';
@@ -422,12 +423,12 @@ h1.addEventListener('pointerenter', () => { headHold = true; }); h1.addEventList
 heroCopy.addEventListener('focusin', () => { headHold = true; }); heroCopy.addEventListener('focusout', () => { headHold = false; });
 setInterval(() => { if (HEADS[headMode].still || headHold || document.hidden || !motionOn() || swapping || intro?.active || intro?.pending || scrollY > innerHeight * 0.3) return; ai = (ai + 1) % HEADS[headMode].phrases.length; swapTo(phrase()); }, 3200);
 
-// ── Provider marks: the real logos (the page's own #m-* symbols) in dots, on slots that never touch the copy ───────────
-// The dome draws the Agents that have a symbol in the page's sprite (SLOT_ORDER below); the rest are headline phrases only.
-const MARK_ITEMS = AGENTS.flatMap((n) => { const id = AGENT_IDS[n], sym = document.getElementById('m-' + id); return sym ? [{ id, name: n, viewBox: sym.getAttribute('viewBox'), markup: sym.innerHTML }] : []; });
-marks = createMarks($('#world'), { items: MARK_ITEMS, theme: theme(), motion: motionOn() });
+// ── Provider marks: the real logos (engines/marks-r11.js) in dots, on slots that never touch the copy ───────────
 // Which mark sits where: stable and hand-ordered, so the best-known marks land nearest the words on every width.
 const SLOT_ORDER = ['claude', 'codex', 'opencode', 'antigravity', 'cursor', 'copilot', 'pi', 'kimi', 'qwen', 'grok', 'kiro', 'auggie', 'kilo'];
+// The dome draws these Agents; the rest are headline phrases only.
+const MARK_ITEMS = AGENTS.flatMap((n) => { const id = AGENT_IDS[n]; return SLOT_ORDER.includes(id) ? [{ id, name: n, viewBox: MARKS[id].viewBox, markup: MARKS[id].markup }] : []; });
+marks = createMarks($('#world'), { items: MARK_ITEMS, theme: theme(), motion: motionOn() });
 const jitter = (i, k) => (((i * 2654435761 + k * 40503) >>> 0) % 1000) / 1000 - 0.5;
 // r5's placement: flanks and across the planet's cap. Kept as ?logos=over.
 function slotsOver() {
