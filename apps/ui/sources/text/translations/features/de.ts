@@ -26833,7 +26833,7 @@ const Domain_keptPagesTranslations = {
             arrange: "Seite anordnen…",
             arrangeMenuHint: "Deine eigene Reihenfolge, nur für dich",
             arrangeTitle: "Seite anordnen",
-            arrangeHint: "Nur so, wie du sie siehst. Die Seite läuft weiter wie bisher.",
+            arrangeHint: "Nur du siehst diese Reihenfolge. Die Seite aktualisiert sich weiter.",
             arrangeOut: "Herausgenommen",
             arrangeBack: "Wieder hineinnehmen",
             arrangeReset: "Zurück zur Reihenfolge der Seite",

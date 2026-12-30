@@ -24,7 +24,7 @@ export const en = {
     arrange: "Arrange the page…",
     arrangeMenuHint: "Your own order, only for you",
     arrangeTitle: "Arrange the page",
-    arrangeHint: "Only how you see it. The page goes on as before.",
+    arrangeHint: "Only you see this order. The page keeps updating.",
     arrangeOut: "Taken out",
     arrangeBack: "Put it back",
     arrangeReset: "Back to the page’s own order",

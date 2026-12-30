@@ -944,7 +944,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     }
 
     return (
-        <View testID={`${props.testID}-container`} style={browserFrameStyles.root}>
+        <View testID={`${props.testID}-container`} style={hostedDocument ? browserFrameStyles.hostedDocument : browserFrameStyles.root}>
             {React.createElement('iframe', {
                 'data-browser-navigation-key': navigationKey,
                 'data-testid': props.testID,
