@@ -3,7 +3,8 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { expect, vi } from 'vitest';
+import { io } from 'socket.io-client';
+import { expect, onTestFinished, vi } from 'vitest';
 import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewInputV2Schema,
   projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -13,6 +14,8 @@ import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { MachineGuardViewV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
 import { decrypt, encrypt } from '@/api/encryption';
 import { recordInstalledMachineKey } from '@/api/machine/installedMachineKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -223,23 +226,48 @@ export async function answersMessageSentDuringIdleStop(computer: Awaited<ReturnT
   const localId = randomUUID();
   let sessionId = '';
   let sent: Promise<unknown> | undefined;
+  const completed = Promise.withResolvers<void>();
+  const completedTurns = new Map<string, Set<string>>();
+  const { baseUrl, token } = computer.fixture.home;
+  const updates = io(baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
+    auth: { ...buildCurrentCliClientCompatibilitySocketAuth('session-runner'), token, clientType: 'user-scoped' } });
+  onTestFinished(() => { updates.disconnect(); });
+  updates.on('update', (payload: unknown) => {
+    const body = UpdateContainerSchema.safeParse(payload).data?.body;
+    if (body?.t !== 'update-session' || body.latestTurnStatus !== 'completed' || !body.latestTurnId) return;
+    const turns = completedTurns.get(body.id) ?? new Set<string>();
+    turns.add(body.latestTurnId);
+    completedTurns.set(body.id, turns);
+    if (body.id === sessionId && turns.size === 2) completed.resolve();
+  });
   const observed = computer.observeStops((stopping, moment) => {
     if (sent || moment !== 'signal' || stopping !== sessionId) return;
     sent = computer.person('session.message.send', { sessionId, localId, message: 'IDLE_STOP_SECOND',
       requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' });
   });
   try {
+    await new Promise<void>((resolve, reject) => {
+      updates.once('connect', resolve);
+      updates.once('connect_error', reject);
+      updates.connect();
+    });
     sessionId = await computer.startSession('IDLE_STOP_FIRST');
     await computer.waitForIdleStop(sessionId, () => sent !== undefined);
     const accepted = await sent;
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
-    await vi.waitFor(async () => expect((await computer.readSession(sessionId)).turns)
-      .toMatchObject([{ status: 'completed' }, { status: 'completed' }]), { timeout: 45_000, interval: 250 });
-  } finally { observed.mockRestore(); }
+    // Home publishes the committed turn. The test deadline also covers the source runner's bootstrap.
+    await completed.promise;
+  } finally {
+    updates.disconnect();
+    observed.mockRestore();
+  }
   expect((await computer.readNative()).filter(row => row.input === 'IDLE_STOP_FIRST' || row.input === 'IDLE_STOP_SECOND')).toMatchObject([
     { open: { kind: 'create' }, input: 'IDLE_STOP_FIRST' },
     { open: { kind: 'resume' }, input: 'IDLE_STOP_SECOND', inputIds: [localId] },
   ]);
-  expect(await computer.readSession(sessionId)).toMatchObject({ pending: [], session: { pendingCount: 0, pendingBlockedCount: 0 } });
+  expect(await computer.readSession(sessionId)).toMatchObject({
+    turns: [{ status: 'completed' }, { status: 'completed' }],
+    pending: [], session: { pendingCount: 0, pendingBlockedCount: 0 },
+  });
   return sessionId;
 }
