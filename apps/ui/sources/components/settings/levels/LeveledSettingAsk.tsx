@@ -121,15 +121,17 @@ function AskedLine(props: Readonly<{ testID: string; asked: Asked }>) {
     const { openDiscussion } = useOpenDiscussion({ address: { serverId: outcome.kind === 'sent' ? outcome.discussion.serverId : serverId }, observeActiveKey: false });
     const sent = outcome.kind === 'sent';
     return <View style={styles.asked}>
-        <View testID={`${testID}.asked`} accessibilityLiveRegion="polite" style={styles.askedWords}>
-            <Icon name={sent ? 'check' : 'clock'} size={15} color={theme.colors.text.secondary} />
-            <Text variant="body" style={styles.quiet}>{sent ? t('leveledSettings.ask.has', { name }) : t('leveledSettings.ask.approval')}</Text>
+        <View style={styles.askedIcon}><Icon name={sent ? 'check' : 'clock'} size={15} color={theme.colors.text.secondary} /></View>
+        <View style={styles.askedFlow}>
+            <View testID={`${testID}.asked`} accessibilityLiveRegion="polite" style={styles.askedWords}>
+                <Text variant="body" style={styles.quiet}>{sent ? t('leveledSettings.ask.has', { name }) : t('leveledSettings.ask.approval')}</Text>
+            </View>
+            <RoundButton testID={`${testID}.asked.open`} size="small" display="ghost" style={styles.askedOpen} title={sent ? t('leveledSettings.ask.open') : t('common.open')} onPress={() => {
+                onLeave?.();
+                if (outcome.kind === 'sent') openDiscussion(outcome.discussion.discussionId, null, outcome.firstMessageId);
+                else router.push(buildApprovalHref(outcome.artifactId, serverId));
+            }} />
         </View>
-        <RoundButton testID={`${testID}.asked.open`} size="small" display="ghost" title={sent ? t('leveledSettings.ask.open') : t('common.open')} onPress={() => {
-            onLeave?.();
-            if (outcome.kind === 'sent') openDiscussion(outcome.discussion.discussionId, null, outcome.firstMessageId);
-            else router.push(buildApprovalHref(outcome.artifactId, serverId));
-        }} />
     </View>;
 }
 
@@ -155,11 +157,19 @@ export function LeveledSettingAskBox(props: Readonly<{ testID: string; box: NonN
     </View>;
 }
 
+/** What a small button without a face keeps before its words: its padding and its border. */
+const GHOST_INSET_PX = 11;
+
 const styles = StyleSheet.create((theme) => ({
     waiting: { height: 28 },
-    quiet: { color: theme.colors.text.secondary },
-    asked: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8, rowGap: theme.space.s4 },
-    askedWords: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 30 },
+    quiet: { flexShrink: 1, color: theme.colors.text.secondary },
+    asked: { maxWidth: '100%', flexDirection: 'row', gap: 7 },
+    askedFlow: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8 + GHOST_INSET_PX, rowGap: theme.space.s4 },
+    // The icon and one line of the words are as high as the button beside them.
+    askedIcon: { height: 30, justifyContent: 'center' },
+    askedWords: { maxWidth: '100%', paddingVertical: theme.space.s6 },
+    // On a line of its own the button starts with its words at the words above it.
+    askedOpen: { marginLeft: -GHOST_INSET_PX },
     box: { maxWidth: 520, marginBottom: theme.space.s16, borderRadius: 13, paddingVertical: theme.space.s12, paddingHorizontal: 14, backgroundColor: theme.colors.surface.inset },
     to: { color: theme.colors.text.primary, marginBottom: theme.space.s8 },
     failure: { flexShrink: 1, marginHorizontal: -HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx },

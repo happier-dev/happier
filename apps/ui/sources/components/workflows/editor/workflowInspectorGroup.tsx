@@ -85,7 +85,7 @@ export function WorkflowInspectorGroup(props: Readonly<{
                         <DisclosureCaret expanded={expanded} size={14} />
                         <Text numberOfLines={1} style={styles.lineTitle}>{props.title}</Text>
                         <View style={styles.lineSummary}>{expanded ? null
-                            : <Text testID={`${props.testID}-summary`} numberOfLines={1} style={styles.lineSummaryText}>{props.summary}</Text>}</View>
+                            : <Text testID={`${props.testID}-summary`} numberOfLines={2} style={styles.lineSummaryText}>{props.summary}</Text>}</View>
                     </> : <ItemGroup
                         title={props.title}
                         description={expanded ? props.description : props.summary}
