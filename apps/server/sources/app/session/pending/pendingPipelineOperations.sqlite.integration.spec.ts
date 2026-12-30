@@ -192,8 +192,13 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         return editor.id;
     }
 
-    function beginMutation(sessionId: string, turnId: string = randomUUID()) {
-        return { v: 1, action: 'begin', sessionId, turnId, mutationId: randomUUID(), observedAt: Date.now() } as const;
+    function beginMutation(sessionId: string, turnId: string = randomUUID(), startingInputId?: string) {
+        return { v: 1, action: 'begin', sessionId, turnId, startingInputId, mutationId: randomUUID(), observedAt: Date.now() } as const;
+    }
+
+    async function expectNoWithdrawnEffect(sessionId: string, localId: string) {
+        expect(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } } })).toBeNull();
+        expect(await db.usageEvent.count({ where: { sessionId } })).toBe(0);
     }
 
     async function placedTeamInput(mode: 'direct' | 'brokered', encryptionMode: 'plain' | 'e2ee') {
@@ -215,13 +220,16 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         };
         return {
             owner, session, context, enqueue, grant, resourceId, setOwnerStatus,
-            begin: (turnId?: string) => applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: beginMutation(session.id, turnId) }),
+            begin: (turnId?: string, startingInputId?: string) => applySessionTurnMutation({
+                actorUserId: owner.id, authentication, mutation: beginMutation(session.id, turnId, startingInputId),
+            }),
             claim: () => materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
                 deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }),
             accept: async (localId: string) => {
                 expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
                     decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
-                expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId })).toMatchObject({ ok: true, didResolve: true });
+                expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId }))
+                    .toMatchObject({ ok: true, didResolve: true, message: { localId } });
             },
         };
     }
@@ -251,7 +259,15 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             .toMatchObject({ providerAction: null,
                 replyProgress: { outcome: { kind: 'failed', runtimeIssueV1: { code: 'team_access_removed' } } } });
 
-        expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        if (mode === 'brokered') {
+            const turnId = randomUUID();
+            expect(await f.begin(turnId, 'handed-out')).toMatchObject({ ok: true, didApply: true });
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: f.session.id, turnId } } }))
+                .toMatchObject({ usageActorAccountId: f.owner.id, teamCredentialResourceId: f.resourceId, credentialDeliveryMode: mode });
+        } else {
+            expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        }
+        await expectNoWithdrawnEffect(f.session.id, 'withdrawn');
 
         await f.setOwnerStatus('active');
         const sentAgain = await sendPendingDeliveryAsNew({ ...f.context, authentication, localId: 'withdrawn' });
@@ -279,6 +295,11 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         const f = await placedTeamInput(mode, 'plain');
         const editorId = await inviteEditor(f.owner.id, f.session.id);
         await f.grant(editorId);
+        if (mode === 'brokered') {
+            await f.enqueue('accepted', editorId);
+            expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'accepted' } });
+            await f.accept('accepted');
+        }
         await f.enqueue('invited-member', editorId);
         await f.setOwnerStatus('suspended');
 
@@ -286,7 +307,15 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(await listPendingMessages({ ...f.context, authentication })).toMatchObject({
             ok: true, pending: [{ localId: 'invited-member', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }],
         });
-        expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        if (mode === 'brokered') {
+            const turnId = randomUUID();
+            expect(await f.begin(turnId, 'accepted')).toMatchObject({ ok: true, didApply: true });
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: f.session.id, turnId } } }))
+                .toMatchObject({ usageActorAccountId: f.owner.id, teamCredentialResourceId: f.resourceId, credentialDeliveryMode: mode });
+        } else {
+            expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        }
+        await expectNoWithdrawnEffect(f.session.id, 'invited-member');
     });
 
     it.each(['direct', 'brokered'] as const)('uses the admitted requester at claim and begin on Home with a %s Team binding', async mode => {
@@ -306,33 +335,54 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         const removedRequester = { accountId: removedId, requestId: 'request-removed', authentication };
         const allowedRequester = { accountId: allowedId, requestId: 'request-allowed', authentication };
         const reportPublicationFailure = (error: unknown) => { throw error; };
-        for (const [localId, requester] of [['removed', removedRequester], ['allowed', allowedRequester]] as const) {
+        const enqueue = async (localId: string, requester: typeof removedRequester) => {
             expect(await enqueueAdmittedHomeCloudInput({ placement, localId, text: localId, requester, reportPublicationFailure }))
                 .toMatchObject({ ok: true, didWrite: true });
-        }
-        await setRemovedStatus('suspended');
-
+        };
         const target = { actorUserId: owner.id, sessionId: session.id, publisherAuthority: publisher };
-        const dispatched: string[] = [];
-        await drainHomeCloudPendingInputs({
+        const drain = (dispatchTurn: Parameters<typeof drainHomeCloudPendingInputs>[0]['dispatchTurn']) => drainHomeCloudPendingInputs({
             publisher, signal: new AbortController().signal, readPermissionCeiling: () => 'default',
             readDispatchSelection: async admission => ({ ok: true, modelRef: 'automatic', sessionSelection: admission?.sessionSelection }),
             reportPublicationFailure,
-            dispatchTurn: async ({ turn, localId }) => {
-                dispatched.push(localId);
-                const mutation = beginMutation(session.id);
-                await createHomeCloudTurnPort(publisher, () => turn.requester).enqueueSessionTurnMutation(mutation);
-                expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: mutation.turnId } } }))
-                    .toMatchObject({ usageActorAccountId: allowedId, teamCredentialResourceId: resourceId, credentialDeliveryMode: mode });
-                expect(await resolveAcceptedPendingDelivery({ ...target, localId })).toMatchObject({ ok: true, didResolve: true });
-            },
+            dispatchTurn,
+        });
+        if (mode === 'brokered') {
+            await enqueue('accepted', removedRequester);
+            await drain(async ({ turn, localId }) => {
+                expect(localId).toBe('accepted');
+                expect(turn.requester?.accountId).toBe(removedId);
+                expect(await resolveAcceptedPendingDelivery({ ...target, localId }))
+                    .toMatchObject({ ok: true, didResolve: true, message: { localId } });
+            });
+        }
+        await enqueue('removed', removedRequester);
+        await enqueue('allowed', allowedRequester);
+        await setRemovedStatus('suspended');
+
+        const dispatched: string[] = [];
+        await drain(async ({ turn, localId }) => {
+            dispatched.push(localId);
+            const mutation = beginMutation(session.id, randomUUID(), localId);
+            await createHomeCloudTurnPort(publisher, () => turn.requester).enqueueSessionTurnMutation(mutation);
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: mutation.turnId } } }))
+                .toMatchObject({ usageActorAccountId: allowedId, teamCredentialResourceId: resourceId, credentialDeliveryMode: mode });
+            expect(await resolveAcceptedPendingDelivery({ ...target, localId })).toMatchObject({ ok: true, didResolve: true });
         });
         expect(dispatched).toEqual(['allowed']);
         expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id, authentication })).toMatchObject({
             ok: true, pending: [{ localId: 'removed', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }],
         });
-        expect(await applySessionTurnMutation({ homePublisher: publisher, homeTurnRequester: removedRequester, mutation: beginMutation(session.id) }))
-            .toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        if (mode === 'brokered') {
+            const mutation = beginMutation(session.id, randomUUID(), 'accepted');
+            expect(await applySessionTurnMutation({ homePublisher: publisher, homeTurnRequester: removedRequester, mutation }))
+                .toMatchObject({ ok: true, didApply: true });
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: mutation.turnId } } }))
+                .toMatchObject({ usageActorAccountId: removedId, teamCredentialResourceId: resourceId, credentialDeliveryMode: mode });
+        } else {
+            expect(await applySessionTurnMutation({ homePublisher: publisher, homeTurnRequester: removedRequester, mutation: beginMutation(session.id) }))
+                .toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        }
+        await expectNoWithdrawnEffect(session.id, 'removed');
     });
 
     it.each(['provider_rejected_before_acceptance', 'provider_unavailable_before_acceptance'] as const)(
