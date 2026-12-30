@@ -18,6 +18,7 @@ import { TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/exte
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { log } from "@/utils/logging/log";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -155,6 +156,7 @@ export const API_CORS_ALLOWED_HEADERS = [
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
+    DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1,
     MACHINE_ACCESS_CLASS_READ_HEADER_V1,
     savedSecretMaterialsPredecessorReadV1.headerName,
     'idempotency-key',

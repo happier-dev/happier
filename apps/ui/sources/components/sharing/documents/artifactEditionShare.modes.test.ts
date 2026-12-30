@@ -54,6 +54,7 @@ it.each([
     { mode: 'plain', binary: false, scenario: 'share' },
     { mode: 'plain', binary: true, scenario: 'share' },
     { mode: 'e2ee', binary: true, scenario: 'share' },
+    { mode: 'e2ee', binary: false, scenario: 'approval' },
     { mode: 'e2ee', binary: false, scenario: 'return and archived refusal' },
     { mode: 'e2ee', binary: false, scenario: 'return after a grant failure' },
     { mode: 'e2ee', binary: false, scenario: 'return with a long title' },
@@ -129,7 +130,7 @@ it.each([
             provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null,
             provenance: envelope.encryptedProvenanceDataKey ? artifact.provenance : null };
     }
-    const returning = scenario !== 'share';
+    const returning = scenario !== 'share' && scenario !== 'approval';
     const task = { ownerAccountId: reader, taskId: 'return-task' };
     let explicitOwner: string | undefined;
     let personAssignee = owner;
@@ -262,7 +263,22 @@ it.each([
     const edition = { artifactId: sourceId, bodyVersion: 2, shown: { title: header.title, header } };
     const scope = { serverId: home.id, accountId: owner };
     const recipients = [{ kind: 'account', accountId: reader }] as const;
-    if (returning) {
+    if (scenario === 'approval') {
+        const { createTaskReturnEditionApproval } = await import('@/sync/ops/discussions/returnTaskEdition');
+        const shown = {
+            discussionId: 'reviewed-discussion', ownerAccountId: owner, access: 'owner' as const,
+            grants: [{ principal: recipients[0], accessLevel: 'view' as const, createdAt: 1, createdByAccountId: owner, display: { name: reader } }],
+            participants: [],
+        };
+        expect(await createTaskReturnEditionApproval(scope)({
+            shown, reviewedAudience: 'shown', omitted: new Set(),
+            editions: [{ artifactId: sourceId, bodyVersion: 2, copyId, title, mime: header.mime }],
+            readCurrent: async () => ({ kind: 'succeeded', value: { ...shown, audiencePreview: {
+                reviewedAudience: 'next', matchesReviewedAudience: true, homeReadable: false,
+                namedReaders: [], hasUnnamedReaders: false, includesFutureTeamMembers: false,
+            } } }),
+        })).toEqual({ narrowedInput: { reviewedAudience: 'shown' } });
+    } else if (returning) {
         const { returnTaskEdition } = await import('@/sync/ops/discussions/returnTaskEdition');
         const submission = { scope, task, edition, text: 'Ready to review.', recipients, localId: 'return-selected-edition', copyId };
         const attempt = (retry?: true) => returnTaskEdition({ ...submission, ...(retry ? { retry } : {}) });

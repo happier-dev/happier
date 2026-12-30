@@ -17,7 +17,8 @@ import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttrib
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowDecimalV1.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
-import { MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
+import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
+import { buildMentionRefV1, MENTION_BOUNDS, parseMentionRefV1, MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
 import { PortableComposerAttachmentV1Schema, readComposerExpressionV1 } from '../runtime/input/composerAttachmentV1.js';
 import { readRegistryAssetMessageReferenceV1 } from '../registries/registryAssetPackV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -77,6 +78,42 @@ export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminated
 ]));
 export type DiscussionMessagePartV1 = z.infer<typeof DiscussionMessagePartV1Schema>;
 
+const returnedEditionKind = 'happier.artifactEdition';
+const returnedEditionScheme = 'artifact-edition';
+
+export const DiscussionTaskReturnEditionsPreviewV1Schema = lazyZodSchema(() => z.strictObject({
+  taskReturnEditions: z.array(z.strictObject({
+    artifactId: z.string().check(z.minLength(1)),
+    bodyVersion: z.number().check(z.int(), z.minimum(1)),
+    copyId: ArtifactCreateIdV1Schema,
+    kind: z.optional(z.string()),
+    mime: z.optional(z.string()),
+  })),
+}));
+
+export function buildReturnedTaskEditionPart(copyId: string, capturedTitle?: string): DiscussionMessagePartV1 {
+  const title = capturedTitle?.normalize('NFC').trim() ?? '';
+  const label = title.length > MENTION_BOUNDS.maxLabelChars
+    ? `${title.slice(0, MENTION_BOUNDS.maxLabelChars - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : title;
+  const ref = buildMentionRefV1(returnedEditionScheme, `${copyId}/1`);
+  return { t: 'reference', reference: { kind: returnedEditionKind, ref, token: label || ref, ...(label ? { label } : {}) } };
+}
+
+export function readReturnedTaskEditionPart(part: DiscussionMessagePartV1):
+  { artifactId: string; bodyVersion: 1; title: string } | null {
+  if (part.t !== 'reference' || part.reference.kind !== returnedEditionKind) return null;
+  const reference = parseMentionRefV1(part.reference.ref);
+  if (reference?.scheme !== returnedEditionScheme) return null;
+  const [artifactId, version, ...extra] = reference.opaque.split('/');
+  const id = ArtifactCreateIdV1Schema.safeParse(artifactId);
+  return id.success && extra.length === 0 && version === '1'
+    ? { artifactId: id.data, bodyVersion: 1, title: part.reference.label ?? '' } : null;
+}
+
+export function readDiscussionReturnedEditions(content: DiscussionMessageContentV1 | null | undefined) {
+  return content && 'parts' in content ? content.parts.flatMap(part => readReturnedTaskEditionPart(part) ?? []) : [];
+}
+
 /** This local-ID namespace only identifies a return for review and display. */
 export function isDiscussionTaskReturnLocalId(localId: unknown): boolean {
   return typeof localId === 'string' && localId.startsWith('task-return-');
@@ -98,7 +135,7 @@ export function readDiscussionReturnedTask(message: {
 
 /** What the Task brought back, without the mention and the title that stand before it. */
 export function readDiscussionReturnedTaskWords<TContent extends { readonly parts: readonly DiscussionMessagePartV1[] }>(content: TContent): TContent {
-  return { ...content, parts: content.parts.slice(2) };
+  return { ...content, parts: content.parts.slice(2).filter(part => !readReturnedTaskEditionPart(part)) };
 }
 
 export function readDiscussionMessageExpressionV1(part: DiscussionMessagePartV1) {

@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
+import { ResultRow, ResultSheet } from '@/components/results/WhatCameBack';
+import { createTaskReturnEditionApproval } from '@/sync/ops/discussions/returnTaskEdition';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/surfaceCardMetrics';
@@ -17,6 +19,7 @@ import { useDiscussionTitles, useHomeDiscussionRepository } from './useDiscussio
 
 const DRAFT_LINES = 6;
 const NO_IDS: readonly string[] = Object.freeze([]);
+const NO_OMISSIONS: ReadonlySet<string> = new Set();
 
 /**
  * What has to be in view before a Task's result is posted: where it goes and who can read it there. Post carries the
@@ -25,20 +28,40 @@ const NO_IDS: readonly string[] = Object.freeze([]);
 export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | null, serverId: string | null) {
     const discussionId = draft?.returnedTask ? draft.discussionId : null;
     const address = React.useMemo(() => discussionId && serverId ? { serverId } : null, [discussionId, serverId]);
-    const { repository, supportResolving, accountId } = useHomeDiscussionRepository(address);
+    const { repository, supportResolving, accountId, scope } = useHomeDiscussionRepository(address);
     const discussionIds = React.useMemo(() => discussionId ? [discussionId] : NO_IDS, [discussionId]);
     const title = useDiscussionTitles({ address, discussionIds }).get(discussionId ?? '') ?? null;
     const readAudience = React.useCallback((signal?: AbortSignal) => repository && discussionId
         ? repository.participants(discussionId, signal, true) : Promise.resolve(null), [discussionId, repository]);
-    const { audience, retry } = useDiscussionReviewedAudience({ subject: repository ? discussionId : null, readAudience });
+    const localId = draft?.returnLocalId ?? null;
+    const subject = repository && scope && discussionId ? JSON.stringify([scope.serverId, scope.accountId, discussionId, localId]) : null;
+    const { audience, retry } = useDiscussionReviewedAudience({ subject, readAudience });
+    const prepareEditions = React.useMemo(() => subject && scope ? createTaskReturnEditionApproval(scope) : null, [subject, scope]);
+    const [selection, setSelection] = React.useState<{ subject: string; omitted: ReadonlySet<string> } | null>(null);
+    const omitted = selection && selection.subject === subject ? selection.omitted : NO_OMISSIONS;
+    const toggleEdition = React.useCallback((id: string) => {
+        if (!subject) return;
+        setSelection(previous => {
+            const next = new Set(previous?.subject === subject ? previous.omitted : NO_OMISSIONS);
+            if (!next.delete(id)) next.add(id);
+            return { subject, omitted: next };
+        });
+    }, [subject]);
+    const editions = draft?.returnedEditions;
     return React.useMemo(() => discussionId === null ? null : {
         discussionTitle: title ?? t('session.collaboration.discussion.encryptedTitle'),
         readers: audience.status === 'ready' && accountId ? describeDiscussionAudience(audience.preview, accountId) : null,
         homeReadable: audience.status === 'ready' && audience.preview.homeReadable,
         loading: audience.status === 'loading' || !repository && supportResolving,
-        approveOptions: audience.status === 'ready' ? { narrowedInput: { reviewedAudience: audience.receipt } } : null,
-        retry,
-    }, [accountId, audience, discussionId, repository, retry, supportResolving, title]);
+        prepareApprove: audience.status !== 'ready' || !editions ? null
+            : editions.every(edition => omitted.has(edition.copyId)) ? async () => ({ narrowedInput: {
+                reviewedAudience: audience.receipt, ...(omitted.size ? { omittedEditionIds: [...omitted] } : {}) } })
+            : repository && prepareEditions ? () => prepareEditions({
+                shown: audience.roster, reviewedAudience: audience.receipt, editions, omitted,
+                readCurrent: () => repository.participants(discussionId, undefined, true, audience.receipt),
+            }) : null,
+        omitted, toggleEdition, retry,
+    }, [accountId, audience, discussionId, editions, omitted, prepareEditions, repository, retry, supportResolving, title, toggleEdition]);
 }
 
 export type DiscussionTaskReturnReviewState = NonNullable<ReturnType<typeof useDiscussionTaskReturnReview>>;
@@ -48,7 +71,7 @@ type ReviewProps = Readonly<{ testID: string; draft: DiscussionDraftApproval; re
 /** On the request's page: the result as it would be posted, and under it where it goes and who can read it. */
 export function DiscussionTaskReturnReview(props: ReviewProps) {
     return <View style={styles.review}>
-        <DraftResult testID={props.testID} draft={props.draft} />
+        <DraftResult {...props} />
         <DiscussionTaskReturnFacts testID={props.testID} review={props.review} />
     </View>;
 }
@@ -69,16 +92,23 @@ export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
             <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.name}>{agent.name}</Text>
             <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t('session.collaboration.discussion.work.draft')} />
         </View>
-        <SurfaceCard style={styles.result}><DraftResult testID={testID} draft={props.draft} /></SurfaceCard>
+        <SurfaceCard style={styles.result}><DraftResult testID={testID} draft={props.draft} review={props.review} /></SurfaceCard>
         {props.footer(<DiscussionTaskReturnFacts testID={testID} review={props.review} />)}
     </View>;
 }
 
-function DraftResult(props: Readonly<{ testID: string; draft: DiscussionDraftApproval }>) {
-    const { draft, testID } = props;
+function DraftResult({ draft, review, testID }: ReviewProps) {
     return <>
         {draft.returnedTask ? <DiscussionTaskEyebrow testID={`${testID}-task`} title={draft.returnedTask.title} /> : null}
         {draft.answer ? <DiscussionTaskResultWords testID={testID} words={draft.answer} lines={DRAFT_LINES} /> : null}
+        {draft.returnedEditions?.length ? <ResultSheet>{draft.returnedEditions.map((edition, index) => {
+            const editionId = `${testID}-edition-${edition.copyId}`;
+            return <ResultRow key={edition.copyId} testID={editionId} icon="file-text"
+                title={edition.title || t('artifacts.untitled')} divided={index > 0}
+                trailing={<TextLinkButton testID={`${editionId}-omit`} size="meta"
+                    label={t(review.omitted.has(edition.copyId) ? 'common.undo' : 'common.remove')}
+                    onPress={() => review.toggleEdition(edition.copyId)} />} />;
+        })}</ResultSheet> : null}
     </>;
 }
 

@@ -7,7 +7,7 @@ import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import type { DiscussionAnswerPolicyV1 } from '../discussions/participants.js';
 import { DiscussionAccessGrantMutationResponseV1Schema } from '../discussions/access.js';
-import { DiscussionCreateResultV1Schema } from '../discussions/actions.js';
+import { DiscussionCreateResultV1Schema, DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
@@ -107,6 +107,45 @@ describe('settled Task Discussion draft', () => {
         { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(finish.taskId, 'alice') } },
         { t: 'text', text: title }, { t: 'text', text: '\n\n' + finish.claim.report },
       ] } } });
+    expect(h.publications).toHaveLength(0);
+  });
+
+  it('captures exact named editions once and only lets the reviewer remove them', async () => {
+    const source = { artifactId: 'original-prices', bodyVersion: 2 };
+    const h = worker('alice', 'discussion', {
+      artifactAction: async () => ({ artifact: { artifactId: source.artifactId,
+        header: { title: 'Delivery prices', kind: 'text' }, body: 'old prices',
+        revision: { headerVersion: 1, bodyVersion: 2 }, access: 'owner', seq: 1, createdAt: 1, updatedAt: 1 } }),
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId: 'srv_home', accountId: 'alice' }, todo: {
+        id: finish.taskId, title, createdBy: 'alice', createdAt: 1, updatedAt: 2, done: true, state: 'completed', version: 5,
+        discussion: { serverId: 'srv_home', discussionId: 'discussion' }, results: [source],
+      } }),
+    });
+    const transition = { ...finish, claim: { ...finish.claim, results: [source] } };
+    expect(await h.executor.execute('tasks.internal.transition', transition, workerContext)).toMatchObject({ ok: true });
+    const draft = h.stored();
+    expect(draft).toMatchObject({ preview: { taskReturnEditions: [{ ...source, copyId: expect.any(String) }] } });
+    const content = DiscussionPostActionInputV1Schema.parse(draft!.actionArgs).content;
+    expect(content).toMatchObject({ parts: [
+      expect.anything(), expect.anything(), { t: 'text', text: '\n\n' + finish.claim.report },
+      { t: 'reference', reference: { kind: 'happier.artifactEdition', label: 'Delivery prices' } },
+    ] });
+    const preview = draft!.preview as { taskReturnEditions: { copyId: string }[] };
+    const [{ copyId }] = preview.taskReturnEditions;
+    expect(content).toMatchObject({ parts: [expect.anything(), expect.anything(), expect.anything(),
+      { reference: { ref: `artifact-edition:${copyId}/1` } }] });
+    expect(copyId).not.toBe(source.artifactId);
+    const narrow = getActionSpec('discussion.post').approvalNarrowing!.narrow;
+    const selection = { reviewedAudience: 'receipt', omittedEditionIds: [copyId] };
+    const narrowed = narrow(draft!.actionArgs, selection);
+    expect(narrowed).toMatchObject({ reviewedAudience: 'receipt', content: { parts: [
+      expect.anything(), expect.anything(), { t: 'text', text: '\n\n' + finish.claim.report },
+    ] } });
+    expect(narrow(draft!.actionArgs, narrowed)).toEqual(narrowed);
+    expect(narrow(draft!.actionArgs, { ...selection, omittedEditionIds: [source.artifactId] })).toBeNull();
+    expect(narrow(draft!.actionArgs, { ...selection, discussionId: 'substituted' })).toBeNull();
+    await h.executor.execute('tasks.internal.transition', transition, workerContext);
+    expect(h.stored()?.preview).toEqual(draft?.preview);
     expect(h.publications).toHaveLength(0);
   });
 

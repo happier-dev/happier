@@ -391,7 +391,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const offlineMachineName = useServerScopedMachineName(approvalServerId, readApprovalOfflineMachineId(builtInExecutionFailure), { loadHistorical: false });
   // A Task's result goes only to the readers shown beside it, so Post waits for them (plan 12).
   const taskReturn = useDiscussionTaskReturnReview(parsed?.request.status === 'open' ? discussionDraft : null, approvalServerId);
-  const taskReturnWithheld = taskReturn !== null && taskReturn.approveOptions === null;
+  const taskReturnWithheld = taskReturn !== null && taskReturn.prepareApprove === null;
   // A deploy names its decision and consequence from its own review (lab d3); others keep the request's title.
   const deploymentDecision = useDeploymentReviewDecision(deploymentReview,
     parsed?.kind === 'built_in' ? parsed.request.actionId : null, approvalServerId,
@@ -656,7 +656,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
             return;
           }
           const options = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
-            : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions, ...taskReturn?.approveOptions,
+            : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions, ...await taskReturn?.prepareApprove?.(),
                 publicLinkReview: publicLink?.review } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,

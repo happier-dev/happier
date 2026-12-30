@@ -7,6 +7,7 @@ import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expr
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
 import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { buildDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionSettingsResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -867,8 +868,14 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             expect(created.statusCode, created.body).toBe(200);
             const id = created.json().discussion.id;
             const path = (template: string) => template.replace(":discussionId", id);
-            const roster = (review: boolean) => app.inject({ method: "GET", url: path(DISCUSSION_HTTP_PATHS_V1.participants),
-                ...(review ? { headers: { accept: "application/vnd.happier.discussion-audience.v1+json" } } : {}) });
+            const roster = (review: boolean, receipt?: string) => app.inject({ method: "GET", url: path(DISCUSSION_HTTP_PATHS_V1.participants),
+                ...(review ? { headers: { accept: "application/vnd.happier.discussion-audience.v1+json",
+                    ...(receipt ? { "x-happier-reviewed-discussion-audience": receipt } : {}) } } : {}) });
+            const matches = async (receipt: string, expected: boolean) => {
+                const response = await roster(true, receipt);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ audiencePreview: { matchesReviewedAudience: expected } });
+            };
             const preview = async () => {
                 const response = await roster(true);
                 expect(response.statusCode, response.body).toBe(200);
@@ -885,7 +892,9 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                     ...(reviewedAudience === undefined ? {} : { reviewedAudience }) } });
             const initialAudience = await preview();
             expect((await roster(false)).json()).not.toHaveProperty("audiencePreview");
+            await matches(initialAudience, true);
             await invite(reader.id);
+            await matches(initialAudience, false);
             const localId = crypto.randomUUID();
             const refused = await post(localId, initialAudience);
             expect(refused.statusCode, refused.body).toBe(409);
@@ -893,12 +902,14 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             expect(await db.discussionMessage.count({ where: { discussionId: id } })).toBe(1);
 
             const reviewed = await preview();
+            await matches(reviewed, true);
             const retried = await post(localId, reviewed);
             expect(retried.statusCode, retried.body).toBe(200);
             actor.accountId = reader.id;
             const left = await app.inject({ method: "POST", url: path(DISCUSSION_HTTP_PATHS_V1.leave) });
             expect(left.statusCode, left.body).toBe(200);
             actor.accountId = owner.id;
+            await matches(reviewed, true);
             const narrowed = await post(crypto.randomUUID(), reviewed);
             expect(narrowed.statusCode, narrowed.body).toBe(200);
             await invite(later.id);
@@ -964,9 +975,9 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             headers: { ...headers, accept: 'application/vnd.happier.discussion-audience.v1+json' },
         });
         expect(response.statusCode, response.body).toBe(200);
-        const preview = response.json().audiencePreview;
-        expect(preview).toMatchObject({ reviewedAudience: expect.any(String) });
-        return preview;
+        const preview = DiscussionParticipantsListResponseV1Schema.parse(response.json()).audiencePreview;
+        if (!preview?.reviewedAudience) throw new Error('Expected a reviewed Discussion audience');
+        return { ...preview, reviewedAudience: preview.reviewedAudience };
     }
 
     it('preserves the addressed Session disclosure refusal for a reviewed post', async () => {
@@ -1008,10 +1019,10 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             creationLocalId: crypto.randomUUID(), localId: crypto.randomUUID() });
         const team = await db.team.create({ data: { name: 'Reviewed readers' } });
         const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Reviewed group') } });
-        const grant = { accessLevel: 'view' as const, createdByAccountId: owner.id, discussionId: id };
+        const grant = { accessLevel: 'edit' as const, createdByAccountId: owner.id, discussionId: id };
         await db.discussionGrant.create({ data: { ...grant, principalKind: kind,
             ...(kind === 'team' ? { teamId: team.id } : { teamGroupId: group.id }) } });
-        const { app } = createApp(owner.id);
+        const { app, actor } = createApp(owner.id);
         try {
             const preview = await reviewedAudienceFor(app, id);
             expect(preview.includesFutureTeamMembers).toBe(true);
@@ -1022,6 +1033,14 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: outsider.id, role: 'member' } });
             if (kind === 'group') await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
                 teamMembershipId: member.id, nativeContribution: true } });
+            actor.accountId = outsider.id;
+            const firstMessage = await app.inject({ method: 'POST', url: messagesUrl(id), payload: {
+                localId: crypto.randomUUID(), content: plainBody('First message from a member'), mentionedAccountIds: [],
+            } });
+            expect(firstMessage.statusCode, firstMessage.body).toBe(200);
+            actor.accountId = owner.id;
+            const current = await reviewedAudienceFor(app, id, { 'x-happier-reviewed-discussion-audience': preview.reviewedAudience });
+            expect.soft(current.matchesReviewedAudience).toBe(true);
             const joined = await send();
             expect.soft(joined.statusCode, joined.body).toBe(200);
 
@@ -1039,7 +1058,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                 expect.soft(widened.json()).toEqual({ error: 'discussion_audience_changed' });
                 await db.discussionGrant.delete({ where: { id: newGrant.id } });
             }
-            expect(await db.discussionMessage.count({ where: { discussionId: id } })).toBe(2);
+            expect(await db.discussionMessage.count({ where: { discussionId: id } })).toBe(3);
         } finally { await app.close(); }
     });
 

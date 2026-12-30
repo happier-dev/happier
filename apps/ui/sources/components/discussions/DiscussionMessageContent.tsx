@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { readDiscussionReturnedTask } from '@happier-dev/protocol/discussions/content';
+import { readDiscussionReturnedEditions, readDiscussionReturnedTask, readReturnedTaskEditionPart } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { packAssetKey } from '@happier-dev/plugin-ui/presentation';
@@ -13,7 +13,6 @@ import { Text } from '@/components/ui/text/Text';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { readReturnedTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
 import { t } from '@/text';
 import { PackListingCallout } from '@/components/expressions/PackListingCallout';
 import { ReturnedEdition } from '@/components/results/ReturnedEdition';
@@ -45,11 +44,11 @@ export function DiscussionMessageContent(props: Readonly<{
     const returnedTask = React.useMemo(() => readDiscussionReturnedTask(props.message),
         [props.message.content, props.message.producerV1]);
     // A version returned to a Task stands under the sentence as its own row, not as a chip inside it.
-    const returned = React.useMemo(() => props.message.content ? readReturnedTaskEdition(props.message.content) : null, [props.message.content]);
+    const returned = React.useMemo(() => readDiscussionReturnedEditions(props.message.content), [props.message.content]);
     const content = React.useMemo(() => {
         const authored = props.message.content;
-        return !returned || !authored || !('parts' in authored) ? authored
-            : { ...authored, parts: authored.parts.filter(part => readReturnedTaskEdition({ ...authored, parts: [part] }) === null) };
+        return !returned.length || !authored || !('parts' in authored) ? authored
+            : { ...authored, parts: authored.parts.filter(part => !readReturnedTaskEditionPart(part)) };
     }, [props.message.content, returned]);
     const projection = React.useMemo(() => content
         ? projectDiscussionMessageReferences(content, {
@@ -113,16 +112,27 @@ export function DiscussionMessageContent(props: Readonly<{
         {packListing ? <PackListingCallout testID={`${testID}-pack`} listing={packListing} anchorRef={bodyRef}
             onClose={closePackListing} accountLifetime={lifetime} /> : null}
     </View> : markdown;
-    if (!expressions.length && !returnedTask && !returned) return body;
+    if (!expressions.length && !returnedTask && !returned.length) return body;
+    const editions = returned.length ? <DiscussionReturnedEditions editions={returned} testID={testID} serverId={props.serverId} /> : null;
     if (returnedTask) return <View style={{ gap: theme.space.s8 }}>
         <Text testID={`${testID}-task-title`} selectable style={props.textStyle}>{returnedTask.title}</Text>
         {body}
         {expressions.length ? <PostedExpressionList expressions={expressions} accountLifetime={lifetime} /> : null}
+        {editions}
     </View>;
     // A posted sticker or GIF, and a returned version, stand under the words they came with.
     return <View style={{ gap: expressions.length ? theme.space.s8 : 0 }}>
         {projection.text.trim() ? body : null}
         {expressions.length ? <PostedExpressionList expressions={expressions} accountLifetime={lifetime} /> : null}
-        {returned ? <ReturnedEdition testID={`${testID}-returned`} serverId={props.serverId} {...returned} /> : null}
+        {editions}
     </View>;
+}
+
+export function DiscussionReturnedEditions({ editions, testID, serverId }: {
+    editions: ReturnType<typeof readDiscussionReturnedEditions>;
+    testID: string;
+    serverId: string;
+}) {
+    return editions.map((edition, index) => <ReturnedEdition key={edition.artifactId}
+        testID={`${testID}-returned${index === 0 ? '' : `-${index}`}`} serverId={serverId} {...edition} />);
 }

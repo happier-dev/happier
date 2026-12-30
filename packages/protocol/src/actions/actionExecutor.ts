@@ -202,7 +202,8 @@ import { InternalTaskActionIdSchema, InternalTaskTransitionInputSchema, type Int
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
 import { isDiscussionTaskReturnApproval } from '../approvals/approvalRequestV1.js';
-import { isDiscussionTaskReturnLocalId } from '../discussions/content.js';
+import { buildReturnedTaskEditionPart, isDiscussionTaskReturnLocalId } from '../discussions/content.js';
+import { derivePrivateArtifactSourceIdV1 } from '../artifacts/idScope.js';
 import { PetChooseInputV1Schema } from '../pets/selection.js';
 import { PetImportInputV1Schema } from '../pets/importActionV1.js';
 import { AccountPetDeleteRequestV1Schema } from '../pets/accountLibrary.js';
@@ -3733,6 +3734,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     transition: z.infer<typeof InternalTaskTransitionInputSchema>,
     { todo, scope }: Extract<InternalTaskMutationOutput, { status: 'applied' }>,
     context: ActionExecutorContext,
+    executeHostChild: (id: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
   ): Promise<{ errorCode: string; error: string } | undefined> {
     const { claim, expectedVersion } = transition;
     const origin = context.approvedActionReplay?.origin;
@@ -3748,21 +3750,36 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const localId = `task-return-${computeActionInputApprovalDigestV1('tasks.internal.transition', {
       ownerAccountId: owner, taskId: todo.id, expectedVersion,
     })}`;
+    const draftContext: ActionExecutorContext = {
+      ...ordinaryChildContext(context), actionCaller: caller, defaultSessionId: caller.sessionId, actionRequestId: localId,
+      discussionReplyReturn: undefined, verifiedPersonDiscussionAnswer: undefined,
+    };
+    const editions = new Map<string, { artifactId: string; bodyVersion: number; copyId: string; title?: string; kind?: string; mime?: string }>();
+    for (const source of todo.results ?? []) {
+      const copyId = derivePrivateArtifactSourceIdV1(JSON.stringify([localId, source.artifactId, source.bodyVersion]), null);
+      if (editions.has(copyId)) continue;
+      const read = await executeHostChild('artifact.get', {
+        artifactId: source.artifactId, revision: { bodyVersion: source.bodyVersion },
+      }, { ...draftContext, artifactReadOnly: true }).catch(() => null);
+      const opened = read?.ok ? ArtifactActionOutputSchemasV1['artifact.get'].safeParse(read.result) : null;
+      const header = opened?.success ? opened.data.artifact?.header : null;
+      editions.set(copyId, { ...source, copyId, ...(typeof header?.title === 'string' ? { title: header.title } : {}),
+        ...(typeof header?.kind === 'string' ? { kind: header.kind } : {}),
+        ...(typeof header?.mime === 'string' ? { mime: header.mime } : {}) });
+    }
+    const captured = [...editions.values()];
     const draft = DiscussionPostActionInputV1Schema.safeParse({
       discussionId: todo.discussion.discussionId, localId, content: { v: 1, parts: [
         { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(todo.id, owner) } },
         { t: 'text', text: todo.title.normalize('NFC') },
         { t: 'text', text: '\n\n' + claim.report.normalize('NFC') },
+        ...captured.map(edition => buildReturnedTaskEditionPart(edition.copyId, edition.title)),
       ] },
     });
     if (!draft.success) return { errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const draftContext: ActionExecutorContext = {
-      ...ordinaryChildContext(context), actionCaller: caller, defaultSessionId: caller.sessionId, actionRequestId: localId,
-      discussionReplyReturn: undefined, verifiedPersonDiscussionAnswer: undefined,
-    };
     try {
       const created = await createActionApprovalRequest({ actionId: 'discussion.post', input: draft.data,
-        actionArgs: draft.data, preview: null, context: draftContext, approval: { flow: 'deferred', result: 'required' },
+        actionArgs: draft.data, preview: captured.length ? { taskReturnEditions: captured.map(({ title: _title, ...edition }) => edition) } : null, context: draftContext, approval: { flow: 'deferred', result: 'required' },
         sharedRequesterRequest: false, humanApprovalRequired: true, discussionDraftReview: true });
       if (!created.ok && created.errorCode !== 'approval_request_conflict') return { errorCode: created.errorCode, error: created.error };
     } catch (error) {
@@ -9811,7 +9828,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const transition = InternalTaskTransitionInputSchema.safeParse(admittedInput);
             if (transition.success) {
               const discussionDraftFailure = await createSettledTaskDiscussionDraft(transition.data,
-                result as Extract<InternalTaskMutationOutput, { status: 'applied' }>, ctx);
+                result as Extract<InternalTaskMutationOutput, { status: 'applied' }>, ctx, executeHostChild);
               if (discussionDraftFailure) return completeActionResult({ ...result, discussionDraftFailure });
             }
           }

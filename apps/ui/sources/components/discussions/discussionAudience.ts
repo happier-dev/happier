@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DiscussionAudiencePreviewV1 } from '@happier-dev/protocol/discussions/participants';
+import type { DiscussionAudiencePreviewV1, DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
@@ -24,7 +24,7 @@ export function describeDiscussionAudience(preview: DiscussionAudiencePreviewV1,
 
 export type DiscussionReviewedAudience =
     | Readonly<{ status: 'none' | 'loading' | 'unavailable' }>
-    | Readonly<{ status: 'ready'; preview: DiscussionAudiencePreviewV1; receipt: string }>;
+    | Readonly<{ status: 'ready'; preview: DiscussionAudiencePreviewV1; receipt: string; roster: DiscussionParticipantsListResponseV1 }>;
 
 const NONE = { status: 'none' } as const;
 
@@ -53,7 +53,7 @@ export function useDiscussionReviewedAudience(input: Readonly<{
             // An older Home gives no preview and compares nothing; the post goes out as it always did there.
             if (preview === undefined) return settle(NONE);
             settle(preview.reviewedAudience === null ? { status: 'unavailable' }
-                : { status: 'ready', preview, receipt: preview.reviewedAudience });
+                : { status: 'ready', preview, receipt: preview.reviewedAudience, roster: outcome.value });
         }, () => settle({ status: 'unavailable' }));
         return () => controller.abort();
     }, [attempt, readAudience, subject]);

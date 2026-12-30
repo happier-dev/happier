@@ -39,7 +39,7 @@ export function useHomeDiscussionRepository(address: DiscussionHomeAddress | nul
             accountLifetime: binding,
         });
     }, [availability, binding, enabled]);
-    return { repository, supportResolving, accountId: binding?.scope.accountId ?? null };
+    return { repository, supportResolving, accountId: binding?.scope.accountId ?? null, scope: binding?.scope ?? null };
 }
 
 export function useDiscussionTitles(input: Readonly<{

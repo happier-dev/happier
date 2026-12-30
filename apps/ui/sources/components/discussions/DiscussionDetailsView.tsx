@@ -37,7 +37,7 @@ import { isDiscussionDocEditProposalContentV1, readDiscussionAttachmentPayloadsV
 import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { useDiscussionTaskSources } from './useDiscussionTaskSources';
-import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
+import { readDiscussionReturnedEditions, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DiscussionDetailsTarget, DiscussionHomeAddress } from './discussionDetailsTarget';
 import { buildDiscussionPaneScopeId, useCarryDraftPane } from './discussionPaneScope';
@@ -65,7 +65,7 @@ import { resolveTranscriptListShellEdgeSlots } from '@/components/sessions/trans
 import type { TranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import { resolveConversationTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import { Text, TextInput } from '@/components/ui/text/Text';
-import { DiscussionMessageContent } from './DiscussionMessageContent';
+import { DiscussionMessageContent, DiscussionReturnedEditions } from './DiscussionMessageContent';
 import { AskedRequestForm } from '@/components/questions/askSomebody/AskedRequestForm';
 import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { discussionAskedReplies, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
@@ -2600,10 +2600,14 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         {renderContent({ id: message.id, content: quotedAnswer.answer })}
                     </View>
                     {quotedAnswer.remark ? renderContent({ id: `${message.id}-remark`, content: quotedAnswer.remark }) : null}
-                </> : returnedTask && returnedWords ? <DiscussionTaskResult messageId={message.id} title={returnedTask.title} words={returnedWords}
-                    outdent={phone ? SPEAKER_FACE_PX + theme.space.s10 : 0}
-                    onOpen={props.resolveTaskSource?.(returnedTask.entry)?.href ? () => props.onOpenTaskSource(returnedTask.entry) : undefined}
-                    onReply={props.onReply ? () => props.onReply!(message.id) : undefined} />
+                </> : returnedTask && returnedWords ? <>
+                    <DiscussionTaskResult messageId={message.id} title={returnedTask.title} words={returnedWords}
+                        outdent={phone ? SPEAKER_FACE_PX + theme.space.s10 : 0}
+                        onOpen={props.resolveTaskSource?.(returnedTask.entry)?.href ? () => props.onOpenTaskSource(returnedTask.entry) : undefined}
+                        onReply={props.onReply ? () => props.onReply!(message.id) : undefined} />
+                    <DiscussionReturnedEditions editions={readDiscussionReturnedEditions(message.content)}
+                        testID={`session-discussion-message-content-${message.id}`} serverId={props.serverId} />
+                </>
                 : props.askedRequest ? <View style={styles.askedRequest}>
                     {props.askedRequest.line ? <Text variant="body">{props.askedRequest.line}</Text> : null}
                     <AskedRequestForm serverId={props.serverId} accountId={props.viewerAccountId} discussionId={message.discussionId} messageId={message.id}

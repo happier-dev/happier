@@ -61,6 +61,8 @@ participants: { title: "Participants", loading: "Checking who’s here…", here
             future: 'anyone who joins the Team later', link: 'people with the review link',
             homeReadable: 'This Home can read it', unavailable: 'Couldn’t check who can read this',
             changed: 'Not sent. More people can read this now.',
+            documentOwnerOnly: ({ title }: { title: string }) => `“${title}” couldn’t be shared, so nothing was posted. Only its owner can share it: ask them, or remove it here.`,
+            documentNotShared: ({ title }: { title: string }) => `“${title}” couldn’t be shared, so nothing was posted. Try again, or remove it here.`,
         },
         work: { youMadeFrom: ({ count }: { count: number }) => `You made a task from ${count} ${count === 1 ? 'message' : 'messages'}:`, draft: 'Draft', resultThere: 'The result is there', youMade: 'You made a task:', results: 'Results', linked: 'Work linked here', tasksUnavailable: 'Tasks couldn’t be read' },
         outwardReply: ({ conversation }: { conversation: string }) => `Your reply is also sent to ${conversation}, outside Happier.`, collaborator: 'Collaborator', contentUnavailable: 'Message unavailable',

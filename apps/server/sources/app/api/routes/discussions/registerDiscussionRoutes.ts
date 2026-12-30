@@ -36,7 +36,7 @@ import { z } from "zod/mini";
 import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionAccessGrantRemoveRequestV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/discussions/access";
-import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
 import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDiscussionParticipants, inviteDiscussionParticipant, removeDiscussionParticipant, setDiscussionParticipantPolicy, leaveDiscussion, transferDiscussionOwner, readDiscussionRecipientCensus, commitDiscussionRecipientKeyEnvelopes } from "@/app/discussions/accessService";
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -476,10 +476,12 @@ export function registerDiscussionRoutes(app: Fastify) {
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, response: { 200: DiscussionParticipantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         reply.header('Vary', 'Accept');
+        const reviewedAudience = request.headers[DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1];
         const result = await listDiscussionParticipants({
             actorAccountId: request.userId, discussionId: request.params.discussionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             includeAudience: request.headers.accept === DISCUSSION_AUDIENCE_ACCEPT_V1,
+            ...(typeof reviewedAudience === 'string' ? { reviewedAudience } : {}),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
         if (result.value.audiencePreview) return reply.header('Cache-Control', 'no-store').send(result.value);

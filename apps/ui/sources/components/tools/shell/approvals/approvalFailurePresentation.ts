@@ -17,6 +17,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { TaskReturnEditionShareError } from '@/sync/ops/discussions/taskReturnEditionShareError';
 
 /** Live errors and durable execution failures retain the same typed outcome. */
 export function isApprovalDecisionStale(error: unknown): boolean {
@@ -50,6 +51,11 @@ export function presentApprovalFailure(
     reason: string;
     code: string | null;
 }> {
+    if (error instanceof TaskReturnEditionShareError) {
+        const title = error.title || t('artifacts.untitled');
+        const key = error.cause.errorCode === 'artifact_access_forbidden' ? 'documentOwnerOnly' : 'documentNotShared';
+        return { reason: t(`session.collaboration.discussion.reviewedAudience.${key}`, { title }), code: null };
+    }
     if (isApprovalDecisionStale(error)) {
         // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.
         const staleCause = typeof error === 'object' && error !== null && 'failureCause' in error ? error.failureCause : undefined;

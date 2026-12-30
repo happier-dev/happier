@@ -72,9 +72,11 @@ export const DiscussionRemoveParticipantResponseV1Schema = lazyZodSchema(() => z
 export type DiscussionRemoveParticipantResponseV1 = z.infer<typeof DiscussionRemoveParticipantResponseV1Schema>;
 
 export const DISCUSSION_AUDIENCE_ACCEPT_V1 = 'application/vnd.happier.discussion-audience.v1+json';
+export const DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 = 'x-happier-reviewed-discussion-audience';
 export const DiscussionReviewedAudienceV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 export const DiscussionAudiencePreviewV1Schema = lazyZodSchema(() => z.strictObject({
   reviewedAudience: z.nullable(DiscussionReviewedAudienceV1Schema),
+  matchesReviewedAudience: z.optional(z.boolean()),
   homeReadable: z.boolean(),
   namedReaders: z.array(z.strictObject({ accountId: z.string(), name: z.string() })),
   hasUnnamedReaders: z.boolean(),

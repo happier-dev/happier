@@ -2,8 +2,8 @@ import * as React from 'react';
 import { View, type TextStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
-import { DiscussionTextMessageContentV1Schema, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
-import { isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DiscussionTaskReturnEditionsPreviewV1Schema, DiscussionTextMessageContentV1Schema, readDiscussionReturnedEditions, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
+import { isDiscussionTaskReturnApproval, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { firstMarkdownProse, stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 
 import { projectDiscussionMessageReferences } from '@/components/discussions/discussionTimelineProjection';
@@ -14,6 +14,7 @@ import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { t } from '@/text';
+import type { TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
 
 /**
  * The one reading of an agent's private Discussion draft awaiting its decision: wherever the approval is
@@ -29,6 +30,9 @@ export type DiscussionDraftApproval = Readonly<{
     /** A Task's result: its title goes out with the words, and Post waits until the readers were shown. */
     returnedTask: ReturnType<typeof readDiscussionReturnedTask>;
     returnedWords: string | null;
+    returnLocalId: string | null;
+    /** Null when the private sources and the references to be posted cannot be matched. */
+    returnedEditions: readonly TaskReturnEdition[] | null;
     postLabel: string;
     declineLabel: string;
 }>;
@@ -46,12 +50,24 @@ export function readDiscussionDraftApproval(request: ApprovalRequest, labels: Dr
         ? readDiscussionReturnedTask({ producerV1: { kind: 'agent' }, content: content.data }) : null;
     const words = returnedTask && content?.success ? content.data.parts[2] : null;
     const returnedWords = words?.t === 'text' ? words.text.slice(2) : null;
+    const returnLocalId = returnedTask && operands && 'localId' in operands && typeof operands.localId === 'string'
+        ? operands.localId : null;
+    const references = readDiscussionReturnedEditions(content?.success && returnedTask ? content.data : null);
+    const preview = isDiscussionTaskReturnApproval(request) && request.v === 2
+        ? DiscussionTaskReturnEditionsPreviewV1Schema.safeParse(request.preview) : null;
+    const sources = preview?.success ? preview.data.taskReturnEditions : [];
+    const returnedEditions = sources.flatMap(source => {
+        const reference = references.find(item => item.artifactId === source.copyId);
+        return reference && source.artifactId !== source.copyId ? [{ ...source, title: reference.title }] : [];
+    });
+    const exactEditions = returnedEditions.length === sources.length && returnedEditions.length === references.length
+        && new Set(returnedEditions.map(edition => edition.copyId)).size === sources.length;
     const answer = content?.success
         ? projectDiscussionMessageReferences(returnedTask ? readDiscussionReturnedTaskWords(content.data) : content.data, labels).parts
             .map(part => typeof part === 'string' ? part : part.marker).join('').trim() || null
         : null;
     return {
-        answer, discussionId, returnedTask, returnedWords,
+        answer, discussionId, returnedTask, returnedWords, returnLocalId, returnedEditions: exactEditions ? returnedEditions : null,
         firstLine: answer === null ? null : firstMarkdownProse(answer) || stripMarkdown(answer) || null,
         postLabel: t('session.collaboration.discussion.draftReview.post'),
         declineLabel: t('session.collaboration.discussion.draftReview.decline'),

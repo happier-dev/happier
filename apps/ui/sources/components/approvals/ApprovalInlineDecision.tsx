@@ -45,7 +45,7 @@ export function useInlineApprovalDecision(
   serverId: string,
   onDecided?: (decision: ApprovalDecision) => void,
   /** What the person reviewed here beside the request; it goes with an approval. */
-  approveOptions?: Pick<ApprovalDecisionOptions, 'narrowedInput'> | null,
+  prepareApprove?: (() => Promise<Pick<ApprovalDecisionOptions, 'narrowedInput'>>) | null,
 ): InlineApprovalDecision {
   const decide = useApprovalDecisionHandler(artifact, request, sessionId, serverId);
   const [deciding, setDeciding] = React.useState<InlineApprovalDecision['deciding']>(null);
@@ -54,18 +54,19 @@ export function useInlineApprovalDecision(
   const builtIn = isTargetActionRequest(request) ? null : request;
   const review = useActionApprovalReview(builtIn, serverId);
   const answer = React.useCallback(async (decision: ApprovalDecision) => {
-    if (deciding !== null) return;
+    if (deciding !== null || decision === 'approve' && prepareApprove === null) return;
     setDeciding(decision);
     setFailure(null);
     try {
       // Only an answer the Home accepted is reported; a decision that ends without one leaves the request open.
-      if (!await decide(decision, { ...(decision === 'approve' ? approveOptions : null), onExecution: () => onDecided?.(decision) })) setFailure({ decision, cause: null });
+      const options = decision === 'approve' ? await prepareApprove?.() : undefined;
+      if (!await decide(decision, { ...options, onExecution: () => onDecided?.(decision) })) setFailure({ decision, cause: null });
     } catch (error) {
       setFailure({ decision, cause: error });
     } finally {
       setDeciding(null);
     }
-  }, [approveOptions, decide, deciding, onDecided]);
+  }, [prepareApprove, decide, deciding, onDecided]);
   const fields = React.useMemo(
     () => (builtIn && review?.simple ? review.admission?.presentation ?? describeApprovalRequestFields(builtIn) : null),
     [builtIn, review],

@@ -107,7 +107,7 @@ function Card(props: Readonly<{
   const draftApproval = useDiscussionDraftApproval(request, props.serverId);
   const taskReturn = useDiscussionTaskReturnReview(draftApproval, props.serverId);
   const inline = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId,
-    undefined, taskReturn?.approveOptions);
+    undefined, taskReturn?.prepareApprove);
   // This card shows everything a Task's result is reviewed for, so it is decided here and not on its page.
   const decision = React.useMemo(() => taskReturn && inline.review?.admission?.status === 'available'
     ? { ...inline, decidesHere: true } : inline, [inline, taskReturn]);
@@ -144,7 +144,7 @@ function Card(props: Readonly<{
     openPageLabel={t('approvals.review')}
     approveLabel={draftApproval?.postLabel}
     declineLabel={draftApproval?.declineLabel}
-    approveDisabled={taskReturn !== null && taskReturn.approveOptions === null}
+    approveDisabled={taskReturn !== null && taskReturn.prepareApprove === null}
     leading={leading}
   />;
   if (taskReturn && draftApproval) return <DiscussionTaskReturnDraft cardTestID="session-discussion-waiting-approval"

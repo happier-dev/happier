@@ -1,5 +1,7 @@
 import 'fake-indexeddb/auto';
 import '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { DiscussionPostActionInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import * as React from 'react';
 import type { View as NativeView, ViewProps } from 'react-native';
 import type { Socket } from 'socket.io-client';
@@ -26,13 +28,13 @@ import { answerDiscussionThreadForTests, createHomeGovernanceHarness, installHom
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionErrorResponseV1Schema, DiscussionExactMessagesRequestV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionSettingsResponseV1Schema, DiscussionSettingsSetRequestV1Schema } from '@happier-dev/protocol/discussions/settings';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { DiscussionProducerV1Schema, DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { buildReturnedTaskEditionPart, DiscussionProducerV1Schema, DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -3876,14 +3878,17 @@ it.each(['waiting card', 'request page'] as const)('reviews the new readers befo
         ? <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
         : <ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />}</AppPaneProvider>);
     const postControl = () => screen.findHostByTestId(post);
-    const disabled = () => postControl()?.props.accessibilityState?.disabled;
+    const unavailable = () => {
+        const props = postControl()?.props;
+        return !props || props.disabled === true || props.accessibilityState?.disabled === true || props['aria-disabled'] === true;
+    };
     const fact = (suffix: string) => {
         const node = screen.findByTestId(`${draft}-${suffix}`);
         return node ? screen.getTextContent(node) : '';
     };
     try {
         await vi.waitFor(() => {
-            expect(disabled()).toBe(true);
+            expect(unavailable()).toBe(true);
             expect(fact('task')).toContain(taskResultTitle);
             expect(fact('destination')).toContain(discussionTitle);
             expect(screen.getTextContent()).toContain(taskResultWords);
@@ -3896,7 +3901,7 @@ it.each(['waiting card', 'request page'] as const)('reviews the new readers befo
             await vi.waitFor(() => {
                 expect(fact('readers')).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: audience.name }));
                 expect(postControl()).not.toBeNull();
-                expect(disabled()).not.toBe(true);
+                expect(unavailable()).toBe(false);
             });
             await screen.pressByTestIdAsync(post);
             await vi.waitFor(() => expect(decisions[index]).toMatchObject({
@@ -3905,7 +3910,7 @@ it.each(['waiting card', 'request page'] as const)('reviews the new readers befo
             if (index === 0) {
                 await vi.waitFor(() => {
                     expect(audienceReads).toBe(2);
-                    expect(disabled()).toBe(true);
+                    expect(unavailable()).toBe(true);
                     expect(screen.getTextContent()).toContain(taskResultWords);
                 });
                 expect(fixture.messages.map(message => message.id)).toEqual(['committed-root']);
@@ -3919,6 +3924,162 @@ it.each(['waiting card', 'request page'] as const)('reviews the new readers befo
         await screen.unmount();
     }
 });
+
+it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply'] as const)(
+    'reviews the Task’s named edition before deciding (%s)', async scenario => {
+        const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
+        const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const discussionId = 'committed-thread';
+        const sessionId = 'delivery-agent';
+        const artifactId = '11111111-1111-4111-8111-111111112930';
+        const sourceId = '11111111-1111-4111-8111-111111112931';
+        const copyId = '11111111-1111-4111-8111-111111112932';
+        const refusedSourceId = '11111111-1111-4111-8111-111111112933';
+        const refusedCopyId = '11111111-1111-4111-8111-111111112934';
+        const refusedTitle = 'Supplier terms';
+        const localId = 'task-return-delivery';
+        const title = 'Delivery prices';
+        const content = taskReturnContent('delivery', 'alice');
+        const reference = { t: 'reference' as const, reference: { kind: 'happier.artifactEdition',
+            ref: `artifact-edition:${copyId}/1`, token: title, label: title } };
+        const editions = [{ artifactId: sourceId, bodyVersion: 1, copyId, kind: 'text' }];
+        const parts = [...content.parts, reference];
+        if (scenario === 'copy refused') {
+            editions.push({ artifactId: refusedSourceId, bodyVersion: 1, copyId: refusedCopyId, kind: 'text' });
+            parts.push({ t: 'reference', reference: { kind: 'happier.artifactEdition',
+                ref: `artifact-edition:${refusedCopyId}/1`, token: refusedTitle, label: refusedTitle } });
+            homes.answer(serverId, `GET /v1/artifacts/${refusedSourceId}`, {
+                status: 403, body: { error: 'artifact_access_forbidden' },
+            });
+        }
+        expect((await client.create({ creationLocalId: 'delivery-review', messageLocalId: 'delivery-root', title: 'Deliveries',
+            content: { v: 1, parts: [{ t: 'text', text: 'What did you find?' }] } })).kind).toBe('succeeded');
+        const request = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', discussionDraftReview: true, actionId: 'discussion.post', summary: 'Review the result',
+            preview: { taskReturnEditions: editions },
+            actionArgs: { discussionId, localId, content: { ...content, parts } },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                serverId, serverIdentityId, accountId: 'alice', sessionId, machineId: 'review-machine',
+                actionId: 'discussion.post', requestId: localId },
+        });
+        const store = homes.artifacts(serverId);
+        store.replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(request),
+            title: request.summary, body: JSON.stringify(request), isDecrypted: true,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice'));
+        {
+            const source = createPlainArtifactHttpFixture({
+                id: sourceId, title, rawHeader: { title, kind: 'text' }, body: 'The exact edition.', isDecrypted: true,
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice');
+            store.replaceStoredRow(source);
+            homes.answer(serverId, `GET /v1/artifacts/${sourceId}/revisions/1`, {
+                body: { bodyVersion: 1, body: source.body, createdAt: 1, sizeBytes: 18 },
+            });
+        }
+        const originalGrant = scenario === 'first Team message'
+            ? { ...roster.grants[0]!, principal: { kind: 'team' as const, teamId: 'delivery-team' } }
+            : roster.grants[0]!;
+        const laterGrant = { ...originalGrant, principal: { kind: 'account' as const, accountId: 'later' } };
+        let changed = false;
+        let comparedAudience = false;
+        homes.answer(serverId, `GET /v1/discussions/${discussionId}/participants`, { select: (_body, incoming) => {
+            const headers = new Headers(incoming.init?.headers);
+            if (headers.get('accept') !== DISCUSSION_AUDIENCE_ACCEPT_V1) return { body: roster };
+            const reviewed = headers.get(DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1);
+            if (reviewed) comparedAudience = true;
+            if (reviewed && scenario === 'audience changed') changed = true;
+            const firstTeamMessage = Boolean(reviewed && scenario === 'first Team message');
+            const removed = Boolean(reviewed && scenario === 'reader removed');
+            const receipt = changed ? 'changed' : firstTeamMessage || removed ? 'current' : 'shown';
+            const grant = changed ? laterGrant : originalGrant;
+            return { body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster, grants: scenario === 'reader removed' && !removed
+                ? [grant, roster.grants[1]!] : [grant], audiencePreview: {
+                reviewedAudience: receipt, ...(reviewed && scenario !== 'omit on older Home' ? { matchesReviewedAudience: !changed || reviewed === receipt } : {}),
+                namedReaders: [{ accountId: changed ? 'later' : 'person-0', name: changed ? 'Helena' : 'Pasqual' },
+                    { accountId: 'inherited', name: 'Inherited reader' },
+                    ...(firstTeamMessage ? [{ accountId: 'team-member', name: 'Team member' }] : [])],
+                homeReadable: true, hasUnnamedReaders: false, includesFutureTeamMembers: scenario === 'first Team message',
+            } }) };
+        } });
+        const decisions: unknown[] = [];
+        const lost = { errorCode: 'server_unreachable', error: 'server_unreachable', effectAttempted: true };
+        await answerExternalActionAccountForHome(homes, serverId, {
+            actionId: 'approval.request.decide', machineId: 'review-machine', tokenEpoch: 0, requesterInvocation: 'none',
+            failure: result => result === lost ? lost : null,
+            execute: input => {
+                decisions.push(input);
+                const narrowed = getActionSpec('discussion.post').approvalNarrowing!.narrow(
+                    request.actionArgs, (input as { narrowedInput?: unknown }).narrowedInput);
+                const post = DiscussionPostActionInputV1Schema.parse(narrowed);
+                if (!fixture.messages.some(message => message.localId === localId)) fixture.messages.push({
+                    ...fixture.messages[0]!, id: 'delivery-result', localId, seq: 2,
+                    content: { t: 'plain', v: post.content },
+                });
+                return scenario === 'lost reply' && decisions.length === 1 ? lost : { status: 'approved' };
+            },
+        });
+        const prefix = 'session-discussion-waiting-approval';
+        const screen = await renderScreen(<AppPaneProvider>
+            <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />
+        </AppPaneProvider>);
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findByTestId(`${prefix}-draft-edition-${copyId}`)).not.toBeNull();
+                expect(screen.getTextContent()).toContain(title);
+                expect(screen.getTextContent()).toContain(taskResultWords);
+                expect(screen.findHostByTestId(`${prefix}-approve`)?.props.accessibilityState?.disabled).not.toBe(true);
+            });
+            if (scenario === 'omit on older Home') await screen.pressByTestIdAsync(`${prefix}-draft-edition-${copyId}-omit`);
+            await screen.pressByTestIdAsync(`${prefix}-approve`);
+            if (scenario === 'copy refused' || scenario === 'audience changed') {
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                expect(screen.getTextContent()).toContain(taskResultWords);
+                expect(store.readPlainBody(artifactId)).toBe(JSON.stringify(request));
+                expect(decisions).toEqual([]);
+                expect(fixture.messages).toHaveLength(1);
+                if (scenario === 'copy refused') {
+                    const failure = screen.findByTestId(`${prefix}-failure`)!;
+                    expect(screen.getTextContent(failure)).toContain(refusedTitle);
+                    expect(screen.getTextContent(failure)).not.toContain('artifact_access_forbidden');
+                    expect(screen.findByTestId(`${prefix}-failure-details-toggle`)).toBeNull();
+                    expect(store.read(refusedCopyId)).toBeNull();
+                } else expect(store.read(copyId)).toBeNull();
+                if (scenario === 'audience changed') {
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Helena'));
+                    await screen.pressByTestIdAsync(`${prefix}-approve`);
+                    await vi.waitFor(() => expect(decisions).toHaveLength(1));
+                    expect(decisions[0]).toMatchObject({ narrowedInput: { reviewedAudience: 'changed' } });
+                }
+            } else {
+                await vi.waitFor(() => expect(decisions).toHaveLength(1));
+                expect(decisions[0]).toMatchObject({ narrowedInput: { reviewedAudience: 'shown' } });
+                if (scenario === 'lost reply') {
+                    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                    await screen.pressByTestIdAsync(`${prefix}-approve`);
+                    await vi.waitFor(() => expect(decisions).toHaveLength(2));
+                }
+                expect(fixture.messages.filter(message => message.localId === localId)).toHaveLength(1);
+                const posted = JSON.stringify(fixture.messages.at(-1)?.content);
+                expect(posted).toContain(taskResultWords);
+                expect(posted).not.toContain(sourceId);
+                expect(posted.includes(copyId)).toBe(scenario !== 'omit on older Home');
+                if (scenario === 'omit on older Home') {
+                    expect(comparedAudience).toBe(false);
+                }
+            }
+            if (scenario !== 'omit on older Home') {
+                expect(store.readPlainBody(copyId)).toBe('The exact edition.');
+                expect(store.readGrants(copyId).map(row => row.principal)).toEqual([(changed ? laterGrant : originalGrant).principal]);
+                expect(homes.requestsFor('/v1/artifacts').filter(request => request.method === 'POST'
+                    && (request.input as { id?: string } | null)?.id === copyId)).toHaveLength(1);
+            } else expect(store.read(copyId)).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    },
+);
 
 it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups in Discussion Details (%s)', async contents => {
     const { serverId, serverIdentityId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
@@ -3936,6 +4097,8 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
     const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
     const discussionId = 'committed-thread';
     const privateTitle = 'Review the cross-account report';
+    const postedEditionId = '11111111-1111-4111-8111-111111112940';
+    const postedEditionTitle = 'Delivery prices';
     const populated = contents === 'returned Tasks';
     expect((await client.create({ creationLocalId: 'results', messageLocalId: 'results-root', title: 'Release discussion',
         content: { v: 1, parts: [{ t: 'text', text: 'What did the checks find?' }] } })).kind).toBe('succeeded');
@@ -3950,7 +4113,10 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
             { ...fixture.messages[0]!, id: 'other-result', seq: 3, localId: null, authorAccountId: 'bob',
                 accountActor: { v: 1, accountId: 'bob', profile: null },
                 producerV1: DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId: 'report-agent' }),
-                content: { t: 'plain', v: taskReturnContent('report', 'bob', privateTitle) } },
+                content: { t: 'plain', v: { v: 1, parts: [
+                    ...taskReturnContent('report', 'bob', privateTitle).parts,
+                    buildReturnedTaskEditionPart(postedEditionId, postedEditionTitle),
+                ] } } },
             { ...fixture.messages[0]!, id: 'result-reply', seq: 4, localId: null, replyTarget: { kind: 'message', messageId: 'other-result' },
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'I can ask the haulier.' }] } } },
         );
@@ -4030,6 +4196,10 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
             expect(quote).toContain(taskResultWords);
             expect(quote).not.toContain(privateTitle);
             expect(quote).not.toContain('[');
+            const edition = 'session-discussion-message-content-other-result-returned';
+            expect(screen.getTextContent(screen.findByTestId(edition)!)).toContain(postedEditionTitle);
+            await screen.pressByTestIdAsync(edition);
+            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain(postedEditionId);
         }
         await act(async () => { pane.current!.openRight({ tabId: 'discussionDetails' }); });
         await vi.waitFor(() => expect(screen.findByTestId('discussion-details-tab')).not.toBeNull());

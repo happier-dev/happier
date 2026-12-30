@@ -2569,8 +2569,8 @@ export function createDiscussionRepository(options: Readonly<{
             const operationEpoch = captureOperation(discussionId);
             return applyLifecycleOutcome(discussionId, await client.restore(discussionId, signal), operationEpoch);
         },
-        participants: (discussionId: string, signal?: AbortSignal, includeAudience?: true): DiscussionRepositoryAccessResult<'participants'> =>
-            applyAccessOutcome(discussionId, () => client.participants(discussionId, signal, includeAudience), signal, false),
+        participants: (discussionId: string, signal?: AbortSignal, includeAudience?: true, reviewedAudience?: string): DiscussionRepositoryAccessResult<'participants'> =>
+            applyAccessOutcome(discussionId, () => client.participants(discussionId, signal, includeAudience, reviewedAudience), signal, false),
         getSettings: (discussionId: string, signal?: AbortSignal): DiscussionRepositoryAccessResult<'getSettings'> =>
             applyAccessOutcome(discussionId, () => client.getSettings(discussionId, signal), signal, false),
         setSettings: (discussionId: string, settings: Parameters<DiscussionRepositoryClient['setSettings']>[1], signal?: AbortSignal): DiscussionRepositoryAccessResult<'setSettings'> =>

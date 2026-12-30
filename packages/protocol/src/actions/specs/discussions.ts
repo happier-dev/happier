@@ -8,7 +8,7 @@ import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1
 import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import { isDiscussionTaskReturnLocalId, readDiscussionMessagePartsV1 } from '../../discussions/content.js';
+import { isDiscussionTaskReturnLocalId, readDiscussionMessagePartsV1, readDiscussionReturnedEditions, readReturnedTaskEditionPart } from '../../discussions/content.js';
 import { SessionExecutionTargetV1Schema } from '../../sessions/creation/sessionExecutionTargetV1.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
 
@@ -361,13 +361,28 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     approvalNarrowing: {
       narrow(original, choice) {
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(original);
-        const { reviewedAudience, ...extra } = readRecord(choice);
+        const { reviewedAudience, omittedEditionIds, ...extra } = readRecord(choice);
         if (!post.success || !('discussionId' in post.data) || !isDiscussionTaskReturnLocalId(post.data.localId)
           || typeof reviewedAudience !== 'string') return null;
         // The approval owner persists the validated operands and replays this narrowing on read.
-        const { reviewedAudience: _originalReceipt, ...preview } = readRecord(post.data);
-        if (Object.keys(extra).length > 0 && !sameStrictJsonValue(preview, extra)) return null;
-        const reviewed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse({ ...post.data, reviewedAudience });
+        const content = post.data.content;
+        const editions = new Set(readDiscussionReturnedEditions(content).map(edition => edition.artifactId));
+        const rechecking = Object.keys(extra).length > 0;
+        const retained = rechecking ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse({ ...extra, reviewedAudience }) : null;
+        if (retained && (!retained.success || omittedEditionIds !== undefined)) return null;
+        const retainedIds = retained?.success ? new Set(readDiscussionReturnedEditions(retained.data.content).map(edition => edition.artifactId)) : null;
+        const omissions = retainedIds ? [...editions].filter(id => !retainedIds.has(id)) : omittedEditionIds ?? [];
+        if (!Array.isArray(omissions) || omissions.some(id => typeof id !== 'string' || !editions.has(id))) return null;
+        const omitted = new Set<string>(omissions);
+        const narrowed = omitted.size && 'parts' in content
+          ? { ...content, parts: content.parts.filter(part => {
+              const edition = readReturnedTaskEditionPart(part);
+              return !edition || !omitted.has(edition.artifactId);
+            }) }
+          : content;
+        const { reviewedAudience: _originalReceipt, ...preview } = readRecord({ ...post.data, content: narrowed });
+        if (rechecking && !sameStrictJsonValue(preview, extra)) return null;
+        const reviewed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse({ ...preview, reviewedAudience });
         if (!reviewed.success || readRecord(reviewed.data).reviewedAudience !== reviewedAudience) return null;
         return reviewed.data;
       },

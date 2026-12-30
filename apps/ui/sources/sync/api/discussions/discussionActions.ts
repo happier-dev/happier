@@ -62,7 +62,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { prepareDiscussionExecutableParticipantInvitation, type DiscussionExecutableParticipantInviteInput } from './executableParticipantInvitation';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
@@ -142,10 +142,10 @@ function failure(errorCode: string) { return { ok: false as const, errorCode, er
 function refusal(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 
 async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1, input: unknown, signal?: AbortSignal, bodyOverride?: unknown,
-    accept?: string): Promise<unknown> {
+    accept?: string, reviewedAudience?: string): Promise<unknown> {
     const bound = bindDiscussionActionHttpRequestV1(actionId, input);
     const body = bodyOverride ?? bound.body;
-    return readTransportJson(options, bound.path, bound.method, body, signal, false, accept);
+    return readTransportJson(options, bound.path, bound.method, body, signal, false, accept, undefined, reviewedAudience);
 }
 
 function isReadOnlyDiscussionPostPath(path: string): boolean {
@@ -164,10 +164,12 @@ function invalidateDiscussionsConditionalCache(scope: ServerAccountScope): void 
 }
 
 async function readTransportJson(options: AdapterOptions, path: string, method: string, body: unknown, signal?: AbortSignal,
-    recipientKeyPublication = false, accept?: string, errorSchema: Pick<typeof DiscussionReactionErrorResponseV1Schema, 'safeParse'> = DiscussionErrorResponseV1Schema): Promise<unknown> {
+    recipientKeyPublication = false, accept?: string, errorSchema: Pick<typeof DiscussionReactionErrorResponseV1Schema, 'safeParse'> = DiscussionErrorResponseV1Schema,
+    reviewedAudience?: string): Promise<unknown> {
     signal?.throwIfAborted();
-    const isConditionalGet = method === 'GET' && body === undefined && !recipientKeyPublication;
-    const isMutation = !isConditionalGet && !isReadOnlyDiscussionPostPath(path);
+    const isGet = method === 'GET' && body === undefined && !recipientKeyPublication;
+    const isConditionalGet = isGet && reviewedAudience === undefined;
+    const isMutation = !isGet && !isReadOnlyDiscussionPostPath(path);
 
     if (isConditionalGet) {
         const conditionalScope = resolveHttpConditionalScope({
@@ -220,6 +222,7 @@ async function readTransportJson(options: AdapterOptions, path: string, method: 
         const headers: Record<string, string> = {
             ...(accept ? { Accept: accept } : {}),
             ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(reviewedAudience !== undefined ? { [DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1]: reviewedAudience } : {}),
         };
         const init = {
             method,
@@ -744,7 +747,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 && listRead.publicReviewArtifactId === undefined
                 && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
             const audiencePreview = actionId === 'discussion.participants.list'
-                && DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input).includeAudience === true;
+                ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) : null;
             const postAccept = actionId === 'discussion.post' || actionId === 'discussion.reply' ? DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 : undefined;
             const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal, postAccept)
                 : await readJson(dispatchOptions, actionId, input, signal, body,
@@ -752,7 +755,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         : archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
                         : messageRead ? DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1
                         : actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set' ? DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1
-                        : audiencePreview ? DISCUSSION_AUDIENCE_ACCEPT_V1 : postAccept);
+                        : audiencePreview?.includeAudience ? DISCUSSION_AUDIENCE_ACCEPT_V1 : postAccept, audiencePreview?.reviewedAudience);
             assertCurrent();
             if (actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set') {
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
@@ -1506,8 +1509,11 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         archive: (discussionId: string, signal?: AbortSignal) => run('discussion.archive', { discussionId }, signal),
         restore: (discussionId: string, signal?: AbortSignal) => run('discussion.restore', { discussionId }, signal),
         readState: (discussionId: string, lastReadSeq: number, signal?: AbortSignal) => run('discussion.read_state.set', { discussionId, lastReadSeq }, signal),
-        participants: (discussionId: string, signal?: AbortSignal, includeAudience?: true) =>
-            run('discussion.participants.list', { discussionId, ...(includeAudience ? { includeAudience } : {}) }, signal),
+        participants: (discussionId: string, signal?: AbortSignal, includeAudience?: true, reviewedAudience?: string) =>
+            run('discussion.participants.list', { discussionId,
+                ...(includeAudience ? { includeAudience } : {}),
+                ...(reviewedAudience === undefined ? {} : { reviewedAudience }),
+            }, signal),
         setParticipantPolicy: (input: DiscussionActionInputV1ById['discussion.participant.policy.set'], signal?: AbortSignal) => run('discussion.participant.policy.set', input, signal),
         invite,
         async inviteExecutableParticipant(input: DiscussionExecutableParticipantInviteInput, signal?: AbortSignal): Promise<DiscussionExecutableParticipantInviteOutcome> {

@@ -7,6 +7,7 @@ import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machi
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
 import {
   ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
   SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
@@ -85,6 +86,12 @@ describe('createApiCorsOptions', () => {
       method: 'POST',
       path: '/v1/sessions',
       headers: ['authorization', 'content-type', SESSION_LAUNCH_HEADER_V1],
+    },
+    {
+      request: 'recheck the readers of a Discussion draft',
+      method: 'GET',
+      path: '/v1/discussions/example/participants',
+      headers: ['authorization', DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1],
     },
     {
       request: 'read a Public Share transcript page with a message grant',

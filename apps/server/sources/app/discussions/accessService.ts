@@ -508,7 +508,7 @@ export async function removeDiscussionParticipantInTx(tx: Tx, input: DiscussionA
 }
 
 /** Human membership remains the grant roster; executable participants expose their actual Session identity. */
-export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput & { includeAudience?: boolean }):
+export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput & { includeAudience?: boolean; reviewedAudience?: string }):
     Promise<DiscussionResult<DiscussionParticipantsListResponseV1>> {
     const context = await readDiscussionRosterContextInTx(tx, input, input.includeAudience);
     if (!context) return discussionFailure("discussion_not_found");
@@ -535,7 +535,7 @@ export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionAc
     const audiencePreview = input.includeAudience && context.discussionRow && !context.discussionRow.archivedAt
         && context.keyReadiness && context.access.level !== 'view' && !context.plainReplyBlockedByItemMode
         ? await projectDiscussionAudiencePreviewInTx(tx, context, context.discussionRow, input.actorAccountId, grants.accountActors,
-            rows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))
+            rows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]), input.reviewedAudience)
         : undefined;
     return discussionSuccess({ ...grants, participants, ...(audiencePreview ? { audiencePreview } : {}) });
 }

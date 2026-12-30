@@ -52,6 +52,7 @@ import {
   DiscussionInviteResponseV1Schema,
   DiscussionOwnedSessionV1Schema,
   DiscussionRemoveParticipantResponseV1Schema,
+  DiscussionReviewedAudienceV1Schema,
 } from './participants.js';
 import { SessionSpawnNewResultV1Schema } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionMessageReplyMutationResultV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
@@ -129,6 +130,7 @@ export const DiscussionSettingsSetInputV1Schema = lazyZodSchema(() => z.strictOb
 export type DiscussionGetInputV1 = z.infer<typeof DiscussionGetInputV1Schema>;
 const DiscussionParticipantsListInputV1Schema = lazyZodSchema(() => z.extend(DiscussionGetInputV1Schema, {
   includeAudience: z.optional(z.literal(true)),
+  reviewedAudience: z.optional(DiscussionReviewedAudienceV1Schema),
 }));
 
 const DiscussionTaskOperandV1Schema = lazyZodSchema(() => z.strictObject({

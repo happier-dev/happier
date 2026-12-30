@@ -7,18 +7,20 @@ import {
 import { InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
 import { DiscussionPostActionInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
-import { buildMentionRefV1, MENTION_BOUNDS, parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { buildReturnedTaskEditionPart, readDiscussionReturnedEditions } from '@happier-dev/protocol/discussions/content';
+import type { DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { readTodoResponsibleAccountIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 
+import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
+import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { createArtifactEditionShare } from '@/components/sharing/documents/artifactEditionShare';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { TaskReturnEditionShareError } from './taskReturnEditionShareError';
 
-const RETURN_EDITION_KIND = 'happier.artifactEdition';
-const RETURN_EDITION_SCHEME = 'artifact-edition';
 const RETURN_BODY_VERSION = 1;
 
 type Edition = Readonly<{ artifactId: string; bodyVersion: typeof RETURN_BODY_VERSION }>;
@@ -47,29 +49,66 @@ type ReturnInput = Readonly<{
 }>;
 
 export function readReturnedTaskEdition(content: DiscussionOpenedMessageV1['content']): (Edition & { title: string }) | null {
-    if (!content || !('parts' in content)) return null;
-    const part = content.parts.find(part => part.t === 'reference' && part.reference.kind === RETURN_EDITION_KIND);
-    if (part?.t !== 'reference') return null;
-    const reference = parseMentionRefV1(part.reference.ref);
-    if (reference?.scheme !== RETURN_EDITION_SCHEME) return null;
-    const [artifactId, version, ...extra] = reference.opaque.split('/');
-    const id = ArtifactCreateIdV1Schema.safeParse(artifactId);
-    if (!id.success || extra.length || version !== String(RETURN_BODY_VERSION)) return null;
-    return { artifactId: id.data, bodyVersion: RETURN_BODY_VERSION, title: part.reference.label ?? '' };
+    return readDiscussionReturnedEditions(content)[0] ?? null;
+}
+
+type EditionShare = Parameters<typeof createArtifactEditionShare>[0];
+export type TaskReturnEdition = Readonly<Pick<EditionShare, 'artifactId' | 'bodyVersion' | 'copyId'> & {
+    title: string;
+    kind?: string;
+    mime?: string;
+}>;
+
+function recipientsOf(roster: DiscussionParticipantsListResponseV1, accountId: string): Map<string, PrincipalRefV1> {
+    const owner: PrincipalRefV1 = { kind: 'account', accountId: roster.ownerAccountId };
+    return new Map([owner, ...roster.grants.map(grant => grant.principal)].flatMap(principal =>
+        principal.kind === 'account' && principal.accountId === accountId ? [] : [[sharePrincipalKey(principal), principal] as const]));
+}
+
+/** Prepares the selected copies for the current explicit grantees covered by the review. */
+export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
+    const shares = new Map<string, ReturnType<typeof createArtifactEditionShare>>();
+    return async (input: Readonly<{
+        shown: DiscussionParticipantsListResponseV1;
+        reviewedAudience: string;
+        readCurrent: () => Promise<DiscussionClientOutcome<DiscussionParticipantsListResponseV1>>;
+        editions: readonly TaskReturnEdition[];
+        omitted: ReadonlySet<string>;
+    }>) => {
+        const refuse = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode, effectAttempted: false });
+        const current = await input.readCurrent();
+        if (current.kind === 'failed') throw { ...refuse(current.errorCode), failureCause: current.failureCause };
+        if (current.kind !== 'succeeded') throw refuse('approval_required');
+        const recipients = recipientsOf(input.shown, scope.accountId);
+        const currentRecipients = recipientsOf(current.value, scope.accountId);
+        if (current.value.audiencePreview?.matchesReviewedAudience !== true
+            || [...currentRecipients.keys()].some(key => !recipients.has(key))) {
+            throw refuse('discussion_audience_changed');
+        }
+        const shareRecipients = [...currentRecipients.values()];
+        for (const { artifactId, bodyVersion, copyId, title, kind, mime } of input.editions) {
+            if (input.omitted.has(copyId)) continue;
+            const share = shares.get(copyId) ?? createArtifactEditionShare({
+                artifactId, bodyVersion, copyId, scope, shown: { title, rawHeader: { kind, mime } },
+            });
+            shares.set(copyId, share);
+            const result = await share.share({ recipients: shareRecipients, signedInLink: false });
+            if (result.kind === 'refused') throw new TaskReturnEditionShareError(title, result.failure);
+            if (result.kind === 'unknown') throw result.failure;
+        }
+        return { narrowedInput: { reviewedAudience: input.reviewedAudience,
+            ...(input.omitted.size ? { omittedEditionIds: [...input.omitted] } : {}) } };
+    };
 }
 
 export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal): Promise<ReturnResult> {
     const { scope, task, edition, copyId, localId } = input;
     const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal } as const;
     const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
-    const title = edition.shown.title?.normalize('NFC').trim() ?? '';
-    const label = title.length > MENTION_BOUNDS.maxLabelChars
-        ? `${title.slice(0, MENTION_BOUNDS.maxLabelChars - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : title;
-    const ref = buildMentionRefV1(RETURN_EDITION_SCHEME, `${copyId}/${RETURN_BODY_VERSION}`);
     const post = DiscussionPostActionInputV1Schema.safeParse({
         anchorTask, localId, content: { v: 1, parts: [
             { t: 'text', text: input.text.normalize('NFC') },
-            { t: 'reference', reference: { kind: RETURN_EDITION_KIND, ref, token: label || ref, ...(label ? { label } : {}) } },
+            buildReturnedTaskEditionPart(copyId, edition.shown.title ?? undefined),
         ] },
     });
     const copy: Edition = { artifactId: copyId, bodyVersion: RETURN_BODY_VERSION };

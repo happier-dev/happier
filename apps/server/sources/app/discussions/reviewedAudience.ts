@@ -90,7 +90,7 @@ async function readAudienceInTx(tx: Tx, context: DiscussionContext, row: Discuss
 }
 
 export async function projectDiscussionAudiencePreviewInTx(tx: Tx, context: DiscussionContext, row: DiscussionRow,
-    accountId: string, actors: DiscussionAccessGrantsListResponseV1['accountActors'], sessionIds: string[]):
+    accountId: string, actors: DiscussionAccessGrantsListResponseV1['accountActors'], sessionIds: string[], reviewedToken?: string):
     Promise<DiscussionAudiencePreviewV1> {
     const current = await readAudienceInTx(tx, context, row);
     const reviewLinkState = row.ownerAccountId === accountId ? current?.reviewLinkState : undefined;
@@ -116,6 +116,9 @@ export async function projectDiscussionAudiencePreviewInTx(tx: Tx, context: Disc
             sessionIds,
             reviewLinkDigest: reviewLinkDigests[current.reviewLinkState],
         } satisfies z.infer<typeof AudienceReceipt>))) : null,
+        ...(reviewedToken !== undefined ? {
+            matchesReviewedAudience: current !== null && await allowsReviewedDiscussionAudienceInTx(tx, context, row, accountId, reviewedToken, [], current),
+        } : {}),
         homeReadable: context.storageMode === 'plain',
         namedReaders,
         ...(reviewLinkState && reviewLinkState !== 'closed' ? { publicReviewReplies: reviewLinkState } : {}),
@@ -133,14 +136,15 @@ function hasNoUnreviewedMembers(current: readonly string[], known: readonly stri
 }
 
 export async function allowsReviewedDiscussionAudienceInTx(tx: Tx, context: DiscussionContext, row: DiscussionRow,
-    accountId: string, token: string, addressedSessionIds: readonly string[]): Promise<boolean> {
+    accountId: string, token: string, addressedSessionIds: readonly string[],
+    currentAudience?: NonNullable<Awaited<ReturnType<typeof readAudienceInTx>>>): Promise<boolean> {
     let reviewed: z.infer<typeof AudienceReceipt>;
     try {
         reviewed = AudienceReceipt.parse(JSON.parse(decryptString(sealPath(row.id, accountId), decodeBase64(token))));
     } catch {
         return false;
     }
-    const current = await readAudienceInTx(tx, context, row);
+    const current = currentAudience ?? await readAudienceInTx(tx, context, row);
     if (!current || (current.homeReadable && !reviewed.homeReadable)) return false;
     if (current.reviewLinkState !== 'closed' && reviewLinkDigests[current.reviewLinkState] !== reviewed.reviewLinkDigest
         && (current.reviewLinkState === 'everyone' || reviewLinkDigests.everyone !== reviewed.reviewLinkDigest)) return false;

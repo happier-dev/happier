@@ -43,7 +43,11 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
         capturedInlineReferences = undefined;
     });
 
-    it('keeps the posted title and words without a Task link when the reader lacks Task access', async () => {
+    it('keeps the posted title, words and edition links without a Task link when the reader lacks Task access', async () => {
+        const copies = [
+            { artifactId: '11111111-1111-4111-8111-111111112933', title: 'Delivery prices' },
+            { artifactId: '11111111-1111-4111-8111-111111112934', title: 'Delivery regions' },
+        ];
         const screen = await renderScreen(<DiscussionMessageContent
             serverId="srv-1"
             resolveTaskSource={() => null}
@@ -55,6 +59,10 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
                     { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-id', 'task-owner') } },
                     { t: 'text', text: '[Task title at finish](https://example.test/task)' },
                     { t: 'text', text: '\n\nThe returned words.' },
+                    ...copies.map(({ artifactId, title }) => ({ t: 'reference' as const, reference: {
+                        kind: 'happier.artifactEdition', ref: buildMentionRefV1('artifact-edition', `${artifactId}/1`),
+                        token: title, label: title,
+                    } })),
                 ] },
             }}
         />);
@@ -65,6 +73,12 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
         expect(markdown).toContain('The returned words.');
         expect(capturedInlineReferences).toBeUndefined();
         expect(routerPushSpy).not.toHaveBeenCalled();
+        for (const [index, copy] of copies.entries()) {
+            expect(screen.getTextContent()).toContain(copy.title);
+            const testId = 'session-discussion-message-content-returned-task-returned' + (index === 0 ? '' : `-${index}`);
+            await screen.pressByTestIdAsync(testId);
+            expect(routerPushSpy).toHaveBeenLastCalledWith(artifactViewRoute(copy.artifactId, { serverId: 'srv-1', bodyVersion: 1 }));
+        }
     });
 
     it('classifies public community pack refs and rejects private Artifact UUID packs', () => {
