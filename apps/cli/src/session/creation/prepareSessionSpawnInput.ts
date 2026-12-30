@@ -286,7 +286,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         : selected.placement.value && !retainsReviewedMachineTarget ? { sessionPlacement: selected.placement.value } : {}),
       ...(connectedServices ? { connectedServices } : {}),
     });
-    const defaults = { context: completeContext, multiProviderPool,
+    const defaults = { context: completeContext, multiProviderPool, startProvenance: decision.provenance,
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
       ...(memberSnapshot ? { [sessionCreationAccountSettingsContext]: memberSnapshot } : {}),
       ...(documents?.preset ? { [sessionCreationLaunchPreset]: documents.preset } : {}),

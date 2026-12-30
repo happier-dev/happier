@@ -17,6 +17,7 @@ import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '
 
 export type SessionStartDocumentsV1 = Readonly<{
   preset?: AiLaunchProfile;
+  presetSource?: 'project' | 'personal-project';
   row?: SessionStartRowV1;
   role?: ResolvedRoleV1;
   crewId?: string;
@@ -111,6 +112,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       checkout: input.checkoutCreationDraft === undefined ? undefined : input.checkoutCreationDraft ? 'create_worktree' : 'reuse_workspace',
     },
     preset,
+    presetSource: facts.documents?.presetSource,
     row,
     role: role && { ok: true, selection: role },
     parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },

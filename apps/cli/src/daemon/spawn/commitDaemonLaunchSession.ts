@@ -638,6 +638,7 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     initialTriggers: _initialTriggers,
     preparedFinalSessionId: _preparedFinalSessionId,
     initialTitle: _initialTitle,
+    startProvenance: _startProvenance,
     authoringOrigin: _authoringOrigin,
     identity: _initialIdentity,
     memoryEnabled: _initialMemoryEnabled,

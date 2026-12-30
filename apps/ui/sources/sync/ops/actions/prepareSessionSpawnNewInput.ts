@@ -167,6 +167,6 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(connectedServices ? { connectedServices } : {}),
         });
         context.onSessionCreationPrepared?.({ agentTarget: exact.agentTarget, executionTarget: exact.executionTarget });
-        return { input: projectSessionSpawnNewActionInputV2(exact), defaults };
+        return { input: projectSessionSpawnNewActionInputV2(exact), defaults: { ...defaults, startProvenance: selection.provenance } };
     };
 }

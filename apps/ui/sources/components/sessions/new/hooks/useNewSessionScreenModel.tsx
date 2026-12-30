@@ -5281,6 +5281,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
         selectedProfileId,
+        selectedProfileInheritsProjectDefault: selectedProfileId !== null && !authoredSelectedProfileId,
         profileMap,
         requireConnectedAccountDefaultsReady,
         onHomeCloudAccountRequired: cloudAccountMissing ? openCloudAccountPicker : undefined,

@@ -6931,6 +6931,7 @@ export class ApiMachineClient {
         return {
             ...negotiatedCapabilities,
             sessionSpawnPlacementOrigin: { protocolVersions: [1] },
+            sessionStartProvenance: { protocolVersions: [1] },
             sessionSpawnAuthoringOrigin: { protocolVersions: [1] },
         };
     }

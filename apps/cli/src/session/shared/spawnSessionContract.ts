@@ -132,6 +132,7 @@ export function deserializeNativeForkSourceV1(value: string): NativeForkSource {
  */
 export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Birth-only private provenance; never an existing Session mutation. */
+  startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   /** Authored Session ceiling, committed before the native runner opens. */
   workspaceWrites?: 'allow' | 'deny';

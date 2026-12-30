@@ -440,6 +440,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   resume?: string;
   connectedServices?: unknown;
   connectedServicesUpdatedAt?: number;
+  startProvenance?: NonNullable<SessionBirthMetadataFieldsV1['work']>['sessionStartProvenanceV1'];
   initialSessionRolesV1?: SessionRolesV1;
   capabilitySelection?: SessionCapabilitySelectionV1;
   initialTitle?: string;
@@ -641,7 +642,10 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
         ...(options.connectedServices ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(options.connectedServices) } : {}),
         ...(options.connectedServicesUpdatedAt !== undefined ? { connectedServicesUpdatedAt: options.connectedServicesUpdatedAt } : {}),
         ...(input.materializationIdentity ? { connectedServiceMaterializationIdentityV1: input.materializationIdentity } : {}),
-        ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: SessionRolesV1Schema.parse(options.initialSessionRolesV1) } } : {}),
+        ...(options.initialSessionRolesV1 || options.startProvenance ? { work: {
+        ...(options.initialSessionRolesV1 ? { sessionRolesV1: SessionRolesV1Schema.parse(options.initialSessionRolesV1) } : {}),
+        ...(options.startProvenance ? { sessionStartProvenanceV1: options.startProvenance } : {}),
+    } } : {}),
     };
     // Only copy identities representable in owner metadata. Cloud admission also accepts longer opaque IDs.
     if (options.resume !== undefined && isCloudRuntimeDescriptor(options.runtimeDescriptorV1)

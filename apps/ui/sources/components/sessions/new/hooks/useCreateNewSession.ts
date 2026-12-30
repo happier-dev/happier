@@ -546,6 +546,7 @@ export function useCreateNewSession(params: Readonly<{
     /** `null` starts in the folder itself; `undefined` leaves it to the Preset or Crew this start names. */
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     selectedProfileId: string | null;
+    selectedProfileInheritsProjectDefault?: boolean;
     profileMap: Map<string, AIBackendProfile>;
 
 
@@ -2518,7 +2519,7 @@ export function useCreateNewSession(params: Readonly<{
                 agentTarget: keepsConfiguredAgent ? agentTarget : poolSuppliesLaunchRoute || inheritsStartAgent
                     ? current.authoringDraft?.agentTarget ?? null : agentTarget,
                 transcriptStorage: current.transcriptStorage ?? null,
-                profileId: current.selectedProfileId ?? '',
+                profileId: current.selectedProfileInheritsProjectDefault ? '' : current.selectedProfileId ?? '',
                 authoredAgentChoice: current.authoringDraft?.authoredAgentChoice,
                 keepRunningAsBot: current.authoringDraft?.keepRunningAsBot,
                 approvalProfileId: current.authoringDraft?.approvalProfileId,

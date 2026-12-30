@@ -65,6 +65,7 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     sessionPendingResetStart: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawn: z.optional(MachineSessionSpawnProtocolCapabilityV1Schema),
     sessionSpawnPlacementOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    sessionStartProvenance: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawnAuthoringOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
     pluginWebhookClaim: z.optional(MachineOperationProtocolCapabilityV1Schema),
     /** Exact parent-PAT plus installation-signed downstream request support. */

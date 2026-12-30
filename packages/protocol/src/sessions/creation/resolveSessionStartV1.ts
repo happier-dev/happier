@@ -31,6 +31,7 @@ import type { SessionSetupBodyV1, SessionPresetStartsAsV1Schema } from './sessio
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from './sessionPlacementSelectionV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import type { SessionStartProvenanceV1 } from './sessionStartProvenanceV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 
 /** Computed by the caller's Agent catalog. key includes a configured definition when present. */
@@ -172,6 +173,7 @@ export type ResolveSessionStartV1Input = Readonly<{
   initialTriggers?: readonly SessionInitialTriggerV1[];
   suppressInheritedAutomations?: boolean;
   preset?: SessionStartPresetV1;
+  presetSource?: 'project' | 'personal-project';
   row?: SessionStartRowV1;
   role?: Readonly<{ ok: true; selection: ResolvedRoleV1; settings?: LeveledSettingChoicesV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
   /** The existing inheritance owner supplies only the facets this start is entitled to inherit. */
@@ -319,26 +321,33 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const connected = setupConnectedServices.complete(active.connectedServices,
       new Set(composer.connectedServices?.map(binding => qualifiedPurposeKey(binding.purpose))));
     if (!connected.ok) return connected;
-    const startSource = (source: ManagedDefaultDecision<unknown>['source']) =>
-      source === 'request' ? 'composer' as const : source === 'crew-row' ? 'row' as const : source;
-    const provenance = {
-      profileId: preset?.id,
-      target: active.agentTarget.value ? startSource(active.agentTarget.source) : 'account',
-      model: startSource(active.model.source),
-      permission: startSource(active.permissionMode.source),
-      approval: startSource(active.approvalProfileId.source),
-      placement: startSource(active.placement.source),
-    };
     // The parent's folder exists only on the parent's own Machine.
     const startsOnParentMachine = active.placement.value?.kind === 'machine'
       && active.placement.value.target.machineId === parent?.executionTarget?.machineId;
-    const directory = composer.directory ?? resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)
-      ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? (startsOnParentMachine ? parent?.directory : undefined) ?? account.directory;
+    const directory = choice(['composer', composer.directory],
+      ['preset', resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)],
+      ['row', resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement)],
+      ['parent', startsOnParentMachine ? parent?.directory : undefined], ['account', account.directory]);
     // Only what the start itself asks for: its Machine refuses that when it can't, and follows a saved choice when it can.
     const { transcriptStorage } = composer;
     const configuration = choice<AgentSessionConfigurationSnapshotV1 | null>(
       ['composer', composer.configuration], ['preset', setUpConfiguration(preset)], ['row', setUpConfiguration(row)],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);
+    const startSource = (source: ManagedDefaultDecision<unknown>['source'] | StartSelectionSourceV1) =>
+      source === 'request' ? 'composer' : source === 'crew-row' ? 'row'
+        : source === 'preset' ? input.presetSource ?? source : source;
+    const provenance: SessionStartProvenanceV1 = {
+      ...(preset ? { profileId: preset.id } : {}),
+      target: (active.agentTarget.value ? startSource(active.agentTarget.source) : undefined) ?? 'account',
+      model: active.model.value === undefined && account.modelSelection !== undefined ? 'account' : startSource(active.model.source),
+      permission: active.permissionMode.value === undefined && account.permissionMode !== undefined
+        ? 'account' : startSource(active.permissionMode.source),
+      approval: active.approvalProfileId.value === undefined && account.approvalProfileId !== undefined
+        ? 'account' : startSource(active.approvalProfileId.source),
+      placement: startSource(active.placement.source),
+      ...(directory ? { directory: startSource(directory.source) } : {}),
+      ...(configuration ? { configuration: startSource(configuration.source) } : {}),
+    };
     const unset = { value: null, updatedAtMs: 0 };
     const configured = configuration?.value;
     const effort = roleEngine?.effort;
@@ -358,7 +367,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
-      directory, sessionPlacement: active.placement.value, transcriptStorage,
+      directory: directory?.value, sessionPlacement: active.placement.value, transcriptStorage,
       checkout: readSessionStartCheckoutChoiceV1({ composer: composer.checkout, preset: preset?.checkout, row: row?.checkout })?.value,
       capabilitySelection: resolveCapabilities(sameParentTarget), projectContext: input.projectContext,
       initialToolCalls: preset?.toolCalls ?? row?.toolCalls,

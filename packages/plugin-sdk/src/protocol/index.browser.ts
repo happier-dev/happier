@@ -362,7 +362,7 @@ export { readOwnedAccountNoticeHeaderV1 } from './accountNotice.js';
 export { readOwnedNoticeArtifactV1 } from './accountNotice.js';
 export { readPaddedBase64DecodedLength } from './encoding.js';
 export { resolveAccountDisplayLabelV1 } from './discussionContent.js';
-export { resolveLaunchProfilePlacementDirectoryIntentV1 } from './launchProfilePreferences.js';
+export { readSessionStartCheckoutChoiceV1, resolveLaunchProfilePlacementDirectoryIntentV1 } from './launchProfilePreferences.js';
 export { selectCurrentPreviewEnvironmentsV1 } from './deployment.js';
 export { selectPublicTelemetryCollectorDomainV1 } from './deployment.js';
 export { tryReadGitHubChannelRepositoryCredentialSelectionV1 } from './githubChannels.js';

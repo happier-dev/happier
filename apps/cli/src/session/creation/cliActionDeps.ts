@@ -1762,6 +1762,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(placementOrigin && placementOriginSupported ? { placementOrigin } : {}),
           ...(managedTargetPlacement ? { managedTargetPlacement } : {}),
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
+          ...(context?.sessionCreationDefaults?.startProvenance ? { startProvenance: context.sessionCreationDefaults.startProvenance } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
           ...(profileId ? { profileId } : {}),
           ...(profileId && input.admittedInput?.profileRevision ? { profileRevision: input.admittedInput.profileRevision } : {}),

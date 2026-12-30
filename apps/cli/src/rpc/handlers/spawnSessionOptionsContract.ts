@@ -1,3 +1,4 @@
+import { SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { z } from 'zod/mini';
@@ -213,6 +214,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
   managedTargetPlacement: z.optional(SessionManagedTargetPlacementV1Schema),
   initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  startProvenance: z.optional(asHostProtocolZod(SessionStartProvenanceV1Schema)),
   authoringOrigin: z.optional(asHostProtocolZod(PluginUiNewSessionSeedOriginV1Schema)),
   identity: z.optional(asHostProtocolZod(SessionIdentityAdditionsV1Schema)),
   memoryEnabled: z.optional(z.boolean()),
@@ -437,6 +439,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'placementOrigin',
   'managedTargetPlacement',
   'initialTitle',
+  'startProvenance',
   'authoringOrigin',
   'identity',
   'memoryEnabled',

@@ -362,14 +362,14 @@ export async function prepareSessionStartActionInvocationV1(
     const { input: prepared, defaults } = await prepare(input, context, documents, async managed => {
         if (!input.projectContext || input.profileId || input.roleId || input.crewId || input.crewRowId
             || input.keepRunningAsBot || input.discussionParticipant || documents?.row) return undefined;
-        const presetId = resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId.value;
+        const { value: presetId, source } = resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId;
         if (!presetId) return undefined;
         const projectInput = { ...input, profileId: presetId };
         const opened = await openPersonSessionStartV1(projectInput, deps, context);
         if (!opened.ok) throw refuseDefault(opened);
         openedContext = opened.context;
-        openedDocuments = opened.documents;
-        return { input: projectInput, documents: opened.documents };
+        openedDocuments = { ...opened.documents, presetSource: source === 'personal-project' ? source : 'project' };
+        return { input: projectInput, documents: openedDocuments };
     }, readList => {
         if (openedContext.admittedSessionRolesV1?.crew) return;
         pendingRoster = beginRoster(readList);

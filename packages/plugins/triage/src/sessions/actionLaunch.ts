@@ -1,7 +1,7 @@
 import type { TriageSelectedWorkspaceScopeV1 } from '@happier-dev/triage-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 } from '@happier-dev/triage-protocol/v1';
-import { resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from '@happier-dev/plugin-sdk/protocol';
+import { readSessionStartCheckoutChoiceV1, resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
     resolveTriageLaunchPlacementV1,
     resolveTriageLaunchCandidatesV1,
@@ -77,6 +77,12 @@ export type TriageActionCheckoutResolutionV1 =
     /** `repository` with a profile that asks: the reader picks at the surface. */
     | 'ask';
 
+const repositoryCheckoutByPreference = {
+    create_worktree: 'createWorktree',
+    reuse_workspace: 'reuseWorkspace',
+    ask: 'ask',
+} as const satisfies Record<TriageProfileCheckoutPreferenceV1, TriageActionCheckoutResolutionV1>;
+
 export function resolveTriageActionCheckoutV1(
     workspaceMode: TriageWorkspaceModeV1,
     profile?: TriageActionProfilePreferencesV1,
@@ -87,13 +93,8 @@ export function resolveTriageActionCheckoutV1(
     // reference-only action has none at all.
     if (workspaceMode === 'reference_only') return 'none';
     if (workspaceMode === 'pull_request') return 'preparedReviewWorkspace';
-    switch (profile?.checkout) {
-        case 'create_worktree': return 'createWorktree';
-        case 'ask': return 'ask';
-        // An absent preference reuses the selected project's own checkout,
-        // which is exactly what `repository` has always materialized.
-        default: return 'reuseWorkspace';
-    }
+    const checkout = readSessionStartCheckoutChoiceV1({ preset: profile?.checkout });
+    return checkout ? repositoryCheckoutByPreference[checkout.value] : 'reuseWorkspace';
 }
 
 export type TriageActionPlacementV1 =

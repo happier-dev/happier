@@ -1795,11 +1795,26 @@ describe('useCreateNewSession permission seeding', () => {
         retirePresentationNotice();
     });
 
-    it.each(['mixed', 'copied', 'skipped', 'unchanged'] as const)(
-        'carries real Git copy receipts through Session spawn into noninterrupting notices: %s',
-        async (kind) => {
+    it.each([
+        { kind: 'mixed', boundary: 'Git copy receipt' }, { kind: 'copied', boundary: 'Git copy receipt' },
+        { kind: 'skipped', boundary: 'Git copy receipt' }, { kind: 'unchanged', boundary: 'Git copy receipt' },
+        { kind: 'code', boundary: 'Session start facts' }, { kind: 'project', boundary: 'Session start facts' },
+    ] as const)(
+        'carries real $boundary through New Session: $kind',
+        async ({ kind }) => {
         const { useCreateNewSession, sessionSpawnNewRpcSpy, modalAlertSpy, servePersistedSession,
-            fetchSpy, renderWithActionExecutor, spawnActions } = await setupUseCreateNewSessionHarness();
+            fetchSpy, renderWithActionExecutor, spawnActions, seedProfile, storage } = await setupUseCreateNewSessionHarness();
+        const isSend = kind === 'code' || kind === 'project';
+        const projectContext = kind === 'project' ? { projectRef: { serverId: 'server-a', projectKey: 'project-a' },
+            sourceRef: { serverId: 'server-a', sourceId: 'source-a' } } : undefined;
+        const project = { ...createCompatibleTestProfile('project-preset'), defaultPermissionMode: 'read-only' as const };
+        const recent = { ...createCompatibleTestProfile('last-used-preset'), defaultPermissionMode: 'plan' as const };
+        if (isSend) {
+            await seedProfile(project);
+            await seedProfile(recent);
+            storage.getState().applyAuthoringMemory({ lastUsedProfile: recent.id });
+            expect(storage.getState().authoringMemory.lastUsedProfile).toBe(recent.id);
+        }
         const { execFileSync } = await import('node:child_process');
         const { mkdir, mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
@@ -1811,11 +1826,12 @@ describe('useCreateNewSession permission seeding', () => {
         const { createCliActionDeps } = await import('../../../../../../cli/src/session/actions/createCliActionDeps');
         const { createActionSettingsProvider } = await import('../../../../../../cli/src/settings/actionsSettingsProvider');
         const { prepareSessionCreationTarget } = await import('../../../../../../cli/src/session/creation/prepareSessionCreationTarget');
+        const { registerSessionCreationDirectoryPreflightRpc } = await import('../../../../../../cli/src/session/creation/registerSessionCreationTargetPreparationRpc');
         const { createScmBackendRegistry } = await import('../../../../../../cli/src/scm/registry');
         const { createRegisteredScmBackendAdapter } = await import('../../../../../../cli/src/scm/pluginBackends/registeredScmBackendAdapter');
         const { createGitScmBackendRuntimeRegistration } = await import('../../../../../../../packages/plugins/scm-git/src/backend');
         const { createScmHostingProviderRuntimeServicesForTest } = await import('../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support');
-        const { accountSettingsParse, createActionExecutor, SessionSpawnNewResultV1Schema } = await import('@happier-dev/protocol');
+        const { accountSettingsParse, createActionExecutor, SessionSpawnNewResultV1Schema, SessionCurrentProjectionRecordV1Schema, projectSessionOwnerCompatibilityViewV1 } = await import('@happier-dev/protocol');
         const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { buildCommittedLaunchMetadata } = await import('../../../../../../cli/src/agent/runtime/createSessionMetadata');
         const { buildSessionMetadataEnvelopeCreateFields } = await import('../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields');
@@ -1830,6 +1846,8 @@ describe('useCreateNewSession permission seeding', () => {
         let boundKey: string | null = null;
         let prepared: Awaited<ReturnType<typeof prepareSessionCreationTarget>> | undefined;
         let physicalLaunchDirectory: string | undefined;
+        let firstInput: string | undefined;
+        let firstPermission: string | undefined;
         const originalNoticeKeys = new Set(readPresentationNotices().map(notice => notice.key));
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-plain' })).toString('base64url')}.signature`, encryption: null };
         const registration = createGitScmBackendRuntimeRegistration();
@@ -1843,8 +1861,21 @@ describe('useCreateNewSession permission seeding', () => {
         })]);
         // Home HTTP/persistence and the physical runner are genuine boundaries.
         // Every checkout, preparation and final spawn-result mapper stays real.
+        const preparationHandlers: import('../../../../../../cli/src/api/rpc/types').RpcHandlerMap = new Map();
+        registerSessionCreationDirectoryPreflightRpc({
+            rpcHandlerManager: { registerHandler: (method, handler) => { preparationHandlers.set(method, handler); } },
+            prepare: async input => {
+                prepared = await prepareSessionCreationTarget({ ...input, scmRegistry });
+                return prepared;
+            },
+        });
         const readHome = async (url: string) => {
             const path = new URL(String(url)).pathname;
+            if (kind === 'project' && path === '/v1/projects/sources/source-a') return { status: 200, data: {
+                ok: true, source: { id: 'source-a', name: 'Project A', revision: 1,
+                    owner: { kind: 'account', accountId: 'account-plain' }, audience: [], createdByAccountId: 'account-plain' },
+                canManage: true, sessionDefaults: { revision: 1, defaults: { startAsPresetId: project.id } },
+            } };
             if (path === '/v1/machines/m1') return { status: 200, data: { machine: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-plain' }) } };
             if (path === `/v1/access-keys/${sessionId}/m1`) return { status: 200, data: { accessKey: boundKey ? { data: boundKey } : null } };
             if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: persisted } };
@@ -1856,6 +1887,12 @@ describe('useCreateNewSession permission seeding', () => {
         };
         const writeHome = async (url: string, raw: unknown) => {
             const path = new URL(String(url)).pathname;
+            if (isSend && path === `/v2/sessions/${sessionId}/pending`) {
+                const pending = raw as { localId: string; content?: { t: string; v?: { role: string; content?: { text?: string } } } };
+                if (pending.content?.t !== 'plain' || pending.content.v?.role !== 'user') throw new Error('Expected plaintext user input');
+                firstInput = pending.content.v.content?.text;
+                return { status: 200, data: { didWrite: true, message: { localId: pending.localId } } };
+            }
             if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: persisted ? [persisted] : [] } };
             if (path === `/v1/access-keys/${sessionId}/m1`) {
                 if (!raw || typeof raw !== 'object' || typeof Reflect.get(raw, 'data') !== 'string') throw new Error('Missing real Machine binding');
@@ -1875,7 +1912,11 @@ describe('useCreateNewSession permission seeding', () => {
         });
         // Machine RPC is the Home/network boundary. A direct-target port does
         // not bypass authenticated ingress for every readiness child method.
-        const invokeMachineBoundary = async (method: string): Promise<unknown> => {
+        const invokeMachineBoundary = async (method: string, payload: unknown): Promise<unknown> => {
+                    const handlePreparation = preparationHandlers.get(method);
+                    if (handlePreparation) return handlePreparation(payload, {
+                        signal: new AbortController().signal, callerAuthority: 'present_user',
+                    });
                     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
                         protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
                             codex: { id: 'codex', title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
@@ -1887,9 +1928,9 @@ describe('useCreateNewSession permission seeding', () => {
                     throw new Error(`Unexpected Machine boundary method ${method}`);
         };
         const exactMachineRpcSpy = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request =>
-            await invokeMachineBoundary(request.method));
+            await invokeMachineBoundary(request.method, request.request));
         const ordinaryMachineRpcSpy = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async request =>
-            await invokeMachineBoundary(request.method));
+            await invokeMachineBoundary(request.method, request.request));
         try {
             await mkdir(repo);
             git('init', '-b', 'main');
@@ -1898,7 +1939,7 @@ describe('useCreateNewSession permission seeding', () => {
             await writeFile(join(repo, '.gitignore'), '.env.*\n');
             await writeFile(join(repo, 'tracked.txt'), 'tracked\n');
             git('add', '.'); git('commit', '-m', 'initial');
-            if (kind !== 'unchanged') {
+            if (!isSend && kind !== 'unchanged') {
                 await writeFile(join(repo, '.env.one'), 'private one\n');
                 await writeFile(join(repo, '.env.two'), 'private two\n');
                 await writeFile(join(repo, '.worktreeinclude'), kind === 'mixed'
@@ -1919,6 +1960,7 @@ describe('useCreateNewSession permission seeding', () => {
                     spawnedSession: { spawn: async request => {
                         if (request.type === 'resume-session') throw new Error('Expected fresh physical Session launch');
                         physicalLaunchDirectory = request.directory;
+                        firstPermission = request.permissionMode;
                         expect(request.existingSessionId).toBeUndefined();
                         // The native launch boundary creates the fresh Session before reporting its outcome.
                         const fields = buildSessionMetadataEnvelopeCreateFields({
@@ -1973,17 +2015,27 @@ describe('useCreateNewSession permission seeding', () => {
                 selectedMachineId: 'm1',
                 selectedPath: repo,
                 selectedMachine: createMachineFixture({ id: 'm1' }),
-                checkoutCreationDraft: {
+                checkoutCreationDraft: isSend ? undefined : {
                     kind: 'git_worktree',
                     displayName: `copy-witness-${kind}`,
                     baseRef: 'main',
                 },
                 setIsCreating: vi.fn(),
                 setIsResumeSupportChecking: vi.fn(),
-                selectedProfileId: null,
-                profileMap: new Map(),
+                selectedProfileId: kind === 'project' ? project.id : null,
+                selectedProfileInheritsProjectDefault: kind === 'project',
+                profileMap: new Map([[project.id, project], [recent.id, recent]]),
+                permissionModeExplicit: kind === 'code',
+                ...(projectContext ? {
+                    startDefaultsLeaveOpen: { agent: true, model: true },
+                    authoringDraft: buildNewSessionAuthoringDraftFromTempData({ prompt: '', agentType: 'codex', projectContext }),
+                    managedDefaultsContext: buildManagedSessionDefaultsContext({ context: {
+                        projectSourceDefaults: { sourceId: 'source-a', owner: { kind: 'account', accountId: 'account-plain' },
+                            defaults: { startAsPresetId: project.id } },
+                    } }),
+                } : {}),
                 agentType: 'codex',
-                permissionMode: 'acceptEdits' as unknown as PermissionMode,
+                permissionMode: (isSend ? 'default' : 'acceptEdits') as PermissionMode,
                 modelMode: 'default' as ModelMode,
                 promptStore: createNewSessionPromptStore('Ship the scoped follow-up fix'),
                 resumeSessionId: '',
@@ -2004,7 +2056,7 @@ describe('useCreateNewSession permission seeding', () => {
         await renderWithActionExecutor(React.createElement(Test));
 
         await act(async () => {
-            await handleCreateSession?.({ initialMessage: 'skip' });
+            await handleCreateSession?.(isSend ? undefined : { initialMessage: 'skip' });
         });
 
 
@@ -2013,6 +2065,25 @@ describe('useCreateNewSession permission seeding', () => {
                 result, prepared: prepared?.ok, physicalLaunchReached: physicalLaunchDirectory !== undefined,
             })).toMatchObject({ type: 'success', sessionId });
             expect(spawnActions.at(-1)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+            if (isSend) {
+                expect(firstInput).toBe('Ship the scoped follow-up fix');
+                expect(result).toMatchObject({ initialInput: { status: 'accepted' } });
+                const { data } = await readHome(`https://server-a.test/v2/sessions/${sessionId}`);
+                const row = SessionCurrentProjectionRecordV1Schema.parse(data.session);
+                if (row.ownerMetadata?.t !== 'plain' || !row.metadata) throw new Error('Expected persisted plaintext owner metadata');
+                const metadata = projectSessionOwnerCompatibilityViewV1({
+                    sharedMetadata: JSON.parse(row.metadata), ownerMetadata: row.ownerMetadata.v,
+                });
+                expect(firstPermission).toBe(kind === 'project' ? 'read-only' : 'default');
+                expect(metadata?.sessionCreationCorrespondenceV1?.recipe.requestedPermissionMode).toBe(firstPermission);
+                expect(metadata?.work).toMatchObject({
+                    sessionStartProvenanceV1: {
+                        ...(kind === 'project' ? { profileId: project.id } : {}),
+                        permission: kind === 'project' ? 'project' : 'composer',
+                    },
+                });
+                return;
+            }
             expect(prepared).toMatchObject({ ok: true, directory: physicalLaunchDirectory });
             expect(physicalLaunchDirectory).not.toBe(repo);
             expect(persisted?.ownerMetadata).toMatchObject({ t: 'plain', v: { workspace: { path: physicalLaunchDirectory } } });

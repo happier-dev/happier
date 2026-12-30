@@ -128,9 +128,12 @@ export type LeveledSettingDecisionV1<Value> = Readonly<{
   lock: ManagedDefaultDecision<unknown>['lock'];
   groupConflict: boolean;
 }>;
+export const MANAGED_DEFAULT_SOURCES_V1 = [
+  'policy', 'explicit', 'personal-project', 'project', 'member', 'machine', 'group', 'team', 'home', 'none', ...nearerSourcesV1,
+] as const;
 export type ManagedDefaultDecision<T> = Readonly<{
   value: T | undefined;
-  source: 'policy' | 'explicit' | 'personal-project' | 'project' | 'member' | 'machine' | 'group' | 'team' | 'home' | 'none' | LeveledSettingNearerSourceV1;
+  source: typeof MANAGED_DEFAULT_SOURCES_V1[number];
   lock: Readonly<{ organization: string; supportUrl?: string }> | null;
   groupConflict: boolean;
 }>;

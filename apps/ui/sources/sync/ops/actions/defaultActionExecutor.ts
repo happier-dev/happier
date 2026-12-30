@@ -1464,8 +1464,13 @@ function deferActionPort<T>(create: () => T): () => T {
         const needsInvocation = Boolean(movesSession || copiesSession || sealApprovedAgentStart || confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
           && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
             || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
+        const defaults = confirmedContext.sessionCreationDefaults;
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
-          context: { ...confirmedContext, actionCaller: confirmedContext.actionCaller ?? { kind: 'host' } }, account: accountContext,
+          context: { ...confirmedContext, actionCaller: confirmedContext.actionCaller ?? { kind: 'host' },
+            ...(defaults?.startProvenance && !supportsMachineOperationProtocolCapabilityV1(
+              machine?.operationProtocolCapabilities, 'sessionStartProvenance',
+            ) ? { sessionCreationDefaults: { ...defaults, startProvenance: undefined } } : {}),
+          }, account: accountContext,
           target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
