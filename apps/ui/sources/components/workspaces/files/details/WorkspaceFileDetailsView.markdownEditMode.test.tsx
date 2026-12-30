@@ -75,7 +75,6 @@ const openableContentViewerState = vi.hoisted(() => ({
 }));
 
 vi.mock('@/components/appShell/panes/details/surfaces/pluginDetailsDestination', () => ({
-    PluginDetailsViewerChoiceChrome: (props: any) => React.createElement('PluginDetailsViewerChoiceChrome', props),
     createPluginDetailsDestinationTab: (input: any) => ({
         key: input.tabKey ?? `plugin-details:${input.destination.pluginId}:${input.destination.localId}`,
         kind: 'plugin-details-destination',
@@ -502,7 +501,6 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
                 filePath: 'README.txt',
             }));
             expect(screen.findByType('FileContentPanel' as never).props.fileContent).toBe('# Title\n\nbody');
-            expect(screen.findAllByType('PluginDetailsViewerChoiceChrome' as never)).toEqual([]);
             expect(openableContentViewerState.createBinding).not.toHaveBeenCalled();
             expect(openableContentViewerState.stat).not.toHaveBeenCalled();
             expect(openableContentViewerState.read).not.toHaveBeenCalled();
@@ -586,11 +584,10 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
 
             expect(openableContentViewerState.createBinding).toHaveBeenCalledTimes(1);
             expect(openableContentViewerState.stat).toHaveBeenCalledTimes(1);
-            const viewerChoice = screen.findByType('PluginDetailsViewerChoiceChrome' as never).props.model;
-            expect(viewerChoice.candidates).toEqual(expect.arrayContaining([
-                expect.objectContaining({ id: 'builtin', selected: true }),
+            expect(fileActionToolbarProps.current.menuActions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ testID: 'file-menu-viewer:builtin', checked: true }),
                 expect.objectContaining({
-                    id: 'unavailable:plugin.unavailable:text',
+                    testID: 'file-menu-viewer:unavailable:plugin.unavailable:text',
                     disabled: true,
                 }),
             ]));
@@ -599,7 +596,7 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         }
     });
 
-    it('qualifies matching and temporarily unavailable viewer choices for the fixed chooser chrome', async () => {
+    it('qualifies matching and temporarily unavailable viewer choices for the file menu', async () => {
         const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
         const host = createOpenableContentViewerHost();
         editorState.isEditingFile = false;
@@ -630,22 +627,21 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
                 await Promise.resolve();
             });
 
-            const viewerChoice = screen.findByType('PluginDetailsViewerChoiceChrome' as never).props.model;
-            const matching = viewerChoice.candidates.find((candidate: { id: string }) => (
-                candidate.id === 'openableContentViewer:plugin.preview:text'
-            ));
-            const unavailable = viewerChoice.candidates.find((candidate: { id: string }) => (
-                candidate.id === 'unavailable:plugin.unavailable:text'
-            ));
             const { t } = await import('@/text');
+            const { menuActions } = fileActionToolbarProps.current;
 
-            expect(matching).toEqual(expect.objectContaining({ label: 'Text preview' }));
-            // This projection declares no display name for the plugin, and a raw plugin id is never shown.
-            expect(matching?.detail).toBeUndefined();
-            expect(unavailable).toEqual(expect.objectContaining({
-                detail: t('common.unavailable'),
-                disabled: true,
-            }));
+            expect(menuActions).toEqual(expect.arrayContaining([
+                expect.objectContaining({
+                    testID: 'file-menu-viewer:openableContentViewer:plugin.preview:text',
+                    title: 'Text preview',
+                    subtitle: undefined,
+                }),
+                expect.objectContaining({
+                    testID: 'file-menu-viewer:unavailable:plugin.unavailable:text',
+                    subtitle: t('common.unavailable'),
+                    disabled: true,
+                }),
+            ]));
         } finally {
             await screen.unmount();
         }

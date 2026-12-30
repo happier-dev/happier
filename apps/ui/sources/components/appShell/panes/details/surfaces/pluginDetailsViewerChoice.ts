@@ -6,7 +6,7 @@ export type PluginDetailsViewerChoice = Readonly<{
     /** `builtin`, `text`, or a canonical `openableContentViewer:*` projection id. */
     id: string;
     label: string;
-    /** Plugin attribution or availability state shown below the label. */
+    /** Plugin attribution or availability shown with the menu label. */
     detail?: string;
     selected: boolean;
     /** Retained unavailable preferences stay visible but cannot be selected. */
@@ -19,7 +19,7 @@ export type PluginDetailsViewerChoiceModel = Readonly<{
     selectCandidate: (candidateId: string) => Promise<void>;
 }>;
 
-export function usePluginDetailsViewerSelection(model: PluginDetailsViewerChoiceModel | null | undefined) {
+export function usePluginDetailsViewerChoiceMenu(model: PluginDetailsViewerChoiceModel | null | undefined): readonly PageHeaderMenuAction[] {
     const [pending, setPending] = React.useState(false);
     const selectCandidate = React.useCallback(async (candidate: PluginDetailsViewerChoice) => {
         if (!model || pending || candidate.disabled || candidate.selected) return;
@@ -32,11 +32,6 @@ export function usePluginDetailsViewerSelection(model: PluginDetailsViewerChoice
             setPending(false);
         }
     }, [model, pending]);
-    return { pending, selectCandidate };
-}
-
-export function usePluginDetailsViewerChoiceMenu(model: PluginDetailsViewerChoiceModel | null | undefined): readonly PageHeaderMenuAction[] {
-    const { pending, selectCandidate } = usePluginDetailsViewerSelection(model);
     return model?.candidates.map(candidate => ({
         id: `viewer:${candidate.id}`,
         testID: `file-menu-viewer:${candidate.id}`,

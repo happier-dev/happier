@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionCanvasChip, type PluginMachineExecutionChipFit } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { describeCheckoutUnreachable, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
@@ -70,6 +72,23 @@ export function FilePagePluginViewerHeader(
     },
   };
   const { set: requestView } = useFileViewCommands({ scope: accountScope, owner: editOwner, modes: [] });
+  const anchor = React.useRef<unknown>(null);
+  const [machineChip, setMachineChip] = React.useState<PluginMachineExecutionCanvasChip>();
+  const machineChipFit = React.useMemo<PluginMachineExecutionChipFit>(
+    () => ({ canvas: true, fileMenu: true, anchor, publish: setMachineChip }), []);
+  const machineMenuAction: PageHeaderMenuAction | undefined = machineChip && {
+    id: 'file-machine-choice',
+    testID: 'file-menu-machine',
+    category: 'viewer',
+    icon: 'desktop',
+    title: [machineChip.label, machineChip.note].filter(Boolean).join(' · '),
+    opensChooser: true,
+    onSelect: (intent) => {
+      if (intent?.anchor?.kind !== 'view') return;
+      anchor.current = intent.anchor.ref.current;
+      machineChip.open();
+    },
+  };
   const requestEdit = React.useCallback(() => { void requestView({ mode: 'edit' }); }, [requestView]);
   const machineReachable = !reachability.unreachable;
   const unavailableReason = describeCheckoutUnreachable(reachability);
@@ -93,15 +112,19 @@ export function FilePagePluginViewerHeader(
     kind: viewerKind.kind, kindLabel: t(viewerKind.labelKey as never) as string,
     language: getFileLanguageFromPath(props.filePath), sizeBytes: props.sizeBytes });
   const header = (connectedEditors: readonly FilePageConnectedEditorReview[], savedInEditorAt: number | null = null) => <FilePagePluginHeaderChrome
+    machineMenuAction={machineMenuAction}
     {...props} connectedEditors={connectedEditors} savedInEditorAt={savedInEditorAt} share={share} edit={requestEdit} size={size}
     machineReachable={machineReachable} unavailableReason={unavailableReason} fileDetails={fileDetails} />;
   return props.renderPage
-    ? <>{props.renderPage({ header, download: () => { void share.download?.(); } })}</>
+    ? <PluginMachineExecutionChipFitContext.Provider value={machineChipFit}>
+        {props.renderPage({ header, download: () => { void share.download?.(); } })}
+      </PluginMachineExecutionChipFitContext.Provider>
     : header([]);
 }
 
 function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewerHeader>[0] & Readonly<{
   connectedEditors: readonly FilePageConnectedEditorReview[];
+  machineMenuAction?: PageHeaderMenuAction;
   savedInEditorAt: number | null;
   share: ReturnType<typeof useFilePageSharing>;
   edit: () => void;
@@ -113,7 +136,8 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
   const { share, size, machineReachable, unavailableReason, fileDetails } = props;
   const head = React.useSyncExternalStore(props.head?.subscribe ?? watchNothing, props.head?.read ?? readNoHead, readNoHead);
   const hostedHead = head && props.head ? { head, press: props.head.press } : undefined;
-  const viewerMenu = usePluginDetailsViewerChoiceMenu(props.viewerChoiceMenu);
+  const viewerChoices = usePluginDetailsViewerChoiceMenu(props.viewerChoiceMenu);
+  const viewerMenu = props.machineMenuAction ? [...viewerChoices, props.machineMenuAction] : viewerChoices;
   const menuActions = useRetainedMenuActions([...buildFilePageMenuActions(
     {
       machineReachable,

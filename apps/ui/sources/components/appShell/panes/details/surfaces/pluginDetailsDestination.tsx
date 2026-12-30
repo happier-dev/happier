@@ -2,10 +2,7 @@ import * as React from 'react';
 import { readTriageDetailsTabAddressV1 } from '@happier-dev/triage-protocol/v1';
 import { useDetailsTabPresentationField } from '../workspace/detailsTabLifetime';
 import { DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD } from '../workspace/detailsWorkspaceTypes';
-import { I18nManager, Platform, ScrollView, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, useHappierMaterialColorResolver, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
-import { resolveHappierFocusRingVisible, resolveHappierTabKeySelection } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
 import {
     isPluginUiDestinationBindingAdmittedAtRuntimeV1,
     PluginUiEphemeralInputSettlementV1Schema,
@@ -22,14 +19,11 @@ import {
 import { composeMountedHostApiHandlerFactories } from '@/components/plugins/surfaces/composeMountedHostApiHandlers';
 import type { BoundPluginSurfaceMountedHostApiHandlersFactory } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 
-import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { PluginMachineExecutionChipFitContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { createPluginSurfaceHostedFileHead, type PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
 import { readPluginSurfaceFileViewerHostPurpose } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
@@ -74,18 +68,16 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 
 import { DetailsSurfaceFallback } from './DetailsSurfaceFallback';
-import { usePluginDetailsViewerSelection, type PluginDetailsViewerChoiceModel } from './pluginDetailsViewerChoice';
+import type { PluginDetailsViewerChoiceModel } from './pluginDetailsViewerChoice';
 import type {
     DetailsSurfaceHostCallbacksV1,
     DetailsSurfaceRenderInputV1,
     DetailsSurfaceRendererV1,
 } from './types';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 
 import {
     normalizePluginDetailsDestinationResource,
@@ -1071,175 +1063,13 @@ export function resolvePluginDetailsDestinationPlacement(input: Readonly<{
     return { kind: 'available', resource: input.resource, placement };
 }
 
-const viewerChoiceStylesheet = StyleSheet.create((theme) => ({
-    root: {
-        borderBottomColor: theme.colors.border.default,
-        borderBottomWidth: 1,
-        backgroundColor: theme.colors.surface.base,
-        paddingHorizontal: theme.space.s10,
-    },
-    // One band height: a choice without an attribution line stands as tall as its neighbours. The band's
-    // vertical padding sits inside the scroller, which clips, so a choice's hit area can reach into it.
-    choices: {
-        alignItems: 'stretch',
-        gap: theme.space.s8,
-        paddingRight: theme.space.s10,
-        paddingVertical: theme.space.s6,
-    },
-    choice: {
-        maxWidth: 220,
-        borderColor: theme.colors.border.default,
-        borderRadius: 8,
-        borderWidth: 1,
-        justifyContent: 'center',
-        paddingHorizontal: theme.space.s10,
-        paddingVertical: theme.space.s4,
-    },
-    choicePressed: {
-        opacity: motionTokens.press.opacitySubtle,
-    },
-    choiceSelected: {
-        backgroundColor: theme.colors.surface.base,
-        borderColor: theme.colors.border.strong,
-    },
-    choiceDisabled: {
-        opacity: 0.5,
-    },
-    choiceContent: {
-        minWidth: 0,
-    },
-    label: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('meta'),
-    },
-    labelSelected: {
-        color: theme.colors.text.primary,
-        ...Typography.default('semiBold'),
-    },
-    detail: {
-        color: theme.colors.text.secondary,
-        marginTop: 1,
-        ...Typography.variant('micro', 'semiBold'),
-    },
-}));
-
-/**
- * Fixed Details chrome for a host-supplied candidate model. It deliberately
- * accepts labels and commands rather than a plugin node: layout, focus,
- * accessibility state, and pending-action serialization remain host-owned.
- */
-export function PluginDetailsViewerChoiceChrome(props: Readonly<{
-    model: PluginDetailsViewerChoiceModel;
-}>): React.ReactElement | null {
-    const styles = viewerChoiceStylesheet;
-    const { theme } = useUnistyles();
-    const materialColor = useHappierMaterialColorResolver();
-    const { pending, selectCandidate } = usePluginDetailsViewerSelection(props.model);
-    const tabRefs = React.useRef(new Map<string, HappierFocusable>());
-
-    // Returns whether the key was a tab-selection key: the shared pressable then consumes the event.
-    const handleTabKeyDown = React.useCallback((candidateIndex: number, key: string): boolean => {
-        const nextIndex = resolveHappierTabKeySelection({
-            tabs: props.model.candidates.map((candidate) => ({
-                disabled: pending || candidate.disabled === true,
-            })),
-            currentIndex: candidateIndex,
-            key,
-            rtl: I18nManager.isRTL,
-        });
-        if (nextIndex === null || nextIndex < 0) return false;
-        const nextCandidate = props.model.candidates[nextIndex];
-        if (!nextCandidate) return false;
-        selectCandidate(nextCandidate);
-        if (nextIndex !== candidateIndex) tabRefs.current.get(nextCandidate.id)?.focus?.();
-        return true;
-    }, [pending, props.model.candidates, selectCandidate]);
-
-    if (props.model.candidates.length === 0) return null;
-
-    return (
-        <View
-            style={[styles.root, { backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]}
-            accessibilityRole="tablist"
-            accessibilityLabel={t('common.fileViewer')}
-        >
-            <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.choices}
-            >
-                {props.model.candidates.map((candidate, candidateIndex) => {
-                    const disabled = pending || candidate.disabled === true;
-                    const accessibilityLabel = candidate.detail
-                        ? `${candidate.label} · ${candidate.detail}`
-                        : candidate.label;
-                    return (
-                        <HappierPressable
-                            key={candidate.id}
-                            controlRef={(node) => {
-                                if (node) tabRefs.current.set(candidate.id, node);
-                                else tabRefs.current.delete(candidate.id);
-                            }}
-                            testID={`plugin-details-viewer-choice:${candidate.id}`}
-                            accessibilityRole="tab"
-                            accessibilityLabel={accessibilityLabel}
-                            selected={candidate.selected}
-                            disabled={disabled}
-                            tabIndex={Platform.OS === 'web' ? (candidate.selected && !disabled ? 0 : -1) : undefined}
-                            onKeyDown={Platform.OS === 'web' ? (key) => handleTabKeyDown(candidateIndex, key) : undefined}
-                            onPress={() => selectCandidate(candidate)}
-                            // The choices sit one gap apart in a clipping scroller: the hit area takes half the gap
-                            // sideways and the band's padding above and below.
-                            hitReach={{ left: theme.space.s8 / 2, right: theme.space.s8 / 2, top: theme.space.s6, bottom: theme.space.s6 }}
-                            style={(interactionState) => [
-                                styles.choice,
-                                candidate.selected ? styles.choiceSelected : null,
-                                candidate.selected ? { backgroundColor: materialColor(theme.colors.surface.base) } : null,
-                                disabled ? styles.choiceDisabled : null,
-                                !disabled && interactionState.pressed ? styles.choicePressed : null,
-                                // Inset: a choice fills its horizontal scroller's height, which clips outside it.
-                                focusRingStyle({ focused: resolveHappierFocusRingVisible(interactionState.focused), color: theme.colors.border.focus, placement: 'inset' }),
-                            ]}
-                        >
-                            <View style={styles.choiceContent}>
-                                <Text
-                                    numberOfLines={1}
-                                    ellipsizeMode="tail"
-                                    style={[
-                                        styles.label,
-                                        candidate.selected ? styles.labelSelected : null,
-                                    ]}
-                                >
-                                    {candidate.label}
-                                </Text>
-                                {candidate.detail ? (
-                                    <Text
-                                        testID={`plugin-details-viewer-choice-detail:${candidate.id}`}
-                                        numberOfLines={1}
-                                        ellipsizeMode="tail"
-                                        style={styles.detail}
-                                    >
-                                        {candidate.detail}
-                                    </Text>
-                                ) : null}
-                            </View>
-                        </HappierPressable>
-                    );
-                })}
-            </ScrollView>
-        </View>
-    );
-}
-
 function PluginDetailsDestinationSurfaceFrame(props: Readonly<{
     header?: React.ReactNode;
-    viewerChoice: PluginDetailsViewerChoiceModel | null;
     children: React.ReactNode;
 }>): React.ReactElement {
     return (
         <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             {props.header ?? null}
-            {props.viewerChoice ? <PluginDetailsViewerChoiceChrome model={props.viewerChoice} /> : null}
             <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
                 {props.children}
             </View>
@@ -1300,7 +1130,6 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     renderFallback: (fallback: PluginDetailsDestinationFallback) => React.ReactNode;
 }>): React.ReactElement {
     const scope = React.useContext(PluginDetailsDestinationLaunchScopeContext);
-    const surfaceSize = useSurfaceStateSize();
     const targetNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
     const fallbackOpenSurface = usePluginDetailsDestinationOpenSurfaceHandler({
         targetKind: props.targetKind,
@@ -1458,17 +1287,12 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         placement: resolution.placement,
         details: props.details,
     };
-    let viewerChoice: PluginDetailsViewerChoiceModel | null = null;
-    try {
-        viewerChoice = launch?.viewerChoice?.(context) ?? null;
-    } catch {
-        viewerChoice = null;
-    }
+
     // A Details tab is a plugin page beside the Session: its body takes the App page's column, so the plugin's
     // toolbars, sheets and editors stand on the page edge its header already keeps. As there, the plugin owns its
     // scrolling, so the body stops above a phone's floating tab bar.
-    const viewer: PluginDetailsFilePageRender['viewer'] = (edition, key, withFileHead) => (
-        <PluginSurfaceFocusEligibilityProvider active>
+    const viewer: PluginDetailsFilePageRender['viewer'] = (edition, key, withFileHead) => {
+        const body = <PluginSurfaceFocusEligibilityProvider active>
             <FloatingChromeClearedFrame style={pluginPageContentFrameStyle}>
             <PluginPageColumnEdges>
             <PluginSurfacePlacementHost
@@ -1485,15 +1309,24 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
             />
             </PluginPageColumnEdges>
             </FloatingChromeClearedFrame>
-        </PluginSurfaceFocusEligibilityProvider>
-    );
-    const viewerChoiceMenu = surfaceSize === 'phone' ? viewerChoice ?? undefined : undefined;
+        </PluginSurfaceFocusEligibilityProvider>;
+        // Only the primary file viewer can publish into its header. A comparison mounts two independent editions.
+        return launch?.renderFrame && !withFileHead
+            ? <PluginMachineExecutionChipFitContext.Provider value={undefined}>{body}</PluginMachineExecutionChipFitContext.Provider>
+            : body;
+    };
     const frame: PluginDetailsFilePageRender['frame'] = (header, body) => (
-        <PluginDetailsDestinationSurfaceFrame header={header} viewerChoice={header && viewerChoiceMenu ? null : viewerChoice}>
+        <PluginDetailsDestinationSurfaceFrame header={header}>
             {body}
         </PluginDetailsDestinationSurfaceFrame>
     );
     if (launch?.renderFrame) {
+        let viewerChoiceMenu: PluginDetailsViewerChoiceModel | undefined;
+        try {
+            viewerChoiceMenu = launch.viewerChoice?.(context) ?? undefined;
+        } catch {
+            // The file header remains available if its optional viewer choices fail.
+        }
         let page: React.ReactNode = null;
         try {
             page = launch.renderFrame(context, { viewer, frame, viewerChoiceMenu, head: fileHead });
@@ -1502,7 +1335,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         }
         return <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{page ?? frame(null, viewer())}</View>;
     }
-    return viewerChoice ? <>{frame(null, viewer())}</> : <>{viewer()}</>;
+    return <>{viewer()}</>;
 }
 
 export function createPluginDetailsDestinationSurfaceRenderer(input: Readonly<{

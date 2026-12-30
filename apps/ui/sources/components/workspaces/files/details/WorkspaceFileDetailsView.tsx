@@ -149,7 +149,6 @@ import { extractSelectedDiffLineKeysFromPatch } from '@/scm/scmPatchSelection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
 import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import {
-    PluginDetailsViewerChoiceChrome,
     createPluginDetailsDestinationTab,
     usePluginDetailsDestinationLaunchStaging,
     type PluginDetailsFilePageRender,
@@ -301,7 +300,7 @@ function resolveViewerPluginDetail(label: string, displayName: string | undefine
     return label.toLocaleLowerCase().includes(name.toLocaleLowerCase()) ? undefined : name;
 }
 
-function createWorkspaceFileViewerChoiceChromeModel(input: Readonly<{
+function createWorkspaceFileViewerChoiceMenuModel(input: Readonly<{
     model: WorkspaceFileViewerChoiceModel;
     projection: PluginUiProjectionModel | null | undefined;
     selectedPluginViewerId: string | null;
@@ -392,7 +391,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
             openableContent: input.binding ?? undefined,
             ...(selectedPosition === undefined ? {} : { fileViewerPosition: selectedPosition }),
         }),
-        viewerChoice: (context) => createWorkspaceFileViewerChoiceChromeModel({
+        viewerChoice: (context) => createWorkspaceFileViewerChoiceMenuModel({
             model: input.model,
             projection: input.host.projection,
             selectedPluginViewerId,
@@ -450,7 +449,6 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     onRevealInFilesTree?: (path: string) => void;
     renderHeader: (viewerMenu?: readonly PageHeaderMenuAction[]) => React.ReactElement;
 }>): React.ReactElement {
-    const phone = useSurfaceStateSize() === 'phone';
     const viewerPreferences = useSetting('workspaceFileViewerPreferencesV1');
     const settingsReady = useSettingsReady();
     const accountScope = useActiveServerAccountScope(props.scope?.serverId ?? null);
@@ -556,9 +554,9 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                     { intent: detailsTabIntent(originalBuiltinTabState) });
             } : undefined}
             onEdit={textContent && requestEdit && originalBuiltinTab && originalBuiltinTabState ? () => {
-                requestEdit();
                 context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
+                requestEdit();
             } : undefined} />
         );
         return office && host?.targetKind === 'session' && props.sessionId
@@ -572,18 +570,18 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         currentDetails: DetailsSurfaceRenderInputV1,
     ) => {
         if (candidateId === 'text') {
-            props.selectBuiltinViewer('text');
             if (originalBuiltinTab && originalBuiltinTabState) currentDetails.callbacks.replaceTab?.(currentDetails.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
+            props.selectBuiltinViewer('text');
             return;
         }
         if (pathSelected) {
             const choice = findWorkspaceFileViewerChoice(choiceModel, candidateId);
             if (!host || !scope || !originalBuiltinTab || !originalBuiltinTabState || !choice) return;
             if (choice.kind === 'builtin') {
-                props.selectBuiltinViewer('default');
                 currentDetails.callbacks.replaceTab?.(currentDetails.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
+                props.selectBuiltinViewer('default');
             } else if (choice.kind === 'plugin') {
                 if (!stageWorkspaceFilePluginViewer({ stage, host, binding: null, scope, filePath, selected: choice.candidate,
                     model: choiceModel, currentDetails, originalBuiltinTab, originalBuiltinTabState, canSelect: true,
@@ -632,12 +630,12 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         }
 
         if (choice.kind === 'builtin') {
-            props.selectBuiltinViewer('default');
             currentDetails.callbacks.replaceTab?.(
                 currentDetails.tab.key,
                 originalBuiltinTab,
                 { intent: detailsTabIntent(originalBuiltinTabState) },
             );
+            props.selectBuiltinViewer('default');
             return;
         }
         props.selectBuiltinViewer('default');
@@ -722,13 +720,9 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         stage,
     ]);
 
-    // One entry point per choice (lab FV2b): while the built-in view shows, its binary identity card carries the quiet
-    // "Open as text" link, so the desktop band leaves it there until text has opened.
-    const chromeModel = phone || choiceModel.selected.kind === 'text' ? choiceModel
-        : { ...choiceModel, choices: choiceModel.choices.filter((choice) => choice.kind !== 'text') };
-    const viewerChoice = host && choiceModel.selected.kind !== 'plugin' && chromeModel.choices.length > 1
-        ? createWorkspaceFileViewerChoiceChromeModel({
-            model: chromeModel,
+    const viewerChoice = host && choiceModel.selected.kind !== 'plugin' && choiceModel.choices.length > 1
+        ? createWorkspaceFileViewerChoiceMenuModel({
+            model: choiceModel,
             projection: host.projection,
             selectedPluginViewerId: null,
             // Default only writes the Account preference when a plugin viewer could own the file; otherwise it is the tab's.
@@ -737,11 +731,8 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             details: host.details,
             localizePluginText,
         }) : null;
-    const viewerMenu = usePluginDetailsViewerChoiceMenu(phone ? viewerChoice : null);
-    return <>
-        {props.renderHeader(viewerMenu)}
-        {!phone && viewerChoice ? <PluginDetailsViewerChoiceChrome model={viewerChoice} /> : null}
-    </>;
+    const viewerMenu = usePluginDetailsViewerChoiceMenu(viewerChoice);
+    return props.renderHeader(viewerMenu);
 }
 
 type WorkspaceFileDetailsPersistedDraft = WorkspaceFileEditorDraft;

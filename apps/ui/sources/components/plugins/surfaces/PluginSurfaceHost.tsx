@@ -62,6 +62,7 @@ import type { PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 } from '@
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePicker, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionChipFitContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { MACHINES_ADD_ROUTE, MACHINES_COLLECTION_ROOT } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useMissingMachineRecovery } from '@/components/machines/add/useMissingMachineRecovery';
 import { pluginReadsContributedSources, readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
@@ -2461,8 +2462,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     // With every computer off there is nothing to choose either, and the glance already says so.
     const fileViewerHostPurpose = readPluginSurfaceFileViewerHostPurpose(props.binding);
     const mountedFileViewer = fileViewerHostPurpose !== undefined;
+    const machineChipFit = React.useContext(PluginMachineExecutionChipFitContext);
+    const fileMenuOwnsMachineChoice = mountedFileViewer && machineChipFit !== undefined && 'canvas' in machineChipFit && machineChipFit.fileMenu === true;
     const showsExecutionOriginSelector = mayShowExecutionOriginSelector
-        && (!mountedFileViewer || hasPluginSurfaceMachineChoice(pluginExecution.selection.candidates))
+        && (!mountedFileViewer || (fileMenuOwnsMachineChoice && hasPluginSurfaceMachineChoice(pluginExecution.selection.candidates)))
         && (!glanceNeedsMachineChoice || (pluginExecution.selection.candidates.length > 1 && !everyMachineOff));
     const openMachines = React.useMemo(() => ({
         label: t('connectedServicesSettings.emptyAction'),
@@ -4962,6 +4965,23 @@ function PluginSurfaceHostMount(props: Readonly<(
             }}
         />
     );
+    const renderExecutionOriginSelector = (compact: boolean) => <PluginMachineExecutionOriginSelectorView
+        selection={pluginExecution.selection}
+        // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
+        {...(ephemeralMachineChoice ? { pluginId: mountedPluginId, pagePicker } : {})}
+        presentation="chip" compact={compact} groupTitle={t('settingsPlugins.executionOriginTitle')}
+        testIDPrefix="plugin-surface-execution" />;
+    const executionOriginChrome = !props.optionalContent && pluginExecution.canChooseMachine
+        && (!mountedFileViewer || fileMenuOwnsMachineChoice)
+        && (showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery))
+        ? fileMenuOwnsMachineChoice ? renderExecutionOriginSelector(false) : (
+            <WidgetFrameHeaderAction>{inHeader => inHeader ? renderExecutionOriginSelector(true) : (
+                <View style={[surfaceHostStyles.executionOriginBand, { paddingHorizontal: executionOriginBandInsetPx },
+                    widgetGlance ? surfaceHostStyles.executionOriginBandInWidget : null]}>
+                    {renderExecutionOriginSelector(false)}
+                </View>
+            )}</WidgetFrameHeaderAction>
+        ) : null;
     return (
         <PluginSurfacePresentation lifetime={controller}>
         <InputTypePickerHostProvider enabled={renderer.kind === 'reactNative'}
@@ -4969,24 +4989,10 @@ function PluginSurfaceHostMount(props: Readonly<(
             pluginUiProjection={mountedPresentationUiProjection} pluginUiMachineId={machineId ?? null}
             accountLifetime={accountLifetime ?? undefined} isCurrent={controller.isCurrent}
             contextKey={surfaceTargetAuthorityKey ?? undefined}>
-            {!props.optionalContent && pluginExecution.canChooseMachine && (showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery)) ? (
-                <WidgetFrameHeaderAction>{inHeader => {
-                    const chip = <PluginMachineExecutionOriginSelectorView selection={pluginExecution.selection}
-                        // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
-                        {...(ephemeralMachineChoice ? { pluginId: mountedPluginId, pagePicker } : {})}
-                        presentation="chip" compact={inHeader} groupTitle={t('settingsPlugins.executionOriginTitle')}
-                        testIDPrefix="plugin-surface-execution" />;
-                    return inHeader ? chip : (
-                        <View style={[surfaceHostStyles.executionOriginBand, { paddingHorizontal: executionOriginBandInsetPx },
-                            widgetGlance ? surfaceHostStyles.executionOriginBandInWidget : null]}>
-                            {chip}
-                        </View>
-                    );
-                }}</WidgetFrameHeaderAction>
-            ) : null}
+            {executionOriginChrome}
         {/* A framed widget’s Machine-dependent data has its own recovery chip. Account bodies keep reading while
             optional Machine Actions connect. A page with a Machine chip owns the connection status in its header. */}
-        {!props.optionalContent && machineConnectionPending && !widgetOwnsMachineConnection && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
+        {!props.optionalContent && machineConnectionPending && !mountedFileViewer && !widgetOwnsMachineConnection && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
         <PluginSurfaceSourceCauseContext.Provider value={sourceCause}>
         <PluginSurfaceMachineRecoveryContext.Provider value={props.optionalContent ? null : machineRecovery ?? null}>
             {/* Always mounted: an upload starting after first paint must not remount the surface. */}

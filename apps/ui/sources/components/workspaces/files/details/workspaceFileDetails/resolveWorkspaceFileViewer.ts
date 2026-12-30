@@ -213,9 +213,8 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
             matchingCandidates,
             selected,
             unavailablePreference,
-            // Open as text recovers bytes the built-in view can only name (binary, FV2b). A text file's view
-            // already is the text, a picture's the picture and a PDF's or a video's the document, so offering
-            // it there only adds a band.
+            // Open as text recovers bytes the default viewer can only name. Text files already open as text,
+            // and media have dedicated previews.
             offerText: (input.metadata.contentClass === 'binary'
                 && !resolveFileViewerKind({ path: '', mimeType: input.metadata.mimeType ?? null }).previewable)
                 || selected.kind === 'text',

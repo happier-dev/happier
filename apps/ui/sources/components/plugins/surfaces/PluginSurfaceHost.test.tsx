@@ -2732,6 +2732,7 @@ async function mountEncryptedAccountHostedWeb(
     initialLaunch?: Readonly<{ mountInstanceKey: string; subPath?: string; retainedVisible?: boolean; sessionId?: string;
         binding?: { openableContent: PluginSurfaceOpenableContentBinding } }>,
     platform: 'web' | 'desktop' = 'web',
+    wrap?: (surface: React.ReactElement) => React.ReactElement,
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
     const { usePluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/projection');
@@ -2758,8 +2759,9 @@ async function mountEncryptedAccountHostedWeb(
             clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
         }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
             pluginUiProjection={projection} platform={platform} {...launchProps} /></AppShellPluginUiProjectionValueProvider>;
-        return retainedVisible === undefined ? surface : (
-            <RetainedPanelSurface isActive={retainedVisible} suspendWhenHidden>{surface}</RetainedPanelSurface>
+        const content = wrap?.(surface) ?? surface;
+        return retainedVisible === undefined ? content : (
+            <RetainedPanelSurface isActive={retainedVisible} suspendWhenHidden>{content}</RetainedPanelSurface>
         );
     };
     function ObservedSurface() {
@@ -9160,7 +9162,7 @@ describe('PluginSurfacePlacementHost', () => {
             } finally { await screen.unmount(); }
         });
 
-        it('shows a single computer choice for a file throughout quick preview and live adoption', async () => {
+        it('keeps the computer choice in the file menu as other computers arrive and leave', async () => {
             const fixture = await prepareEncryptedAccountHostedWebFixture({
                 accountEncryptionMode: 'plain', quickPreview: true, daemonAction: true, workspaceFile: true,
             });
@@ -9168,6 +9170,13 @@ describe('PluginSurfacePlacementHost', () => {
             reactNativeSurfaceRuntime.module = {
                 renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
             };
+            const { FilePagePluginViewerHeader } = await import('@/components/workspaces/files/file/FilePagePluginViewerHeader');
+            const scope = { serverId: pluginSurfaceAccountLifetime.value!.scope.serverId,
+                machineId: fixture.materialization.machineId, rootPath: '/workspace' };
+            function FilePage({ children }: Readonly<{ children: React.ReactNode }>) {
+                return <FilePagePluginViewerHeader scope={scope} filePath="Prices.xlsx"
+                    renderPage={({ header }) => <>{header([])}{children}</>} />;
+            }
             const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
                 mountInstanceKey: 'file-viewer',
                 sessionId: 'file-session',
@@ -9176,23 +9185,39 @@ describe('PluginSurfacePlacementHost', () => {
                     stat: async () => ({ status: 'unavailable' }),
                     read: async () => ({ status: 'unavailable' }),
                 } },
-            });
+            }, 'web', surface => <FilePage>{surface}</FilePage>);
+            const machineRow = 'file-menu-machine';
+            const openMenu = async () => {
+                await screen.pressByTestIdAsync('file-details-header.menu.trigger');
+                await vi.waitFor(() => expect(screen.findHostByTestId('file-details-header.menu.trigger')
+                    ?.props.accessibilityState?.expanded).toBe(true));
+            };
             const computerRows = () => screen.findAllHostsByTestId('plugin-surface-execution.chip');
             try {
                 await publishEncryptedHostedWebMachine(fixture, screen);
                 await vi.waitFor(() => expect(screen.findByTestId('file-quick-preview'),
                     `${surfaceFixtureDiagnostics(screen, fixture.pluginId)}\n${screen.getTextContent()}`).toBeTruthy());
                 expect(computerRows()).toHaveLength(0);
+                await openMenu();
+                expect(screen.findHostByTestId(machineRow)).toBeNull();
 
                 const projection = await publishEncryptedHostedWebMachineProjection(fixture,
                     fixture.materialization.machineId, ['machine_a']);
                 await screen.update(screen.renderSurface(projection));
-                await vi.waitFor(() => expect(computerRows()).toHaveLength(1));
+                await vi.waitFor(() => expect(screen.findHostByTestId(machineRow),
+                    screen.getTextContent()).not.toBeNull());
+                expect(screen.getTextContent(screen.findHostByTestId(machineRow)!))
+                    .toContain(t('settingsPlugins.surfaces.runOnAuto'));
+                expect(computerRows()).toHaveLength(0);
                 expect(screen.findByTestId('file-quick-preview')).not.toBeNull();
 
-                await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+                const { frame } = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
                 expect(screen.findByTestId('file-quick-preview')).toBeNull();
-                expect(computerRows()).toHaveLength(1);
+                expect(screen.findHostByTestId(machineRow)).not.toBeNull();
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await vi.waitFor(() => expect(screen.findHostByTestId(machineRow)).toBeNull());
+                expect(computerRows()).toHaveLength(0);
+                expect(screen.root.findAllByType('iframe')).toEqual([frame]);
             } finally { await screen.unmount(); }
         });
 

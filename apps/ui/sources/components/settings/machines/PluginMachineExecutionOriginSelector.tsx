@@ -472,7 +472,8 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const canvasFit = toolbarFit && 'canvas' in toolbarFit ? toolbarFit : undefined;
     const publishCanvas = canvasFit?.publish;
     const chipName = props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
-    const canvasLabel = chipName !== undefined || hasCandidates || Boolean(storedTarget) ? chipName ?? groupTitle : undefined;
+    const canvasLabel = chipName === undefined && !hasCandidates && !storedTarget ? undefined
+        : canvasFit?.fileMenu && chipName !== undefined ? current.title : chipName ?? groupTitle;
     const canvasNote = current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : undefined;
     const openCanvasPicker = React.useCallback(() => setPickerOpen(true), [setPickerOpen]);
     React.useLayoutEffect(() => {
