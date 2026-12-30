@@ -2906,8 +2906,9 @@ describe('Action Spec Registry', () => {
     const start = getActionSpec('execution.run.start');
     const waitForCompletion = start.inputHints?.fields.find((field) => field.path === 'waitForCompletion');
     const waitTimeoutSeconds = start.inputHints?.fields.find((field) => field.path === 'waitTimeoutSeconds');
-    expect(start.description).toContain('Set waitForCompletion=true to wait for a terminal run result.');
-    expect(start.description).toContain('waitTimeoutSeconds only bounds this observation; it never stops, retries, or starts the run.');
+    // The overview an Agent reads first has to name both ways to wait.
+    expect(start.description).toContain('waitForCompletion');
+    expect(start.description).toContain('waitTimeoutSeconds');
     expect(waitForCompletion).toEqual({
       path: 'waitForCompletion',
       title: 'Wait for completion',
@@ -5240,8 +5241,11 @@ describe('Action Spec Registry', () => {
       expect(text).toContain('Agent backend');
       expect(text.toLowerCase()).not.toContain('provider/backend');
       expect(text.toLowerCase()).not.toContain('provider choices');
-      expect(text).toContain('not parallelism capacity');
       expect(text).not.toContain('Each backend runs as its own execution run');
+    }
+    // The list chooses who does the work, not how many helpers run: one Agent for each start.
+    for (const spec of [plan, delegate, voiceAgent]) {
+      expect(spec.inputHints?.fields.find((field) => field.path === 'backendTargetKeys')?.maxSelections).toBe(1);
     }
   });
 

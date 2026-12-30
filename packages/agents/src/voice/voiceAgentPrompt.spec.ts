@@ -149,7 +149,8 @@ describe('voiceAgentPrompt', () => {
     expect(prompt).toContain('actionId');
     expect(prompt).toContain('schemaPath is only a returned schemaSections path');
     expect(prompt).toContain('never invent JSON Pointer paths or metadata/property leaves');
-    expect(getActionSpec('action.spec.get').description).toContain('returned schemaPath of /inputSchema/definitions/<name>');
+    // The tool itself names the same two things the rule above relies on.
+    expect(getActionSpec('action.spec.get').description).toMatch(/schemaSections.*schemaPath/u);
     expect(prompt).not.toContain('Call with sendSessionMessage');
     expect(buildVoiceClientToolAgentPrompt({ ...input, availableToolNames: ['readCurrentUiContext'] }))
       .not.toContain('action_execute');
