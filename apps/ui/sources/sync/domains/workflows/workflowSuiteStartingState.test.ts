@@ -245,6 +245,26 @@ describe('suite Starting state after saving and reopening', () => {
         expect(appStep(removeSuiteMomentStep(own, launch.id))).toBeUndefined();
     });
 
+    it.each([
+        ['the app as it is', { kind: 'app' }],
+        ['a project script', { kind: 'script', when: 'once', script: 'seed' }],
+    ] as const)('keeps a script before each test in sight beside a branch, also after a change to %s', async (_name, next) => {
+        const branch = { kind: 'branch', link: { environmentId: 'staging', targetLinkId: 'postgres', copy: 'schema' }, scripts: ['fill'] } as const;
+        const script: WorkflowBlock = {
+            kind: 'action', id: 'clear-uploads', actionId: 'projects.script.run',
+            input: { workspace, selection: literal({ kind: 'named', name: 'uploads:clear' }) },
+        };
+        const withBranch = setSuiteTestData(makeDraft('branch-and-script', [setup([launch]), test]), branch);
+        const saved = await roundTrip(addSuiteMomentStep(withBranch, 'beforeEach', script));
+        const state = readSuiteStartingState(saved);
+        expect(state.data).toEqual(branch);
+        expect(state.moments.filter(({ moment }) => moment === 'beforeEach')).toMatchObject([{ block: { input: script.input } }]);
+        const changed = await roundTrip(setSuiteTestData(saved, next, project));
+        const names = [...walkWorkflowBlocks(changed.blocks)].flatMap(block => block.kind === 'action' && block.input.selection?.kind === 'literal' ? [block.input.selection.value] : []);
+        expect(names).toContainEqual({ kind: 'named', name: 'uploads:clear' });
+        expect(names).not.toContainEqual({ kind: 'named', name: 'fill' });
+    });
+
     it.each(['once', 'each'] as const)('counts a move by the steps a person sees, not the data step before them (%s)', async when => {
         const steps = ['a', 'b', 'c'].map(id => ({ ...unknown, id }));
         const moment = when === 'once' ? 'beforeAll' : 'beforeEach';

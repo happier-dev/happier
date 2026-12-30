@@ -170,7 +170,9 @@ function suiteBrowserRules(draft: WorkflowEditorDraft, layout: ReturnType<typeof
     return { browser, calledTests, entry, setter, rules, canSetRules };
 }
 
-function suiteScripts(layout: ReturnType<typeof suiteLayout>) {
+/** The scripts that may be the suite's data. A fresh branch is the data itself, so every other script beside it is a step. */
+function suiteScripts(layout: ReturnType<typeof suiteLayout>, branch: BranchSelection) {
+    if (branch) return [];
     const representative = layout.testRows.rows[0]?.setup;
     const wrapped = layout.shared && representative ? placed(layout.shared.beforeEach, groupBody(representative)) : [];
     return [
@@ -206,9 +208,9 @@ export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartin
     const layout = suiteLayout(draft);
     const services = suiteBrowserRules(draft, layout);
     const { browser } = services;
-    const scripts = suiteScripts(layout);
-    const script = scripts.length === 1 ? scripts[0] : undefined;
     const branch = readBranchSelection(layout);
+    const scripts = suiteScripts(layout, branch);
+    const script = scripts.length === 1 ? scripts[0] : undefined;
     const data: SuiteTestData = branch?.choice
         ?? (script ? { kind: 'script', when: script.when, script: script.script } : { kind: 'app' });
     const profile = valueOf(browser?.first.action.input.profileId);
@@ -274,9 +276,9 @@ export function trySetSuiteTestData(draft: WorkflowEditorDraft, choice: SuiteTes
 
 function writeNonBranchData(draft: WorkflowEditorDraft, choice: Exclude<SuiteTestData, { kind: 'branch' }>, context?: SuiteStartingStateContext): WorkflowEditorDraft {
     const layout = suiteLayout(draft);
-    const scripts = suiteScripts(layout);
-    const script = scripts.length === 1 ? scripts[0] : undefined;
     const branch = readBranchSelection(layout);
+    const scripts = suiteScripts(layout, branch);
+    const script = scripts.length === 1 ? scripts[0] : undefined;
     if (choice.kind === 'app') {
         return removeDataScript(removeBranchSelection(draft, branch), script);
     }
@@ -576,7 +578,7 @@ function writeBranchSelection(
     }
     if (!branch && launch?.app.input.environmentBindings) return unavailable('app_environment_already_bound');
     const app = branch?.app ?? launch!.app;
-    const authoredScripts = branch ? [] : suiteScripts(layout);
+    const authoredScripts = suiteScripts(layout, branch);
     if (authoredScripts.length > 1) return unavailable('unsupported_data_layout');
     const workspace = app.input.workspace ?? authoredScripts[0]?.action.input.workspace ?? context?.workspace;
     if (choice.scripts.length > (branch?.scripts.length ?? 0) && !workspace) return unavailable('missing_project_workspace');

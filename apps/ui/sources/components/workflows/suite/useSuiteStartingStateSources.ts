@@ -118,7 +118,7 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             readDatabases: signal => readAccountDatabases(binding, readWorkspaceRef()?.source?.sourceId, signal),
             readFile: async (path, signal) => {
                 const file = await workspaceReadFile({ machineId, rootPath: directory, serverId }, path, { wholeFile: true, signal });
-                if (!file.success) throw unavailable(file.error);
+                if (!file.success) throw unavailable(file.errorCode ?? file.error);
                 const decoded = await decodeWorkspaceFileText(file.content);
                 if (decoded.kind !== 'text') throw unavailable(decoded.kind);
                 return decoded.text;

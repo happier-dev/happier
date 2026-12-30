@@ -121,6 +121,17 @@ it('reads a recording of the folder as text', async () => {
     expect(paths).toEqual([expect.objectContaining({ path: '/repo/.happier/recordings/checkout.har' })]);
 });
 
+it('preserves the typed Home refusal when reading saved answers', async () => {
+    rpc.machine.mockImplementation(async (request: Readonly<{ method: string }>) => request.method === RPC_METHODS.STAT_FILE
+        ? { success: true, exists: true, kind: 'file', sizeBytes: 10, modifiedMs: 1 } : undefined);
+    const refusal = { ok: false as const, error: 'Request failed.', errorCode: 'server_unreachable' };
+    await answerExternalActionAccountForHome(homes, homeId, { machineId: PLACE.machineId, actionId: 'daemon.filesystem.readFile', tokenEpoch: 0,
+        execute: async () => refusal, failure: () => refusal });
+
+    const sources = await openSources();
+    await expect(sources.readFile('.happier/recordings/checkout.har', signal())).rejects.toMatchObject({ code: refusal.errorCode });
+});
+
 it('offers the databases of the saved Environments under the names people gave them', async () => {
     const pluginId = 'com.example.preview-database';
     const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
