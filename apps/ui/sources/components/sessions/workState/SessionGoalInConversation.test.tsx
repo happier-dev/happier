@@ -127,7 +127,7 @@ describe('a Goal in its conversation', () => {
         const release = offerGoalControl(value);
         const onEdit = vi.fn();
         const screen = await renderScreen(<PlanCard
-            model={{ lead: null, primary: 'start', startSaves: false, content: { steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [{ id: 'own', name: 'The plan’s own check' }] },
+            model={{ lead: null, primary: 'start', startSaves: false, content: { text: '', steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [{ id: 'own', name: 'The plan’s own check' }] },
                 options: [], state: { kind: 'waiting' }, onEdit }}
             goalSession={{ sessionId: value.id, serverId: value.serverId! }}
         />);

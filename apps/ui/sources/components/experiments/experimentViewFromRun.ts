@@ -6,6 +6,7 @@ import type { ExperimentAttempt, ExperimentReading, ExperimentRun, ExperimentSte
 import type {
     ExperimentCurrentTry, ExperimentEnd, ExperimentMeasure, ExperimentMustStay, ExperimentReadings, ExperimentStage, ExperimentTry, ExperimentTryOutcome, ExperimentView,
 } from './experimentView';
+import { findLast } from '@/utils/findLast';
 import { createExperimentNumberFormat } from './experimentUnits';
 import { isLowerBetter, type ExperimentComparator } from './experimentStartDraft';
 
@@ -221,7 +222,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     // The best one so far is the choice while the evaluator's final result is still pending, and stays so for a person who ended the tries.
     const provisional = confirmed !== 'did_not_hold' && ((keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)) || (keptVersion.status !== 'kept' && isEndedByPerson(run)))
         ? compared ? run.attempts.find((attempt) => attempt.scope.index === comparison?.selectedIndex)
-            : run.attempts.findLast((attempt) => read(evaluationSchema, attempt.evaluation)?.outcome === 'gain')
+            : findLast(run.attempts, (attempt) => read(evaluationSchema, attempt.evaluation)?.outcome === 'gain')
         : undefined;
     const best = keptAttempt ?? provisional;
     const bestId = best ? readExperimentAttemptId(best) : null;
@@ -284,7 +285,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const improved = compared ? candidate?.comparison === 'better' : gain;
         const conditionStatus = (id: string) => {
             const fresh = checkedConditions?.find((entry) => entry.conditionId === id && entry.status !== 'not_known');
-            return fresh ?? attempt.conditions.find((entry) => entry.id === id)?.result;
+            return fresh ? { ...fresh, cases: undefined } : attempt.conditions.find((entry) => entry.id === id)?.result;
         };
         const mustStay = conditions.filter((condition) => condition.mustStay).map((condition): ExperimentMustStay => {
             const verdict = conditionStatus(condition.id);

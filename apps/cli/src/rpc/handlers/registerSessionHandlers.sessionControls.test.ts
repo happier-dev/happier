@@ -539,7 +539,7 @@ describe('registerSessionHandlers session controls', () => {
       nextOwned: { v: 1, backendId: 'claude', updatedAt: 1, items: [{ ...goal, conditions: [condition] }] },
     });
     const revision = claimed.sessionWorkStateV1.items[0]?.revision;
-    if (!revision) throw new Error('Goal revision unavailable');
+    if (typeof revision !== 'string') throw new Error('Goal revision unavailable');
     const answer = withCheckedCondition({ conditionId: condition.id, revision, verdict: 'met',
       invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' },
     }, condition);

@@ -58,7 +58,7 @@ it.each([
   ['manager', { preset: 'important' }, 'wake'],
   ['manager', { preset: 'important' }, 'wake', true],
 ] as const)('admits distinct originals once (%s, %j, %s, report: %s)',
-  async (relation, policy, delivery, withReport = false) => {
+  async (relation, policy, delivery, withReport: boolean = false) => {
   const sourceSessionId = 'c111111111111111111111111';
   const destinationSessionId = 'c222222222222222222222222';
   const sourceTurn = { id: 'one-native-turn', status: 'completed' as const };

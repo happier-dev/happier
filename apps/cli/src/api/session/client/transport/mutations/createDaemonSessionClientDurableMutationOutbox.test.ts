@@ -379,7 +379,7 @@ describe('daemon session client durable mutation outbox', () => {
             await expect(route('set', { conditionAnswer: answer }, staleRow, staleMetadata))
                 .resolves.toMatchObject({ ok: false, errorCode: 'goal_revision_conflict' });
             const suppliedReceipt = { expectedRevision: staleRevision, conditionAnswer: {
-                conditionId: 'check', revision: staleRevision,
+                answer: 'yes' as const, conditionId: 'check', revision: staleRevision,
                 invocation: { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' }, verdict: 'met',
             } };
             await expect(route('set', suppliedReceipt, staleRow, staleMetadata))
