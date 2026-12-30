@@ -40,6 +40,7 @@ import type { SharingAuthoritySession } from '@/sync/domains/social/sessionShari
 import { t } from '@/text';
 import { presentSessionAccessFailure } from '@/components/sessions/access/presentSessionAccessFailure';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { describePublicLinkAddress } from '@/components/sharing/publicLinkAddress';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
@@ -204,8 +205,6 @@ export function SessionPublicLinkCard(props: Readonly<{
     publicShare: PublicLinkCardPublication | null;
     /** Local bearer URL supplied by the creating client, never a transport projection. */
     shareUrl?: string | null;
-    /** What the link reads as in its field instead of its raw address (a document's "Link to this document"). */
-    urlLabel?: string;
     description?: string;
     grantsLabel?: string;
     preparationFailure?: PublicLinkCardFailure | null;
@@ -419,8 +418,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             published={published}
             loaded={props.loaded}
             configuring={(configuring || inlineSetup) && !setupBlocked}
-            shareUrl={shareUrl}
-            {...(props.urlLabel ? { urlLabel: props.urlLabel } : {})}
+            shownAddress={shareUrl ? describePublicLinkAddress(shareUrl) : null}
             title={t('session.sharing.publicLink')}
             status={published && !active ? expiredLabel : t(active ? 'session.collaboration.pane.linkOn' : 'session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
@@ -443,7 +441,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 mono: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 label: Typography.variant('label') }}
             Text={Text}
-            linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
+            linkMark={<Icon name={inline && published ? 'globe' : 'link'} size={15} color={theme.colors.text.secondary} />}
             statusMark={active ? <StatusDot color={theme.colors.state.success.foreground} size={6} /> : null}
             notices={<>{props.notice}{shownFailure ? <PublicLinkFailureNotice
                 scope={isolationBlocked && !props.preparationFailure ? props.configurationScope : undefined}

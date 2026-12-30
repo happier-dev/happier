@@ -366,7 +366,7 @@ describe('SessionCollaborationSurface', () => {
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-url')).not.toBeNull());
         const shownUrl = () => String(screen.findByTestId('session-public-link-url')?.props.children);
         const issuedUrl = shownUrl();
-        expect(issuedUrl).toMatch(/^https:\/\/public-viewer\.example\.test\/s\/[^#]+#k=.+$/);
+        expect(issuedUrl).toMatch(/^public-viewer\.example\.test\/s\/[^#]+#k=•+$/);
         expect(writes).toEqual(['create']);
         expect(readPresentedSessionShare()).toBeDefined();
 

@@ -13,12 +13,8 @@ export type HappierPublicLinkCardProps = Readonly<{
   published: boolean;
   loaded: boolean;
   configuring: boolean;
-  shareUrl: string | null;
-  /**
-   * What the issued link reads as in its field ("Link to this document"). With it, the raw address is never drawn:
-   * Copy, Open and the QR code carry it. Without it, the field shows the address itself.
-   */
-  urlLabel?: string;
+  /** The issued link's address with its key hidden, as the field shows it; Copy, Open and the QR code carry the link. */
+  shownAddress: string | null;
   title: string;
   status: string;
   hiddenLabel: string;
@@ -91,11 +87,9 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
       </View> : null}
       {props.notices}
       {props.published && !props.configuring ? <>
-        {props.shareUrl ? <View style={styles.urlRow}><View style={[styles.url, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        {props.shownAddress ? <View style={styles.urlRow}><View style={[styles.url, { borderColor: colors.border, backgroundColor: colors.surface }]}>
           {inline ? props.linkMark : null}
-          {props.urlLabel
-            ? <Text testID="session-public-link-url" style={[typography.subtitle, { color: colors.text, flex: 1, minWidth: 0 }]} numberOfLines={1}>{props.urlLabel}</Text>
-            : <Text testID="session-public-link-url" style={[typography.mono, { color: colors.text, flex: 1, minWidth: 0 }]} numberOfLines={1} selectable>{props.shareUrl}</Text>}
+          <Text testID="session-public-link-url" style={[typography.mono, { color: colors.text, flex: 1, minWidth: 0 }]} numberOfLines={1}>{props.shownAddress}</Text>
           {props.copyFeedback}
         </View>{inline ? props.qrControl : null}{props.copyControl}</View> : <Text testID="session-public-link-hidden" style={meta}>{props.hiddenLabel}</Text>}
         <Text testID="session-public-link-detail" style={meta}>{props.detail}</Text>

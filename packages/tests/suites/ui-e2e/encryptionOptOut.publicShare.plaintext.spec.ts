@@ -228,9 +228,11 @@ test.describe('ui e2e: plaintext mode + public share', () => {
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionId}/sharing`, 120_000);
       await page.getByTestId(/:session-access-public-link$/).click({ timeout: 120_000 });
       await page.getByTestId('session-public-link-options-create').click({ timeout: 60_000 });
-      const link = page.getByTestId('session-public-link-url');
-      await expect(link).toHaveText(/^https?:\/\/\S+$/, { timeout: 60_000 });
-      const shareUrl = (await link.innerText()).trim();
+      // The field hides the link's key; Copy carries the whole link.
+      await expect(page.getByTestId('session-public-link-url')).toHaveText(/\/s\//, { timeout: 60_000 });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.getByTestId('session-public-link-copy').click();
+      const shareUrl = await page.evaluate(() => navigator.clipboard.readText());
       expect(new URL(shareUrl).pathname).toMatch(/^\/s\/[^/]+$/);
 
       const trackingPixelRequests: string[] = [];

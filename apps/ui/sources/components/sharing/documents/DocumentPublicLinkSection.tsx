@@ -211,7 +211,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
         <SessionPublicLinkCard key={link.scopeKey} testID={`${idPrefix}document-share-public-link-card`}
             presentation="inline"
             configurationScope={link.configurationScope}
-            publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null} urlLabel={words.label}
+            publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null}
             description={`${words.description} ${t(publishesCopy ? 'shareSheet.publicLink.frozenUntilUpdate' : 'shareSheet.publicLink.latestOnOpen')}`} publishCommit={props.publishCommit}
             grantsLabel={words.grants}
             loading={link.loading} loaded={link.loaded && workflowContentReady} failed={link.error} readFailure={link.issue}

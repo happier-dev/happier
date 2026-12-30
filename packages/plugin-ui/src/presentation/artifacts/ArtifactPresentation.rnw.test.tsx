@@ -12,7 +12,7 @@ import { projectHappierUiEnvironment } from '../../environment/projectEnvironmen
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
 function publicLink(overrides: Partial<HappierPublicLinkCardProps> = {}) {
-  return <HappierPublicLinkCard testID="link" published loaded configuring={false} shareUrl={null}
+  return <HappierPublicLinkCard testID="link" published loaded configuring={false} shownAddress={null}
     title="Public link" status="On" hiddenLabel="Created elsewhere" detail="Read only" description="Share this"
     expiresLabel="Expiry" usesLabel="Uses" consentTitle="Consent" consentDescription="Ask first" replacementNote="Replaces the link"
     colors={{ border: 'gray', inset: 'white', surface: 'white', text: 'black', secondary: 'gray', success: 'green' }}
@@ -103,7 +103,7 @@ describe('shared artifact presentation', () => {
   });
 
   it('replaces issued-link controls with host option controls while configuring', async () => {
-    const view = mountThroughReactNativeWeb(publicLink({ shareUrl: 'https://viewer.example.test/link#secret', copyControl: <Text>Copy</Text> }));
+    const view = mountThroughReactNativeWeb(publicLink({ shownAddress: 'https://viewer.example.test/link#secret', copyControl: <Text>Copy</Text> }));
     expect(byId(view.container, 'session-public-link-url')?.textContent).toContain('#secret');
     await view.render(publicLink({ configuring: true }));
     expect(byId(view.container, 'session-public-link-url')).toBeNull();
@@ -114,7 +114,7 @@ describe('shared artifact presentation', () => {
   });
 
   it('lets the enclosing share row own identity while inline link controls remain usable', async () => {
-    const view = mountThroughReactNativeWeb(publicLink({ presentation: 'inline', shareUrl: 'https://viewer.example.test/link#secret',
+    const view = mountThroughReactNativeWeb(publicLink({ presentation: 'inline', shownAddress: 'https://viewer.example.test/link#secret',
       copyControl: <Text>Copy</Text>, notices: <Text>Awaiting approval</Text> }));
     try {
       expect(byId(view.container, 'session-public-link-status')).toBeNull();

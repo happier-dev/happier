@@ -3,7 +3,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, createTestSessionTranscriptSource, flushHookEffects, renderHook, renderScreen, renderWithSessionTranscriptSource } from '@/dev/testkit';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
@@ -4680,8 +4680,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(confirmAction).not.toHaveBeenCalled();
 
-        // A document's link field names the link; its address is carried by Copy, Open and the QR code.
-        expect(String(screen.findByTestId('session-public-link-url')?.props.children)).not.toContain('document-share-sheet.test');
         const readIssuedUrl = async () => {
             await screen.pressByTestIdAsync('session-public-link-qr');
             await settle();
@@ -4699,6 +4697,15 @@ describe('DocumentShareSheet', () => {
         expect(url.origin).toBe('https://document-share-sheet.test');
         expect(url.pathname).toMatch(/^\/s\/[A-Za-z0-9_-]+$/);
         expect(url.hash).toMatch(/^#k=[A-Za-z0-9_-]{43}$/);
+        // The field shows where the link leads and nothing on the page holds its key; Copy still copies the whole link.
+        expect(screen.findByTestId('session-public-link-url')?.props.children).toBe(`document-share-sheet.test${url.pathname}#k=•••••`);
+        expect(JSON.stringify(screen.tree.toJSON())).not.toContain(url.hash.slice(3));
+        const writeText = vi.fn(async () => undefined);
+        vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        await screen.pressByTestIdAsync('session-public-link-copy');
+        await settle();
+        expect(writeText).toHaveBeenCalledWith(issuedUrl);
         const created = host.publicRequests.find((request) => request.method === 'POST')!;
         expect(created.body).toMatchObject({ subject: { kind: 'artifact', id: WORKFLOW_PUBLICATION_ID }, keyDerivation: 'fragment_v1' });
         expect(JSON.stringify(host.publicRequests)).not.toContain(url.hash.slice(3));
