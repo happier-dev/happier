@@ -11411,6 +11411,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.filters.source'
     | 'plugins.triage.surface.filters.state'
     | 'plugins.triage.surface.filters.state.absent'
+    | 'plugins.triage.surface.filters.state.all'
     | 'plugins.triage.surface.filters.state.done'
     | 'plugins.triage.surface.filters.state.open'
     | 'plugins.triage.surface.filters.state.unresolved'
@@ -11868,6 +11869,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.addNext'
     | 'plugins.triage.tasks.job.addPhase'
     | 'plugins.triage.tasks.job.addTask'
+    | 'plugins.triage.tasks.job.answer'
     | 'plugins.triage.tasks.job.canStart'
     | 'plugins.triage.tasks.job.cancel'
     | 'plugins.triage.tasks.job.canceled'
@@ -11892,6 +11894,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.deletedTasks.other'
     | 'plugins.triage.tasks.job.directly'
     | 'plugins.triage.tasks.job.done'
+    | 'plugins.triage.tasks.job.doneBefore.one'
+    | 'plugins.triage.tasks.job.doneBefore.other'
+    | 'plugins.triage.tasks.job.doneHide.one'
+    | 'plugins.triage.tasks.job.doneHide.other'
     | 'plugins.triage.tasks.job.doneOf'
     | 'plugins.triage.tasks.job.doneSeen.one'
     | 'plugins.triage.tasks.job.doneSeen.other'
@@ -11902,6 +11908,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.filterMine'
     | 'plugins.triage.tasks.job.filterPerson'
     | 'plugins.triage.tasks.job.find'
+    | 'plugins.triage.tasks.job.flowDraw'
     | 'plugins.triage.tasks.job.flowHint'
     | 'plugins.triage.tasks.job.heldBy.one'
     | 'plugins.triage.tasks.job.heldBy.other'
@@ -11926,6 +11933,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.partSeen'
     | 'plugins.triage.tasks.job.path'
     | 'plugins.triage.tasks.job.phase'
+    | 'plugins.triage.tasks.job.phaseDone'
     | 'plugins.triage.tasks.job.phaseEmpty'
     | 'plugins.triage.tasks.job.phaseName'
     | 'plugins.triage.tasks.job.phases'
@@ -11937,6 +11945,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.startPhase'
     | 'plugins.triage.tasks.job.startTasks.one'
     | 'plugins.triage.tasks.job.startTasks.other'
+    | 'plugins.triage.tasks.job.stepAfter'
+    | 'plugins.triage.tasks.job.stepLater'
+    | 'plugins.triage.tasks.job.stepNow'
+    | 'plugins.triage.tasks.job.stepThen'
     | 'plugins.triage.tasks.job.stopped'
     | 'plugins.triage.tasks.job.tally'
     | 'plugins.triage.tasks.job.task'
@@ -12022,9 +12034,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.returned.accepted'
     | 'plugins.triage.tasks.returned.acceptedBy'
     | 'plugins.triage.tasks.returned.acceptedYou'
+    | 'plugins.triage.tasks.returned.back'
     | 'plugins.triage.tasks.returned.by'
     | 'plugins.triage.tasks.returned.changed'
     | 'plugins.triage.tasks.returned.last'
+    | 'plugins.triage.tasks.returned.look'
     | 'plugins.triage.tasks.returned.merged'
     | 'plugins.triage.tasks.returned.newer'
     | 'plugins.triage.tasks.returned.seeChanges'
@@ -12047,6 +12061,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.thisWeek'
     | 'plugins.triage.tasks.title'
     | 'plugins.triage.tasks.transition'
+    | 'plugins.triage.tasks.transition.fieldsRequired'
     | 'plugins.triage.tasks.transition.sourceInput'
     | 'plugins.triage.tasks.unassigned'
     | 'plugins.triage.tasks.unclassified'
@@ -23776,6 +23791,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.filters.source",
   "plugins.triage.surface.filters.state",
   "plugins.triage.surface.filters.state.absent",
+  "plugins.triage.surface.filters.state.all",
   "plugins.triage.surface.filters.state.done",
   "plugins.triage.surface.filters.state.open",
   "plugins.triage.surface.filters.state.unresolved",
@@ -24233,6 +24249,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.addNext",
   "plugins.triage.tasks.job.addPhase",
   "plugins.triage.tasks.job.addTask",
+  "plugins.triage.tasks.job.answer",
   "plugins.triage.tasks.job.canStart",
   "plugins.triage.tasks.job.cancel",
   "plugins.triage.tasks.job.canceled",
@@ -24257,6 +24274,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.deletedTasks.other",
   "plugins.triage.tasks.job.directly",
   "plugins.triage.tasks.job.done",
+  "plugins.triage.tasks.job.doneBefore.one",
+  "plugins.triage.tasks.job.doneBefore.other",
+  "plugins.triage.tasks.job.doneHide.one",
+  "plugins.triage.tasks.job.doneHide.other",
   "plugins.triage.tasks.job.doneOf",
   "plugins.triage.tasks.job.doneSeen.one",
   "plugins.triage.tasks.job.doneSeen.other",
@@ -24267,6 +24288,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.filterMine",
   "plugins.triage.tasks.job.filterPerson",
   "plugins.triage.tasks.job.find",
+  "plugins.triage.tasks.job.flowDraw",
   "plugins.triage.tasks.job.flowHint",
   "plugins.triage.tasks.job.heldBy.one",
   "plugins.triage.tasks.job.heldBy.other",
@@ -24291,6 +24313,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.partSeen",
   "plugins.triage.tasks.job.path",
   "plugins.triage.tasks.job.phase",
+  "plugins.triage.tasks.job.phaseDone",
   "plugins.triage.tasks.job.phaseEmpty",
   "plugins.triage.tasks.job.phaseName",
   "plugins.triage.tasks.job.phases",
@@ -24302,6 +24325,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.startPhase",
   "plugins.triage.tasks.job.startTasks.one",
   "plugins.triage.tasks.job.startTasks.other",
+  "plugins.triage.tasks.job.stepAfter",
+  "plugins.triage.tasks.job.stepLater",
+  "plugins.triage.tasks.job.stepNow",
+  "plugins.triage.tasks.job.stepThen",
   "plugins.triage.tasks.job.stopped",
   "plugins.triage.tasks.job.tally",
   "plugins.triage.tasks.job.task",
@@ -24387,9 +24414,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.returned.accepted",
   "plugins.triage.tasks.returned.acceptedBy",
   "plugins.triage.tasks.returned.acceptedYou",
+  "plugins.triage.tasks.returned.back",
   "plugins.triage.tasks.returned.by",
   "plugins.triage.tasks.returned.changed",
   "plugins.triage.tasks.returned.last",
+  "plugins.triage.tasks.returned.look",
   "plugins.triage.tasks.returned.merged",
   "plugins.triage.tasks.returned.newer",
   "plugins.triage.tasks.returned.seeChanges",
@@ -24412,6 +24441,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.thisWeek",
   "plugins.triage.tasks.title",
   "plugins.triage.tasks.transition",
+  "plugins.triage.tasks.transition.fieldsRequired",
   "plugins.triage.tasks.transition.sourceInput",
   "plugins.triage.tasks.unassigned",
   "plugins.triage.tasks.unclassified",
