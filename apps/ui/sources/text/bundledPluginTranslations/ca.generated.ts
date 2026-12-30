@@ -5422,6 +5422,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.change": "Canvi",
   "plugins.documentPreviews.officePage.checkAgain": "Torna a comprovar",
   "plugins.documentPreviews.officePage.clearSelection": "Treu la selecció",
+  "plugins.documentPreviews.officePage.copied": "Copiat",
+  "plugins.documentPreviews.officePage.copy": "Copia",
   "plugins.documentPreviews.officePage.couldNotCheck": "No s’ha pogut comprovar si el canvi és al fitxer.",
   "plugins.documentPreviews.officePage.empty": "buit",
   "plugins.documentPreviews.officePage.follows": "{name}: ara {after}, abans {before}.",

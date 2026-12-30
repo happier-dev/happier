@@ -2387,6 +2387,9 @@
 | `./database` | `databaseStatementReadPrefix` | value | any |
 | `./database` | `databaseStatementTable` | value | any |
 | `./database` | `databaseStatementTableRow` | value | any |
+| `./database` | `deploymentPageFileContentType` | value | any |
+| `./database` | `deploymentPageFileHeaders` | value | any |
+| `./database` | `deploymentPageFileRequest` | value | any |
 | `./database` | `deploymentProductAnalyticsReader` | value | any |
 | `./database` | `fitDatabaseOperationResult` | value | any |
 | `./database` | `fitDatabaseRowsRead` | value | any |
@@ -3578,6 +3581,7 @@
 | `./resources` | `ArtifactHistoryWritersV1Schema` | value | any |
 | `./resources` | `ArtifactRevisionV1` | type | any |
 | `./resources` | `ArtifactRevisionV1Schema` | value | any |
+| `./resources` | `ArtifactSavedByV1Schema` | value | any |
 | `./resources` | `CanvasArtifactRefV1Schema` | value | any |
 | `./resources` | `CanvasDesignIdV1Schema` | value | any |
 | `./resources` | `CanvasEditOperationV1` | type | any |
@@ -4138,6 +4142,8 @@
 | `./sessions` | `AgentStartupFailureDetails` | type | daemon |
 | `./sessions` | `CHANGE_TITLE_TOOL_NAME_ALIASES` | value | any |
 | `./sessions` | `CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID` | value | daemon |
+| `./sessions` | `ComputerProviderIdV1Schema` | value | any |
+| `./sessions` | `ComputerTargetV1Schema` | value | any |
 | `./sessions` | `CurrentSessionHandle` | type | daemon |
 | `./sessions` | `HappierStructuredInputV1` | type | daemon |
 | `./sessions` | `HappierStructuredInputV1Schema` | value | any |
@@ -4170,6 +4176,8 @@
 | `./sessions` | `SessionHandle` | type | daemon |
 | `./sessions` | `SessionId` | type | daemon |
 | `./sessions` | `SessionIdSchema` | value | any |
+| `./sessions` | `SessionImageFileReferenceV1Schema` | value | any |
+| `./sessions` | `SessionImageMediaReferenceV1Schema` | value | any |
 | `./sessions` | `SessionImageReadReferenceV1` | type | any |
 | `./sessions` | `SessionImageReadReferenceV1Schema` | value | any |
 | `./sessions` | `SessionIndexedIdentifierMaxLengthV1` | value | any |
@@ -5296,6 +5304,7 @@
 | `./voice/client` | `NORMALIZED_IMAGE_SIZE_V1` | value | any |
 | `./voice/client` | `OpenAiRealtimeWebSocketDriverInput` | type | client |
 | `./voice/client` | `PluginVoiceAgentSessionRealtimeService` | type | client |
+| `./voice/client` | `PrepareVoiceConversationReplay` | type | client |
 | `./voice/client` | `RealtimeVoiceProviderProtocol` | type | client |
 | `./voice/client` | `RealtimeVoiceProviderRuntime` | type | client |
 | `./voice/client` | `RealtimeVoiceProviderSettingsOperations` | type | client |
@@ -5333,6 +5342,7 @@
 | `./voice/client` | `VoiceRealtimeToolDelivery` | type | any |
 | `./voice/client` | `VoiceRealtimeToolResult` | type | client |
 | `./voice/client` | `VoiceRealtimeToolResultV1Schema` | value | client |
+| `./voice/client` | `VoiceReplayTextTurn` | type | client |
 | `./voice/client` | `VoiceRuntimePlatform` | type | client |
 | `./voice/client` | `VoiceSdkHandleConnectionDriver` | type | client |
 | `./voice/client` | `VoiceTranscriptCanonicalEvent` | type | client |

@@ -14,8 +14,14 @@ export type AutomationOccurrencesActionInputById = {
         expectedRevision: number;
         runId: string;
     };
+    readonly "automation.run.move": {
+        expectedRevision: number;
+        machineId: string;
+        runId: string;
+    };
 };
 export type AutomationOccurrencesActionResultById = {
     readonly "automation.run.reply_handoff.retry": ActionDtoShape_72f4ae2ab00fe599;
     readonly "automation.run.result.redeliver": ActionDtoShape_72f4ae2ab00fe599;
+    readonly "automation.run.move": ActionDtoShape_72f4ae2ab00fe599;
 };

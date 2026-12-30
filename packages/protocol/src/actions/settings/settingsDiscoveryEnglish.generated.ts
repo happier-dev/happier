@@ -507,6 +507,7 @@ export const SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES: Readonly<Record<string, s
   "session.follow.editor.title": "Follow this session",
   "session.transcriptNavigation.title": "Navigate",
   "session.workState.goal.resume": "Resume",
+  "sessionBoard.companion.title": "Overview",
   "sessionCoordinator.menu.answers": "Answers questions",
   "sessionCoordinator.menu.edit": "Edit what it follows",
   "sessionCoordinator.menu.make": "Make coordinator…",

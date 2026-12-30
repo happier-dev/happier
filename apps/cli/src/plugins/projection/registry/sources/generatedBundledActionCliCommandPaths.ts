@@ -302,6 +302,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"plugin.webhook.status.read","path":["plugins","webhooks","status"],"visibility":"canonical","pattern":["plugins","webhooks","status"]},
   {"actionId":"automation.run.reply_handoff.retry","path":["automation","run","reply_handoff","retry"],"visibility":"canonical","pattern":["automation","run","reply_handoff","retry"]},
   {"actionId":"automation.run.result.redeliver","path":["automation","run","result","redeliver"],"visibility":"canonical","pattern":["automation","run","result","redeliver"]},
+  {"actionId":"automation.run.move","path":["automation","run","move"],"visibility":"canonical","pattern":["automation","run","move"]},
   {"actionId":"reviews.comments.create","path":["reviews","comments","create"],"visibility":"canonical","pattern":["reviews","comments","create"]},
   {"actionId":"reviews.comments.list","path":["reviews","comments","list"],"visibility":"canonical","pattern":["reviews","comments","list"]},
   {"actionId":"reviews.comments.get","path":["reviews","comments","get"],"visibility":"canonical","pattern":["reviews","comments","get"]},

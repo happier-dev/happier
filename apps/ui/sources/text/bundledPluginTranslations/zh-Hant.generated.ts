@@ -5422,6 +5422,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.change": "變更",
   "plugins.documentPreviews.officePage.checkAgain": "重新檢查",
   "plugins.documentPreviews.officePage.clearSelection": "清除選取",
+  "plugins.documentPreviews.officePage.copied": "已複製",
+  "plugins.documentPreviews.officePage.copy": "複製",
   "plugins.documentPreviews.officePage.couldNotCheck": "無法確認變更是否在檔案中。",
   "plugins.documentPreviews.officePage.empty": "空白",
   "plugins.documentPreviews.officePage.follows": "{name}現在是 {after}，原本是 {before}。",
