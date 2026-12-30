@@ -435,7 +435,12 @@ export function createFolderArrivalEventSourceAdapter(
         }
         existing.timer = timer;
         existing.writeOrder = ++writeOrder;
-        existing.renamed ||= renamed;
+        if (renamed) {
+            // A rename can replace a pending file. Retain the audience of that notice;
+            // the settle-time identity check keeps the original audience for a queued file's edits.
+            existing.renamed = true;
+            existing.recipients = state.recipients;
+        }
         const writtenAt = now();
         const folder = state.folderRefresh;
         if (writtenAt - folder.lastAt >= 1_000) {

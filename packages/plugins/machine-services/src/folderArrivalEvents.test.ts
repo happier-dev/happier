@@ -2,7 +2,7 @@ import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automat
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, renameSync, unlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { lstat, mkdtemp, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdtemp, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1634,19 +1634,27 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it.each(['catalog adoption and failed checkpoint save', 'daemon restart while capacity is full'] as const)('preserves arrivals through %s', async scenario => {
+    it.each([
+        'native watcher catalog adoption',
+        'macOS and Windows adapter catalog adoption',
+        'daemon restart while capacity is full',
+    ] as const)('preserves arrivals through %s', async scenario => {
         const dir = await makeTempWatchDir();
+        const staging = await makeTempWatchDir();
         const { context: storageContext, store, readExecutionRouting } = createMemoryStorageContext();
+        const reader = { ...storageContext, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
         const controller = new AbortController();
-        const first = makeDefinition(dir);
+        const first = makeDefinition(dir, 350);
         const second = { ...first, triggerId: 'folder-trig-2' };
         let definitions = [first];
         let revision = '1';
         let invalidate!: () => void;
-        let nativeChange!: (type: 'change' | 'rename', name: string) => void;
+        let nativeChange: ((type: 'change' | 'rename', name: string) => void) | undefined;
+        let currentAdapter: ReturnType<typeof createFolderArrivalEventSourceAdapter>;
+        let attachedWatchers = 0;
         let nativeWakes = 0;
         let adoptedSecondTrigger = false;
-        const admissions: { file: string; triggers: string[] }[] = [];
+        const admissions: { file: string; bytes: number; triggers: string[] }[] = [];
         const reportedCodes: string[] = [];
         let atCapacity = scenario === 'daemon restart while capacity is full';
         const sleeps: (() => void)[] = [];
@@ -1667,7 +1675,8 @@ describe('settled machine-local folder file-arrival observer', () => {
                         }
                         if (id === 'automation.event.admit') {
                             const input = AutomationEventAdmitInputV1Schema.parse(value);
-                            admissions.push({ file: (input.payload as { relativePath: string }).relativePath,
+                            const { relativePath, sizeBytes } = input.payload as { relativePath: string; sizeBytes: number };
+                            admissions.push({ file: relativePath, bytes: sizeBytes,
                                 triggers: input.definitions.map(definition => definition.triggerId) });
                             if (atCapacity) return { results: input.definitions.map(() => ({
                                 kind: 'blocked', reason: 'capacity', checkpointSafe: false,
@@ -1684,12 +1693,16 @@ describe('settled machine-local folder file-arrival observer', () => {
                 },
             },
         } as unknown as BackgroundServiceContext;
-        const watchDirectory = ((_dir: string, listener: typeof nativeChange) => {
+        // FSEvents and ReadDirectoryChangesW both deliver named rename and change notices through libuv.
+        const watchAtBoundary = ((directory: string, listener: NonNullable<typeof nativeChange>) => {
+            attachedWatchers += 1;
+            if (scenario === 'native watcher catalog adoption') return watch(directory, listener);
             nativeChange = listener;
             return Object.assign(new EventEmitter(), { close() {}, unref() {} });
         }) as unknown as typeof watch;
         const startObserver = (signal: AbortSignal) => {
-            const adapter = createFolderArrivalEventSourceAdapter(() => clock, watchDirectory);
+            const adapter = createFolderArrivalEventSourceAdapter(() => clock, watchAtBoundary);
+            currentAdapter = adapter;
             return runCheckpointedPluginEventObserverV1({
                 context: { ...context, signal }, now: () => clock,
                 source: {
@@ -1714,7 +1727,15 @@ describe('settled machine-local folder file-arrival observer', () => {
         const savedFiles = () => Object.keys(([...store.values()][0]?.value as { files: Record<string, unknown> } | undefined)?.files ?? {});
         const file = async (name: string) => {
             await writeFile(join(dir, name), name);
-            nativeChange('rename', name);
+            nativeChange?.('rename', name);
+        };
+        const edit = async (name: string) => {
+            await appendFile(join(dir, name), ' edited');
+            nativeChange?.('change', name);
+        };
+        const replace = async (name: string) => {
+            await rename(join(staging, name), join(dir, name));
+            nativeChange?.('rename', name);
         };
         try {
             await vi.waitFor(() => expect(store.size).toBe(1));
@@ -1725,7 +1746,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             await vi.waitFor(() => expect(sleeps).toHaveLength(1));
             if (atCapacity) {
                 expect(savedFiles()).toEqual([]);
-                expect(admissions).toEqual([{ file: 'a.pdf', triggers: [first.triggerId] }]);
+                expect(admissions).toEqual([{ file: 'a.pdf', bytes: 5, triggers: [first.triggerId] }]);
                 controller.abort();
                 await running;
                 atCapacity = false;
@@ -1734,7 +1755,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 try {
                     await vi.waitFor(() => expect(reportedCodes).toContain('observation_gap'));
                     await vi.waitFor(() => expect(savedFiles()).toEqual(['a.pdf']));
-                    expect(admissions).toEqual([{ file: 'a.pdf', triggers: [first.triggerId] }]);
+                    expect(admissions).toEqual([{ file: 'a.pdf', bytes: 5, triggers: [first.triggerId] }]);
                 } finally {
                     nextController.abort();
                     await restarted;
@@ -1742,18 +1763,27 @@ describe('settled machine-local folder file-arrival observer', () => {
                 return;
             }
 
+            await writeFile(join(staging, 'b.pdf'), 'replacement');
+            await writeFile(join(staging, 'e.pdf'), 'replacement');
             // B settles while A still has no routing and only the first trigger watches.
             await file('b.pdf');
             await vi.waitFor(() => expect(nativeWakes).toBe(2));
-            // E is still settling when the second trigger becomes current.
+            // B is written again while queued. D and E are still on their first write.
+            await edit('b.pdf');
+            await file('d.pdf');
             await file('e.pdf');
+            await vi.waitFor(async () => {
+                const pending = await currentAdapter.readPending(reader, [first]);
+                expect(pending.files.map(file => file.relativePath).sort()).toEqual(['b.pdf', 'd.pdf', 'e.pdf']);
+            });
             definitions = [first, second];
             revision = '2';
             invalidate();
             // The new catalog replaces the old sleeping cycle, while routing is still unavailable.
             await vi.waitFor(() => expect(adoptedSecondTrigger).toBe(true));
-            await writeFile(join(dir, 'b.pdf'), 'edited while parked');
-            nativeChange('change', 'b.pdf');
+            await replace('b.pdf');
+            await edit('d.pdf');
+            await replace('e.pdf');
             readExecutionRouting.mockResolvedValue(routing);
             const failSave = vi.spyOn(storageContext.services.storage.daemon, 'set')
                 .mockRejectedValueOnce(new Error('transient checkpoint write failure'));
@@ -1766,14 +1796,31 @@ describe('settled machine-local folder file-arrival observer', () => {
                     releasedSleeps = sleeps.length;
                     sleeps.at(-1)!();
                 }
-                expect(savedFiles().sort()).toEqual(['a.pdf', 'b.pdf', 'c.pdf', 'e.pdf']);
+                expect(savedFiles().sort()).toEqual(['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf', 'e.pdf']);
             });
             expect(admissions.toSorted((left, right) => left.file.localeCompare(right.file))).toEqual([
-                { file: 'a.pdf', triggers: [first.triggerId] },
-                { file: 'b.pdf', triggers: [first.triggerId] },
-                { file: 'c.pdf', triggers: [first.triggerId, second.triggerId] },
-                { file: 'e.pdf', triggers: [first.triggerId] },
+                { file: 'a.pdf', bytes: 5, triggers: [first.triggerId] },
+                { file: 'b.pdf', bytes: 11, triggers: [first.triggerId, second.triggerId] },
+                { file: 'c.pdf', bytes: 5, triggers: [first.triggerId, second.triggerId] },
+                { file: 'd.pdf', bytes: 12, triggers: [first.triggerId] },
+                { file: 'e.pdf', bytes: 11, triggers: [first.triggerId, second.triggerId] },
             ]);
+
+            controller.abort();
+            await running;
+            adoptedSecondTrigger = false;
+            const nextController = new AbortController();
+            const restarted = startObserver(nextController.signal);
+            try {
+                await vi.waitFor(() => expect(attachedWatchers).toBe(2));
+                await file('after-restart.pdf');
+                await vi.waitFor(() => expect(savedFiles()).toContain('after-restart.pdf'));
+                expect(admissions).toHaveLength(6);
+                expect(admissions.at(-1)).toEqual({ file: 'after-restart.pdf', bytes: 17, triggers: [first.triggerId, second.triggerId] });
+            } finally {
+                nextController.abort();
+                await restarted;
+            }
         } finally {
             controller.abort();
             await running;
