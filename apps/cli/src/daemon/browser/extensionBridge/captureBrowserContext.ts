@@ -10,6 +10,7 @@ type Capture = Parameters<NonNullable<CreateExtensionBridgeActionHandlerInput['o
 type CaptureFacts = Record<string, unknown>;
 
 function factsOf(value: unknown): CaptureFacts {
+  if (typeof value === 'string') return { text: value };
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as CaptureFacts : {};
 }
 
@@ -80,7 +81,10 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
     }
     case 'console': {
       const lines = Array.isArray(facts.errors)
-        ? facts.errors.map((entry) => text(typeof entry === 'string' ? entry : factsOf(entry).text)).filter(Boolean)
+        ? facts.errors.map((entry) => {
+          const error = factsOf(entry);
+          return text(error.text) || text(error.message);
+        }).filter(Boolean)
         : [];
       summary('browserConsoleSummary', lines.join('\n') || text(facts.text), facts.errorsTruncated === true);
       break;

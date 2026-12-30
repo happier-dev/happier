@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, RPC_ERROR_CODES } from '@happier-dev/protocol';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, BrowserCaptureTargetResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { BrowserCaptureComposerContextV1Schema } from '@happier-dev/protocol/browser/context/composerAttachment';
 import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { MachineLiveStreamStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -1106,6 +1107,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     ];
     let connectedClient = true;
     let targetFailure: string | undefined;
+    const published: { routes?: BrowserDaemonControlRoutes } = {};
 
     const fakeApiMachine = {
       hasConnectedClientRpcHandler: () => connectedClient,
@@ -1197,6 +1199,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         browserDaemonFeatureGate: { isEnabled: () => true, refresh: async () => {} },
         extensionBridge,
         extensionBridgeCustodianAccountId: custodianAccountId,
+        onBrowserControlRoutesReady: routes => { published.routes = routes; },
         processEnv: {},
       },
       runtimeActionRouteProviderTarget: {},
@@ -1273,6 +1276,56 @@ describe('daemon live extension bridge wiring (composed)', () => {
           }),
         }),
       );
+
+      publication.publishBrowserRouteOwners();
+      const actions = published.routes?.bridge;
+      if (!actions) throw new Error('Expected the published Browser capture Action');
+      const scope = { authorization: {
+        kind: 'session.browser' as const, actorAccountId: custodianAccountId, custodianAccountId,
+      } };
+      for (const { mode, destination, payload, kind, summary, sessionId } of [
+        {
+          mode: 'tab', destination: 'active_session', payload: { text: 'Structured page text' },
+          kind: 'browserPageTextSummary', summary: 'Structured page text', sessionId: 'sess-active-from-ui',
+        },
+        {
+          mode: 'console', destination: 'side_chat', payload: { errors: [{ text: 'Structured console text' }] },
+          kind: 'browserConsoleSummary', summary: 'Structured console text', sessionId: 'sess-sidechat-1',
+        },
+        {
+          mode: 'tab', destination: 'active_session', payload: 'Page text https://app.example.com/details?token=CAPTURE_SECRET',
+          kind: 'browserPageTextSummary', summary: 'Page text https://app.example.com/details', sessionId: 'sess-active-from-ui',
+        },
+        {
+          mode: 'element', destination: 'active_session', payload: 'Selected element text',
+          kind: 'browserDomSnapshotSummary', summary: 'Selected element text', sessionId: 'sess-active-from-ui',
+        },
+        {
+          mode: 'console', destination: 'side_chat', payload: 'Console text',
+          kind: 'browserConsoleSummary', summary: 'Console text', sessionId: 'sess-sidechat-1',
+        },
+        {
+          mode: 'console', destination: 'side_chat',
+          payload: { errors: [{ message: 'Console message CAPTURE_SECRET' }], sensitiveValues: ['CAPTURE_SECRET'] },
+          kind: 'browserConsoleSummary', summary: 'Console message [REDACTED]', sessionId: 'sess-sidechat-1',
+        },
+      ] as const) {
+        clientRpcCalls.length = 0;
+        expect(await actions.execute('browser.bridge.captureToTarget', { mode, destination, payload }, scope))
+          .toMatchObject({ status: 'captured', redacted: true });
+        const draftInput = clientRpcCalls.find(call => call.params.actionId === 'session.draft.append')?.params.input as
+          { sessionId: string; browserContext: unknown } | undefined;
+        expect(draftInput?.sessionId).toBe(sessionId);
+        const context = BrowserCaptureComposerContextV1Schema.parse(draftInput?.browserContext);
+        const capturedItem = context.contexts.find(item => item.kind === kind);
+        expect.soft(capturedItem, summary).toMatchObject({ kind, summary });
+        if (capturedItem) {
+          expect(context.attachments).toContainEqual(
+            expect.objectContaining({ contextId: capturedItem.contextId, state: 'available' }),
+          );
+        }
+        expect(JSON.stringify(context)).not.toContain('CAPTURE_SECRET');
+      }
 
       // 4. When no Side Chat is open or client is disconnected, fail closed without dumping into stageTranscriptMessage
       sideChats = [];
