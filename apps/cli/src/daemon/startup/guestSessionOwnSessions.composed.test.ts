@@ -2232,7 +2232,7 @@ it.each(['plain', 'e2ee'] as const)('handles a %s Review from its owner’s Sess
     .toMatchObject({ ok: true, result: { comment: { id: comment.id, state: 'open' } } });
 });
 
-it("starts a Review in an encrypted guest's Session from their own device, with the engines of the owner's computer", async () => {
+async function exerciseEncryptedGuestReview(chooseRunner: boolean) {
   // The Session's own process notes what it is asked to start; the Agent itself isn't started here.
   const started: Record<string, unknown>[] = [];
   let sessionCalls: RpcHandlerManager | undefined;
@@ -2294,7 +2294,11 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
     createCliActionExecutorFromCredentials({ ...named, credentials: device.credentials, externalActionClient: true, serverId, serverApiUrl: home.baseUrl,
       serverIdentityId: home.serverId, readCredentials: async () => device.credentials, resolveServerFeaturesSnapshot: () => features })
       .execute(actionId, { sessionId, ...input }, { surface: 'cli', authority: 'present_user', actionRequestId: randomUUID() }));
-  const review = await act('review.start', { instructions: 'Check it', permissionMode: 'read_only', reviewers: [{ kind: 'engine', engineId }],
+  const runnerAgentTarget = chooseRunner
+    ? { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }
+    : undefined;
+  const review = await act('review.start', { instructions: 'Check it', permissionMode: 'read_only',
+    reviewers: [{ kind: 'engine', engineId, ...(runnerAgentTarget ? { runnerAgentTarget } : {}) }],
     source: { kind: 'workingTree' } });
   const facts = JSON.stringify({ review, started, signatures: fixture.signatures });
   expect(review.ok, facts).toBe(true);
@@ -2303,6 +2307,7 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
     results: [{ ok: true, result: { runId: 'review-run-1' } }] } });
   // The engine came from the owner's computer, and that computer got the one Review's key with this person's request.
   expect(started, facts).toEqual([expect.objectContaining({ intent: 'review', asks: guest.accountId, permissionMode: 'read_only',
+    ...(runnerAgentTarget ? { runnerAgentTarget } : {}),
     backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     key: { discussionId: record.id, reviewDataKey: expect.any(String), dataEncryptionKey: Buffer.from(record.dataEncryptionKey).toString('base64') } })]);
   // One start was signed for that computer, and the Review it saved is the guest's alone.
@@ -2364,7 +2369,13 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   expect(again, JSON.stringify(again)).toMatchObject({ ok: false, ...stopped });
   expect(another, JSON.stringify(another)).toMatchObject({ result: { results: [{ ok: false, ...stopped }] } });
   expect(started).toHaveLength(4);
-}, 180_000);
+}
+
+it("starts a Review in an encrypted guest's Session from their own device, with the engines of the owner's computer",
+  () => exerciseEncryptedGuestReview(false), 180_000);
+
+it("starts a Review with an explicitly chosen runner on the owner's computer in an encrypted guest's Session",
+  () => exerciseEncryptedGuestReview(true), 180_000);
 
 it("captures one comparison for a guest's Review of a folder on the owner's computer, then starts its reviewer", async () => {
   const { fixture, guest, createExecutor, bootstrap, installed } = await openGuestJourney('plain', undefined, 'admin', undefined, true);
