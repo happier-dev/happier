@@ -141,7 +141,7 @@
   },
   "/security": {
     "title": "End-to-end encryption in Happier — what the relay sees",
-    "description": "See how encrypted Accounts protect Session content end to end, what the relay can read, and what changes when your Home stores content in plaintext.",
+    "description": "End-to-end encrypted sessions, with post-quantum-ready encryption for Session keys. See what is covered, what the relay can read, and what it can’t.",
     "ogTitle": "End-to-end encryption in Happier",
     "ogDescription": "Happier encrypts supported Session content end to end on encrypted Accounts. Learn how keys are shared and which data the relay can read.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
