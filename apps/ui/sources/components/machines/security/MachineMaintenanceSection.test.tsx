@@ -18,6 +18,7 @@ import {
   type MachineMaintenancePolicyV1,
   type MachineMaintenanceSetInputV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import type { MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { storage } from '@/sync/domains/state/storage';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -80,7 +81,7 @@ let storedPolicy: MachineMaintenancePolicyV1;
 let getCalls: Array<Record<string, unknown>>;
 let setCalls: Array<Record<string, unknown>>;
 let failGetOnce: boolean;
-let repairState: 'ready' | 'off' | 'authentication_failed' | null;
+let repairState: ReturnType<typeof MachineRepairStateV1Schema.parse> | null;
 let customGetHandler:
   | ((body: Record<string, unknown>) => Promise<Response> | Response | undefined)
   | undefined;
@@ -130,7 +131,7 @@ beforeEach(async () => {
     route: async (req) => {
       if (req.path === '/v1/machines/repair/get') {
         return repairState
-          ? Response.json({ state: repairState })
+          ? Response.json(repairState)
           : Response.json({ error: 'not_found' }, { status: 404 });
       }
       if (req.path === '/v1/machines/maintenance/get') {
@@ -274,8 +275,8 @@ describe('MachineMaintenanceSection', () => {
     expect(setCalls).toHaveLength(0);
   });
 
-  it('only shows the saved service restart grant while the Home says SSH repair is ready', async () => {
-    repairState = 'off';
+  it('only offers automatic service restart for ready Home-managed SSH repair', async () => {
+    repairState = { state: 'off' };
     storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, serviceRestart: 'automatic' } };
     const screen = await renderScreen(
       <MachineMaintenanceSection
@@ -297,20 +298,43 @@ describe('MachineMaintenanceSection', () => {
     expect(grantRow('serviceRestart')).toBeUndefined();
     expect(getCalls[0]).toEqual({ machineId: MACHINE_ID });
 
-    repairState = 'ready';
+    repairState = { state: 'ready' };
     await publishMachineChange();
     await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('automatic'));
+    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
     expect(getCalls[1]).toEqual({ machineId: MACHINE_ID, includeServiceRestart: true });
 
     await React.act(async () => grantRow('serviceRestart')?.props.onChange('off'));
     await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('off'));
     expect(setCalls).toEqual([{ machineId: MACHINE_ID, includeServiceRestart: true, grants: { serviceRestart: 'off' } }]);
 
-    repairState = 'authentication_failed';
+    repairState = {
+      state: 'ready',
+      broker: {
+        installationId: 'repair-installation',
+        target: {
+          address: 'shop.example.test',
+          port: 22,
+          hostKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB${'B'.repeat(42)}`,
+          publicKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA${'A'.repeat(42)}`,
+        },
+      },
+    };
     await publishMachineChange();
     await vi.waitFor(() => expect(grantRow('serviceRestart')).toBeUndefined());
+    expect(getCalls[2]).toEqual({ machineId: MACHINE_ID });
+    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeTruthy();
+    // Restart Happier is only there for somebody who may manage the server.
+    await screen.update(<MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={false} />);
+    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
+    await screen.update(<MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />);
+
+    repairState = { state: 'authentication_failed' };
+    await publishMachineChange();
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:repair-authentication-failed`)).toBeTruthy());
+    expect(grantRow('serviceRestart')).toBeUndefined();
+    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
     expect(grantRow('reboot')?.props.value).toBe('ask');
-    expect(screen.findByTestId(`${prefix}:repair-authentication-failed`)).toBeTruthy();
   });
 
   it('enables a new maintenance window in the current device time zone after travel', async () => {

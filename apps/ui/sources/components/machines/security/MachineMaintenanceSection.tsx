@@ -64,6 +64,10 @@ const INITIAL_STATE: MaintenanceState = Object.freeze({
   saveError: null,
 });
 
+function supportsServiceRestartGrant(repair: MaintenanceState['repair']): boolean {
+  return repair?.state === 'ready' && !repair.broker;
+}
+
 const DEFAULT_START_TIME = '02:00';
 const DEFAULT_END_TIME = '04:00';
 
@@ -272,7 +276,9 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   const weekdays = useWeekdayLabels();
   const [reloadToken, bumpReload] = React.useReducer((value: number) => value + 1, 0);
   const effectiveState = state.targetKey === targetKey ? state : INITIAL_STATE;
-  const repairReady = effectiveState.repair?.state === 'ready';
+  const serviceRestartGrantAvailable = supportsServiceRestartGrant(effectiveState.repair);
+  // Restart Happier is offered in the repair row, and here nothing can restart it without that press.
+  const serviceRestartNeedsPress = props.canManage && effectiveState.repair?.state === 'ready' && !serviceRestartGrantAvailable;
   const latestPolicy = React.useRef<MachineMaintenancePolicyV1 | null>(null);
   latestPolicy.current = effectiveState.policy;
   const lastTargetKeyRef = React.useRef<string | null>(targetKey);
@@ -322,10 +328,10 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         const parsedRepair = repairResult?.ok ? MachineRepairStateV1Schema.safeParse(repairResult.result) : null;
         const repair = parsedRepair?.success ? parsedRepair.data : null;
 
-        // Older Homes reject the opt-in field. Only a Home reporting ready needs to return the new grant.
+        // Broker repair is available through a signed press.
         const result = await execute(
           MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
-          { machineId: props.machineId, ...(repair?.state === 'ready' ? { includeServiceRestart: true } : {}) },
+          { machineId: props.machineId, ...(supportsServiceRestartGrant(repair) ? { includeServiceRestart: true } : {}) },
           context,
         );
         if (controller.signal.aborted || !activeBinding.isCurrent()) return;
@@ -415,7 +421,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
             {
               machineId: props.machineId,
-              ...(repairReady ? { includeServiceRestart: true } : {}),
+              ...(serviceRestartGrantAvailable ? { includeServiceRestart: true } : {}),
               ...edit,
             },
             {
@@ -474,7 +480,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         }
       })();
     },
-    [binding, props.canManage, props.machineId, repairReady, targetKey],
+    [binding, props.canManage, props.machineId, serviceRestartGrantAvailable, targetKey],
   );
 
   const closeEditor = React.useCallback(() => {
@@ -597,7 +603,18 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           />
         </ExpandableItem>
       ) : null}
-      {GRANT_KINDS.filter((kind) => kind !== 'serviceRestart' || repairReady).map((kind) => (
+      {GRANT_KINDS.filter((kind) => kind !== 'serviceRestart' || serviceRestartGrantAvailable || serviceRestartNeedsPress).map((kind) => kind === 'serviceRestart' && serviceRestartNeedsPress ? (
+        <Item
+          key={kind}
+          testID={`${testID}:service-restart-by-hand`}
+          mode="info"
+          title={t(GRANT_LABEL_KEY[kind])}
+          subtitle={t('machineMaintenance.serviceRestartByHand', { action: t('alwaysOnLookAfter.repair.restart'),
+            place: `${t('machineServices.tab')} → ${t('alwaysOnLookAfter.whenItGoesDown')}` })}
+          subtitleLines={0}
+          showChevron={false}
+        />
+      ) : (
         <SegmentedChoiceItem
           key={kind}
           testID={`${testID}:grant-${kind}`}

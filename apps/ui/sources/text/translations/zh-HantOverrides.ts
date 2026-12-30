@@ -2106,6 +2106,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     machineMaintenance: {
         windowInEffect: ({ schedule }: { schedule: string }) => `目前生效：${schedule}`,
         grantServiceRestart: "重新啟動 Happier 服務",
+        serviceRestartByHand: ({ action, place }: { action: string; place: string }) => `只有當你在「${place}」下按「${action}」時才會執行。`,
         repairAuthenticationFailed: "這個 Home 的金鑰已無法在伺服器上使用。請重新設定修復功能。",
     },
     actionPresentation: { ...actionPresentationTranslations.zhHant, fieldLabels: actionFieldLabelsZhHant, titles: actionTitlesZhHant, descriptions: actionDescriptionsZhHant, approvalSummaries: zhHantApprovalSummaries },
