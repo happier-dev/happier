@@ -15,9 +15,13 @@ vi.mock('expo-router', () => router.module);
 
 const { t } = await import('@/text');
 const { DeploymentFlagView } = await import('./DeploymentFlagView');
+const { FlagPanel } = await import('./FlagPanel');
 const { FlagWhy } = await import('./FlagWhy');
+const { VersionPicture } = await import('./VersionPicture');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-const { createVisitorTest } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
+const { SafeExpoImage } = await import('@/components/ui/media/SafeExpoImage');
+const { StyleSheet } = await import('react-native');
+const { createComingPictures, createVisitorTest, UNSEEN_PAGES } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
 const { formatCalendarDate } = await import('@/utils/datetime/cachedIntlFormatters');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
@@ -164,4 +168,25 @@ it('changes a number only here with − and +, and gives it out only with Save',
     expect(saved).toEqual([]);
     await screen.pressByTestIdAsync('visitor-flag.save');
     expect(saved).toEqual([[{ kind: 'number', number: 120 }, { kind: 'number', number: 98 }]]);
+});
+
+it('keeps the place of a page’s picture and every name while the picture comes, and leaves no place where none will', async () => {
+    const coming = createComingPictures(UNSEEN_PAGES.slice(0, 2));
+    const page = (choices: typeof UNSEEN_PAGES) => <DeploymentFlagView change={createVisitorChange({ environments: [createVisitorVersion({ choices, serving: undefined, audience: { us: true, people: [], groups: [], share: 0 } })] })} environmentId="env-production" nowMs={VISITOR_VERSIONS_NOW}
+        actions={createVisitorVersionActions()} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+    const screen = await renderScreen(page(coming.choices));
+    const places = () => screen.tree.findAllByType(VersionPicture).map((tile) => {
+        const { aspectRatio, height, maxHeight } = StyleSheet.flatten((tile.children[0] as typeof tile).props.style);
+        return { aspectRatio, height, maxHeight };
+    });
+    const names = () => screen.tree.findAllByType(FlagPanel)[0]!.props.sides.map((side: { name: string }) => side.name);
+    const before = { places: places(), names: names() };
+    await act(async () => { coming.hand('original', { ok: true, pngBase64: 'dG9kYXk=', title: null }); });
+    expect(screen.tree.findAllByType(SafeExpoImage).map((image) => image.props.source)).toEqual([{ uri: 'data:image/png;base64,dG9kYXk=' }]);
+    await act(async () => { coming.hand('a', null); });
+    expect({ places: places(), names: names() }).toEqual(before);
+    standardCleanup();
+
+    const unseen = await renderScreen(page(UNSEEN_PAGES.slice(0, 2)));
+    expect(StyleSheet.flatten((unseen.tree.findAllByType(VersionPicture)[0]!.children[0] as typeof unseen.tree).props.style).aspectRatio).not.toBe(before.places[0]!.aspectRatio);
 });

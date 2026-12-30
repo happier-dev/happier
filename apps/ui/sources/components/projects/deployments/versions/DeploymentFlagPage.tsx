@@ -32,8 +32,7 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, pageAddress, ...
     const version = change.environments.find((candidate) => candidate.environmentId === environmentId)!;
     const { revision } = version;
     const visible = useLayoutPresentationActive();
-    const shown = useShownPageChange(lifetime, { projectSourceId, change, version, visible, onOpenApproval: view.onOpenApproval });
-    const seen = React.useMemo(() => shown ? { ...change, environments: change.environments.map((candidate) => candidate === version ? shown.version : candidate) } : change, [change, shown, version]);
+    const shown = useShownPageChange(lifetime, { projectSourceId, change, version, onOpenApproval: view.onOpenApproval });
     const choices = useDeploymentAudienceChoices(lifetime, { environmentId, revision });
     const history = useDeploymentVersionHistory(lifetime, { environmentId, key, revision });
     const us = useFlagUs(lifetime, projectSourceId, visible);
@@ -52,7 +51,7 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, pageAddress, ...
         const opened = await openDeploymentOnlyUsPage(lifetime, { environmentId, url }).catch(() => false);
         if (!opened) Modal.alert(t('visitorVersions.openToLook'), t('visitorVersions.pageNotOpened'));
     };
-    return <DeploymentFlagView {...view} us={us} change={seen} {...(shown ? { pageChange: shown.page } : {})} groups={choices.groups} history={history.items} code={code}
+    return <DeploymentFlagView {...view} us={us} {...(shown ? { pageChange: shown } : {})} groups={choices.groups} history={history.items} code={code}
         {...(notRead(choices.status) ? { groupsAgain: choices.retry } : {})}
         {...(choices.status === 'ready' ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: version.environmentName }) } : {})} {...(notRead(history.status) ? { historyAgain: history.retry } : {})}
         {...(pageAddress ? { onOpenPage: () => void openPage(pageAddress) } : {})}

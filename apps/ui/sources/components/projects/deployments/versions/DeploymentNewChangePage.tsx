@@ -25,14 +25,19 @@ import { useVisitorChangeDrafts } from './newChange/useVisitorChangeDraft';
 import { openTestStart } from './openTestStart';
 import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
 import { presentPageEditorOpening } from './presentPageEditorOpening';
-import { useShownPageChange } from './useShownPageChange';
+import { DeploymentVersionPictures } from './DeploymentVersionPictures';
+import { useVersionPictureChoices } from './useDeploymentVersionPicture';
 import { useDeploymentPages } from './useDeploymentPages';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
 
 const NO_PAGES: readonly string[] = [];
 
 /** New test and New flag for one Environment: one question after the other, then the agent, the page or what is there already. */
-export function DeploymentNewChangePage({ lifetime, projectSourceId, environmentId, kind, first, open }: Readonly<{
+export function DeploymentNewChangePage(props: Props) {
+    return <DeploymentVersionPictures lifetime={props.lifetime} projectSourceId={props.projectSourceId}><NewChangePage {...props} /></DeploymentVersionPictures>;
+}
+
+type Props = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
     environmentId: string;
@@ -40,7 +45,9 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
     /** It stands in the place of the empty list. */
     first?: boolean;
     open: (subPath: string) => void;
-}>) {
+}>;
+
+function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, open }: Props) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const presented = useLayoutPresentationActive();
@@ -78,11 +85,11 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
     const designs = React.useMemo(() => ({ lifetime, projectSourceId }), [lifetime, projectSourceId]);
     const navigateToSession = useNavigateToSession();
     const openEditor = useOpenPageEditor(lifetime);
-    const ready = React.useMemo(() => readyChanges(items, environmentId), [environmentId, items]);
+    const pictureChoices = useVersionPictureChoices();
+    const ready = React.useMemo(() => readyChanges(items, environmentId).map(({ change, version }) => ({
+        change, version: { ...version, choices: pictureChoices(version, version.choices) },
+    })), [environmentId, items, pictureChoices]);
     const values = React.useMemo(() => askedValues(items, environmentId), [environmentId, items]);
-    const useReadyShown = React.useCallback(function useReadyShown({ change, version }: ReadyChange) {
-        return useShownPageChange(lifetime, { projectSourceId, change, version, visible: presented, onOpenApproval: requestApproval })?.version ?? version;
-    }, [lifetime, presented, projectSourceId, requestApproval]);
     const start = React.useCallback(async ({ change, version }: ReadyChange) => {
         const result = await openTestStart({ change, version, counted, actions, pageAddress: version.pageAddress ?? siteAddress ?? undefined,
             numberSource: { lifetime, projectSourceId, demand },
@@ -111,7 +118,7 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
         return <SurfaceStateCard testID="new-change.noRight" kind="denied" title={t('visitorVersions.noRight', { environment: closedEnvironments.find((candidate) => candidate.environmentId === environmentId)?.environmentName ?? environment.content?.name ?? environmentId })}
             action={{ label: t(kind === 'test' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: toList }} />;
     }
-    return <NewChangeView kind={kind} first={first} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} useReadyShown={useReadyShown} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
+    return <NewChangeView kind={kind} first={first} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
         places={places} placeId={environmentId} onPlace={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'newFlag'))}
         onBack={toList} onChangePage={(pageAddress) => void changePage(pageAddress)} onStartReady={(entry) => void start(entry)}
         onOpenValue={(entry) => open(deploymentInsightsPath(address, 'flags', entry.change.key))} onBuildDesign={(designId) => void buildDesign(designId)}

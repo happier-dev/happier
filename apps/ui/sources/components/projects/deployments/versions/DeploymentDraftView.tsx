@@ -26,6 +26,7 @@ import { VersionBadge } from './VersionBadge';
 import { VersionLanes } from './VersionLanes';
 import { VersionEffectLine, VersionNotes } from './VersionNotes';
 import { changeTitle } from './versionWords';
+import { useVersionPictureChoices } from './useDeploymentVersionPicture';
 
 type Words = Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices'>;
 type DraftEdit = Readonly<{ baseline: Words; revision: number; words: Words }>;
@@ -81,7 +82,9 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
     const linked = (kind: TestMakingFacts['links'][number]['kind']) => making.links.some((link) => link.kind === kind);
     const steps = testSteps(making.links);
     const change = <RoundButton testID="visitor-draft.edit" display="secondary" {...(phone ? { size: 'sheet' as const } : {})} title={t('common.edit')} onPress={() => setWriting(true)} />;
-    const choices = saved.choices.map((choice, index): DeploymentVersionChoiceView => ({ id: choice.id, original: index === 0, name: null, sentence: choice.sentence, value: { kind: 'text', text: choice.name }, picture: null }));
+    const pictureChoices = useVersionPictureChoices();
+    const draftChoices = React.useMemo(() => saved.choices.map((choice, index): DeploymentVersionChoiceView => ({ id: choice.id, original: index === 0, name: null, sentence: choice.sentence, value: { kind: 'text', text: choice.name }, picture: null })), [saved.choices]);
+    const choices = React.useMemo(() => pictureChoices(draft, draftChoices), [draft, draftChoices, pictureChoices]);
     return (
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-draft" pageColumn="wide">

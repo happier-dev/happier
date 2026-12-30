@@ -9,6 +9,8 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
+import { useDeploymentVersionPicture } from './useDeploymentVersionPicture';
+import { pictureBinding, type VersionPictureBinding } from './versionPictureBinding';
 import { versionValueWords } from './versionWords';
 
 const PICTURE_RATIO = 320 / 236;
@@ -35,7 +37,7 @@ function wordSize(text: string, widthPx: number, heightPx: number): number {
  * Nothing is drawn that somebody could take for a screenshot.
  */
 export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, tone, testID }: Readonly<{
-    version: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'name' | 'original'>> & Readonly<{ picture: Readonly<{ uri: string }> | null }>;
+    version: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'name' | 'original'>> & VersionPictureBinding & Readonly<{ picture: Readonly<{ uri: string }> | null }>;
     /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
     heightPx?: number;
     /** Every version in a page's proportions, also words, where pictures lie on each other or stand in rows. */
@@ -48,11 +50,19 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
 }>) {
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
-    const { value, picture } = version;
+    const onScreen = React.useRef<View>(null);
+    const capture = useDeploymentVersionPicture(version, onScreen);
+    // Words and numbers need no picture, so nobody watches where they are.
+    const target = version[pictureBinding] ? onScreen : undefined;
+    const { value } = version;
+    const picture = version.picture ?? capture.picture;
+    // Its place stands before the picture comes, and stays while it is looked at when none could be taken.
+    const [place, setPlace] = React.useState(capture.coming);
+    if (capture.coming && !place) setPlace(true);
     const height = heightPx === undefined ? null : { height: heightPx, maxHeight: heightPx, aspectRatio: undefined };
     if (picture) {
         return (
-            <View testID={testID} style={[styles.frame, height]}>
+            <View ref={target} testID={testID} style={[styles.frame, height]}>
                 {/* A page is known by its top, however long it is. */}
                 <SafeExpoImage source={{ uri: picture.uri }} style={styles.image} contentFit="cover" contentPosition="top" />
                 <View style={styles.edge} pointerEvents="none" />
@@ -63,10 +73,10 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     const today = version.original && value.kind === 'text' && value.text === '';
     const unseen = value.kind === 'page' || today, code = value.kind === 'branch', small = code || unseen;
     const words = today ? t('visitorVersions.original') : value.kind === 'page' && version.name || versionValueWords(value);
-    const fits = wordSize(words, width || 320, heightPx ?? (width || 320) / (page ? PICTURE_RATIO : WORDS_RATIO));
+    const fits = wordSize(words, width || 320, heightPx ?? (width || 320) / (page || place ? PICTURE_RATIO : WORDS_RATIO));
     const size = small ? Math.min(16, Math.max(10, width / 18)) : tone && value.kind === 'text' ? Math.min(fits, Math.round(width * TILE_WORDS)) : fits;
     return (
-        <View testID={testID} style={[styles.frame, styles.plain, small ? styles.small : null, page ? styles.page : null, tone ? { backgroundColor: tone.paper } : null, height]} onLayout={onLayout}>
+        <View ref={target} testID={testID} style={[styles.frame, styles.plain, small ? styles.small : null, page || place ? styles.page : null, tone ? { backgroundColor: tone.paper } : null, height]} onLayout={onLayout}>
             <View style={[styles.center, footPx > 0 ? { paddingBottom: footPx } : null]}>
                 {width === 0 ? null : (
                     <Text style={[code ? styles.codeWords : unseen ? styles.unseenWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: small ? 0 : -size * 0.025 }, tone ? { color: tone.ink } : null]}

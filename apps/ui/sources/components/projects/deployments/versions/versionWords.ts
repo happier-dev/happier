@@ -4,6 +4,7 @@ import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+import { hasPicturePlace } from './versionPictureBinding';
 
 /** Two to twelve as a word, as prose writes them. */
 export function countWord(count: number): string {
@@ -32,7 +33,7 @@ export function versionValueWords(value: DeploymentVersionChoiceView['value']): 
 /** What a version is called: its own name, or its words where no picture already shows them. */
 export function versionName(version: DeploymentVersionChoiceView): string {
     if (version.name) return version.name;
-    if (!version.picture) return '';
+    if (!hasPicturePlace(version)) return '';
     if (version.original) return t('visitorVersions.original');
     return versionValueWords(version.value);
 }

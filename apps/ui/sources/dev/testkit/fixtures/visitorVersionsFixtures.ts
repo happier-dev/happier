@@ -1,3 +1,4 @@
+import { pictureBinding, type TakenPicture, type VersionPictureBinding } from '@/components/projects/deployments/versions/versionPictureBinding';
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
 import { AnalyticsVersionComparisonResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
@@ -106,6 +107,18 @@ export function createVisitorVersionActions(answer: Awaited<ReturnType<Deploymen
 /** Changed pages before anybody has photographed them, as the page editor puts them online. */
 export const UNSEEN_PAGES: readonly DeploymentVersionChoiceView[] = [words('original', '', true),
     ...['a', 'b'].map((id): DeploymentVersionChoiceView => ({ id, original: false, name: id === 'b' ? 'One field' : null, sentence: null, value: { kind: 'page', address: `/v1/page-files/7f3c0e52-${id}` }, picture: null }))];
+
+/** Versions whose pictures a computer still takes. `hand` gives one in, or null when it could not be taken, as the screen's queue does. */
+export function createComingPictures(choices: readonly DeploymentVersionChoiceView[]) {
+    const taken = new Map<string, TakenPicture>(), listeners = new Set<() => void>();
+    return {
+        choices: choices.map((choice): DeploymentVersionChoiceView => ({ ...choice, picture: null, ...({ [pictureBinding]: {
+            expected: true, observe: () => () => {}, read: () => taken.get(choice.id),
+            subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        } } satisfies VersionPictureBinding) })),
+        hand: (id: string, picture: TakenPicture) => { taken.set(id, picture); for (const listener of listeners) listener(); },
+    };
+}
 
 const DAY = 24 * HOUR;
 

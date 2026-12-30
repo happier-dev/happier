@@ -23,6 +23,7 @@ import { DeploymentFlagPage } from './DeploymentFlagPage';
 import { DeploymentNewChangePage } from './DeploymentNewChangePage';
 import { DeploymentTestsView, deploymentTestEntries } from './DeploymentTestsView';
 import { DeploymentTestPage } from './DeploymentTestPage';
+import { DeploymentVersionPictures } from './DeploymentVersionPictures';
 import type { DeploymentVersionActions, DeploymentVersionEffectResult } from './deploymentVersionViews';
 import { flagTidy } from './flagTidy';
 import { loadFlagCodeLines } from './loadFlagCodeLines';
@@ -35,6 +36,7 @@ import { useAddEvent } from './useAddEvent';
 import { useChangeOnPage } from './useChangeOnPage';
 import { useDeploymentTestReading } from './useDeploymentTestReading';
 import { useDeploymentTestReadings } from './useDeploymentTestReadings';
+import { useVersionPictureChoices } from './useDeploymentVersionPicture';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { choiceByResults, versionNow } from './testNow';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
@@ -67,7 +69,11 @@ function useSettledActions(actions: DeploymentVersionActions, refresh: () => Pro
 }
 
 /** Tests and flags of one Environment, with or without Analytics. */
-export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round: asked, open }: Props) {
+export function DeploymentVersionsPage(props: Props) {
+    return <DeploymentVersionPictures lifetime={props.lifetime} projectSourceId={props.projectSourceId}><VersionsPage {...props} /></DeploymentVersionPictures>;
+}
+
+function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round: asked, open }: Props) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const project = useDeploymentProject(lifetime, projectSourceId, demand);
@@ -87,7 +93,10 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const mayDeploy = environment.snapshot.value?.environment.capabilities.deploy === true;
     const create = React.useCallback(() => open(deploymentInsightsPath(address, lens === 'tests' ? 'newTest' : 'newFlag')), [address, lens, open]);
     const nowMs = React.useMemo(() => Date.now(), [changes]);
-    const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
+    const pictureChoices = useVersionPictureChoices();
+    const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => ({
+        ...versionNow(version, nowMs), choices: pictureChoices(version, version.choices),
+    })) })), [changes, nowMs, pictureChoices]);
     const entries = React.useMemo(() => deploymentTestEntries(items, environmentId), [environmentId, items]);
     const { address: live } = useDeploymentLiveAddress(project.controller, environmentId, environment.snapshot.value?.runtimeTargetLink?.activeDeploymentId ?? null, demand);
     const openEditor = useOpenPageEditor(lifetime);

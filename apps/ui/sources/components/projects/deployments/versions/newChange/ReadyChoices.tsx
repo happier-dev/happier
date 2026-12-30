@@ -12,6 +12,7 @@ import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import type { DeploymentChangeView, DeploymentVersionView } from '../deploymentVersionViews';
 import { VersionBadge } from '../VersionBadge';
 import { VersionPicture } from '../VersionPicture';
+import { hasPicturePlace } from '../versionPictureBinding';
 import { changeTitle, versionValueWords } from '../versionWords';
 import type { FinishedDesign } from './useFinishedDesigns';
 
@@ -47,14 +48,9 @@ function useMeasuredWidth() {
     return { onLayout, wide: width >= PHONE_COLUMN_PX, half: Math.floor((width - CARD_GAP_PX) / 2) };
 }
 
-export type UseReadyShown = (entry: ReadyChange) => ReadyChange['version'];
-const asItIs: UseReadyShown = (entry) => entry.version;
-
 /** What waits already: its versions beside each other, one press from the start of a test. */
-export const ReadyTests = React.memo(function ReadyTests({ ready, designs, useShown = asItIs, onStart, onBuild }: Readonly<{
+export const ReadyTests = React.memo(function ReadyTests({ ready, designs, onStart, onBuild }: Readonly<{
     ready: readonly ReadyChange[];
-    /** Pictures of a change that lies over the live page; read while its row is on screen. */
-    useShown?: UseReadyShown;
     /** Finished designs. An agent still has to build one before visitors can get it. */
     designs: readonly FinishedDesign[];
     onStart: (entry: ReadyChange) => void;
@@ -65,7 +61,7 @@ export const ReadyTests = React.memo(function ReadyTests({ ready, designs, useSh
     return (
         <View style={styles.sections} onLayout={onLayout}>
             {ready.length > 0 ? (
-                <Section title={t('pageChanges.readyToStart')}>{ready.map((entry) => <ReadyRow key={entry.change.key} entry={entry} useShown={useShown} wide={wide} onStart={onStart} />)}</Section>
+                <Section title={t('pageChanges.readyToStart')}>{ready.map((entry) => <ReadyRow key={entry.change.key} entry={entry} wide={wide} onStart={onStart} />)}</Section>
             ) : null}
             {designs.length > 0 ? (
                 <Section title={t('pageChanges.builtFirst')}>{designs.map((design) => (
@@ -81,9 +77,9 @@ export const ReadyTests = React.memo(function ReadyTests({ ready, designs, useSh
     );
 });
 
-function ReadyRow({ entry, useShown, wide, onStart }: Readonly<{ entry: ReadyChange; useShown: UseReadyShown; wide: boolean; onStart: (entry: ReadyChange) => void }>) {
-    const { choices } = useShown(entry);
-    const pictured = choices.some((choice) => choice.picture);
+function ReadyRow({ entry, wide, onStart }: Readonly<{ entry: ReadyChange; wide: boolean; onStart: (entry: ReadyChange) => void }>) {
+    const { choices } = entry.version;
+    const pictured = choices.some(hasPicturePlace);
     return (
         <Row testID={`new-change.ready.${entry.change.key}`} wide={wide} title={changeTitle(entry.change)} sentence={entry.change.sentence} onPress={() => onStart(entry)}>
             {choices.slice(0, 3).map((choice, index) => (

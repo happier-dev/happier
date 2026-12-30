@@ -18,7 +18,7 @@ import { SentenceLine, SentenceMenu } from '../SentenceMenu';
 import { searchPages } from './pageAddress';
 import { PageChoice, type PagePictures } from './PageChoice';
 import type { VersionDrawer, VisitorChangeDraftInput } from './useVisitorChangeDraft';
-import { ReadyTests, type UseReadyShown, ValueChoice, type ReadyChange } from './ReadyChoices';
+import { ReadyTests, ValueChoice, type ReadyChange } from './ReadyChoices';
 import { useFinishedDesigns, type FinishedDesign } from './useFinishedDesigns';
 import { SayWhat } from './SayWhat';
 import { StartQuestion, type StartWay } from './StartQuestion';
@@ -41,12 +41,11 @@ const PICTURED_PAGES = 6;
 const COLUMN_PX = { ask: 1016, pageForVersions: 820, pageToChange: 820, have: 820, value: 820, say: 700 } as const;
 
 /** One question after the other, until it is clear what to change and how. Nothing is saved on the way. */
-export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, useReadyShown, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
+export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
     kind: 'test' | 'flag';
     pages: DeploymentPages;
     outOfReach: PageOutOfReach;
     ready: readonly ReadyChange[];
-    useReadyShown?: UseReadyShown;
     values: readonly ReadyChange[];
     /** Read here, as their pictures are wanted only while they are chosen from. */
     designs: readonly FinishedDesign[] | Readonly<{ lifetime: ServerAccountScopeLifetime; projectSourceId: string }>;
@@ -155,7 +154,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
                         {heading}
                         {forPlace}
                         {step === 'ask' ? <StartQuestion ways={ways} />
-                            : step === 'have' ? <ReadyTests ready={ready} useShown={useReadyShown} designs={designs} onStart={onStartReady} onBuild={onBuildDesign} />
+                            : step === 'have' ? <ReadyTests ready={ready} designs={designs} onStart={onStartReady} onBuild={onBuildDesign} />
                             : step === 'value' ? <ValueChoice values={values} wish={value} onWish={setValue} onOpen={onOpenValue} onAsk={(asked) => { setWish(asked); setStep('say'); }} />
                             : step === 'say' ? (
                                 <SayWhat host={pages.address === null ? null : new URL(pages.address).host} page={page} picture={page ? pictures[page.path] : undefined}

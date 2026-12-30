@@ -81,7 +81,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     };
     // A test the Home doesn't count, or an older Home, has nothing to tell.
     const tells = notices.status === 'ready' || notices.status === 'denied' || notices.code === 'counted_filter_requires_plaintext';
-    const shown = useShownPageChange(lifetime, { projectSourceId, change: view.change, version: view.version, visible: demand.visible, onOpenApproval: view.onOpenApproval });
-    return <DeploymentTestView {...view} {...(shown ? { version: shown.version, onPage: shown.page } : {})} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
+    const shown = useShownPageChange(lifetime, { projectSourceId, change: view.change, version: view.version, onOpenApproval: view.onOpenApproval });
+    return <DeploymentTestView {...view} {...(shown ? { onPage: shown } : {})} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
         onChangeShares={() => openChangeShares({ change: view.change, version: view.version, reading, actions: view.actions, onOpenApproval: view.onOpenApproval })} />;
 }

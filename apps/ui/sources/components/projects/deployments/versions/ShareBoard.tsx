@@ -12,6 +12,8 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
 import { VersionPicture } from './VersionPicture';
+import { useTakenVersionPicture } from './useDeploymentVersionPicture';
+import { hasPicturePlace } from './versionPictureBinding';
 import { versionLetter } from './versionWords';
 
 const HANDLE_PX = 16;
@@ -86,6 +88,22 @@ const SharePercent = React.memo(function SharePercent({ testID, share, label, di
     );
 });
 
+/** One version's part of the board. Badge and share turn light once a picture lies under them. */
+function BoardVersion({ choice, index, share, narrow, disabled, onChange }: Readonly<{ choice: DeploymentVersionChoiceView; index: number; share: number; narrow: boolean; disabled?: boolean; onChange: (share: number) => void }>) {
+    const { picture } = useTakenVersionPicture(choice);
+    const pictured = choice.picture !== null || picture !== null;
+    return (
+        <View testID={`visitor-start.share.${choice.id}`} style={[styles.part, { flexGrow: share }]}>
+            <View style={styles.clip}><View style={[styles.fit, hasPicturePlace(choice) ? styles.wide : null]}><VersionPicture version={choice} heightPx={BOARD_HEIGHT_PX} footPx={narrow ? 52 : 28} /></View><View pointerEvents="none" style={styles.edge} /></View>
+            {pictured ? <LinearGradient pointerEvents="none" colors={SHADE} style={styles.shade} /> : null}
+            <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
+                <VersionBadge original={choice.original} index={index} onPicture={pictured} />
+                <SharePercent onPicture={pictured} testID={`visitor-start.percent.${choice.id}`} share={share} label={shortName(choice, index)} disabled={disabled} onChange={onChange} />
+            </View>
+        </View>
+    );
+}
+
 /** The versions side by side, each as wide as its part of the visitors. The borders between them move. */
 export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onChange, disabled, indexOf }: Readonly<{
     choices: readonly DeploymentVersionChoiceView[];
@@ -109,15 +127,8 @@ export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onCh
                 const commit = (left: number) => onChange(moveShareBorder(sharesRef.current, index, left));
                 return (
                     <React.Fragment key={choice.id}>
-                        <View testID={`visitor-start.share.${choice.id}`} style={[styles.part, { flexGrow: share }]}>
-                            <View style={styles.clip}><View style={[styles.fit, choice.picture ? styles.wide : null]}><VersionPicture version={choice} heightPx={BOARD_HEIGHT_PX} footPx={usable * Math.min(...shares) / 100 < CAPTION_ROW_PX ? 52 : 28} /></View><View pointerEvents="none" style={styles.edge} /></View>
-                            {choice.picture ? <LinearGradient pointerEvents="none" colors={SHADE} style={styles.shade} /> : null}
-                            <View style={[styles.caption, usable * Math.min(...shares) / 100 < CAPTION_ROW_PX ? styles.captionNarrow : null]}>
-                                <VersionBadge original={choice.original} index={letterAt(choice, index)} onPicture={Boolean(choice.picture)} />
-                                <SharePercent onPicture={Boolean(choice.picture)} testID={`visitor-start.percent.${choice.id}`} share={share} label={shortName(choice, letterAt(choice, index))} disabled={disabled}
-                                    onChange={(value) => onChange(setShare(sharesRef.current, index, value))} />
-                            </View>
-                        </View>
+                        <BoardVersion choice={choice} index={letterAt(choice, index)} share={share} narrow={usable * Math.min(...shares) / 100 < CAPTION_ROW_PX} disabled={disabled}
+                            onChange={(value) => onChange(setShare(sharesRef.current, index, value))} />
                         {next ? (
                             <View testID={`visitor-start.border.${index}`} accessible accessibilityRole="adjustable"
                                 accessibilityLabel={t('visitorVersions.sharesLabel', { left: shortName(choice, letterAt(choice, index)), right: shortName(next, letterAt(next, index + 1)) })}
