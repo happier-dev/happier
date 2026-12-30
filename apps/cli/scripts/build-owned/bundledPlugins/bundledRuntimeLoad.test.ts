@@ -8,6 +8,7 @@ import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol
 import { resolveWorkspaceBundlesFromPackageJson } from '@happier-dev/cli-common/workspaces';
 import { discoverExecutablePluginUiArtifacts } from '../../../../../packages/plugin-sdk/src/ui/build/manifestArtifactDiscovery';
 import { compileUniversalPluginUiCommonJs } from '../../../../../packages/plugin-sdk/src/ui/build/universalCommonJsCompiler';
+import { resolveBundledDaemonEntryPath } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { sourcePluginUiBuildOptions } from '../../../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 import { stagePluginDaemonRuntime } from '../../../src/plugins/authoring/bundleDaemonRuntime';
 import { evaluatePluginAuthorRuntimeStagingSource } from '../../../src/plugins/authoring/runtimeStagingSource';
@@ -68,7 +69,7 @@ it.each(readBundledPluginPackageNames(repoRoot))('loads shipped runtime entries 
     }
 
     if (daemon) {
-      const sourceEntryPath = join(projectRoot, 'src/index.ts');
+      const sourceEntryPath = resolveBundledDaemonEntryPath(projectRoot, 'source');
       const { sessionRunnerFactories } = await evaluatePluginAuthorRuntimeStagingSource({
         locator: sourceEntryPath, rootPath: projectRoot, loadModule: loadSource,
         authority: { kind: 'bundled_first_party', pluginId: manifest.id, packageRootPath: projectRoot },
