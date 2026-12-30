@@ -491,6 +491,9 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
         for (const blockId of ['verify', 'prepareRestore', 'confirmRestore', 'cleanupServices', 'stopService']) {
             expect(resultFor(blockId), `R6 ${blockId} must settle`).toMatchObject({ index: { lifecycle: 'completed' } });
         }
+        for (const blockId of ['prepareRestore', 'confirmRestore']) {
+            expect(resultFor(blockId)?.progress.execution).toMatchObject({ kind: 'action', input: { dataCheck: '[REDACTED]' } });
+        }
         const restoredWithoutAmcheck = { kind: 'restored', verified: false,
             nextAction: 'installAmcheckAndRunIntegrityCheck',
             integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' } };

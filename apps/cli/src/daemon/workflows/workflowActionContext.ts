@@ -1,6 +1,11 @@
 import type { ActionExecutorContext, ActionExecutorDeps, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/targetActionApprovalInputProjection';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -8,6 +13,7 @@ import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRow
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { readRetainedVerifiedExternalActionRequester } from '../agentIsolation/verifiedExternalActionRequester';
 import type { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import {
   getActiveAccountSettingsSnapshot,
@@ -200,6 +206,35 @@ function readAcceptedReviewVerification(leaf: WorkflowActionLeafV1, input: unkno
   return { reviewId: round.data.reviewId, verify: true };
 }
 
+function matchesWorkflowDispatchInput(dispatch: Readonly<{
+  admission: WorkflowActionAdmission;
+  context: ActionExecutorContext;
+  actionId: string;
+  input: unknown;
+}>, storedInput: unknown): boolean {
+  const { actionId, input, context, admission } = dispatch;
+  if (actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return sameStrictJsonValue(storedInput, input);
+  const binding = readRetainedVerifiedExternalActionRequester(context.externalActionExecutionAuthorization)?.authorization.binding;
+  const nativeAdmission = binding?.deploymentNativeAdmission;
+  if (!binding || binding.actionId !== actionId || binding.requestId !== context.actionRequestId
+    || binding.workflowActionOrigin?.runId !== admission.run.id || binding.accountId !== admission.run.ownerAccountId
+    || binding.custodianAccountId !== binding.accountId || !nativeAdmission
+    || !('kind' in nativeAdmission) || nativeAdmission.kind !== 'restore') {
+    return sameStrictJsonValue(storedInput, input);
+  }
+
+  // The signed restore binds the full input, including dataCheck. The Run only retains its redacted projection.
+  try {
+    if (!sameStrictJsonValue(nativeAdmission, projectDeploymentNativeAdmissionV1(actionId, input))) return false;
+  } catch {
+    return false;
+  }
+  if (sameStrictJsonValue(storedInput, input)) return true;
+  const privatePaths = readActionSecretInputPaths(getActionSpec(actionId), input, { includeInactive: true });
+  const projected = projectTargetActionApprovalInput(input, privatePaths);
+  return projected !== null && sameStrictJsonValue(storedInput, projected.input);
+}
+
 /** Restore caller, selected policy, and resolved step ancestry from the accepted invocation the coordinator used. */
 export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
   admission: WorkflowActionAdmission;
@@ -212,7 +247,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
   const execution = invocation?.progress.execution;
   if (!invocation || execution?.kind !== 'action' || execution.actionRequestId !== context.actionRequestId
     || (input.phase !== 'approval_replay' && (execution.actionId !== input.actionId
-      || !sameStrictJsonValue(execution.input, input.input)))) return null;
+      || !matchesWorkflowDispatchInput(input, execution.input)))) return null;
   const accepted = admission.accepted;
   const ancestorPromises = new Map<string, Promise<WorkflowInvocationBindingRowV1 | undefined>>();
   const ancestorRowsById = new Map<string, WorkflowInvocationBindingRowV1 | undefined>();
