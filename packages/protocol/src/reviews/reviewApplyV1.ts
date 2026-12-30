@@ -12,7 +12,8 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { SessionInputForgeEvidenceV1Schema } from '../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { ReviewCommentScopeV1Schema } from './comments/v1.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
-import { ReviewBoundVerificationScopeV1Schema, ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
+import { ReviewBoundVerificationScopeV1Schema } from './reviewRoundBindingV1.js';
 import type { WorkflowLoopOutcomeV1 } from '../workflows/workflowProgressV1.js';
 
 export const REVIEW_IMPROVE_STOP_REASON_V1 = {

@@ -18,7 +18,7 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 import { AuthoredAgentParticipantSelectionV1Schema, ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
-import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ReviewDocumentSubjectV1Schema, ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';

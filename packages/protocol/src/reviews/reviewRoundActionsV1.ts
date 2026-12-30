@@ -4,7 +4,7 @@ import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ScmComparisonSchema } from '../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
-import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 import { ReviewScmScopeV1Schema } from './scope.js';
 import { ReviewReviewerChangeV1Schema, ReviewStartInputSchema, ReviewWorkflowReviewerUpdateV1Schema } from './reviewStart.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';

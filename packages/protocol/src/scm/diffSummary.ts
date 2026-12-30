@@ -5,7 +5,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import { ScmBackendPreferenceSchema } from './backendIdentity.js';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, ScmPullRequestHeadEvidenceV1Schema, ScmTurnCheckpointEvidenceModeSchema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
-import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
 import { ReviewLaunchFailureSchema } from '../reviews/reviewLaunchFailure.js';
 import { ReviewPublicationEvidenceSchema } from '../reviews/reviewPublicationEvidence.js';
 import { ExecutionRunTransportErrorCodeSchema } from '../execution/runs/runPrimitives.js';

@@ -12,7 +12,7 @@ import { PluginUiMachineServiceReadReferenceV1Schema } from '../../daemon/machin
 import { ManagedListInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { DeploymentEnvironmentListInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { ReviewGetRequestV1Schema } from '../../reviews/reviewListV1.js';
-import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import type { ActionId } from '../../actions/actionIds.js';

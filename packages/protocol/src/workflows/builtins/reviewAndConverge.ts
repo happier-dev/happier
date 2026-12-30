@@ -3,7 +3,7 @@ import type { WorkflowCondition } from '../workflowReferenceV1.js';
 import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
 import { ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '../../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureInput } from '../../scm/diffSummary.js';
-import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
+import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewRoundAddressV1.js';
 import { REVIEW_DOCUMENT_SENTENCE_GUIDANCE_V1, ReviewDocumentEditionV1Schema, type ReviewDocumentEditionV1, type ReviewDocumentSubjectV1 } from '../../reviews/reviewKindsV1.js';
 import type { WorkflowAcceptedSnapshotV1 } from '../workflowDefinitionV1.js';
 import { changeReviewReviewersV1, omitLegacyReviewCostFieldsV1, reviewReviewerIdForSelectionV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';

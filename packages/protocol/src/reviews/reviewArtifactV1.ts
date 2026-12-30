@@ -21,9 +21,9 @@ import { agentRoutingIdAddressesContributionIdentityV1, parseQualifiedPluginCont
 import { ExternalActionTargetV1Schema } from '../actions/externalActionTargetV1.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
-import type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
-export { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
-export type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
+import type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
+export { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
+export type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
 export { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 
 import { ReviewDocumentSubjectV1Schema, ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema } from './reviewKindsV1.js';
