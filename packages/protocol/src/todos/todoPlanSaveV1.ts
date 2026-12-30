@@ -1,5 +1,4 @@
 import type { z } from 'zod/mini';
-import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
 import type { InternalTaskPlanChangedSchema, InternalTaskPlanCreateAppliedSchema, InternalTaskPlanCreateInputSchema, InternalTaskScope } from '../actions/internalTaskActions.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
@@ -65,8 +64,6 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
 }>): Promise<TodoPlanSaveOutput> {
   if (plan.tasks.length === 0) return { status: 'refused', reason: 'invalid_input' };
   const address = addressTodoPlan(plan);
-  // The job, its Tasks and their private order share the existing atomic KV request.
-  if (!lookUpOnly && address.ids.length + 1 > ACCOUNT_KV_MUTATION_BATCH_MAX) return { status: 'refused', reason: 'task_plan_batch_too_large' };
 
   const applied = (exists: (taskId: string) => boolean): TodoPlanSaveOutput => ({ status: 'plan_applied', scope,
     ...(address.jobTaskId === undefined ? {} : { jobTaskId: address.jobTaskId }),

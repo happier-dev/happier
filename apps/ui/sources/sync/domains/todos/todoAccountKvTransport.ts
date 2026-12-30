@@ -1,7 +1,9 @@
+import { TaskResourceClientErrorV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { ACCOUNT_KV_BULK_READ_MAX, kvBulkGet, kvGet, kvList, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
+import { ACCOUNT_KV_BULK_READ_MAX, ACCOUNT_KV_HOME_UPDATE_REQUIRED, kvBulkGet, kvGet, kvList, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
 import type { ServerFetch } from '@/sync/http/client';
+import { HappyError } from '@/utils/errors/errors';
 import { resolveTodoAccountStorageContext } from './todoOps';
 import { openUiAccountKvJsonRow, sealUiAccountKvJsonValue } from '@/sync/ops/account/accountKvJsonTransport';
 import { admitTodoStorageValue, toTodoStoredContentUnavailableError } from './todoStoredContent';
@@ -83,6 +85,11 @@ export function createTodoAccountKvTransport(args: Readonly<{
       args.requireCurrent();
       const result = await kvMutate(args.credentials, encoded, {
         request: args.request, retry: 'none', onIssued: args.onMutationIssued,
+      }).catch((error: unknown) => {
+        if (error instanceof HappyError && error.code === ACCOUNT_KV_HOME_UPDATE_REQUIRED) {
+          throw new TaskResourceClientErrorV1(error.code);
+        }
+        throw error;
       });
       if (result.success) return result;
       args.requireCurrent();

@@ -2,10 +2,9 @@ import { inTx, afterTx, type Tx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, buildKVBatchUpdateUpdate } from "@/app/events/eventRouter";
 import * as privacyKit from "privacy-kit";
-import { z } from 'zod/mini';
 import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountScopedWritePolicyChangedError, readAccountScopedWritePolicyRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
-import { ACCOUNT_KV_MUTATION_BATCH_MAX, classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
+import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     assertAccountJsonKvAccountEncryptionTransitionStoredContent,
@@ -33,14 +32,7 @@ export interface KVMutation {
 
 export type UserKvMutation = KVMutation & Readonly<{ initialVersion?: number | undefined }>;
 
-/** Shared by HTTP validation and delegated native-effect admission. */
-export const KvMutationRequestSchema = z.object({
-    mutations: z.array(z.object({
-        key: z.string(),
-        value: z.nullable(z.string()),
-        version: z.number(),
-    })).check(z.minLength(1), z.maxLength(ACCOUNT_KV_MUTATION_BATCH_MAX)),
-});
+export { AccountKvMutationRequestSchema as KvMutationRequestSchema } from '@happier-dev/protocol/account/accountJsonKv';
 
 export interface KVMutateResult {
     success: boolean;
@@ -178,7 +170,6 @@ export async function applyUserKvMutationsInTx(
     if (validate) {
         const existingByKey = new Map<string, NonNullable<UserKvStoreRow>>();
         // Admit the requested rows together; CAS below still arbitrates every write.
-        // Internal migration/lifecycle callers can exceed the HTTP batch size.
         for (const keys of portableQueryChunks({
             values: uniqueMutationKeys,
             bindingsPerValue: 1,

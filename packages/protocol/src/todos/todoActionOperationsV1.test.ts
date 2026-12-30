@@ -1,6 +1,5 @@
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { describe, expect, it, vi } from 'vitest';
-import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
 import { createTodoLinkedEvidenceReaderV1 } from '../actions/executor/taskLinkedEvidence.js';
 import { createActionExecutorWithEmptyAutomationPort } from '../actions/executor/actionAutomationAdmission.testkit.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
@@ -211,15 +210,14 @@ describe('Internal Task Action revisions', () => {
 
   it('reuses the Account KV transaction boundary and never commits a partial or duplicate graph', async () => {
     const fixture = planGraphFixture();
-    const tasks = Array.from({ length: ACCOUNT_KV_MUTATION_BATCH_MAX - 1 }, (_, index) => ({ id: String(index), title: `Task ${index}` }));
-    expect(await fixture.adopt({ tasks })).toEqual({ status: 'refused', reason: 'task_plan_batch_too_large' });
-    expect(fixture.writes).toHaveLength(0);
-    const fitsOneWrite = tasks.slice(1);
-    const saved = await fixture.adopt({ tasks: fitsOneWrite });
+    const tasks = Array.from({ length: 250 }, (_, index) => ({ id: String(index), title: `Task ${index}` }));
+    const saved = await fixture.adopt({ tasks });
     expect(saved).toMatchObject({ status: 'plan_applied' });
+    expect(fixture.writes).toHaveLength(1);
     const committed = new Map(fixture.rows);
-    expect(committed.size).toBe(ACCOUNT_KV_MUTATION_BATCH_MAX);
-    expect(await fixture.adopt({ tasks: fitsOneWrite })).toEqual(saved);
+    expect(committed.size).toBe(tasks.length + 2);
+    expect(await fixture.adopt({ tasks })).toEqual(saved);
+    expect(fixture.writes).toHaveLength(1);
     expect(fixture.rows).toEqual(committed);
   });
 

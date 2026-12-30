@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoLabelColoursV1';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import type { ServerFetch } from '@/sync/http/client';
@@ -55,5 +56,48 @@ describe('createTodoAccountKvTransport', () => {
       value: { undoneOrder: ['task-1'], completedOrder: [] },
       version: 4,
     });
+  });
+
+  it.each(['current', 'legacy'] as const)('sends a 258-key Save in one request to a %s Home', async (home) => {
+    const writes: Array<Array<{ key: string; version: number; value: string }>> = [];
+    const tasks = Array.from({ length: 256 }, (_, index) => ({ id: `task-${index}`, title: `Step ${index + 1}` }));
+    const request: ServerFetch = async (path, init) => {
+      if (path === '/v1/account/encryption/currentness') {
+        return Response.json({
+          mode: 'plain',
+          version: 1,
+          signingKeyFingerprint: null,
+          contentKeyFingerprint: null,
+          updatedAt: 0,
+        });
+      }
+      if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+      if (path === '/v1/kv' && init?.method === 'POST') {
+        const { mutations } = JSON.parse(String(init.body)) as { mutations: (typeof writes)[number] };
+        writes.push(mutations);
+        if (home === 'legacy') return Response.json({ error: 'invalid-params' }, { status: 400 });
+        return Response.json({ success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    };
+    const requireCurrent = () => {};
+    const port = createTodoAccountKvTransport({ credentials: { token: TOKEN }, request, requireCurrent });
+    const result = await executeInternalTaskAction({
+      actionId: 'tasks.internal.create',
+      input: { plan: { source: { kind: 'plan_run', id: 'run' }, sessionId: 'lead', tasks } },
+      scope: { serverId: 'home', accountId: 'todo-account' },
+      port,
+      requireCurrent,
+      createId: () => 'unused',
+    });
+
+    expect(writes.map(mutations => mutations.length)).toEqual([258]);
+    expect(new Set(writes[0]?.map(({ key }) => key)).size).toBe(258);
+    expect(writes[0]?.find(({ key }) => key === TODO_INDEX_KEY)).toMatchObject({ version: -1 });
+    if (home === 'legacy') {
+      expect(result).toEqual({ status: 'refused', reason: 'account_kv_home_update_required' });
+    } else {
+      expect(result).toMatchObject({ status: 'plan_applied', tasks: expect.arrayContaining([expect.objectContaining({ planTaskId: 'task-255' })]) });
+    }
   });
 });
