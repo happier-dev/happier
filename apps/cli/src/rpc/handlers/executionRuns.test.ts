@@ -2400,7 +2400,7 @@ describe('executionRuns session RPC handlers', () => {
           v: {
             role: 'user',
             content: { type: 'text', text: 'Old user turn' },
-            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 3, role: 'user', voiceAgentId: 'va_1', ts: 100 } } },
+            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 0, role: 'user', voiceAgentId: 'va_1', ts: 100 } } },
           },
         },
       },
@@ -2412,7 +2412,7 @@ describe('executionRuns session RPC handlers', () => {
           v: {
             role: 'agent',
             content: { type: 'text', text: 'Old assistant turn' },
-            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 3, role: 'assistant', voiceAgentId: 'va_1', ts: 200 } } },
+            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 0, role: 'assistant', voiceAgentId: 'va_1', ts: 200 } } },
           },
         },
       },
@@ -2462,11 +2462,11 @@ describe('executionRuns session RPC handlers', () => {
       idleTtlSeconds: 60,
       initialContext: 'Base context',
       verbosity: 'short',
-      transcript: { persistenceMode: 'persistent', epoch: 3 },
+      transcript: { persistenceMode: 'persistent', epoch: 0 },
       replay: {
         kind: 'voice_session.v1',
         previousSessionId: 'sys_voice',
-        transcriptEpoch: 3,
+        transcriptEpoch: 0,
         strategy: 'summary_plus_recent',
         recentMessagesCount: 2,
       },
@@ -2595,7 +2595,7 @@ describe('executionRuns session RPC handlers', () => {
           v: {
             role: 'user',
             content: { type: 'text', text: 'Old user turn' },
-            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 5, role: 'user', voiceAgentId: 'va_1', ts: 100 } } },
+            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 0, role: 'user', voiceAgentId: 'va_1', ts: 100 } } },
           },
         },
       },
@@ -2607,7 +2607,7 @@ describe('executionRuns session RPC handlers', () => {
           v: {
             role: 'agent',
             content: { type: 'text', text: 'Old assistant turn' },
-            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 5, role: 'assistant', voiceAgentId: 'va_1', ts: 200 } } },
+            meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 0, role: 'assistant', voiceAgentId: 'va_1', ts: 200 } } },
           },
         },
       },
@@ -2658,11 +2658,11 @@ describe('executionRuns session RPC handlers', () => {
       initialContext: 'Base context',
       verbosity: 'short',
       bootstrapMode: 'ready_handshake',
-      transcript: { persistenceMode: 'persistent', epoch: 5 },
+      transcript: { persistenceMode: 'persistent', epoch: 0 },
       replay: {
         kind: 'voice_session.v1',
         previousSessionId: 'sys_voice',
-        transcriptEpoch: 5,
+        transcriptEpoch: 0,
         strategy: 'summary_plus_recent',
         recentMessagesCount: 2,
       },

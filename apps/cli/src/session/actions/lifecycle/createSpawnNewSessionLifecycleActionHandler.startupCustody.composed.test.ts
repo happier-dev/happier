@@ -543,7 +543,11 @@ describe('Session startup operation custody', () => {
                   backendTargetV2: { kind: 'backend', backendId: 'acme-agent' },
                   backendTarget: { kind: 'configuredAcpBackend', backendId: 'acme-agent' }, replayFlavor: 'acme-agent', metadataOverlay: {} },
                 inheritedForkOverrides: { spawn: {}, metadata: {} }, spawnSession,
-                stopSession: async sessionId => { expect(sessionId).toBe('native-fork-child'); stopped = true; return true; },
+                stopSession: async sessionId => {
+                  expect(sessionId).toBe('native-fork-child');
+                  stopped = true;
+                  return { status: 'stopped' };
+                },
                 awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), getTrackedSessions: () => [tracked], ...input }),
               }),
             });

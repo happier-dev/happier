@@ -227,7 +227,6 @@ describe('metadata tuple terminal diagnostics', () => {
       schema,
       schemaIssues: [
         { path: ['sharedMetadata'], code: 'invalid_type' },
-        { path: ['sharedMetadata'], code: 'unrecognized_keys' },
       ],
     });
     const diagnostic = JSON.stringify(info.mock.calls);

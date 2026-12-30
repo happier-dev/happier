@@ -93,7 +93,9 @@ it('reports pending Artifact approval to an Agent for both a title edit and a Pr
         data: { details: { kind: 'approval_request_created', artifactId: approvalId, actionId: 'artifact.update' } },
     };
     expect(await invoke({ title: 'New pricing' })).toMatchObject(approvalRequired);
-    expect(await invoke({ projectKey: 'next-project' })).toMatchObject(approvalRequired);
+    expect(await invoke({ projectKey: 'next-project' })).toMatchObject({
+        ok: true, result: approvalRequired.data.details,
+    });
     expect(approvals).toEqual(['artifact.update', 'artifact.update']);
 });
 

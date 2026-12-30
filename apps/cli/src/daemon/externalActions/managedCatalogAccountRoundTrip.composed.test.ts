@@ -5452,9 +5452,10 @@ describe('managed catalog original Account transport', () => {
       expect(await executor.execute('machines.presets.create', { ...input, id: 'reenabled-preset', ...presetSeal('reenabled-preset') }, context))
         .toEqual({ ok: true, result: { kind: 'saved', preset: { ...expectedPreset, id: 'reenabled-preset', ...presetSeal('reenabled-preset') } } });
       expect(MachinePresetActionOutputSchemasV1['machines.presets.create'].safeParse({ ...saved, unexpected: true }).success).toBe(false);
+      const creationRequestId = 'preset-seam-acquire';
       const admitted = ManagedAdmissionOutputV1Schema.parse(await admitManagedAcquire({ custodianAccountId: account.id,
         requesterAccountId: account.id, requestEnvelopeDigest: 'preset-seam-reviewed', input: {
-          requestId: 'preset-seam-acquire', continuationPresent: false, input: {
+          requestId: creationRequestId, continuationPresent: false, input: {
             selection: { kind: 'preset', homeId, id: input.id, revision: 0 }, controller,
             retention: input.retention, wakeOnAcceptedMessage: false,
           },
@@ -5466,7 +5467,7 @@ describe('managed catalog original Account transport', () => {
       expect(read).toMatchObject({ ok: true });
       if (!read.ok) throw new Error(`Managed read refused: ${read.errorCode}`);
       expect(await createManagedPresetHydrator({ credentials, serverUrl }).openRead(ManagedGetOutputV1Schema.parse(read.result)))
-        .toEqual({ ...current, guestActivityRole: 'manage' });
+        .toEqual({ ...current, guestActivityRole: 'manage', creationRequestId });
     } finally { restoreHttp(); await app.close(); }
   });
 });
