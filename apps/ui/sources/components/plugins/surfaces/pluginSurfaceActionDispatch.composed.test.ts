@@ -140,6 +140,11 @@ const daemonRpc = vi.hoisted(() => vi.fn());
 // O-OPS browser placement is covered by the public Account composition suite;
 // these local execution/admission cases retain the desktop native HTTP host.
 const accountBrowserRelay = vi.hoisted(() => ({ enabled: false }));
+// The Studio mounts into a real browser document here, where the App's test alias for `react-native` can't render.
+// Its shared value field is React Native Web in the product and plays no part in these saves.
+vi.mock('@happier-dev/plugin-ui/components', async importOriginal => ({
+    ...await importOriginal<typeof import('@happier-dev/plugin-ui/components')>(), HappierValueField: () => null,
+}));
 vi.mock('@/utils/platform/tauri/transferFetch', () => ({
     resolveTauriRuntimeFetch: async () => accountBrowserRelay.enabled ? null
         : (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
@@ -16903,6 +16908,8 @@ describe('mounted Design browser Account placement', () => {
             await domAct(async () => send.click());
             await vi.waitFor(() => expect(outbound).toHaveBeenCalledExactlyOnceWith(null, mode === 'e2ee' ? 'encrypted' : 'plain'));
             expect(element.querySelector('.dce-thread')?.textContent).toContain('The contrast reads well.');
+            // The send settles its draft before the page closes.
+            await vi.waitFor(() => expect(element.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.readOnly).toBe(false));
         } finally {
             await domAct(async () => detach?.());
             view.abort();
