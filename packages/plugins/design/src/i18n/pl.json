@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "Nie udało się zapisać systemu projektowego.",
   "plugins.design.ui.openTheSessionComposerTo": "Otwórz pole wiadomości sesji, aby eksplorować ponownie.",
   "plugins.design.ui.theComposerChangedTryAdding": "Pole wiadomości się zmieniło. Spróbuj dodać te części ponownie.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "Twoja wiadomość zawiera już tekst. Wyślij go lub usuń i spróbuj ponownie.",
   "plugins.design.ui.theSessionComposerCouldNot": "Pole wiadomości sesji nie mogło zweryfikować tej plakietki Design.",
   "plugins.design.ui.theExploreBadgeCouldNot": "Nie udało się dodać plakietki „Eksploruj”.",
   "plugins.design.ui.canvas": "Obszar roboczy",

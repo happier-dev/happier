@@ -1900,6 +1900,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
+  function adoptArtifactRevision(revision: ArtifactRevisionV1) {
+    artifactBasis().revision = revision;
+    // The held adjustment names the drawing that was reviewed. A new body starts a new proposal basis.
+    if (continuation && continuation.target.baseRevision.bodyVersion !== revision.bodyVersion) continuation = undefined;
+  }
+
   /** Adopt the saved checkout or the exact Artifact receipt before an optional scene reload. */
   async function adoptMutation(result: unknown, what?: keyof typeof APPROVAL_WAITS, refresh?: boolean | { frameId: string; frameRevision: number }, refuse?: RefuseSave) {
     if (what && awaitingApproval(result, what, refuse)) {
@@ -1908,7 +1914,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (repo) return adoptRepoMutation(result, repo, refuse);
     const revision = readRevision(result);
-    artifactBasis().revision = revision;
+    adoptArtifactRevision(revision);
     if (root && !input.signal.aborted) await input.onSavedRevision?.(revision);
     if (refresh ?? what) await reopen(typeof refresh === 'object' ? refresh : undefined, revision);
     return true;
@@ -2976,7 +2982,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const onRefine = input.onRefine && artifact ? input.onRefine.bind(undefined, artifact.revision) : undefined;
     const discussionProjection = projected;
     const appearance = input.appearanceSource?.current();
-    const onBack = input.editorOptions?.onBack;
+    const onBack = appearance?.back && input.hostApi?.pageBack
+      ? () => {
+          void input.hostApi?.pageBack?.().catch(error => presentActionFailure(
+            error,
+            say('plugins.design.ui.backCouldNotLeaveThis', 'Back could not leave this page.'),
+          ));
+        }
+      : input.editorOptions?.onBack;
     const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignCanvasEditor
@@ -2985,8 +2998,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           useLinkedPhotoHotlinks={!input.frozenPreview}
           repoTokenModes={repoTokenModes}
           {...input.editorOptions}
-          {...(input.retainSavedRevision && onBack ? { onBack: () => { void closeAfterSaves(onBack); } } : {})}
-          {...(appearance?.back && input.hostApi?.pageBack ? { onBack: () => { void input.hostApi?.pageBack?.().catch(error => presentActionFailure(error, say('plugins.design.ui.backCouldNotLeaveThis', 'Back could not leave this page.'))); } } : {})}
+          {...(onBack ? { onBack: () => { void closeAfterSaves(onBack); } } : {})}
           onRefine={onRefine}
           keepImproving={keepImproving}
           {...(input.onImplement ? { onImplement: implementFrame } : {})}
@@ -3137,7 +3149,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(artifact ? {
                 removeBackground: {
                   state: bgRemovalState,
-                  onStart: (frameId: string, nodeId: string) => { void removeBackground(frameId, nodeId); },
+                  onStart: (frameId: string, nodeId: string) => {
+                    void removeBackground(frameId, nodeId, backgroundRemovalAssetId(frameId, nodeId));
+                  },
                   ...(input.hostApi?.selectActionInput ? { onChooseMachine: (frameId: string, nodeId: string) => {
                     void chooseBackgroundRemovalMachine(frameId, nodeId);
                   } } : {}),
@@ -3267,7 +3281,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           && (!observedRevision || revisionAhead(active.revision, observedRevision))) {
         observedRevision = active.revision;
       }
-      active.revision = opened.revision;
+      adoptArtifactRevision(opened.revision);
       active.storageMode = opened.storageMode;
       installMedia(opened.media);
       breakpointProjection = opened.breakpointProjection;
@@ -3286,7 +3300,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const snapshot = DesignWorkV1Schema.parse(result.work);
     const revision = readRevision(result);
     accept(snapshot, revision);
-    active.revision = revision;
+    adoptArtifactRevision(revision);
     if (isRecord(result.header)) {
       if (typeof result.header.title === 'string') title = result.header.title;
       projectKey = typeof result.header.projectKey === 'string' ? result.header.projectKey : undefined;
@@ -3424,7 +3438,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
     layerHistory.invalidate(entry => historyLost(entry, snapshot, next));
     committed = next;
-    artifactBasis().revision = revision;
+    adoptArtifactRevision(revision);
     await input.onSavedRevision?.(revision);
   }
 
@@ -3809,7 +3823,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function closeAfterSaves(onBack: () => void) {
-    // Let the save publish its own revision before the controlled return unmounts the editor.
+    // Let queued saves publish their revisions before Back can unmount the editor.
     while (!stopped() && writes > 0) await pending;
     if (!stopped()) onBack();
   }
@@ -4201,7 +4215,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : frame.frameRevision,
           operations, refuse, { optimistic, allowLocked, recordedDraftHistory, replaying });
-        if (saved) advanceWaitingFrame(frameId, local?.work.frames[frameId]);
+        if (saved) {
+          advanceWaitingFrame(frameId, local?.work.frames[frameId]);
+          kept?.saved();
+        }
         if (entry) repo?.pendingEdits.delete(entry);
       };
       const typed = local && !repo ? designWaitingText(operations) : undefined;
@@ -4438,14 +4455,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       : `${label}…`;
   }
 
+  function backgroundRemovalAssetId(frameId: string, nodeId: string) {
+    const source = work.frames[frameId]?.layerTree.nodes[nodeId];
+    return source?.kind === 'element' ? source.assetId : undefined;
+  }
+
   async function chooseBackgroundRemovalMachine(frameId: string, nodeId: string) {
+    const sourceAssetId = backgroundRemovalAssetId(frameId, nodeId);
     try {
       const selected = await input.hostApi?.selectActionInput?.({
         hostAction: { action: 'externalActionTarget', projection: 'machineTarget' },
       }, { signal: input.signal });
       if (!root || input.signal.aborted || selected?.kind !== 'machineTarget') return;
       bgRemovalTarget = { kind: 'machine', machineId: selected.target.machineId };
-      await removeBackground(frameId, nodeId);
+      await removeBackground(frameId, nodeId, sourceAssetId);
     } catch (error) {
       const presented = isPluginError(error)
         ? await input.presentFailure?.(error, input.signal).catch(() => undefined)
@@ -4478,9 +4501,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  async function removeBackground(frameId: string, nodeId: string) {
+  async function removeBackground(frameId: string, nodeId: string, sourceAssetId: string | undefined) {
     if (!artifact || !editable() || !canWrite() || backgroundRemoval) return;
-    backgroundRemoval = runBackgroundRemoval(frameId, nodeId);
+    backgroundRemoval = runBackgroundRemoval(frameId, nodeId, sourceAssetId);
     try {
       render();
       await backgroundRemoval;
@@ -4489,9 +4512,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  async function runBackgroundRemoval(frameId: string, nodeId: string): Promise<SaveRefusal | undefined> {
-    const source = work.frames[frameId]?.layerTree.nodes[nodeId];
-    const sourceAssetId = source?.kind === 'element' ? source.assetId : undefined;
+  async function runBackgroundRemoval(frameId: string, nodeId: string, sourceAssetId: string | undefined): Promise<SaveRefusal | undefined> {
     const settlingEdits = activeEditSettlement();
     const controller = new AbortController();
     bgRemovalStop = undefined;

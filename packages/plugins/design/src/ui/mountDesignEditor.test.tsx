@@ -32,7 +32,7 @@ import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js'
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
 import { CanvasEditProposeInputV1Schema, DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -4926,7 +4926,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding }: { orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
+        mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -5023,7 +5024,7 @@ describe('Studio editing commands', () => {
                 persist();
                 return { artifactId: 'work', revision };
             } } } } as unknown as PluginAccountActionContext;
-        const executeAction = vi.fn(async (id: string, value: JsonValue, options?: { signal?: AbortSignal }) => {
+        const executeAction = vi.fn(async (id: string, value: JsonValue, options?: Pick<PluginUiActionExecutionOptions, 'signal' | 'externalActionTarget'>) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (template && id === 'artifact.list') return { items: [
                 { artifactId: 'template', header: { kind: template.kind, title: 'Launch kit' } },
@@ -5099,7 +5100,7 @@ describe('Studio editing commands', () => {
         let page = new AbortController();
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
-            opened: head, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            opened: head, reopen, onStatus: status,
             ...(template ? { readTemplate: async () => ({ work: template }) } : {}),
             ...(observeSaves ? {
                 sessionId: 'side-chat', accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
@@ -5123,6 +5124,8 @@ describe('Studio editing commands', () => {
                     return { dispose() {} };
                 } } as unknown as
                 NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
+            ...mountOptions,
+            editorOptions: { initialSelection: { frameId, layerId }, ...mountOptions?.editorOptions },
         }); });
         await mount();
         /** Close the page and open the Design again on the same device. */
@@ -5612,6 +5615,51 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
     });
 
+    it('keeps the replacement when a collaborator changes the picture during computer choice', async () => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const replacement = createDesignPackageAssetV1('image/png', png);
+        const cutout = createDesignPackageAssetV1('image/png', Uint8Array.of(...png, 0));
+        const selected = {
+            kind: 'machineTarget', target: { serverId: 'home', machineId: 'online-machine' },
+            machineDisplayName: 'Online computer',
+        } as const;
+        const choice = Promise.withResolvers<typeof selected>();
+        const selectActionInput = vi.fn(() => choice.promise);
+        const infer = vi.fn<import('@happier-dev/plugin-sdk').LocalInferenceService['run']>(async () =>
+            ({ image: { mimeType: 'image/png', bytes: cutout.bytes } }));
+        const f = await studio({ image: source, infer, observeSaves: 'plain',
+            mountOptions: { hostApi: { selectActionInput, publishCurrentUiContext: async () => {} } as NonNullable<DesignEditorMountInput['hostApi']> } });
+        const run = f.executeAction.getMockImplementation()!;
+        // The host refuses the original (offline) target before a daemon or model service sees the request.
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.assetsRemoveBackground && !options?.externalActionTarget) {
+                throw new PluginError({ code: 'machine_offline' });
+            }
+            return run(id, value, options);
+        });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll('button')]
+            .find(button => button.textContent?.trim() === label)!.click());
+        await press('Style');
+        await press('Remove background');
+        await press('Choose Machine');
+        expect(selectActionInput).toHaveBeenCalledOnce();
+
+        await act(async () => {
+            await f.uploadFromAnotherStudio();
+            await f.editFromAnotherStudio([{ op: 'set_asset', nodeId: f.layerId, assetId: replacement.assetId }]);
+            f.publishRevision();
+        });
+        expect(f.reopen).toHaveBeenCalled();
+        await act(async () => choice.resolve(selected));
+
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        expect(infer).not.toHaveBeenCalled();
+        await press('Remove background');
+        expect(infer).toHaveBeenCalledOnce();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+    });
+
     it('keeps waiting edits for Retry when another writer changed the same frame', async () => {
         const first = Promise.withResolvers<void>();
         const started = vi.fn();
@@ -5645,6 +5693,37 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
         expect(f.persist).toHaveBeenCalledTimes(3);
         expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
+    it('does not reopen an older waiting edit after newer text saves on the same layer', async () => {
+        const f = await studio({ device: true, observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const peerText = Object.keys(f.nodes()).find(id => id !== textId && f.nodes()[id]?.kind === 'text')!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: peerText, text: 'Peer first' }]);
+        await type('Older waiting text');
+        expect(f.status.mock.lastCall?.[1]).toMatchObject({ label: 'Retry' });
+        expect(f.waitingEditCount()).toBe(1);
+
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: peerText, text: 'Peer second' }]);
+        await act(async () => f.publishRevision());
+        await type('Newer saved text');
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer saved text' });
+
+        f.status.mockClear();
+        await f.reload();
+        expect(f.waitingEditCount()).toBe(0);
+        expect(f.status.mock.calls.some(([, action]) => action?.label === 'Retry')).toBe(false);
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer saved text' });
+        expect(f.nodes()[peerText]).toMatchObject({ text: 'Peer second' });
     });
 
     async function readStudioTestFont() {
@@ -5775,6 +5854,51 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[peerText]).toMatchObject({ text: peerMessage });
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local edit' });
         expect(layer().textContent).toBe('Local edit');
+    });
+
+    it.each(['Studio', 'phone host'] as const)('saves both queued edits before %s Back leaves the editor', async surface => {
+        const first = Promise.withResolvers<void>();
+        const second = Promise.withResolvers<void>();
+        const beforeEdit = vi.fn()
+            .mockImplementationOnce(() => first.promise)
+            .mockImplementationOnce(() => second.promise);
+        const back = vi.fn();
+        const theme = createSurfaceContextFixture().theme;
+        const f = await studio({ beforeEdit, mountOptions: {
+            appearanceSource: {
+                current: () => ({ phone: true, mode: 'light', theme, sideChatDocked: false, back: surface === 'phone host' }),
+                subscribe: () => () => {},
+            },
+            ...(surface === 'Studio' ? { editorOptions: { onBack: back } } : {
+                hostApi: { pageBack: async () => { back(); }, publishCurrentUiContext: async () => {} } as NonNullable<DesignEditorMountInput['hostApi']>,
+            }),
+        } });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+
+        try {
+            await type('First edit');
+            expect(beforeEdit).toHaveBeenCalledOnce();
+            await type('Second edit');
+            await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click());
+            expect(back).not.toHaveBeenCalled();
+            await act(async () => first.resolve());
+            expect(f.nodes()[textId]).toMatchObject({ text: 'First edit' });
+            expect(back).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { first.resolve(); second.resolve(); });
+        }
+
+        expect(back).toHaveBeenCalledOnce();
+        await f.reload();
+        expect(layer().textContent).toBe('Second edit');
     });
 
     it.each(['disjoint save', 'later same-frame save'] as const)('settles queued edits after a %s', async scenario => {

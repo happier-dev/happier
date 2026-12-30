@@ -540,6 +540,39 @@ it.each(['card', 'copy'])('describes the reviewed frame and layer %s when asking
     expect(offered()?.map(command => command?.action)).toEqual([DESIGN_ACTION_IDS.edit]);
 });
 
+it('targets the drawing saved by hand for the next Refine request', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('First idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    const executeAction = homeActions(home);
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: (id, value, options) => id === DESIGN_ACTION_IDS.edit ? home.invoke(id, value as Invocation) : executeAction(id, value, options),
+        opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        editorOptions: { initialSelection: { frameId, layerId: 'copy' } },
+        initialProposalRef: first.firstMessage.messageRef, retainSavedRevision: true, refinement: true,
+        hostApi: { openSideChat: vi.fn(async () => {}), publishCurrentUiContext: publish,
+            watchCurrentUiAction: async () => ({ dispose() {} }) },
+    }); });
+    const offered = () => publish.mock.lastCall?.[0]?.commands?.find(entry =>
+        entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+    await view.askAgain('Make it shorter.');
+    expect(offered()).toMatchObject({ input: { target: target(), parentMessageRef: first.firstMessage.messageRef } });
+    await act(async () => view.element.querySelector<HTMLButtonElement>('[aria-label="Close review"]')!.click());
+    await act(async () => {
+        view.element.querySelector('.dce-canvas')!.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'd', ctrlKey: true, bubbles: true, cancelable: true,
+        }));
+    });
+    const saved = home.revisions.get(ref.artifactId)!;
+    expect(saved.bodyVersion).toBe(revision.bodyVersion + 1);
+    expect(offered()).toMatchObject({ input: { target: {
+        baseRevision: saved, frameRevision: home.rows.get(ref.artifactId)!.frames[frameId]!.frameRevision,
+    } } });
+});
+
 it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declined adjustment'] as const)('restores ordinary Studio editing after a %s', async state => {
     const refusal = { ok: false as const, errorCode: 'session_access_denied', error: 'session_access_denied', requestId: 'refused-ask' };
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId, ...(state === 'refused Ask' ? { sessionSendRefusal: () => refusal } : {}) });

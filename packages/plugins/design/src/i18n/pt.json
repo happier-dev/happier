@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "Não foi possível salvar o sistema de design.",
   "plugins.design.ui.openTheSessionComposerTo": "Abra o campo de mensagem da sessão para explorar novamente.",
   "plugins.design.ui.theComposerChangedTryAdding": "O campo de mensagem mudou. Tente adicionar estas partes de novo.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "Sua mensagem já tem texto. Envie ou apague o texto e tente de novo.",
   "plugins.design.ui.theSessionComposerCouldNot": "O campo de mensagem da sessão não conseguiu verificar este selo de Design.",
   "plugins.design.ui.theExploreBadgeCouldNot": "Não foi possível adicionar o selo Explorar.",
   "plugins.design.ui.canvas": "Tela",

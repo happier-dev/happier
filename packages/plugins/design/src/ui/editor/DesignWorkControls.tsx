@@ -20,6 +20,7 @@ import {
 } from '../designWorkIntents.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
+import { useDesignSheetOpener } from './designEditorParts.js';
 import { Segmented } from './designEffectControls.js';
 import { refusalText } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
@@ -746,6 +747,9 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   onClose(): void;
 }>) {
   const ids = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  useDesignSheetOpener(true);
+  useEffect(() => { dialog.current?.focus({ preventScroll: true }); }, []);
   const { engines, retry } = models;
   const [picked, setEngine] = useState('');
   const [pickedJudge, setJudge] = useState('');
@@ -784,7 +788,7 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const dismiss = () => { if (!starting) onClose(); };
   const start = sayCount(rounds, ['plugins.design.ui.start1Round', 'Start 1 round'], ['plugins.design.ui.startRounds', 'Start {count} rounds']);
   return (
-    <div className="dce-libmodal dce-improve" role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}
+    <div ref={dialog} tabIndex={-1} className="dce-libmodal dce-improve" role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return;
         event.stopPropagation();

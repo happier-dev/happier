@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "Das Designsystem konnte nicht gespeichert werden.",
   "plugins.design.ui.openTheSessionComposerTo": "Öffne das Eingabefeld der Session, um weiter zu erkunden.",
   "plugins.design.ui.theComposerChangedTryAdding": "Das Eingabefeld hat sich geändert. Füge diese Teile erneut hinzu.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "Deine Nachricht enthält schon Text. Sende oder lösche ihn und versuche es dann erneut.",
   "plugins.design.ui.theSessionComposerCouldNot": "Das Eingabefeld der Session konnte dieses Design-Badge nicht prüfen.",
   "plugins.design.ui.theExploreBadgeCouldNot": "Das Erkunden-Badge konnte nicht hinzugefügt werden.",
   "plugins.design.ui.canvas": "Leinwand",

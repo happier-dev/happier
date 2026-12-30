@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "無法儲存設計系統。",
   "plugins.design.ui.openTheSessionComposerTo": "開啟工作階段輸入框以再次探索。",
   "plugins.design.ui.theComposerChangedTryAdding": "輸入框已變更。請重新加入這些部分。",
+  "plugins.design.ui.yourMessageAlreadyHasText": "訊息中已有文字。請先傳送或清除，然後再試一次。",
   "plugins.design.ui.theSessionComposerCouldNot": "工作階段輸入框無法驗證此 Design 標記。",
   "plugins.design.ui.theExploreBadgeCouldNot": "無法加入「探索」標記。",
   "plugins.design.ui.canvas": "畫布",

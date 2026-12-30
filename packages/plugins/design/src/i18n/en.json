@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "The design system could not be saved.",
   "plugins.design.ui.openTheSessionComposerTo": "Open the Session composer to explore again.",
   "plugins.design.ui.theComposerChangedTryAdding": "The composer changed. Try adding these parts again.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "Your message already has text. Send or clear it, then try again.",
   "plugins.design.ui.theSessionComposerCouldNot": "The Session composer could not verify this Design badge.",
   "plugins.design.ui.theExploreBadgeCouldNot": "The Explore badge could not be added.",
   "plugins.design.ui.canvas": "Canvas",

@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "Impossible d’enregistrer le système de design.",
   "plugins.design.ui.openTheSessionComposerTo": "Ouvre la zone de saisie de la session pour relancer une exploration.",
   "plugins.design.ui.theComposerChangedTryAdding": "La zone de saisie a changé. Essaie d’ajouter à nouveau ces parties.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "Ton message contient déjà du texte. Envoie-le ou efface-le, puis réessaie.",
   "plugins.design.ui.theSessionComposerCouldNot": "La zone de saisie de la session n’a pas pu vérifier ce badge Design.",
   "plugins.design.ui.theExploreBadgeCouldNot": "Impossible d’ajouter le badge Exploration.",
   "plugins.design.ui.canvas": "Canevas",

@@ -117,6 +117,43 @@ describe('DesignCanvasEditor', () => {
     } finally { await editor.unmount(); }
   });
 
+  it('keeps canvas shortcuts out of Keep improving and restores them on dismissal', async () => {
+    const work = createPricingWork();
+    const frameId = 'pricing-page';
+    const layerId = layerIdByName(work, frameId, 'Headline');
+    const undo = vi.fn();
+    const editor = await mount({
+      work, chrome: 'details', canEdit: true, canUndo: true, onUndo: undo,
+      initialSelection: { frameId, layerId },
+      keepImproving: {
+        setup: () => ({ name: 'Pricing hero', start: async () => {} }),
+        listEngines: async () => [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }],
+        watchReconnect: undefined,
+      },
+    });
+    const focusKey = (key: string, ctrlKey = false) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
+    });
+    const dialog = () => editor.container.querySelector('.dce-improve');
+    const more = editor.container.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')!;
+    try {
+      await act(async () => more.click());
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('[role=menuitem]')!.click());
+      await focusKey('Delete');
+      await act(async () => dialog()!.querySelector<HTMLButtonElement>('[aria-label=Close]')!.focus());
+      await focusKey('Delete');
+      await focusKey('d', true);
+      await focusKey('z', true);
+      expect.soft(editor.onEdit).not.toHaveBeenCalled();
+      expect.soft(undo).not.toHaveBeenCalled();
+      await focusKey('Escape');
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(more);
+      await focusKey('Delete');
+      expect(editor.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'delete', nodeId: layerId }]);
+    } finally { await editor.unmount(); }
+  });
+
   it('leaves Space to the export pane button and temporarily pans from the canvas', async () => {
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: true });
     const tool = () => editor.container.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');

@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "Impossibile salvare il design system.",
   "plugins.design.ui.openTheSessionComposerTo": "Apri il campo di scrittura della sessione per esplorare di nuovo.",
   "plugins.design.ui.theComposerChangedTryAdding": "Il campo di scrittura è cambiato. Prova ad aggiungere di nuovo queste parti.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "Il tuo messaggio contiene già del testo. Invialo o cancellalo, poi riprova.",
   "plugins.design.ui.theSessionComposerCouldNot": "Il campo di scrittura della sessione non ha potuto verificare questo badge di Design.",
   "plugins.design.ui.theExploreBadgeCouldNot": "Impossibile aggiungere il badge Esplora.",
   "plugins.design.ui.canvas": "Area di lavoro",

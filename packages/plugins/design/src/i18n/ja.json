@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "デザインシステムを保存できませんでした。",
   "plugins.design.ui.openTheSessionComposerTo": "もう一度探索するには、セッションの入力欄を開いてください。",
   "plugins.design.ui.theComposerChangedTryAdding": "入力欄の内容が変わりました。これらのパーツをもう一度追加してください。",
+  "plugins.design.ui.yourMessageAlreadyHasText": "メッセージにはすでにテキストがあります。送信するか消去してから、もう一度お試しください。",
   "plugins.design.ui.theSessionComposerCouldNot": "セッションの入力欄でこの Design バッジを確認できませんでした。",
   "plugins.design.ui.theExploreBadgeCouldNot": "「探索」バッジを追加できませんでした。",
   "plugins.design.ui.canvas": "キャンバス",

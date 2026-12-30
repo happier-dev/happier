@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "无法保存设计系统。",
   "plugins.design.ui.openTheSessionComposerTo": "打开会话输入框以再次探索。",
   "plugins.design.ui.theComposerChangedTryAdding": "输入框已更改。请重新添加这些部分。",
+  "plugins.design.ui.yourMessageAlreadyHasText": "消息中已有文字。请先发送或清除，然后重试。",
   "plugins.design.ui.theSessionComposerCouldNot": "会话输入框无法验证此 Design 标记。",
   "plugins.design.ui.theExploreBadgeCouldNot": "无法添加“探索”标记。",
   "plugins.design.ui.canvas": "画布",

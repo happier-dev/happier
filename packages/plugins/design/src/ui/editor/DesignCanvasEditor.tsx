@@ -1351,11 +1351,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   };
 
   const mainPageOpen = props.mainPage != null;
+  const canvasShortcutsCovered = mainPageOpen || improveSetup != null;
   const playingRef = useRef(playing);
   playingRef.current = playing;
   // ⌘. focus, ⌘+ / ⌘− / ⌘0 zoom, tool keys, Escape and space-to-pan.
   useEffect(() => {
-    if (mainPageOpen) return;
+    if (canvasShortcutsCovered) return;
     let spaceTool: DesignCanvasTool | null = null;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isDesignEditableEvent(event)) return;
@@ -1471,7 +1472,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [mainPageOpen, store, setPrefs, tools]);
+  }, [canvasShortcutsCovered, store, setPrefs, tools]);
 
   const startPlay = () => {
     const first = commandFrame();

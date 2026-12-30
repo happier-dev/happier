@@ -114,10 +114,17 @@ const exploreApproachDirections = [
     'Start with a lightweight draft people can adjust. Test whether editing a working starting point is easier than setting everything up.',
 ];
 
-export function designPanelExploreDirections(mode: DesignExplorationMode, priorDirection?: string) {
-    const directions = mode === 'styles' ? exploreStyleDirections : exploreApproachDirections;
-    const start = priorDirection === undefined ? 0 : (directions.indexOf(priorDirection) + 1) % directions.length;
-    return [...directions.slice(start), ...directions.slice(0, start)];
+export function designPanelExploreDirections(mode: DesignExplorationMode, count: number, priorDirections: readonly string[] = []) {
+    const examples = mode === 'styles' ? exploreStyleDirections : exploreApproachDirections;
+    const rejected = new Set(priorDirections);
+    const directions = examples.filter(example => !rejected.has(example)).slice(0, count);
+    const hypothesis = mode === 'styles' ? 'visual style' : 'structural approach';
+    for (let index = 0; directions.length < count; index += 1) {
+        const example = examples[index % examples.length];
+        const alternative = `Alternative ${index + 1}. Invent a fresh ${hypothesis} from this brief beyond the examples contrasted in these assignments. Use this example as a counterexample: ${example}`;
+        if (!rejected.has(alternative)) directions.push(alternative);
+    }
+    return directions;
 }
 
 export function designPanelDirection(mode: DesignExplorationMode, index: number) {

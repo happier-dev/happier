@@ -257,7 +257,12 @@ it.each([
         expect(accepted?.request).not.toHaveProperty('note');
         const firstExplore = accepted;
         await start({ previous: { runId: exploreRunId, round: 2 }, note: '', designs: 6 });
-        expect(accepted?.request).toHaveProperty('directions', [...directions!.slice(1), directions![0]]);
+        const nextDirections = (accepted?.request as { directions: string[] }).directions;
+        expect(new Set(nextDirections).size).toBe(6);
+        expect(nextDirections.filter(direction => directions!.includes(direction))).toEqual([]);
+        const lastExplore = accepted;
+        await designPanelStartAction.run(designPanelRegenerationInput(lastExplore, session.sessionId), context);
+        expect(accepted?.request).toEqual(lastExplore?.request);
         expect(directions).not.toEqual(Array.from({ length: 6 }, (_, index) => designPanelDirection('approaches', index)));
         accepted = firstExplore;
     }
@@ -3336,8 +3341,8 @@ describe('Design Panel journeys from the mounted card', () => {
             frames: [{ frameId: part.frameId, frameRevision: part.frameRevision }] };
         const failed = { target, mode: 'styles', judgeSelection: [],
             engines: ['agent:happier.agent.codex/codex'], request: { brief: '"'.repeat(65_000), references: [], partLines: [] } };
-        const snapshot: ComposerSnapshotV1 = {
-            revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+        let snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: 'Keep it short', ref: { kind: 'session', sessionId: targetSession.sessionId },
             references: [], attachments: [], layout: 'wrap',
             capabilities: { text: true, references: true, attachments: true, submit: true },
             state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
@@ -3357,6 +3362,10 @@ describe('Design Panel journeys from the mounted card', () => {
             focusComposer: async () => ({ status: 'focused' }),
         });
         expect(mounted.element.textContent).not.toContain('Change parts');
+        await mounted.click('Edit Brief');
+        expect.soft(operations).toEqual([]);
+        expect.soft(mounted.element.textContent).toContain('Your message already has text.');
+        snapshot = { ...snapshot, revision: 2, text: '' };
         await mounted.click('Edit Brief');
         const add = operations.find(op => op.kind === 'attachment.add');
         const resolved = DesignExploreAttachmentValueSchema.parse(add?.value.value);

@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "Не удалось сохранить дизайн-систему.",
   "plugins.design.ui.openTheSessionComposerTo": "Откройте поле сообщения сессии, чтобы исследовать снова.",
   "plugins.design.ui.theComposerChangedTryAdding": "Поле сообщения изменилось. Попробуйте добавить эти части ещё раз.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "В сообщении уже есть текст. Отправьте или удалите его и попробуйте ещё раз.",
   "plugins.design.ui.theSessionComposerCouldNot": "Полю сообщения сессии не удалось проверить этот значок Design.",
   "plugins.design.ui.theExploreBadgeCouldNot": "Не удалось добавить значок «Исследовать».",
   "plugins.design.ui.canvas": "Холст",

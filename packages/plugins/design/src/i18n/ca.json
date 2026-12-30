@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "No s’ha pogut desar el sistema de disseny.",
   "plugins.design.ui.openTheSessionComposerTo": "Obre el camp de missatge de la sessió per tornar a explorar.",
   "plugins.design.ui.theComposerChangedTryAdding": "El camp de missatge ha canviat. Torna a provar d’afegir aquestes parts.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "El teu missatge ja té text. Envia’l o esborra’l i torna-ho a provar.",
   "plugins.design.ui.theSessionComposerCouldNot": "El camp de missatge de la sessió no ha pogut verificar aquesta insígnia de Design.",
   "plugins.design.ui.theExploreBadgeCouldNot": "No s’ha pogut afegir la insígnia «Explora».",
   "plugins.design.ui.canvas": "Llenç",

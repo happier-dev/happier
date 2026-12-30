@@ -36,6 +36,35 @@ describe('waiting Design edits', () => {
     expect(await createDesignWaitingEdits(device).restore()).toEqual([a, b]);
   });
 
+  it('retires only older text fully replaced by an acknowledged edit', async () => {
+    const text = (nodeId: string, value: string) => ({ op: 'set_text', nodeId, text: value }) as const;
+    const frameId = 'frame';
+    const older = (id: string, operations: Extract<DesignWaitingEdit, { frameId: string }>['operations'], frame = frameId) =>
+      ({ id, frameId: frame, frameRevision: 1, inverse: [], operations });
+    const replaced = older('replaced', [text('title', 'First')]);
+    const unrelated = older('unrelated', [text('caption', 'Waiting')]);
+    const mixed = older('mixed', [text('title', 'First'), text('caption', 'Keep')]);
+    const anotherFrame = older('another-frame', [text('title', 'Waiting')], 'other');
+    let stored: Record<string, unknown> = Object.fromEntries(
+      [replaced, unrelated, mixed, anotherFrame].map(edit => [edit.id, edit]));
+    const device: DesignDraftDevice = { key: 'design', request: async input => {
+      if (input.operation === 'read') return { status: 'ready', value: structuredClone(stored) as JsonValue };
+      if (input.operation === 'update') {
+        stored = { ...stored, ...input.set };
+        for (const id of input.unset ?? []) delete stored[id];
+      }
+      return { status: 'ready', value: null };
+    } };
+    const current = createDesignWaitingEdits(device);
+    await current.restore();
+    const saved = current.keep({ frameId, frameRevision: 2, inverse: [], operations: [text('title', 'Saved')] })!;
+    const later = current.keep({ frameId, frameRevision: 3, inverse: [], operations: [text('title', 'Later')] })!;
+    saved.saved();
+    await current.restore();
+    expect((await createDesignWaitingEdits(device).restore())?.map(edit => edit.id))
+      .toEqual([unrelated.id, mixed.id, anotherFrame.id, later.id]);
+  });
+
   it('keeps what a second editor added while the first one gets its answer', async () => {
     let stored: Record<string, unknown> = {};
     const reading = Promise.withResolvers<void>();

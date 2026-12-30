@@ -33,6 +33,11 @@ export function createDesignExploreComposer(
         async write(next: DesignExploreAttachmentValue, recovery?: { note: string; restore?: boolean }) {
             const current = await read();
             if (!current?.snapshot.state.editable) return undefined;
+            // The sent text becomes the whole brief, so another message must not be taken for it.
+            if (next.previous.editBrief && current.snapshot.text && !current.explore?.previous.editBrief) {
+                throw new PluginError({ code: 'conflict',
+                    message: say('plugins.design.ui.yourMessageAlreadyHasText', 'Your message already has text. Send or clear it, then try again.') });
+            }
             const existing = recovery?.restore ? undefined : current.explore;
             const parts = new Map((existing?.parts ?? []).map(part => [designExplorePartKey(part), part]));
             for (const part of next.parts) parts.set(designExplorePartKey(part), part);

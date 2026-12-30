@@ -259,6 +259,7 @@
   "plugins.design.ui.theDesignSystemCouldNotBe": "No se pudo guardar el sistema de diseño.",
   "plugins.design.ui.openTheSessionComposerTo": "Abre el editor de mensajes de la sesión para volver a explorar.",
   "plugins.design.ui.theComposerChangedTryAdding": "El editor de mensajes cambió. Intenta añadir estas partes otra vez.",
+  "plugins.design.ui.yourMessageAlreadyHasText": "Tu mensaje ya tiene texto. Envíalo o bórralo e inténtalo de nuevo.",
   "plugins.design.ui.theSessionComposerCouldNot": "El editor de mensajes de la sesión no pudo verificar esta insignia de Diseño.",
   "plugins.design.ui.theExploreBadgeCouldNot": "No se pudo añadir la insignia de Explorar.",
   "plugins.design.ui.canvas": "Lienzo",
