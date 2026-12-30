@@ -1332,7 +1332,7 @@
   "plugins.triage.preview.badge.removed": "プレビュー削除済み",
   "plugins.triage.preview.badge.outdated": "プレビューが古い",
   "plugins.triage.preview.badge.unavailable": "プレビュー利用不可",
-  "plugins.triage.surface.detail.taskDeleted": "このタスクは削除されました。",
+  "plugins.triage.surface.detail.taskDeleted": "このタスクを開けません。削除されたか、あなたに共有されていない可能性があります。",
   "plugin.triage.name": "PR と Issue",
   "plugin.triage.description": "設定した取得元のプルリクエスト、Issue、エラーグループを 1 か所に集めます。",
   "plugins.triage.text.runAConfiguredEntryAction": "設定済みのエントリーアクションを実行",

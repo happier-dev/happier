@@ -48,14 +48,16 @@ function person(
   };
 }
 
+type TaskRosterGrant = Pick<TaskAccessGrantRowV1, 'accessLevel' | 'readiness'>;
+
 type TaskRoster = Readonly<{
   key: string;
   access: Extract<InternalTaskAccessOutput, { status: 'access' }>['access'];
-  accounts: ReadonlyMap<string, TaskAccessGrantRowV1>;
+  accounts: ReadonlyMap<string, TaskRosterGrant>;
   hasGroupAudience: boolean;
 }>;
 
-function readinessNote(grant: TaskAccessGrantRowV1 | undefined): string | undefined {
+function readinessNote(grant: TaskRosterGrant | undefined): string | undefined {
   return shareRecipientReadinessLabels(grant?.readiness, false).join(' · ') || undefined;
 }
 
@@ -90,7 +92,7 @@ function useTaskReadinessNotes(
       if (!shown || !parsed?.success || parsed.data.status !== 'access' || parsed.data.access === null
         || parsed.data.taskId !== taskId || parsed.data.ownerAccountId !== ownerAccountId) return;
       const { access, grants } = parsed.data;
-      const accounts = new Map<string, TaskAccessGrantRowV1>();
+      const accounts = new Map<string, TaskRosterGrant>();
       let hasGroupAudience = false;
       for (const grant of grants) {
         if (grant.principal.kind === 'account') accounts.set(grant.principal.accountId, grant);
@@ -108,7 +110,9 @@ function useTaskReadinessNotes(
     return () => { current.current = null; };
   }, [roster]);
   const giveTask = React.useCallback(async (recipient: string): Promise<string | null> => {
-    if (taskId === undefined || ownerAccountId === undefined || current.current?.key !== key) return null;
+    const admitted = current.current;
+    if (taskId === undefined || ownerAccountId === undefined || admitted?.key !== key
+      || !taskAccessLine(admitted, recipient)?.gainsAccess) return null;
     const address = { taskId, ownerAccountId };
     const shared = await execute('tasks.internal.share', { ...address, scope,
       principal: { kind: 'account', accountId: recipient }, accessLevel: 'edit' }, context).catch(() => null);
@@ -116,7 +120,14 @@ function useTaskReadinessNotes(
     if (!share?.success || share.data.status !== 'applied') {
       return presentTaskShareFailure(failureCode(shared, share?.success ? share.data : null)).message;
     }
-    if (current.current?.key !== key || share.data.todo.owner !== recipient) return null;
+    if (current.current?.key !== key) return null;
+    setRead((read) => {
+      if (read?.key !== key) return read;
+      const accounts = new Map(read.accounts);
+      accounts.set(recipient, { ...accounts.get(recipient), accessLevel: 'edit' });
+      return { ...read, accounts };
+    });
+    if (share.data.todo.owner !== recipient) return null;
     const asked = await execute('tasks.internal.edit', { ...address, scope,
       expectedVersion: share.data.todo.version, ask: { ask: recipient } }, context).catch(() => null);
     const ask = asked?.ok ? InternalTaskMutationOutputSchema.safeParse(asked.result) : null;
@@ -206,11 +217,12 @@ export function usePluginUiPeopleDirectory(
     });
   }, [accountId, query, roster, rows, task?.ownerAccountId, viewerProfile]);
   // Everybody this opening told "Gets …": the list moves on (its search closes) before the edit of the pick is saved.
-  const told = React.useRef<Readonly<{ roster: TaskRoster | null; ids: Set<string> }>>({ roster: null, ids: new Set() });
+  const rosterKey = roster?.key;
+  const told = React.useRef<Readonly<{ key: string | undefined; ids: Set<string> }>>({ key: undefined, ids: new Set() });
   React.useLayoutEffect(() => {
-    if (told.current.roster !== roster) told.current = { roster, ids: new Set() };
+    if (told.current.key !== rosterKey) told.current = { key: rosterKey, ids: new Set() };
     if (enabled) for (const person of people) if (person.gainsAccess) told.current.ids.add(person.accountId);
-  }, [enabled, people, roster]);
+  }, [enabled, people, rosterKey]);
   const giveTask = React.useCallback((id: string) => told.current.ids.has(id) ? giveCurrentTask(id) : Promise.resolve(null), [giveCurrentTask]);
   return React.useMemo(() => ({
     status,

@@ -1129,7 +1129,7 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
   const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin });
   const presenceCopy = header.presence === 'absent'
     ? header.happierTask
-      ? text('plugins.triage.surface.detail.taskDeleted', 'This task was deleted.')
+      ? text('plugins.triage.surface.detail.taskDeleted', 'You can’t open this Task. It may be deleted, or not shared with you.')
       : text('plugins.triage.surface.detail.entryAbsent', 'This entry is no longer at the source.')
     : null;
   const controls = props.headerHosted ? null : (

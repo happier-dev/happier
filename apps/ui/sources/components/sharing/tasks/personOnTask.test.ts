@@ -22,6 +22,9 @@ describe('person on a Task', () => {
         const declined = { ...assignment, responsible: 'nora', ask: { ...assignment.ask, answer: 'not_now' as const, answeredAt: 13 } };
         expect(personOnTask('nora', declined, [post('sam', 12, 'Tomorrow')]))
             .toMatchObject({ kind: 'givenBack', accountId: 'sam', line: 'Tomorrow' });
+        expect(personOnTask('sam', declined, [post('sam', 12, 'Tomorrow')])).toBeNull();
+        expect(personOnTask('alex', declined, [post('sam', 12, 'Tomorrow')]))
+            .toMatchObject({ kind: 'givenBack', accountId: 'sam', line: 'Tomorrow' });
         expect(personOnTask('nora', { ...declined, done: true }, [])).toBeNull();
         expect(personOnTask('nora', { ...declined, state: 'canceled', done: true }, [])).toBeNull();
     });

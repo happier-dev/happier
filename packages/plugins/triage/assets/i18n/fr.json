@@ -1332,7 +1332,7 @@
   "plugins.triage.preview.badge.removed": "Aperçu supprimé",
   "plugins.triage.preview.badge.outdated": "Aperçu en retard",
   "plugins.triage.preview.badge.unavailable": "Aperçu indisponible",
-  "plugins.triage.surface.detail.taskDeleted": "Cette tâche a été supprimée.",
+  "plugins.triage.surface.detail.taskDeleted": "Vous ne pouvez pas ouvrir cette tâche. Elle a peut-être été supprimée ou n’est pas partagée avec vous.",
   "plugin.triage.name": "PR et tickets",
   "plugin.triage.description": "Rassemble pull requests, tickets et groupes d’erreurs des sources configurées en un seul endroit.",
   "plugins.triage.text.runAConfiguredEntryAction": "Exécuter une action configurée sur une entrée",

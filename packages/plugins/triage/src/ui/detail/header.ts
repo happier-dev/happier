@@ -116,7 +116,7 @@ export type TriageDetailHeaderV1 = Readonly<{
   lastReadAtMs: number | null;
   /** How the aggregate's own knowledge of this entry stands right now. */
   presence: 'present' | 'absent' | 'unresolved';
-  /** A task in the reader's own Happier list: absent means deleted, not gone from an outside source. */
+  /** A task in the reader's own Happier list: absent means deleted or not shared with the reader, not gone from an outside source. */
   happierTask: boolean;
   webUrl: string | null;
   linkedSessions: readonly TriageLinkedSessionProjectionV1[];

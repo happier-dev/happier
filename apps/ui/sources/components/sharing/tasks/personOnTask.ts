@@ -20,7 +20,7 @@ function words(post: DiscussionOpenedMessageV1): string {
 
 export function personOnTask(viewer: string, task: Facts, posts: readonly DiscussionOpenedMessageV1[]): PersonOnTask | null {
     const { responsible, ask, hasAgentClaim } = task;
-    if (!ask) return null;
+    if (!ask || (ask.to === viewer && ask.answer === 'not_now')) return null;
     const state = resolveTodoStateV1(task);
 
     let latestReturn: DiscussionOpenedMessageV1 | undefined;

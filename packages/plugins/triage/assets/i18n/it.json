@@ -1332,7 +1332,7 @@
   "plugins.triage.preview.badge.removed": "Anteprima rimossa",
   "plugins.triage.preview.badge.outdated": "Anteprima indietro",
   "plugins.triage.preview.badge.unavailable": "Anteprima non disponibile",
-  "plugins.triage.surface.detail.taskDeleted": "Questa attività è stata eliminata.",
+  "plugins.triage.surface.detail.taskDeleted": "Non puoi aprire questa attività. Potrebbe essere stata eliminata o non essere condivisa con te.",
   "plugin.triage.name": "PR e issue",
   "plugin.triage.description": "Riunisce in un unico posto pull request, issue e gruppi di errori delle fonti configurate.",
   "plugins.triage.text.runAConfiguredEntryAction": "Esegui un’azione configurata su una voce",

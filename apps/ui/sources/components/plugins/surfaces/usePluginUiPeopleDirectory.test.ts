@@ -144,6 +144,19 @@ it.each([
         expect(mutations[0]?.body).toMatchObject({ principal: { kind: 'account', accountId: peer }, accessLevel: 'edit' });
         if (mutations.length === 2) expect(mutations[1]?.body).toMatchObject({ expectedVersion: 4, ask: { kind: 'asked', accountId: peer } });
     }
+    if ('searchedAway' in scenario) {
+        await hook.rerender({ opened: 1, openedTask: taskId });
+        await waitForHomeGovernance(() => expect(person()).toBeDefined());
+    }
+    const shared = gainsAccess && !('refuse' in scenario && scenario.refuse === 'share');
+    expect(person()?.note).toBe(shared || key === undefined ? undefined : t(key));
+    expect(person()?.gainsAccess).toBe(gainsAccess && !shared ? true : undefined);
+    expect(store.requests.filter(request => request.path === `${path}/grants` && request.method === 'GET')).toHaveLength(1);
+    if (shared) {
+        const writes = mutations.length;
+        await act(async () => { await hook.getCurrent().giveTask?.(peer); });
+        expect(mutations).toHaveLength(writes);
+    }
     await hook.rerender({ opened: 1, openedTask: 'other-task' });
     expect(person()?.note).toBeUndefined();
     await hook.unmount();

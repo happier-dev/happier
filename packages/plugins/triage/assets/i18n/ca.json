@@ -1332,7 +1332,7 @@
   "plugins.triage.preview.badge.removed": "Previsualització eliminada",
   "plugins.triage.preview.badge.outdated": "Previsualització endarrerida",
   "plugins.triage.preview.badge.unavailable": "Previsualització no disponible",
-  "plugins.triage.surface.detail.taskDeleted": "Aquesta tasca s’ha suprimit.",
+  "plugins.triage.surface.detail.taskDeleted": "No pots obrir aquesta tasca. Potser s’ha suprimit o no està compartida amb tu.",
   "plugin.triage.name": "PR i incidències",
   "plugin.triage.description": "Reuneix en un sol lloc pull requests, incidències i grups d’errors de les fonts configurades.",
   "plugins.triage.text.runAConfiguredEntryAction": "Executa una acció d’entrada configurada",

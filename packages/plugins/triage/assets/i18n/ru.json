@@ -1334,7 +1334,7 @@
   "plugins.triage.preview.badge.removed": "Превью удалено",
   "plugins.triage.preview.badge.outdated": "Превью отстаёт",
   "plugins.triage.preview.badge.unavailable": "Превью недоступно",
-  "plugins.triage.surface.detail.taskDeleted": "Эта задача удалена.",
+  "plugins.triage.surface.detail.taskDeleted": "Вы не можете открыть эту задачу. Возможно, она удалена или вам не предоставлен доступ.",
   "plugin.triage.name": "PR и задачи",
   "plugin.triage.description": "Собирает пул-реквесты, задачи и группы ошибок из настроенных источников в одном месте.",
   "plugins.triage.text.runAConfiguredEntryAction": "Выполнить настроенное действие записи",
