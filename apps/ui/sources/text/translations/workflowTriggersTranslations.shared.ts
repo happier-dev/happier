@@ -283,6 +283,7 @@ export const en = {
         saveFailed: 'Couldn’t save this. Your changes are still here.',
         mcpWebhookRemovalUnconfirmed: 'MCP webhook removal couldn’t be confirmed. The old subscription may still be active. Revoke it at the MCP provider.',
         githubWebhookRemovalUnconfirmed: 'The webhook couldn’t be deleted at GitHub. Delete it there in the repository’s settings, under Webhooks.',
+        brokerPermissionNotWithdrawn: 'Done. The old permission in Happier Cloud couldn’t be taken back from this device. Your Home no longer uses it.',
         gscAccessWithdrawalUnconfirmed: 'Couldn’t confirm that the old Search Console access has ended. You can remove it in your Google Account, but that also stops your other Search Console schedules.',
         gscAccessWithdrawn: 'To remove Happier from your Google account completely, open your Google account.',
         openGoogleAccount: 'Open Google account',

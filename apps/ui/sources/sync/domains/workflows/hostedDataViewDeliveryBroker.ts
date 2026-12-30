@@ -132,6 +132,12 @@ export async function readHostedDataViewTelegramDestination(
     return { connection, endpoint };
 }
 
+/** A device without a signer and a database login tied to an earlier key can't be told apart, so the refusal says whether a login is involved. */
+function refuseSigner(databaseLogin: boolean): never {
+    const code = 'broker_signer_unavailable';
+    throw new WorkflowActionError({ rawCode: code, message: code, ...(databaseLogin ? { rawDetails: { databaseLogin } } : {}) });
+}
+
 export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, request: ReviewAddress & Readonly<{
     delivery: HostedDataViewAutomationDelivery;
     source: DeliveryOperand['source'];
@@ -184,7 +190,8 @@ export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, r
         ...(predecessor ? { replaces: predecessor.permission, withdrawsPredecessor: true } : {}),
         subject: { kind: 'schedule', automationId: address.automationId, triggerId: triggerId.data, triggerRevision, schedule },
     });
-    if (!prepared?.withdrawalSeed) brokerRefusal('broker_signer_unavailable');
+    const databaseLogin = source.kind === 'database_query';
+    if (!prepared?.withdrawalSeed) refuseSigner(databaseLogin);
     const payload = reviewSchema.safeParse({
         ...address, delivery, permission: prepared.ref,
         ...(!telegram && storage.mode === 'e2ee' && name !== undefined ? { name } : {}),
@@ -195,13 +202,18 @@ export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, r
     return {
         brokerDelivery: { brokerId, permission: prepared.ref, input } satisfies BrokerDataViewDeliveryPinV1,
         brokerDeliveryReview: await sealHostedDataViewBrokerReview(payload.data, storage, async () => authority),
-        enrollment: prepared.enrollment,
+        enrollment: prepared.enrollment, databaseLogin,
         ...(delivery.kind === 'alert' && storage.mode === 'plain' && name !== undefined ? { displayName: name } : {}),
     };
 }
 
 export async function enrollHostedDataViewBrokerDelivery(broker: BoundBroker, prepared: Awaited<ReturnType<typeof prepareHostedDataViewBrokerDelivery>>) {
-    await postInstalledBrokerScheduleEnrollment(broker, prepared.brokerDelivery.permission, prepared.enrollment, brokerRefusal);
+    try {
+        await postInstalledBrokerScheduleEnrollment(broker, prepared.brokerDelivery.permission, prepared.enrollment, brokerRefusal);
+    } catch (error) {
+        if (error instanceof Error && 'errorCode' in error && error.errorCode === 'broker_signer_unavailable') refuseSigner(prepared.databaseLogin);
+        throw error;
+    }
 }
 
 async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,

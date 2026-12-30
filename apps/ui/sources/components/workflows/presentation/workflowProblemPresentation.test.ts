@@ -161,6 +161,13 @@ describe('workflowProblemPresentation', () => {
     // An unattended trigger save carries Home's arm refusal unchanged through the trigger Action's envelope
     // (HOME-CARRIER 12:05): each says its own next step, keeps the code in Technical details, and saving again
     // rebuilds the arm from current facts.
+    it('says to connect the database login again only where one is involved', () => {
+        const refused = (rawDetails?: unknown) => resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: 'broker_signer_unavailable', rawCode: 'broker_signer_unavailable', rawDetails })).message;
+        expect(refused()).toBe('workflows.bi.hostedBrokerSignerUnavailable');
+        expect(refused({ databaseLogin: true })).toBe('workflows.bi.hostedBrokerSignerOrLoginUnavailable');
+    });
+
     it.each([
         ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired', 'retry'],
         ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired', 'retry'],

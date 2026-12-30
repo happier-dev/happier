@@ -1,5 +1,6 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
+import type { BrokerPermissionWithdrawal } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -50,8 +51,15 @@ export function publishWorkflowScheduleOlderVersionNotice(definitionId: string, 
     });
 }
 
+/** The write went through. Only the earlier permission stays where it was, and nothing uses it any more. */
+export function publishBrokerPermissionWithdrawalNotice(receipt: Readonly<{ brokerPermissionWithdrawal?: BrokerPermissionWithdrawal }>): void {
+    if (receipt.brokerPermissionWithdrawal !== 'not_withdrawn') return;
+    publishPresentationNotice({ key: 'broker-permission-not-withdrawn', severity: 'info', message: t('workflows.triggers.section.brokerPermissionNotWithdrawn') });
+}
+
 /** Account trigger editors already present setup refusals separately. */
 export function publishWorkflowTriggerPostWriteFailure(receipt: Awaited<ReturnType<typeof removeWorkflowTrigger>>): void {
+    publishBrokerPermissionWithdrawalNotice(receipt);
     if (!isWorkflowWebhookRemovalFailure(receipt.postWriteFailure)) return;
     const key = 'set' in receipt ? `${receipt.set.automationId}:${receipt.set.revision}`
         : `${receipt.automationId}:${receipt.removedRevision ?? ''}`;

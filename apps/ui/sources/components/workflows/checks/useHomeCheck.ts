@@ -28,7 +28,7 @@ export function useOpenedHomeCheck(record: ViewCheckRecord | null, artifactId: s
         const settle = (next: ViewCheckRecord) => { if (!controller.signal.aborted) setOpened(next); };
         const other = { kind: 'other', set, triggerId } as const;
         void readHostedDataViewScheduleEdit({ automationId: set.automationId, triggerId, artifactId }, { accountLifetime: lifetime, signal: controller.signal })
-            .then(({ delivery }) => settle(openHomeCheck(set, delivery) ?? other), () => settle(other));
+            .then(saved => settle((saved.kind === 'ready' ? openHomeCheck(set, saved.delivery) : null) ?? other), () => settle(other));
         return () => { retirement.dispose(); controller.abort(); };
     }, [automationId, revision, artifactId, lifetime]);
     if (!sealed) return record;

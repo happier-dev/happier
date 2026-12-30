@@ -15,7 +15,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 import { isWorkflowLibraryTriggerSetOff } from '../library/workflowLibraryCollection';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
-import { publishWorkflowTriggerPostWriteFailure } from '../presentation/workflowPostWriteNotice';
+import { publishBrokerPermissionWithdrawalNotice, publishWorkflowTriggerPostWriteFailure } from '../presentation/workflowPostWriteNotice';
 
 import { accountTriggerRemoval, readRecurringDataViewDelivery } from './accountTriggerRows';
 import {
@@ -122,7 +122,10 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
                     { accountLifetime: lifetime, signal: controller.signal }, false,
                     { expectedRevision: saved.revision, schedule: trigger.schedule, overlapPolicy: trigger.overlapPolicy });
                 if (!receipt) return false;
-                if (lifetime.isCurrent()) onWritten();
+                if (lifetime.isCurrent()) {
+                    onWritten();
+                    if (receipt !== true) publishBrokerPermissionWithdrawalNotice(receipt);
+                }
             } finally {
                 retirement.dispose();
             }

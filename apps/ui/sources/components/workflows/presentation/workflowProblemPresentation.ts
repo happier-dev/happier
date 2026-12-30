@@ -568,7 +568,8 @@ function resolveWorkflowProblemCopy(
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.mcpWebhookSignInRequired', repair: 'none',
         });
         if (error.rawCode === 'broker_signer_unavailable') return present(null, {
-            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
+            ...GENERIC_SHAPE, messageKey: details && typeof details === 'object' && 'databaseLogin' in details
+                ? 'workflows.bi.hostedBrokerSignerOrLoginUnavailable' : 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
         });
         if (error.rawCode === 'broker_enrollment_invalid' || error.rawCode === 'broker_scope_mismatch') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',

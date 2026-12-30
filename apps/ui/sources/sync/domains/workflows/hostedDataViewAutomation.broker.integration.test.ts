@@ -964,11 +964,14 @@ it('retries the committed schedule and preserves report approvals through replac
                     if (!newDatabase) throw new Error('Expected the newly connected database login');
                     const registeredLogin = await relay(BROKER_ENTRIES_PATH_V1, newDatabase.enrollment);
                     expect(registeredLogin.statusCode, registeredLogin.body).toBe(201);
-                    const newApproval = await prepareHostedDataViewBrokerDelivery(newCustody.broker, {
+                    const approvalWith = (login: typeof newDatabase) => prepareHostedDataViewBrokerDelivery(newCustody.broker, {
                         ...privateIdentity, artifactId, target, triggerRevision: encryptedWithoutReview.triggers[0]!.revision + 1,
                         delivery: revisedDelivery, startsAt: nextPrivateStart, schedule: nextPrivateSchedule, name: newName,
-                        source: { ...databaseSource, entryDigest: newDatabase.entryDigest }, entries: [newDatabase],
+                        source: { ...databaseSource, entryDigest: login.entryDigest }, entries: [login],
                     });
+                    // The login connected before the switch still answers to the earlier key.
+                    await expect(approvalWith(database)).rejects.toMatchObject({ rawCode: 'broker_signer_unavailable', rawDetails: { databaseLogin: true } });
+                    const newApproval = await approvalWith(newDatabase);
                     const rearmDraft = newHostedDataViewAutomationDraft(artifactId, revisedDelivery);
                     rearmDraft.brokerAttempt = { reviewed: { schedule: nextPrivateSchedule, startsAt: nextPrivateStart }, target, prepared: newApproval };
                     const edit = { expectedRevision: encryptedWithoutReview.templateVersion, schedule: nextPrivateSchedule, name: newName };
