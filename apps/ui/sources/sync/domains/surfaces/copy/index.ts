@@ -1,6 +1,7 @@
 export {
     isLocalServiceActionRefusedByPolicy,
     isPluginSurfaceCauseOutsidePlugin,
+    isPluginSurfaceCodeUnreachable,
     resolvePluginExecutionOriginReasonDetail,
     resolvePluginSurfaceStatePresentation,
     resolveReasonCopy,

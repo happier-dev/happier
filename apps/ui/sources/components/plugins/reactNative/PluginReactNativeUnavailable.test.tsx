@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { findAllHostTestInstances, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { PluginReactNativeUnavailable } from './PluginReactNativeUnavailable';
+import { PluginSurfaceMachineRecoveryContext } from '../shared/pluginSurfaceInteractionAvailability';
 import { PluginHostedWebUnavailable, readPluginHostedWebUnavailableDiagnosticCode } from '../hostedWeb/PluginHostedWebUnavailable';
 import { acquirePluginSelectedArtifactLease } from '@/sync/domains/plugins/availability/artifactLease';
 import { createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
@@ -142,6 +143,19 @@ describe('PluginReactNativeUnavailable', () => {
         await act(async () => { screen.pressByTestId('plugin-hosted-web-unavailable-action'); });
         expect(repair).toHaveBeenCalledOnce();
         expect(retry).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['native', (code: string) => <PluginReactNativeUnavailable diagnostics={[code]} onRetry={() => {}} subjectName="Database" />],
+        ['hosted', (code: string) => <PluginHostedWebUnavailable diagnosticCode={code} onRetry={() => {}} />],
+    ] as const)('names the computer that is off when a %s page cannot fetch its files, and only then', async (_kind, card) => {
+        const sentence = 'Studio Mac is offline';
+        const show = (code: string, machineSentence?: string) => renderScreen(
+            <PluginSurfaceMachineRecoveryContext.Provider value={machineSentence ? { machineSentence } : {}}>{card(code)}</PluginSurfaceMachineRecoveryContext.Provider>);
+        expect((await show('artifact_source_unavailable', sentence)).getTextContent()).toContain(sentence);
+        // Another failure stays what it is, and without a computer that is off the files are simply missing.
+        expect((await show('module_instantiation_failed', sentence)).getTextContent()).not.toContain(sentence);
+        expect((await show('artifact_source_unavailable')).getTextContent()).toContain(t('pluginRuntime.sourceUnavailable'));
     });
 
     it('preserves unavailable, Retry, and pending accessibility semantics', async () => {

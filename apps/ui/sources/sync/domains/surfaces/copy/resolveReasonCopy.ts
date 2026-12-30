@@ -639,6 +639,13 @@ export function isPluginSurfaceCauseOutsidePlugin(reasonCode: string | null | un
     return !!reasonCode && Object.hasOwn(PLUGIN_RUNTIME_TITLE_KEYS, reasonCode);
 }
 
+/** Whether a surface's code could not be fetched: with its computer off, that is why. */
+export function isPluginSurfaceCodeUnreachable(reasonCode: string | null | undefined): boolean {
+    if (!reasonCode || !Object.hasOwn(PLUGIN_RUNTIME_KEYS, reasonCode)) return false;
+    const key = PLUGIN_RUNTIME_KEYS[reasonCode as keyof typeof PLUGIN_RUNTIME_KEYS];
+    return key === 'pluginRuntime.sourceUnavailable' || key === 'pluginRuntime.transportUnavailable';
+}
+
 /** A device-viewer cause that names itself in the card's title, in place of the generic stream title. */
 const SIMULATOR_PREVIEW_TITLE_KEYS = {
     webcodecs_unavailable: 'simulatorPreview.device.videoUnsupported',

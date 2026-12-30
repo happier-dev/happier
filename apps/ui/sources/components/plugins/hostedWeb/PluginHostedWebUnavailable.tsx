@@ -3,9 +3,10 @@ import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions
 
 import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
-import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
+import { isPluginSurfaceCodeUnreachable, resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
+import { PluginSurfaceMachineRecoveryContext, useOfflineSurfaceNotice } from '../shared/pluginSurfaceInteractionAvailability';
 import { PluginSurfaceFailureSummaryContext, usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
 import { DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE } from './hostedWebFrameCapability.web';
 
@@ -181,7 +182,12 @@ export function PluginHostedWebUnavailable(props: Readonly<{
     if (!card) {
         throw new Error('plugin_hosted_web_unavailable_presentation_missing_card');
     }
-    usePublishPluginSurfaceStateTitle(card.title);
+    const offlineNotice = useOfflineSurfaceNotice(false, '');
+    // The card names the computer that is off when the page's files can only come from it.
+    const codeOnOfflineMachine = React.useContext(PluginSurfaceMachineRecoveryContext)?.machineSentence !== undefined
+        && isPluginSurfaceCodeUnreachable(props.diagnosticCode);
+    const title = codeOnOfflineMachine ? offlineNotice.title : card.title;
+    usePublishPluginSurfaceStateTitle(title);
     const action = (props.diagnosticCode === DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE && props.webRecoveryAction)
         || resolvePluginSurfaceStateAction({
             recoveryAction: props.preferRetry && presentation.recoveryAction?.kind !== 'retry'
@@ -194,9 +200,9 @@ export function PluginHostedWebUnavailable(props: Readonly<{
         <SurfaceStateCard
             testID="plugin-hosted-web-unavailable"
             kind={card.kind}
-            title={card.title}
+            title={title}
             summaryTitle={summaryTitle}
-            reason={card.reason}
+            reason={codeOnOfflineMachine ? offlineNotice.reason : card.reason}
             diagnosticCode={presentation.diagnosticCode}
             accessibilitySemantics={card.accessibilitySemantics}
             action={action}
