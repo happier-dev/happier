@@ -173,6 +173,14 @@ const stylesheet = StyleSheet.create((theme) => ({
   captioned: {
     alignSelf: 'stretch',
     alignItems: 'center',
+    // The head's own inset keeps a title off the controls; the three columns reach past it, each under its end.
+    marginHorizontal: -26,
+  },
+  captionedCompact: {
+    marginHorizontal: -14,
+  },
+  captionsCompact: {
+    marginBottom: 0,
   },
   // Three columns under the picture, each centred under its end: the row is the picture's three spans wide and only
   // narrows (its columns drifting a little inwards) where the sheet is narrower than that.
@@ -265,9 +273,9 @@ export const ConnectFamilyHead = React.memo(function ConnectFamilyHead(
   if (!props.captions) return picture;
   const { span } = compact ? GEOMETRY.compact : GEOMETRY.wide;
   return (
-    <View style={stylesheet.captioned}>
+    <View style={[stylesheet.captioned, compact ? stylesheet.captionedCompact : null]}>
       {picture}
-      <View style={[stylesheet.captions, { maxWidth: 3 * span }]}>
+      <View style={[stylesheet.captions, compact ? stylesheet.captionsCompact : null, { maxWidth: 3 * span }]}>
         {props.captions.map((caption, end) => (
           // The three ends stand in a fixed order; their names may repeat (a machine named like its Home).
           <View key={end} style={stylesheet.caption}>

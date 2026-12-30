@@ -3,6 +3,7 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { FLOW_SURFACE_CONTENT_INSET } from './FlowSurfaceChrome';
 
@@ -20,9 +21,10 @@ export type FlowSurfaceActionsProps = Readonly<{
     secondary?: FlowSurfaceAction;
     /**
      * `card` (default) insets the actions into a flow card's content column. `column` is for a
-     * host that already is that column, such as a signed-out step in the welcome workflow pane.
+     * host that already is that column, such as a signed-out step in the welcome workflow pane. `sheet` is a question's
+     * sheet: its answers stand centred at one width, and across a phone's sheet (labs first-open connect, mcp-connect).
      */
-    placement?: 'card' | 'column';
+    placement?: 'card' | 'column' | 'sheet';
 }>;
 
 const stylesheet = StyleSheet.create({
@@ -36,13 +38,22 @@ const stylesheet = StyleSheet.create({
         width: '100%',
         gap: 12,
     },
+    sheet: {
+        width: '100%',
+        alignSelf: 'center',
+        gap: 4,
+    },
+    sheetWide: {
+        maxWidth: 320,
+    },
 });
 
 export function FlowSurfaceActions(props: FlowSurfaceActionsProps) {
     const styles = stylesheet;
     // On the welcome pane's column the step's actions are the pane's actions: the same tier as
     // every other step's primary there, not the card's dialog-sized buttons.
-    const size = props.placement === 'column' ? 'large' : 'normal';
+    const size = props.placement === 'column' ? 'large' : props.placement === 'sheet' ? 'sheet' : 'normal';
+    const phone = useDeviceType() === 'phone';
     // A secondary withdrawn while the flow works (Don't add while Adding…) leaves its room under the primary, so the
     // primary the person just pressed stays where it was; the room goes with the actions.
     const [secondaryRoom, setSecondaryRoom] = React.useState(0);
@@ -52,7 +63,8 @@ export function FlowSurfaceActions(props: FlowSurfaceActionsProps) {
     }, []);
 
     return (
-        <View style={props.placement === 'column' ? styles.column : styles.container}>
+        <View style={props.placement === 'column' ? styles.column
+            : props.placement === 'sheet' ? [styles.sheet, phone ? null : styles.sheetWide] : styles.container}>
             {/* The actions span their column, so a pending action keeps its words beside its activity. */}
             <RoundButton
                 testID={props.primary.testID}

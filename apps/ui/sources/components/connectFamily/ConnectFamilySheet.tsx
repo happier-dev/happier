@@ -1,10 +1,15 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { sheetPlanetGeometry } from '@happier-dev/brand/planet-placement';
+import { useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
+import { GlyphSurface } from '@/components/atmosphere/glyph/GlyphSurface';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
-import { ModalCardFrame, useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
+import { ModalCardFrame, useFlowSheetFooterEdges, useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { MODAL_CARD_TOP_PLACEMENT_GAP_PX } from '@/modal/components/card/useModalCardDimensions';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -24,7 +29,37 @@ const PAGE_GUTTER_PX = 20;
  */
 const CARD_IN_COLUMN = { maxWidth: '100%', flexShrink: 1 } as const;
 
-const stylesheet = StyleSheet.create(() => ({
+const NO_BODY = { body: { paddingBottom: 0 }, footer: { paddingTop: 0 } } as const;
+
+/** The room the planet rises in, from the last answer to the sheet's edge, and the picture it is drawn in with its halo. */
+const PLANET_ROOM_PX = 140;
+const PLANET_PICTURE_HEIGHT_PX = 192;
+/** A window lower than this (a phone on its side, an open keyboard) keeps its height for the question and its answers. */
+const PLANET_MIN_WINDOW_HEIGHT_PX = 640;
+
+const stylesheet = StyleSheet.create((theme) => ({
+  // A wide sheet keeps the lab's air over the picture; a phone's sheet has it already.
+  head: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+  },
+  headWide: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    paddingTop: theme.space.s20,
+  },
+  scrim: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  planet: {
+    position: 'absolute',
+    height: PLANET_PICTURE_HEIGHT_PX,
+    pointerEvents: 'none',
+  },
   // A route that opens straight onto a question stands its sheet where the modal host stands a top-placed flow
   // sheet: the lab's gap from the top on a wide window, the bottom edge on a phone.
   page: {
@@ -58,9 +93,49 @@ function ConnectFamilySheetBody(props: Readonly<{ children: React.ReactNode; own
 }
 
 /**
+ * The sheet's foot, the same in every state (labs first-open connect `moment.js`, mcp-connect r2 to r5): the answers, and
+ * the brand's planet rising under them at the sheet's edge. It stands still; the picture in the head carries the motion.
+ */
+function ConnectFamilySheetFoot(props: Readonly<{ phone: boolean; children?: React.ReactNode }>) {
+  const { theme } = useUnistyles();
+  const edges = useFlowSheetFooterEdges(props.phone);
+  const windowHeight = useWindowDimensions().height;
+  const keyboardOpen = useKeyboardHeight() > 0;
+  const [width, setWidth] = React.useState(0);
+  const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+  const scene = React.useMemo(
+    () => [
+      planetGlyphLayer({
+        geometry: sheetPlanetGeometry({ width, height: PLANET_PICTURE_HEIGHT_PX }, { phone: props.phone }),
+        digits: true,
+        soft: props.phone,
+      }),
+    ],
+    [props.phone, width],
+  );
+  const rises = windowHeight >= PLANET_MIN_WINDOW_HEIGHT_PX && !keyboardOpen;
+  return (
+    <View style={{ paddingBottom: rises ? PLANET_ROOM_PX - edges.bottomPx : 0 }}>
+      {rises ? (
+        <View
+          testID="connect-family-planet"
+          onLayout={onLayout}
+          style={[stylesheet.planet, { left: -edges.gutterPx, right: -edges.gutterPx, bottom: -edges.bottomPx }]}
+        >
+          {width > 0 ? (
+            <GlyphSurface width={width} height={PLANET_PICTURE_HEIGHT_PX} scene={scene} theme={theme.dark ? 'dark' : 'light'} motion={null} />
+          ) : null}
+        </View>
+      ) : null}
+      {props.children}
+    </View>
+  );
+}
+
+/**
  * The connect family's signed-in sheet: the shared flow sheet (`ModalCardFrame` `question`) with the family picture in
  * its top slot (you, Home's mark and `end` on one arc), the question and its lead under it, and its answer in the
- * footer. Terminal links, device approval, Team invitations, shared Sessions and certificate sign-in all ask here.
+ * footer over the planet, on the shared scrim over the page behind. Terminal links, device approval, Team invitations, shared Sessions and certificate sign-in all ask here.
  */
 export function ConnectFamilySheet(
   props: Readonly<{
@@ -93,10 +168,15 @@ export function ConnectFamilySheet(
   }, []);
   return (
     <View style={phone ? stylesheet.pagePhone : stylesheet.page} onLayout={phone ? undefined : onPageLayout}>
+      <FloatingScrim style={stylesheet.scrim} />
       <ModalCardFrame
         testID={props.testID}
         header="question"
-        headerTop={props.step ? undefined : <ConnectFamilyHead end={props.end} phase={props.phase} captions={props.captions} compact={compact} />}
+        headerTop={props.step ? undefined : (
+          <View style={phone || compact ? stylesheet.head : stylesheet.headWide}>
+            <ConnectFamilyHead end={props.end} phase={props.phase} captions={props.captions} compact={compact} />
+          </View>
+        )}
         title={props.title}
         subtitle={props.subtitle}
         {...(props.testID
@@ -106,7 +186,11 @@ export function ConnectFamilySheet(
               closeButtonTestID: `${props.testID}-close`,
             }
           : null)}
-        footer={props.footer}
+        footer={<ConnectFamilySheetFoot phone={phone}>{props.footer}</ConnectFamilySheetFoot>}
+        // A question with nothing between its words and its answer keeps the words' own gap alone (lab r2 `a-signedout`).
+        {...(props.children ? null : { bodyStyle: NO_BODY.body, footerStyle: NO_BODY.footer })}
+        // The page behind is there to be recognised, not read through the question.
+        material="solid"
         onClose={props.onClose}
         size="md"
         scrollHost={props.body === 'fill' ? 'body' : 'bounded'}

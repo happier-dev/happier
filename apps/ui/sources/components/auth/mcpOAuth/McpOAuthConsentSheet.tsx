@@ -86,6 +86,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     footer: {
         gap: theme.space.s12,
     },
+    // The one way on stands centred, wider than an answer pair (lab r2 `a-signedout` `.wide`).
+    signIn: {
+        width: '100%',
+        maxWidth: 380,
+        alignSelf: 'center',
+    },
     summary: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
@@ -136,13 +142,15 @@ export function McpOAuthConsentSignInSheet(props: Readonly<{ homeName: string; h
             subtitle={t('mcpOAuthConsent.signedOut.body')}
             onBack={props.onClose}
             footer={(
-                <RoundButton
-                    testID={`${TEST_ID}-sign-in`}
-                    title={t('settingsAccount.nativePassword.signIn')}
-                    trailing={<Icon name="arrow-right" size={16} color={theme.colors.button.primary.tint} />}
-                    size="large"
-                    onPress={props.onSignIn}
-                />
+                <View style={stylesheet.signIn}>
+                    <RoundButton
+                        testID={`${TEST_ID}-sign-in`}
+                        title={t('settingsAccount.nativePassword.signIn')}
+                        trailing={<Icon name="arrow-right" size={16} color={theme.colors.button.primary.tint} />}
+                        size="hero"
+                        onPress={props.onSignIn}
+                    />
+                </View>
             )}
         />
     );
@@ -469,7 +477,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                         />
                     ) : null}
                     <FlowSurfaceActions
-                        placement="column"
+                        placement="sheet"
                         primary={{
                             testID: `${TEST_ID}-connect`,
                             label: t('mcpOAuthConsent.connect', { app }),

@@ -7,6 +7,7 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { ConnectFamilyPhase } from '@/components/connectFamily/ConnectFamilyHead';
 import { useGlyphFieldTap } from '@/components/atmosphere/glyph/useHomeGlyphField';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
+import { FirstOpenOwnsWelcomePaint, WELCOME_WITHOUT_PLANET } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { useUnauthShellLayout } from '@/components/onboarding/unauthShell/useUnauthShellLayout';
 import { WelcomeAtmosphere } from '@/components/onboarding/unauthShell/WelcomeAtmosphere';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -110,14 +111,16 @@ function TerminalConnectFrame(props: Omit<React.ComponentProps<typeof ConnectFam
     return props.signedIn ? <TerminalConnectPage>{frame}</TerminalConnectPage> : frame;
 }
 
-/** Signed in, this route is still a whole page of its own, so its sheet stands on the signed-out page's atmosphere. */
+/** Signed in, this route is still a whole page of its own, so its sheet stands on the signed-out page's atmosphere, without its planet. */
 function TerminalConnectPage(props: Readonly<{ children: React.ReactNode }>) {
     const host = React.useRef<View | null>(null);
     const { tap, onTouchEnd } = useGlyphFieldTap(host);
     const phone = useUnauthShellLayout() === 'compact';
     return (
         <View ref={host} collapsable={false} style={stylesheet.page} onTouchEnd={onTouchEnd}>
-            <WelcomeAtmosphere state="deep" stepId="terminal-connect" phone={phone} host={host} nativeTap={tap} quietColumn={null} />
+            <FirstOpenOwnsWelcomePaint.Provider value={WELCOME_WITHOUT_PLANET}>
+                <WelcomeAtmosphere state="deep" stepId="terminal-connect" phone={phone} host={host} nativeTap={tap} quietColumn={null} />
+            </FirstOpenOwnsWelcomePaint.Provider>
             {props.children}
         </View>
     );
@@ -257,7 +260,7 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
             footer={(
                 <View style={styles.footer}>
                     <FlowSurfaceActions
-                        placement="column"
+                        placement="sheet"
                         primary={{
                             testID: 'terminal-connect-approve',
                             label: approvalLabel,

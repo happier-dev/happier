@@ -55,6 +55,8 @@ vi.mock('@/modal', async () => {
 
 vi.mock('@/components/ui/buttons/RoundButton', () => ({
     RoundButton: (props: any) => React.createElement('RoundButton', props, null),
+    // The sheet's foot sizes the actions inside it.
+    RoundButtonSizeScope: (props: React.PropsWithChildren) => props.children,
 }));
 
 vi.mock('expo-router', async () => {

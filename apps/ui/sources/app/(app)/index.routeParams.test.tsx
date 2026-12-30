@@ -1,4 +1,5 @@
 import React from 'react';
+import { act } from 'react-test-renderer';
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -21,7 +22,7 @@ import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resolveWizardAuthReturnToRoute } from '@/components/onboarding/state/wizardResume';
-import { useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { finishLaunchCurtain, resetLaunchCurtainForTests, useLaunchCurtainState, useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { Home } from './index';
 
 // Expo is the navigation boundary: a retained root owns local params while
@@ -68,7 +69,15 @@ afterEach(async () => {
 const launchBody = { mounted: false };
 function LaunchBodyProbe() {
     launchBody.mounted = useLaunchDestinationBodyMounted();
+    // The curtain itself reads its state from the first frame.
+    useLaunchCurtainState();
     return null;
+}
+
+/** The page starts under the launch curtain, as the HTML shell opens it. */
+function raiseLaunchCurtain() {
+    resetLaunchCurtainForTests();
+    document.documentElement.classList.add('launch-planet');
 }
 
 async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>, body: React.ReactNode = <Home />, signedOut = false) {
@@ -112,6 +121,7 @@ const resumedConsent = {
 it('lets the launch curtain go once consent stands where Home would', async () => {
     const authorize = `${homeOrigin}/oauth/mcp/authorize?response_type=code`;
     await openBrowser(`${homeOrigin}/?returnTo=${encodeURIComponent(authorize)}`);
+    raiseLaunchCurtain();
     const screen = await renderRoot(() => Response.json(resumedConsent));
     await vi.waitFor(() => expect(screen.findByTestId('mcp-oauth-consent-connect')).not.toBeNull());
     expect(launchBody.mounted).toBe(true);
@@ -173,14 +183,24 @@ it('releases the Welcome cover into consent after signing in', async () => {
 it('asks a signed-out person to sign in for the request before Welcome', async () => {
     const authorize = `${homeOrigin}/oauth/mcp/authorize?response_type=code`;
     await openBrowser(`${homeOrigin}/?returnTo=${encodeURIComponent(authorize)}`);
+    raiseLaunchCurtain();
     const request = vi.fn(() => Response.json(resumedConsent));
     const screen = await renderRoot(request, undefined, <Home />, true);
     expect(launchBody.mounted).toBe(true);
     expect(screen.findAllByType(WelcomeRoute)).toHaveLength(0);
+    // The page the question stands over is Welcome, seen and never reached; its own route has not taken over.
+    const behind = screen.findByTestId('mcp-oauth-consent-page-behind');
+    // The curtain waits for the question alone.
+    expect(behind!.children).toHaveLength(0);
+    act(finishLaunchCurtain);
+    await vi.waitFor(() => expect(behind!.findAll((node) => node.props.testID === 'welcome-decision-panel').length).toBeGreaterThan(0), { timeout: 20_000 });
+    expect(behind!.props).toMatchObject({ inert: true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' });
+    expect(behind!.findAll((node) => node.props.testID === 'mcp-oauth-consent-sign-in')).toHaveLength(0);
 
     await screen.pressByTestIdAsync('mcp-oauth-consent-sign-in');
     // Welcome takes over with the request still in the address, so signing in returns to it.
     expect(screen.findAllByType(WelcomeRoute)).toHaveLength(1);
+    expect(screen.findByTestId('mcp-oauth-consent-page-behind')).toBeNull();
     expect(new URL(resolveWizardAuthReturnToRoute(), homeOrigin).searchParams.get('returnTo')).toBe(authorize);
     expect(request).not.toHaveBeenCalled();
 });

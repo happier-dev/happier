@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { TerminalConnectSurface } from './TerminalConnectSurface';
@@ -83,12 +84,20 @@ describe('terminal pairing storage disclosure', () => {
         expect(said(approval)).toBe(times);
     });
 
-    it('asks the signed-in question on the same atmosphere as the signed-out page', async () => {
-        const screen = await renderScreen(<TerminalConnectSurface state={{
-            kind: 'approval', isLoading: false, storageMode: 'e2ee', homeUrl: 'https://target-home.example.test',
-            onApprove: vi.fn(), onReject: vi.fn(),
-        }} />);
-        expect(screen.findByTestId('welcome-atmosphere')).toBeTruthy();
+    it('asks the signed-in question on the welcome background without its planet, which the sheet draws', async () => {
+        const homeUrl = 'https://target-home.example.test';
+        const layOut = async (state: React.ComponentProps<typeof TerminalConnectSurface>['state']) => {
+            const screen = await renderScreen(<TerminalConnectSurface state={state} />);
+            await act(async () => {
+                screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 900 } } });
+            });
+            return screen;
+        };
+        const signedOut = await layOut({ kind: 'sign-in', action: { testID: 'sign-in', label: 'Sign in', onPress: vi.fn() }, homeUrl, onReject: vi.fn() });
+        expect(signedOut.findAllHostsByTestId('welcome-planet')).toHaveLength(1);
+        const approval = await layOut({ kind: 'approval', isLoading: false, storageMode: 'e2ee', homeUrl, onApprove: vi.fn(), onReject: vi.fn() });
+        expect(approval.findAllHostsByTestId('welcome-atmosphere')).toHaveLength(1);
+        expect(approval.findAllHostsByTestId('welcome-planet')).toHaveLength(0);
     });
 
     it('keeps approval unavailable until the target Account mode is known', async () => {

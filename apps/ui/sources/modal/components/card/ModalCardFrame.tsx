@@ -61,6 +61,13 @@ export function FlowSheetPageGutterScope(props: Readonly<{ children: React.React
     return <FlowSheetPageGutterContext.Provider value={0}>{props.children}</FlowSheetPageGutterContext.Provider>;
 }
 
+/** The flow sheet's edges its footer pads, for what a footer draws out to the sheet's own edge (a question's planet). */
+export function useFlowSheetFooterEdges(bottomSheet: boolean): Readonly<{ gutterPx: number; bottomPx: number }> {
+    const { theme } = useUnistyles();
+    const geometry = resolveFlowSheetGeometry(theme, bottomSheet);
+    return { gutterPx: geometry.gutterPx, bottomPx: geometry.footerPadding.paddingBottom };
+}
+
 /** The flow sheet's wide footer room above its actions, which a page placement keeps between its body and footer. */
 export function useFlowSheetFooterTopPx(): number {
     const { theme } = useUnistyles();

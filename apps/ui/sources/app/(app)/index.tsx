@@ -1,5 +1,5 @@
 import { useAuth } from '@/auth/context/AuthContext';
-import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { useLaunchUsable, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { Platform, View } from 'react-native';
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
@@ -11,6 +11,7 @@ import { WorkspaceShellWillHostRoutesContext } from '@/components/appShell/works
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HostedSignedOutRouteContext } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
+import { FirstOpenOwnsWelcomePaint, WELCOME_WITHOUT_PLANET } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { WelcomeRoute } from '@/components/onboarding/preAuth/WelcomeHost';
 
 // Personal Home setup signs in and continues on its own page; every other Welcome is drawn by `WelcomeHost`.
@@ -42,7 +43,26 @@ const stylesheet = StyleSheet.create({
         flex: 1,
         position: 'relative',
     },
+    behind: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+    },
 });
+
+/** The page an assistant's question stands over (lab mcp-connect-1212): seen behind the sheet's scrim, never reached.
+ * The question is what the launch waits for, so its page joins once the curtain leaves. */
+function PageBehindQuestion(props: React.PropsWithChildren) {
+    const launchUsable = useLaunchUsable();
+    return (
+        <View testID="mcp-oauth-consent-page-behind" style={stylesheet.behind} pointerEvents="none" accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants" {...(Platform.OS === 'web' ? { inert: true } : {})}>
+            {launchUsable ? props.children : null}
+        </View>
+    );
+}
 
 function firstParam(value?: string | string[]): string | null {
     return (Array.isArray(value) ? value[0] : value) ?? null;
@@ -196,7 +216,25 @@ export function Home() {
     }
     if (framedConsent) return null;
     if (showMcpConsent) {
-        return <McpOAuthConsentSheet state={mcpConsent} accountScope={scope} onSignIn={() => setSigningInForConsent(true)} />;
+        return (
+            <View style={stylesheet.root}>
+                <PageBehindQuestion>
+                    {isAuthenticated ? workspaceWillHostHome && destinationInstance === null ? null : (
+                        <PersonalHomeBootstrapContent>
+                            <MainView variant="phone" />
+                        </PersonalHomeBootstrapContent>
+                    ) : (
+                        <React.Suspense fallback={null}>
+                            {/* The sheet's own planet is the one on screen, so Welcome behind it draws none. */}
+                            <FirstOpenOwnsWelcomePaint.Provider value={WELCOME_WITHOUT_PLANET}>
+                                <LazyPreAuthOnboardingWizardEntry presented={false} />
+                            </FirstOpenOwnsWelcomePaint.Provider>
+                        </React.Suspense>
+                    )}
+                </PageBehindQuestion>
+                <McpOAuthConsentSheet state={mcpConsent} accountScope={scope} onSignIn={() => setSigningInForConsent(true)} />
+            </View>
+        );
     }
     if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
         return isAuthenticated ? null : <WelcomeRoute shown={focused} />;

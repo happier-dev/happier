@@ -78,3 +78,18 @@ it.each([
     expect(screen.findByTestId('question-title')).not.toBeNull();
     expect(holds('question-title')).toBe(true);
 });
+
+// Every state of the family's sheet ends in the same planet (labs); a low window keeps its height for the question.
+it.each([
+    { name: 'a phone', width: 390, height: 844, planet: true },
+    { name: 'a wide window', width: 1440, height: 900, planet: true },
+    { name: 'a phone on its side', width: 844, height: 390, planet: false },
+])('ends in the planet with and without an answer on $name: $planet', async ({ width, height, planet }) => {
+    Object.assign(windowSize, { width, height });
+    for (const footer of [<View key="answer" testID="answer" />, undefined]) {
+        const screen = await renderScreen(<ConnectFamilySheet testID="question" end="link" phase="ready" title="Connect?" footer={footer} />);
+        expect(screen.findByTestId('connect-family-planet') !== null).toBe(planet);
+        expect(screen.findByTestId('answer') !== null).toBe(footer !== undefined);
+        await screen.unmount();
+    }
+});

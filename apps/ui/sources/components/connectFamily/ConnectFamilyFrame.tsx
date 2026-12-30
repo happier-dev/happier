@@ -88,7 +88,7 @@ export function ConnectFamilyFrame(props: ConnectFamilyFrameProps) {
     props.footer ??
     (props.primary ? (
       <FlowSurfaceActions
-        placement="column"
+        placement="sheet"
         primary={props.primary}
         secondary={props.secondary}
       />

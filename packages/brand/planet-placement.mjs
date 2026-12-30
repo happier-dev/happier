@@ -37,6 +37,13 @@ export function projectPlanetGeometry(pane, { phone = false } = {}) {
   };
 }
 
+/** The planet rising at the foot of a question's sheet: how much of it shows, and its thin halo, are the connect lab's. */
+export function sheetPlanetGeometry(sheet, { phone = false } = {}) {
+  const R = (phone ? 1.04 : 0.94) * sheet.width;
+  const limb = sheet.height - (phone ? 112 : 108);
+  return { R, cx: sheet.width / 2, cy: limb + R, rotate: -1.5, halo: { top: phone ? 0.04 : 0.14, left: 0.5, right: 0.5, bottom: 1 }, limb, spin: 1.65 };
+}
+
 export function welcomePlanetPose(state, pane, { phone = false, minLimb = 0 } = {}) {
   const [phoneLimb, desktopLimb, spin] = WELCOME_POSES[state];
   const R = phone ? 0.95 * pane.width : Math.min(0.42 * pane.width, 0.7 * pane.height);

@@ -135,6 +135,9 @@ function useAdmittedApproval() {
 }
 
 let restoreLocks: (() => void) | undefined;
+// The browser's document as these screens use it: no launch shell in it, and focus events that never come.
+const browserDocument = { getElementById: () => null, addEventListener: () => undefined, removeEventListener: () => undefined };
+
 beforeEach(() => {
     restoreLocks = installWebLockManagerMock().restore;
     setRuntimeFetch(runtimeFetchSpy);
@@ -167,7 +170,7 @@ it('presents typed Home unavailability in the terminal step without redirecting 
         history: { replaceState: vi.fn() },
         sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const { listServerProfiles, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
     resetServerProfilesRuntimeForTests({ preserveGenerations: true });
@@ -212,7 +215,7 @@ it('offers a new link when an opened terminal request expires before returning t
         addEventListener: () => undefined, removeEventListener: () => undefined, location,
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
     const entry = <InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>;
     try {
@@ -265,7 +268,7 @@ it('retries opening terminal sign-in without rechecking the link or changing the
         location: { href: `https://app.example.test${buildTerminalConnectWebHref(captured)}`, pathname: '/terminal/connect' },
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
@@ -337,7 +340,7 @@ it('opens terminal sign-in at the address in the link with its certificate, with
         location: { href: `https://app.example.test${buildTerminalConnectWebHref(request)}`, pathname: '/terminal/connect' },
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const { listServerProfiles, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
     const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
     resetServerProfilesRuntimeForTests({ preserveGenerations: true });
@@ -399,7 +402,7 @@ it('prepares the exact same-origin Home for sign-in from a bound web terminal li
         history: { replaceState: vi.fn() },
         sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { resolveReverseQrTargetProfileId } = await import('@/components/onboarding/restore/loginWays');
@@ -442,7 +445,7 @@ it.each(['link address', 'different saved address'])('retains the single anonymo
         history: { replaceState: vi.fn() },
         sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const runtime = await import('@/sync/domains/server/serverRuntime');
@@ -554,7 +557,7 @@ it.each(['web-link', 'native-link', 'scanner-hook', 'same-address'])(
             custodyAtHashClear = raw ? parsePendingTerminalConnectPreAuthEnvelope(JSON.parse(raw))?.record : null;
         }) }, sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
@@ -645,7 +648,7 @@ it.each([
         location: { href: `https://app.example.test${href}`, pathname: '/terminal/connect' },
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     if (established) await profiles.adoptHomeProfile({
@@ -885,7 +888,7 @@ it('retains the web intent across a remount while transport discovery is pending
         location, sessionStorage: globalThis.sessionStorage,
         history: { replaceState: vi.fn((_state, _title, url: string) => { location.href = `https://app.example.test${url}`; }) },
     });
-    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('document', browserDocument);
     const first = await renderScreen(<InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>);
     await vi.waitFor(() => expect(nativeBoundary.ensureHomeTunnel).toHaveBeenCalled());
     await first.unmount();

@@ -40,6 +40,9 @@ export type FirstOpenWelcomePaint = Readonly<{
 }>;
 export const FirstOpenOwnsWelcomePaint = createContext<FirstOpenWelcomePaint | null>(null);
 
+/** For a Welcome page behind a question: the question's sheet draws the one planet, so the page draws none. */
+export const WELCOME_WITHOUT_PLANET: FirstOpenWelcomePaint = {};
+
 /** The opening's paint channel for the surface that draws the Welcome planet, which the opening waits for while mounted. */
 export function useFirstOpenWelcomePlanet(): FirstOpenWelcomePaint | null {
     const paint = useContext(FirstOpenOwnsWelcomePaint);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { horizonPlanetGeometry, interpolatePlanetPose, welcomePlanetPose } from './planet-placement.mjs';
+import { horizonPlanetGeometry, interpolatePlanetPose, sheetPlanetGeometry, welcomePlanetPose } from './planet-placement.mjs';
 
 test('Horizon follows the composer in a tall pane without enlarging the desktop planet', () => {
   for (const height of [900, 1400, 2400]) {
@@ -16,6 +16,16 @@ test('a media band sets the Horizon limb and radius independently of its pane', 
   const planet = horizonPlanetGeometry({ width: 1440, height: 420 }, { limb: 120, radius: 600 });
   assert.equal(planet.R, 600);
   assert.equal(planet.cy - planet.R, 120);
+});
+
+test('the sheet planet shows the same share at the foot of a short and a tall sheet', () => {
+  for (const height of [192, 420, 900]) {
+    assert.equal(height - sheetPlanetGeometry({ width: 560, height }).limb, 108);
+    assert.equal(height - sheetPlanetGeometry({ width: 390, height }, { phone: true }).limb, 112);
+  }
+  const { cx, cy, R, limb } = sheetPlanetGeometry({ width: 560, height: 192 });
+  assert.equal(cx, 280);
+  assert.equal(cy - R, limb);
 });
 
 test('the Welcome pose samples continuously and lands on the exact step pose', () => {

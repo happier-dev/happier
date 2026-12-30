@@ -43,7 +43,7 @@ import { useDeclareItemCompactAccessory } from '@/components/ui/lists/itemCompac
  * `answer` and `answerTouch` are the answers under a card a person goes through one by one: blocks as tall as a finger
  * needs, rounder than a control because they belong to the card above them; only that row scopes them.
  */
-export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini' | 'sheet' | 'answer' | 'answerTouch';
+export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini' | 'sheet' | 'answer' | 'answerTouch' | 'hero';
 const RoundButtonDefaultSizeContext = React.createContext<Readonly<{
     size: RoundButtonSize;
     presentation: 'contextual' | 'uniform' | 'inline';
@@ -92,6 +92,8 @@ const sizes: { [key in RoundButtonSize]: { role: HappierTypeRole, pad: number } 
     sheet: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
     answer: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
     answerTouch: { role: 'heading', pad: Platform.select({ ios: 0, android: -1, default: 0 }) },
+    // The one way on of a question's sheet (mcp-connect r2 `.wide`), the same height in a card and in a phone's footer.
+    hero: { role: 'lead', pad: 0 },
     small: { role: 'body', pad: Platform.select({ ios: -1, android: -1, default: 0 }) },
     mini: { role: 'meta', pad: 0 },
 }
@@ -106,6 +108,7 @@ const DRAWN_HEIGHT_PX: { [key in RoundButtonSize]?: number } = {
     sheet: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
     answer: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
     answerTouch: 52,
+    hero: 56,
 };
 /** A contextual inline action (bordered, beside a label) never reads larger than `body`. */
 function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolean): HappierTypeRole {
@@ -379,9 +382,9 @@ export const RoundButton = React.memo((props: {
     // A caller fill (for example a destructive tone) belongs to the pill that moves,
     // not to the static layout box behind it.
     const callerBackgroundColor = readSurfaceStyleProperty(props.style, 'backgroundColor');
-    const resolvedSize = scopedSizing.size === 'sheet' || scopedSizing.fixed === true ? scopedSizing.size : props.size ?? scopedSizing.size;
+    const resolvedSize = props.size !== 'hero' && (scopedSizing.size === 'sheet' || scopedSizing.fixed === true) ? scopedSizing.size : props.size ?? scopedSizing.size;
     const size = sizes[resolvedSize];
-    const pillRadius = resolvedSize === 'answer' ? theme.borderRadius.lg + theme.space.s2
+    const pillRadius = resolvedSize === 'hero' ? theme.borderRadius.xl : resolvedSize === 'answer' ? theme.borderRadius.lg + theme.space.s2
         : resolvedSize === 'answerTouch' ? theme.borderRadius.xl + theme.space.s2 : theme.borderRadius.md;
     // Contextual inline actions keep their compact presentation. A uniform action group owns one
     // geometry regardless of fill. Phone sheet footers own their touch height; elsewhere an explicit
