@@ -16,7 +16,7 @@ import { readPendingNavigationDetailsBySessionId } from '@/sync/ops/sessionPendi
 import { t } from '@/text';
 
 import { writeAskedRequest } from './askedRequest';
-import type { AskConsultationInput, ConsultationActions, ConsultationAdviser, ConsultationFailure, ConsultationRecipient, ConsultationResult, ConsultationRoute } from './askSomebodyTypes';
+import type { AskConsultationInput, AskSomebodyItem, ConsultationActions, ConsultationAdviser, ConsultationFailure, ConsultationRecipient, ConsultationResult, ConsultationRoute } from './askSomebodyTypes';
 import {
     consultationOccurrenceKey, consultationSourceSessionIds, openConsultationDraft, prepareConsultationDraftSeal, projectConsultation, readConsultationRecord,
     readPersistedConsultationRecord, saveConsultationRecord, trackConsultationOccurrences, trackNewConsultationDraft, type ConsultationDraft, type ConsultationRecord,

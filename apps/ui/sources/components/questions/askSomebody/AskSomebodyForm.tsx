@@ -54,8 +54,8 @@ export function AskSomebodyForm(props: Readonly<{
     picks: readonly AskPick[];
     loading: boolean;
     cards: readonly AskCard[];
-    /** The names of the chats the questions come from. */
-    sources: readonly string[];
+    /** One title per source chat, with null for a title that is unavailable. */
+    sources: readonly (string | null)[];
     value: AskSomebodyValue;
     /** Giving the answer away; absent where nobody but the person may answer. `closed` says why none of these can go to this one. */
     give: Readonly<{ closed: string | null }> | null;

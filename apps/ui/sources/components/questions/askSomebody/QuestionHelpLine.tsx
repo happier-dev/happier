@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -93,7 +93,11 @@ export function QuestionHelpLine({ help, questionIndex = 0, listed, onStop, onTr
 }
 
 /** The strip's words lead to where it was asked. */
-function Opens(props: React.PropsWithChildren<Readonly<{ onPress?: () => void; label: string; style: StyleProp<ViewStyle> }>>) {
+function Opens(props: React.PropsWithChildren<Readonly<{
+    onPress?: () => void;
+    label: string;
+    style: (typeof styles)['opens' | 'mark' | 'markListed'];
+}>>) {
     return props.onPress ? <HappierPressable testID="question-help.open" accessibilityRole="button" accessibilityLabel={props.label}
         accessibilityHint={t('common.open')} hitReach={{ top: 0, bottom: 0 }} onPress={props.onPress} style={props.style}>{props.children}</HappierPressable>
         : <View style={props.style}>{props.children}</View>;
