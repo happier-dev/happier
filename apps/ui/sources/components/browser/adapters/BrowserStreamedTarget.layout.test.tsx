@@ -92,7 +92,7 @@ it.each([false, true])('picks a press from the displayed page while scroll still
     const press = async () => act(async () => {
       const input = screen.findHostByTestId('edit-press-input-capture')!;
       input.props.onFocus();
-      input.props.onResponderGrant({ nativeEvent: { locationX: 200, locationY: 250, timestamp: 1 } });
+      input.props.onResponderStart({ nativeEvent: { locationX: 200, locationY: 250, timestamp: 1 } });
       input.props.onResponderRelease({ nativeEvent: { locationX: 200, locationY: 250, timestamp: 2 } });
     });
     send.mockClear();
@@ -205,7 +205,7 @@ describe('BrowserStreamedTarget page placement', () => {
       const click = async (x: number, y: number) => act(async () => {
         const input = screen.findHostByTestId('resize-input-capture')!;
         input.props.onFocus();
-        input.props.onResponderGrant({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+        input.props.onResponderStart({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
         input.props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
       });
       const tap = expect.objectContaining({ kind: 'tap', x: 0.25, y: 0.5 });

@@ -2170,7 +2170,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             const capture = () => screen!.findHostByTestId('input-contract-input-capture')!;
             const click = async () => act(async () => {
                 capture().props.onFocus();
-                capture().props.onResponderGrant({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 1 } });
+                capture().props.onResponderStart({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 1 } });
                 capture().props.onResponderRelease({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 2 } });
             });
             if (kind === 'download') {

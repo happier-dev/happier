@@ -117,7 +117,7 @@ export function createLiveStreamGestureMapper() {
         },
         map(input: Input, context: Context) {
             const geometry: HappierLiveStreamGestureGeometry = { viewport: context.viewport, content: context.content, orientation: context.orientation };
-            if (input.phase === 'start') {
+            if (input.phase === 'start' && !stroke) {
                 const multi = pair(input.touches);
                 stroke = { start: input.point, latest: input.point, at: input.at, latestAt: input.at,
                     pointerStart: pointerPoint(context), trail: [], transformStart: transform, held: false,
@@ -136,7 +136,7 @@ export function createLiveStreamGestureMapper() {
                 stroke = undefined;
                 return result(actions);
             }
-            if (input.phase === 'move') {
+            if (input.phase === 'start' || input.phase === 'move') {
                 const multi = pair(input.touches);
                 // A second finger can join after the responder was granted to the first.
                 if (multi && !current.multiStart) {
@@ -148,6 +148,7 @@ export function createLiveStreamGestureMapper() {
                     current.transformStart = transform;
                     current.intent = undefined;
                 }
+                if (input.phase === 'start') return result(actions);
                 if (multi && current.multiStart && current.multiLatest) {
                     const startDistance = distance(...current.multiStart);
                     const endDistance = distance(...multi);
@@ -226,7 +227,10 @@ export function createLiveStreamGestureMapper() {
                     kind: 'rotate', center: normalize(center(current.multiStart), context), radius: startDistance / 2,
                     startAngle: angle(current.multiStart), endAngle: angle(current.multiLatest), durationMs, ...geometry,
                 }]);
-                if (context.mode === 'trackpad') return result(context.supports('tap') ? [{ kind: 'tap', button: 'right', point, ...geometry }] : []);
+                if (!current.intent || context.mode === 'trackpad') {
+                    const tapPoint = current.intent ? point : normalize(center(current.multiLatest), context);
+                    return result(context.supports('tap') ? [{ kind: 'tap', button: 'right', point: tapPoint, ...geometry }] : []);
+                }
             }
             // A one-finger pan moved only this viewer's picture.
             if (current.intent === 'pan') return result();

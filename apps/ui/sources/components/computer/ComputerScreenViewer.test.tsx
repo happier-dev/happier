@@ -296,7 +296,7 @@ describe('ComputerScreenViewer', () => {
       const click = (x: number, y: number) => act(async () => {
         const input = screen.findHostByTestId('v-input-capture')!;
         input.props.onFocus();
-        input.props.onResponderGrant({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+        input.props.onResponderStart({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
         input.props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
       });
       const tap = expect.objectContaining({ kind: 'tap', x: 0.25, y: 0.5 });

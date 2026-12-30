@@ -140,6 +140,7 @@ export function buildSimulatorPreviewControl(input: Readonly<{
 
     switch (input.action.kind) {
         case 'tap': {
+            if (input.action.button === 'right') return { ok: false, reasonCode: 'invalid_control' };
             const mapped = mapPreviewPoint({ ...input.action, point: input.action.point });
             if (!mapped.ok) return mapped;
             return parseControl({ ...base, kind: 'tap', x: mapped.x, y: mapped.y });

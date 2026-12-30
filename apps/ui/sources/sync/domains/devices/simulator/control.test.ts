@@ -7,7 +7,7 @@ describe('simulator preview input control builder', () => {
         expect(mod).toHaveProperty('buildSimulatorPreviewControl');
         if (!('buildSimulatorPreviewControl' in mod)) return;
 
-        expect(mod.buildSimulatorPreviewControl({
+        const input = {
             streamId: 'stream_1',
             sourceId: 'source_1',
             viewerId: 'viewer_1',
@@ -24,7 +24,9 @@ describe('simulator preview input control builder', () => {
             },
             action: { kind: 'tap', point: { x: 0.5, y: 0.5 }, orientation: 'landscapeLeft',
                 viewport: { width: 400, height: 400 }, content: { x: 100, y: 0, width: 200, height: 400 } },
-        })).toEqual({
+        } as const;
+
+        expect(mod.buildSimulatorPreviewControl(input)).toEqual({
             ok: true,
             control: {
                 v: 1,
@@ -37,6 +39,10 @@ describe('simulator preview input control builder', () => {
                 y: 0.5,
             },
         });
+        expect(mod.buildSimulatorPreviewControl({
+            ...input,
+            action: { ...input.action, button: 'right' },
+        })).toEqual({ ok: false, reasonCode: 'invalid_control' });
     });
 
     it('fails closed when the viewer does not hold an input lease', async () => {
