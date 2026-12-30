@@ -389,6 +389,13 @@ describe('createVirtualTerminalScreen', () => {
     expect(screen.capture()).toEqual(before);
   });
 
+  it('does not interpret a rectangular attribute change as scroll margins', () => {
+    const screen = createVirtualTerminalScreen({ cols: 4, rows: 4 });
+    screen.write('a\r\nb\r\nc\r\nd\u001b[1;3;3;4;1$r');
+    screen.write('\u001b[4;1H\u001b[M');
+    expect(screen.capture()).toEqual({ text: 'a\nb\nc', cursor: { x: 0, y: 3 } });
+  });
+
   it('scrolls out cells a repeated wide character cannot cover', () => {
     const write = (tail: string) => {
       const screen = createVirtualTerminalScreen({ cols: 3, rows: 3 });

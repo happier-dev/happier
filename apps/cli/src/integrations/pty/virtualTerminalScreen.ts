@@ -32,7 +32,7 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function parseCsiParams(buffer: string): { privateMarker: string; params: string[]; final: string } | null {
+function parseCsiParams(buffer: string): { privateMarker: string; params: string[]; final: string; isPlain: boolean } | null {
   if (buffer.length === 0) return null;
   const final = buffer[buffer.length - 1] ?? '';
   const body = buffer.slice(0, -1);
@@ -42,6 +42,7 @@ function parseCsiParams(buffer: string): { privateMarker: string; params: string
     privateMarker,
     params: paramsBody.length > 0 ? paramsBody.split(';') : [],
     final,
+    isPlain: /^[\d;]*$/.test(body),
   };
 }
 
@@ -188,9 +189,9 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   const handleCsi = (buffer: string): void => {
     const parsed = parseCsiParams(buffer);
     if (!parsed) return;
+    // Private markers and intermediates identify different commands with these final bytes.
+    if (!parsed.isPlain && 'LMbr'.includes(parsed.final)) return;
     const first = parsePositiveInt(parsed.params[0], 1);
-    // Private markers and intermediates make these final bytes unrelated sequences.
-    if (/[LMb]$/.test(buffer) && !/^[\d;]*[LMb]$/.test(buffer)) return;
     switch (parsed.final) {
       case 'A':
         cursorRow = clamp(cursorRow - first, 0, rows - 1);
@@ -253,16 +254,15 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
       case 'b':
         repeatLastGlyph(first);
         break;
-      case 'r':
-        // DECSTBM homes the cursor. Only the line operations above honor the region.
-        if (!parsed.privateMarker) {
-          const bottom = Math.min(parsePositiveInt(parsed.params[1], rows), rows) - 1;
-          if (first - 1 >= bottom) break;
-          scrollRegion = { top: first - 1, bottom };
-          cursorRow = 0;
-          cursorCol = 0;
-        }
+      case 'r': {
+        // DECSTBM sets the region for line operations, line feeds and autowrap, and homes the cursor.
+        const bottom = Math.min(parsePositiveInt(parsed.params[1], rows), rows) - 1;
+        if (first - 1 >= bottom) break;
+        scrollRegion = { top: first - 1, bottom };
+        cursorRow = 0;
+        cursorCol = 0;
         break;
+      }
       case 'h':
       case 'l':
         if (parsed.privateMarker.includes('?')) {
