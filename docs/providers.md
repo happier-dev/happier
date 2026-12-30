@@ -3164,6 +3164,12 @@ Pending until delivery settles. The runner wakes the next input after releasing
 local custody and reopens the runtime through the existing binding admission
 after the typed Team refusal. Fresh input can advance after access returns.
 
+For a paused Brokered share, the Agent can accept the message before Home's
+broker denies the provider request. The broker identifies withdrawal for the
+Session's exact saved selection, and Home records the accepted input and failed
+Turn. The Session offers **Choose another model**. The input clears Pending
+because the Agent accepted it.
+
 Home checks an admitted Run through its existing daemon attestation on the next
 request. It has no Run-end publication to the broker custodian: Home does not
 record which custodian a Run used. Stream closure releases its join without

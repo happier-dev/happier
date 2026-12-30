@@ -3466,15 +3466,17 @@ async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
         deliveryMode: binding.deliveryMode,
         authentication: params.authentication,
     });
-    if (!admission.ok) {
+    // A native Agent can take the input before the broker refuses a paused share.
+    // Publish that receipt and its failed answer; the broker still owns provider access.
+    if (!admission.ok && !(binding.deliveryMode === "brokered" && admission.reason === "disabled")) {
         throw new SessionTurnTeamCredentialBindingCurrentnessError(admission.reason, {
             stage: "binding_validation", deliveryMode: binding.deliveryMode,
         });
     }
     return {
         usageActorAccountId: params.homeRequesterAccountId ?? params.publisherAccountId,
-        teamCredentialResourceId: admission.binding.resourceId,
-        credentialDeliveryMode: admission.binding.deliveryMode,
+        teamCredentialResourceId: binding.resourceId,
+        credentialDeliveryMode: binding.deliveryMode,
     };
 }
 

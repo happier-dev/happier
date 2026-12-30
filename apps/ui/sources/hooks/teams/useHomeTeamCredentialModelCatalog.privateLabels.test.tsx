@@ -111,7 +111,7 @@ describe('Team catalog private labels in the model picker', () => {
         const agentTargetKey = 'agent:happier.agent.pi/pi';
         const serverId = await home.addHome({ name: 'Muse Home', serverUrl: 'https://muse-labels.example.test',
             accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
-        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1', name: 'Research Team', viewerRole: 'member' })], nextCursor: null } });
         const resources = ['muse-one', 'muse-two'].map(id => TeamCredentialResourceCatalogEntryV1Schema.parse({
             id, teamId: 'team-1', resourceRevision: 1,
             // The recipient read carrier from READY125, including legacyPlaintext.
@@ -126,15 +126,27 @@ describe('Team catalog private labels in the model picker', () => {
                     expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey, modelId: `${id}-model` },
                 descriptor: { id: `${id}-model`, name: `${id} model` }, sourceRevision: 'source-1', availability: 'available',
                 application: { agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-                    endpointTemplateId: 'responses', protocol: 'openai-responses' },
+                    endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
             }] : [],
             sourcePresentation: missing ? null : { kind: 'connected_service', service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
         }));
-        home.answer(serverId, '/v1/teams/credential-resources/entitled/list', { body: { resources, nextCursor: null } });
-        home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { body: { resources, nextCursor: null, failures: [] } });
+        const genericResources = resources.map(resource => ({ ...resource, providerModels: [] }));
+        home.answer(serverId, '/v1/teams/credential-resources/entitled/list', { body: { resources: genericResources, nextCursor: null } });
+        home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { select: input => {
+            const page = { resources, nextCursor: null };
+            const genericPage = { resources: genericResources, nextCursor: null };
+            if (typeof input === 'object' && input !== null) {
+                if ('applications' in input && Array.isArray(input.applications)) {
+                    return { body: { ...genericPage, failures: [], applicationPages: input.applications.map(() => page) } };
+                }
+                if ('application' in input && input.application != null) return { body: { ...page, failures: [] } };
+            }
+            return { body: { ...genericPage, failures: [] } };
+        } });
         const select = vi.fn();
         function Picker() {
-            const catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true, declarationProjection: null });
+            const catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true,
+                agentTargetKey: available ? agentTargetKey : undefined, declarationProjection: null });
             const connected = buildNewSessionConnectedServicesSelectionListModel({
                 supportedServiceIds: ['happier.agent.muse/muse-account'], profileOptionsByServiceId: {}, groupOptionsByServiceId: {},
                 bindingsByServiceId: {}, teamCredentialResources: catalog.resources, teamCredentialDisplayNames: catalog.displayNames,
@@ -170,6 +182,9 @@ describe('Team catalog private labels in the model picker', () => {
         if (available) {
             const chosen = resources[1]!.providerModels[0]!.selection;
             await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Shared muse-one · Research Team');
+                expect(screen.getTextContent()).toContain('Shared muse-two · Research Team');
+                expect(screen.getTextContent()).not.toContain('Connected account · Research Team');
                 expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(chosen)}`)?.props.accessibilityLabel)
                     .toContain('Shared muse-two');
             });

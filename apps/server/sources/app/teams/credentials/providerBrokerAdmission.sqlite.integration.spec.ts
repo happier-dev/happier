@@ -1283,7 +1283,7 @@ describe('Team credential Provider broker admission', () => {
             })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
             expect(sink.mock.calls).toEqual([[{
                 module: 'provider-broker-admission', operation: 'open',
-                reasonCode: 'resource_forbidden', refusalReason: 'binding_resource_mismatch',
+                reasonCode: 'resource_forbidden', refusalReason: 'binding_missing',
             }]]);
             sink.mockClear();
 

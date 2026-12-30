@@ -292,7 +292,7 @@ function brokerOperationConsumer(
     executionRun: Pick<CurrentExecutionRun, 'parentSessionId' | 'teamCredentialProviderModel' | 'credentialContext'> | null,
     resourceId: string,
 ): TeamCredentialOperationConsumer | Failure {
-    if (consumer.kind === 'session') return { kind: 'session', sessionId: consumer.sessionId };
+    if (consumer.kind === 'session') return { kind: 'session', sessionId: consumer.sessionId, resourceId };
     if (executionRun === null || executionRun.teamCredentialProviderModel === undefined) {
         return failure('execution_run_authority_unavailable');
     }
@@ -547,8 +547,13 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
             return resourceChanged('binding_resource_revision_mismatch',
                 'revisionComparison' in admitted ? admitted.revisionComparison : undefined);
         }
-        // Home has verified that this grant previously admitted the same
-        // requester, resource, and consumer. A fresh Open has no such proof.
+        // The Session binding owner verifies the exact saved selection, and
+        // resource admission checks the audience before it reports a pause.
+        // Report withdrawal to the Session without retaining the lender's state.
+        if (request.consumer.kind === 'session' && !request.refreshAuthority && !borrowed && admitted.reason === 'disabled') {
+            return bindingFailure('access_removed', admitted.reason);
+        }
+        // Outside that case, precise withdrawal needs an admitted grant or Pool proof.
         if ((request.refreshAuthority || borrowed) && (admitted.reason === 'access_removed' || admitted.reason === 'disabled')) {
             return bindingFailure(admitted.reason, admitted.reason);
         }
