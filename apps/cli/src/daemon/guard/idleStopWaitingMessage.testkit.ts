@@ -1,12 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { io } from 'socket.io-client';
 import { expect, onTestFinished, vi } from 'vitest';
-import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewInputV2Schema,
+import { createActionExecutor, SessionSpawnNewActionResultV1Schema, SessionSpawnNewInputV2Schema,
   projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol';
+import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -15,16 +17,27 @@ import { MachineGuardViewV1Schema } from '@happier-dev/protocol/machines/guard/g
 import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
 import { decrypt, encrypt } from '@/api/encryption';
 import { recordInstalledMachineKey } from '@/api/machine/installedMachineKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { cmdSessionCreate } from '@/cli/commands/session/create';
 import { startInstalledDaemonFixture } from '@/daemon/testkit/installedDaemon.composed.testkit';
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
 import { configuration } from '@/configuration';
 import { writeCredentialsLegacy, type Credentials } from '@/persistence';
+import { createCliProfileActionExecuteV1 } from '@/session/actions/cliActionDeps/createCliProfileActionDeps';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { logger } from '@/ui/logger';
+import { createProjectAccountSnapshotMutation } from '@/workspaces/projectAccountRows';
+
+const nativeAgentTarget = { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } } as const;
+const environmentName = 'A';
+const presetEnvironmentName = 'HAPPIER_TEST_WAKE_PRESET';
+const projectEnvironmentName = 'HAPPIER_TEST_WAKE_PROJECT';
+const environmentValue = '1';
 
 /** An encrypted Account after its recovery key was replaced: the state every current Account write uses. */
 function createEncryptedAccount() {
@@ -101,7 +114,11 @@ export async function startIdleStopComputer(options: Readonly<{
   await cp(process.execPath, nativeAgent);
   const program = `const { appendFileSync, existsSync } = require('node:fs');
     appendFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ open: JSON.parse(process.argv[1]),
-      inputIds: JSON.parse(process.argv[2]), input: process.argv[3] }) + '\\n');
+      inputIds: JSON.parse(process.argv[2]), input: process.argv[3],
+      toolIdleTimeout: process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS,
+      presetEnvironment: process.env[${JSON.stringify(presetEnvironmentName)}] ?? null,
+      projectEnvironment: process.env[${JSON.stringify(projectEnvironmentName)}] ?? null,
+      hasLaunchEnvironment: process.env[${JSON.stringify(environmentName)}] === ${JSON.stringify(environmentValue)} }) + '\\n');
     const finish = () => process.stdout.write('Native input completed.');
     if (!process.argv[3].includes('IDLE_STOP_HOLD')) finish();
     else { const held = setInterval(() => { if (existsSync(${JSON.stringify(releasePath)})) { clearInterval(held); finish(); } }, 100); }`;
@@ -112,14 +129,15 @@ export async function startIdleStopComputer(options: Readonly<{
     plugins: [createFirstConversationAgentFixture('IDLE_STOP', {
       fixedDefaultPermission: true,
       nativeSession: { providerSessionId: 'idle-stop-native' },
-      nativeReply: { executableNames: [nativeAgent], args: ['-e', program, '--'] },
+      nativeReply: { executableNames: [nativeAgent], args: ['-e', program, '--'], ...(encrypted ? { useAgentLaunch: true } : {}) },
     })],
   });
   const inMachine = { surface: 'ui' as const, externalActionTarget: { kind: 'machine' as const, machineId: fixture.machineId,
     project: { machineId: fixture.machineId, directory: fixture.directory } } };
-  const cli = createCliActionExecutorFromCredentials({ credentials: encrypted
-    ? { token: fixture.home.token, encryption: encrypted.readEncryption(), credentialProvenance: 'stored_session' }
-    : { ...fixture.ownerCredentials, credentialProvenance: 'stored_session' },
+  const credentials = { ...(encrypted
+    ? { token: fixture.home.token, encryption: encrypted.readEncryption() }
+    : fixture.ownerCredentials), credentialProvenance: 'stored_session' as const };
+  const cli = createCliActionExecutorFromCredentials({ credentials,
     externalActionClient: true, serverId: 'requester-profile',
     serverIdentityId: fixture.home.homeId, serverApiUrl: fixture.home.baseUrl,
     actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
@@ -131,37 +149,108 @@ export async function startIdleStopComputer(options: Readonly<{
     runWithServerHttpBaseUrl(fixture.home.baseUrl, () => cli.execute(actionId, input, { ...inMachine, surface: 'cli' })) }
     : { execute: (actionId: string, input: unknown) => fixture.createActionExecutor().execute(actionId, input, inMachine) };
 
-  const read = await app.execute('machines.resources.policy.get', { machineId: fixture.machineId });
-  if (!read.ok) throw new Error(JSON.stringify(read));
-  const policy = MachineResourcesPolicyGetResultV1Schema.parse(read.result);
-  if (policy.status !== 'ready') throw new Error(JSON.stringify(policy));
-  await options.beforeSavePolicy?.(policy.revision);
-  // Startup facts can advance the shared revision. This fixture is the only writer of the policy.
-  const idleSessions = { enabled: true, afterMs: 60_000 };
-  let expectedRevision = policy.revision;
-  for (;;) {
-    const saved = await app.execute('machines.resources.policy.set', { machineId: fixture.machineId,
-      expectedRevision, patch: { guard: { idleSessions } } });
-    if (!saved.ok) throw new Error(JSON.stringify(saved));
-    const receipt = MachineResourcesPolicyMutationResultV1Schema.parse(saved.result);
-    if (receipt.status === 'conflict') {
-      expect(receipt.revision).toBeGreaterThan(expectedRevision);
-      expectedRevision = receipt.revision;
-      continue;
+  async function saveIdlePolicy(toolIdleCloseMs: number, beforeSave?: (revision: number) => Promise<void>) {
+    const read = await app.execute('machines.resources.policy.get', { machineId: fixture.machineId });
+    if (!read.ok) throw new Error(JSON.stringify(read));
+    const policy = MachineResourcesPolicyGetResultV1Schema.parse(read.result);
+    if (policy.status !== 'ready') throw new Error(JSON.stringify(policy));
+    await beforeSave?.(policy.revision);
+    // Startup facts can advance the shared revision. This fixture is the only writer of the policy.
+    const idleSessions = { enabled: true, afterMs: 60_000 };
+    let expectedRevision = policy.revision;
+    for (;;) {
+      const saved = await app.execute('machines.resources.policy.set', { machineId: fixture.machineId,
+        expectedRevision, patch: { guard: { idleSessions }, processes: { toolIdleCloseMs } } });
+      if (!saved.ok) throw new Error(JSON.stringify(saved));
+      const receipt = MachineResourcesPolicyMutationResultV1Schema.parse(saved.result);
+      if (receipt.status === 'conflict') {
+        expect(receipt.revision).toBeGreaterThan(expectedRevision);
+        expectedRevision = receipt.revision;
+        continue;
+      }
+      expect(receipt).toMatchObject({ status: expect.stringMatching(/^(applied|unchanged)$/),
+        policy: { guard: { idleSessions }, processes: { toolIdleCloseMs } } });
+      return;
     }
-    expect(receipt).toMatchObject({ status: expect.stringMatching(/^(applied|unchanged)$/),
-      policy: { guard: { idleSessions } } });
-    break;
+  }
+  await saveIdlePolicy(210_000, options.beforeSavePolicy);
+
+  const profileId = 'idle-stop-preset';
+  const projectKey = 'idle-stop-project';
+  const projectRef = { serverId: fixture.home.homeId, projectKey };
+  const profileEditor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    profileActionExecute: createCliProfileActionExecuteV1({
+      credentials, serverId: fixture.home.homeId, serverHttpBaseUrl: fixture.home.baseUrl,
+      callMachineAction: async () => { throw new Error('Editing a Home Preset must stay at Home'); },
+    }),
+  });
+  const editProfile = (actionId: 'launch_profiles.create' | 'launch_profiles.read' | 'launch_profiles.save', input: unknown) =>
+    runWithServerHttpBaseUrl(fixture.home.baseUrl, async () => {
+      const result = await profileEditor.execute(actionId, input,
+        { surface: 'ui', authority: 'present_user', serverId: fixture.home.homeId });
+      if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
+      return result.result;
+    });
+  const profile = (value: string | null) => LaunchProfileV2Schema.parse({
+    v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Idle stop environment', createdAt: 1, updatedAt: Date.now(),
+    extraEnvironmentVariables: value === null ? [] : [{ name: presetEnvironmentName, value }],
+  });
+  const writeProjectEnvironment = (value: string) =>
+    writeFile(join(fixture.directory, '.env.local'), `${projectEnvironmentName}=${value}\n`);
+  async function prepareLaunchInputs() {
+    const created = await editProfile('launch_profiles.create', { expectedRevision: 'absent', profile: profile('old-preset') });
+    expect(created).toMatchObject({ status: 'updated' });
+    const associated = await runWithServerHttpBaseUrl(fixture.home.baseUrl, () =>
+      createProjectAccountSnapshotMutation({ credentials, serverId: projectRef.serverId, publication: 'installed' })(snapshot => ({ ...snapshot,
+        workspaceRefs: [...snapshot.workspaceRefs, { id: 'idle-stop-workspace', ...projectRef, machineId: fixture.machineId,
+          rootPath: fixture.directory, createdAtMs: 1 }],
+      })));
+    expect(associated).toMatchObject({ status: 'applied' });
+    await mkdir(join(fixture.directory, '.happier'), { recursive: true });
+    await writeFile(join(fixture.directory, '.happier/project.json'), JSON.stringify({ version: 1, toolchain: { kind: 'host' },
+      environmentVariables: [{ name: projectEnvironmentName, kind: 'config', required: true }],
+    }));
+    await writeProjectEnvironment('old-project');
+  }
+  async function updateLaunchInputs(preset: string | null, project: string) {
+    const current = await editProfile('launch_profiles.read', { id: profileId });
+    const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(current);
+    if (opened.status !== 'present' || !('revision' in opened)) throw new Error('Expected the stored CLI launch Preset');
+    const saved = await editProfile('launch_profiles.save', { id: profileId, expectedRevision: opened.revision, profile: profile(preset) });
+    expect(saved).toMatchObject({ status: 'updated' });
+    await writeProjectEnvironment(project);
   }
 
   return {
-    fixture, person,
+    fixture, person, saveIdlePolicy, updateLaunchInputs,
     releaseHeldAgent: () => writeFile(releasePath, ''),
-    async startSession(text: string): Promise<string> {
+    async startSession(text: string, withEnvironment?: true): Promise<string> {
+      if (withEnvironment) {
+        await prepareLaunchInputs();
+        const stdout = vi.spyOn(process.stdout, 'write');
+        const exitCode = process.exitCode;
+        try {
+          await runWithServerHttpBaseUrl(fixture.home.baseUrl, () => cmdSessionCreate([
+            '--json', '--machine-id', fixture.machineId, '--path', fixture.directory,
+            '--agent', buildBackendTargetKeyV2(nativeAgentTarget), '--message', text,
+            '--env', `${environmentName}=${environmentValue}`, '--launch-profile', profileId,
+            '--project-context-json', JSON.stringify({ projectRef }),
+          ], { readCredentialsFn: async () => credentials }));
+          const output = stdout.mock.calls.map(([chunk]) => String(chunk)).find(line => line.includes('"kind":"session_create"'));
+          if (!output) throw new Error('Session create did not write its JSON result');
+          const result = JSON.parse(output);
+          expect(result).toMatchObject({ ok: true, data: { session: { id: expect.any(String) } } });
+          return result.data.session.id;
+        } finally {
+          process.exitCode = exitCode;
+          stdout.mockRestore();
+        }
+      }
       const birth = await app.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
         creationKey: randomUUID(), executionTarget: { serverId: fixture.home.homeId, machineId: fixture.machineId },
         directory: { kind: 'path', path: fixture.directory }, organizationPlacement: { folderId: null, tagIds: [] },
-        agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+        agentTarget: nativeAgentTarget,
         connectedServices: { v: 2, bindingsByServiceId: {} }, initialInput: { text },
       })));
       if (!birth.ok) throw new Error(JSON.stringify(birth));
@@ -209,7 +298,8 @@ export async function startIdleStopComputer(options: Readonly<{
     },
     async readNative() {
       return (await readFile(capturePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as {
-        open: { kind: string }; inputIds: string[]; input: string;
+        open: { kind: string }; inputIds: string[]; input: string; hasLaunchEnvironment: boolean; toolIdleTimeout?: string;
+        presetEnvironment: string | null; projectEnvironment: string | null;
       }).map(row => ({ ...row, text: row.input, input: row.input.split('\n').at(-1) }));
     },
     async readSession(sessionId: string) {
@@ -222,11 +312,17 @@ export async function startIdleStopComputer(options: Readonly<{
 }
 
 /** The person writes while Guard is ending the idle runner; the message is answered once, without another action. */
-export async function answersMessageSentDuringIdleStop(computer: Awaited<ReturnType<typeof startIdleStopComputer>>): Promise<string> {
-  const localId = randomUUID();
+export async function answersMessageSentDuringIdleStop(
+  computer: Awaited<ReturnType<typeof startIdleStopComputer>>,
+  withEnvironment?: true,
+): Promise<string> {
+  const secondLocalId = randomUUID();
+  let localId = secondLocalId;
+  let input = 'IDLE_STOP_SECOND';
   let sessionId = '';
   let sent: Promise<unknown> | undefined;
-  const completed = Promise.withResolvers<void>();
+  let completed = Promise.withResolvers<void>();
+  let expectedTurns = 2;
   const completedTurns = new Map<string, Set<string>>();
   const { baseUrl, token } = computer.fixture.home;
   const updates = io(baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
@@ -238,12 +334,15 @@ export async function answersMessageSentDuringIdleStop(computer: Awaited<ReturnT
     const turns = completedTurns.get(body.id) ?? new Set<string>();
     turns.add(body.latestTurnId);
     completedTurns.set(body.id, turns);
-    if (body.id === sessionId && turns.size === 2) completed.resolve();
+    if (body.id === sessionId && turns.size === expectedTurns) completed.resolve();
   });
-  const observed = computer.observeStops((stopping, moment) => {
-    if (sent || moment !== 'signal' || stopping !== sessionId) return;
-    sent = computer.person('session.message.send', { sessionId, localId, message: 'IDLE_STOP_SECOND',
+  const send = () => computer.person('session.message.send', { sessionId, localId, message: input,
       requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' });
+  let exited = false;
+  const observed = computer.observeStops((stopping, moment) => {
+    if (stopping !== sessionId) return;
+    if (moment === 'exit') exited = true;
+    if (!withEnvironment && !sent && moment === 'signal') sent = send();
   });
   try {
     await new Promise<void>((resolve, reject) => {
@@ -251,22 +350,44 @@ export async function answersMessageSentDuringIdleStop(computer: Awaited<ReturnT
       updates.once('connect_error', reject);
       updates.connect();
     });
-    sessionId = await computer.startSession('IDLE_STOP_FIRST');
-    await computer.waitForIdleStop(sessionId, () => sent !== undefined);
+    sessionId = await computer.startSession('IDLE_STOP_FIRST', withEnvironment);
+    await computer.waitForIdleStop(sessionId, () => withEnvironment ? exited : sent !== undefined);
+    if (withEnvironment) {
+      await computer.updateLaunchInputs('new-preset', 'new-project');
+      await computer.saveIdlePolicy(220_000);
+      sent = send();
+    }
     const accepted = await sent;
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
     // Home publishes the committed turn. The test deadline also covers the source runner's bootstrap.
     await completed.promise;
+    if (withEnvironment) {
+      localId = randomUUID();
+      input = 'IDLE_STOP_THIRD';
+      exited = false;
+      expectedTurns = 3;
+      completed = Promise.withResolvers<void>();
+      await computer.waitForIdleStop(sessionId, () => exited);
+      await computer.updateLaunchInputs(null, 'next-project');
+      await computer.saveIdlePolicy(230_000);
+      expect(await send()).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+      await completed.promise;
+    }
   } finally {
     updates.disconnect();
     observed.mockRestore();
   }
-  expect((await computer.readNative()).filter(row => row.input === 'IDLE_STOP_FIRST' || row.input === 'IDLE_STOP_SECOND')).toMatchObject([
-    { open: { kind: 'create' }, input: 'IDLE_STOP_FIRST' },
-    { open: { kind: 'resume' }, input: 'IDLE_STOP_SECOND', inputIds: [localId] },
+  expect((await computer.readNative()).filter(row => row.input?.startsWith('IDLE_STOP_'))).toMatchObject([
+    { open: { kind: 'create' }, input: 'IDLE_STOP_FIRST', ...(withEnvironment ? { hasLaunchEnvironment: true, toolIdleTimeout: '210000',
+      presetEnvironment: 'old-preset', projectEnvironment: 'old-project' } : {}) },
+    { open: { kind: 'resume' }, input: 'IDLE_STOP_SECOND', inputIds: [secondLocalId],
+      ...(withEnvironment ? { hasLaunchEnvironment: true, toolIdleTimeout: '220000',
+        presetEnvironment: 'new-preset', projectEnvironment: 'new-project' } : {}) },
+    ...(withEnvironment ? [{ open: { kind: 'resume' }, input: 'IDLE_STOP_THIRD', inputIds: [localId],
+      hasLaunchEnvironment: true, toolIdleTimeout: '230000', presetEnvironment: null, projectEnvironment: 'next-project' }] : []),
   ]);
   expect(await computer.readSession(sessionId)).toMatchObject({
-    turns: [{ status: 'completed' }, { status: 'completed' }],
+    turns: Array.from({ length: expectedTurns }, () => ({ status: 'completed' })),
     pending: [], session: { pendingCount: 0, pendingBlockedCount: 0 },
   });
   return sessionId;

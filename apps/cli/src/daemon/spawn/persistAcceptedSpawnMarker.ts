@@ -5,6 +5,7 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import {
   hashProcessCommand,
+  keepSessionLaunchEnvironment,
   writeSessionMarker,
 } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
@@ -12,6 +13,8 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 
 export async function persistAcceptedSpawnMarker(params: Readonly<{
   trackedSession: TrackedSession;
+  respawnEnvironmentOwner?: Parameters<typeof keepSessionLaunchEnvironment>[0]['owner'];
+  explicitLaunchEnvironment?: Record<string, string>;
   deviceLocalSecretStorage: DeviceLocalSecretStorage;
   readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
   processPid?: number;
@@ -140,6 +143,12 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
       : {}),
   };
   await writeSessionMarker(marker);
+  if (canonicalSessionId && !trackedSession.scopedSessionRequester && params.respawnEnvironmentOwner && params.explicitLaunchEnvironment) {
+    await keepSessionLaunchEnvironment({
+      sessionId: canonicalSessionId, owner: params.respawnEnvironmentOwner,
+      environmentVariables: params.explicitLaunchEnvironment, deviceLocalSecretStorage: params.deviceLocalSecretStorage,
+    });
+  }
   if (marker.requesterWorkAttributionV1) {
     trackedSession.requesterWorkAttributionV1 = marker.requesterWorkAttributionV1;
   }

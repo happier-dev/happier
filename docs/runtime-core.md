@@ -2722,6 +2722,14 @@ POSIX natural-root uncertainty preserves the original exit waiter, cancellation 
 
 ### Session process custody (0.3 development)
 
+The daemon's Session registry seals the explicit start environment in its
+existing Session record when it accepts the launch. Idle wake and background
+reopen consume it for the same Home, Account and Machine while resolving the
+current Preset, Project, Machine settings and Connected Accounts through
+their usual launch paths. Runner retirement and replacement leave the record
+in place until confirmed Session deletion. The crash descriptor keeps its
+full restart environment.
+
 The daemon's Session launch timing records separate `runner_process_start`
 from `runner_wait_for_webhook`. The process-start record identifies detached
 launches and whether a shared host was ready when the attempt began. Its

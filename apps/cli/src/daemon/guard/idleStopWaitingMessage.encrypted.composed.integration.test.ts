@@ -13,10 +13,10 @@ vi.mock('node:fs/promises', async importOriginal => {
   };
 });
 
-it('answers a message once in an encrypted Session when it arrives while the idle stop is ending the runner', async () => {
+it('delivers each message once with the CLI launch environment and current launch inputs across two idle stops', async () => {
   const computer = await startIdleStopComputer({ encrypted: true,
     registerCleanup: cleanup => { onTestFinished(cleanup, 120_000); } });
-  const sessionId = await answersMessageSentDuringIdleStop(computer);
+  const sessionId = await answersMessageSentDuringIdleStop(computer, true);
   const response = await fetch(`${computer.fixture.home.baseUrl}/v1/sessions/${sessionId}/messages`, {
     headers: { authorization: `Bearer ${computer.fixture.home.token}`,
       [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]: String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
@@ -25,7 +25,7 @@ it('answers a message once in an encrypted Session when it arrives while the idl
   expect(response.status, body).toBe(200);
   const { messages } = SessionMessagesPageV1Schema.parse(JSON.parse(body));
   expect(messages.filter(message => message.messageRole === 'user'))
-    .toMatchObject([{ content: { t: 'encrypted' } }, { content: { t: 'encrypted' } }]);
-  // Home can't read either message.
+    .toMatchObject(Array.from({ length: 3 }, () => ({ content: { t: 'encrypted' } })));
+  // Home can't read the messages.
   expect(body).not.toContain('IDLE_STOP');
-}, 400_000);
+}, 550_000);

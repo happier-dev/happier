@@ -58,15 +58,17 @@ type RespawnAccountContent = Readonly<{
   writePolicy: AdmittedAccountWritePolicy;
 }>;
 
+export const DeviceLocalRespawnEnvironmentSchema = lazyZodSchema(() => z.strictObject({
+  format: z.literal('device_local_v1'),
+  ciphertext: z.string().check(z.minLength(1)),
+}));
+
 const SealedRespawnEnvironmentVariablesSchema = lazyZodSchema(() => z.discriminatedUnion('format', [
   z.strictObject({
     format: z.literal('account_scoped_v1'),
     ciphertext: z.string().check(z.minLength(1), z.maxLength(MAX_SEALED_RESPAWN_ENVIRONMENT_CIPHERTEXT_CHARS)),
   }),
-  z.strictObject({
-    format: z.literal('device_local_v1'),
-    ciphertext: z.string().check(z.minLength(1)),
-  }),
+  DeviceLocalRespawnEnvironmentSchema,
 ]));
 
 const TerminalTmuxSpawnOptionsSchema: z.ZodMiniType<NonNullable<TerminalSpawnOptions['tmux']>> = lazyZodSchema(() => z.looseObject({
@@ -135,6 +137,17 @@ export function buildTrackedSessionRespawnEnvironmentVariables(params: Readonly<
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
+export function sealDeviceLocalRespawnEnvironment(
+  deviceLocalSecretStorage: DeviceLocalSecretStorage,
+  value: Record<string, string>,
+  randomBytes?: (length: number) => Uint8Array,
+): z.infer<typeof DeviceLocalRespawnEnvironmentSchema> {
+  return {
+    format: 'device_local_v1',
+    ciphertext: deviceLocalSecretStorage.sealJson({ purpose: 'session_respawn_environment', value, randomBytes }),
+  };
+}
+
 function sealRespawnEnvironmentVariables(params: Readonly<{
   environmentVariables: Record<string, string> | undefined;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
@@ -143,14 +156,7 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
 }>): z.infer<typeof SealedRespawnEnvironmentVariablesSchema> | undefined {
   if (!params.environmentVariables) return undefined;
   if (params.deviceLocalSecretStorage) {
-    return {
-      format: 'device_local_v1',
-      ciphertext: params.deviceLocalSecretStorage.sealJson({
-        purpose: 'session_respawn_environment',
-        value: params.environmentVariables,
-        randomBytes: params.randomBytes,
-      }),
-    };
+    return sealDeviceLocalRespawnEnvironment(params.deviceLocalSecretStorage, params.environmentVariables, params.randomBytes);
   }
   if (!params.accountContent) return undefined;
   return {
@@ -165,7 +171,7 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
   };
 }
 
-function openRespawnEnvironmentVariables(params: Readonly<{
+export function openRespawnEnvironmentVariables(params: Readonly<{
   sealedEnvironmentVariables: z.infer<typeof SealedRespawnEnvironmentVariablesSchema>;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   encryptionMaterial?: AccountScopedContentCryptoMaterial;

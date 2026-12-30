@@ -1109,6 +1109,7 @@ export async function bootstrapMachineSyncRuntime(
       machineConnectionStateCleanup = await timeWebLatencyPhase('machine.bootstrap.sessionRemoval', () => subscribeManagedSessionDirectoryRemoval({
         directories: createManagedSessionDirectories(),
         token: storedCredentials.token,
+        machineId: params.machineId,
         stopSession: params.stopSession,
         purgeBrowserStorageForSessionDeleted: params.purgeBrowserStorageForSessionDeleted,
         onSessionDeletedChange: listener => connectedApiMachine.onSessionDeletedChange(async change => {

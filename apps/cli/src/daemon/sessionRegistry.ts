@@ -27,6 +27,9 @@ import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happi
 import { SessionTeamCredentialBindingIntentsV1Schema, replaceProviderModelCredentialBinding } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
+  DeviceLocalRespawnEnvironmentSchema,
+  openRespawnEnvironmentVariables,
+  sealDeviceLocalRespawnEnvironment,
   SessionRunnerRespawnDescriptorV1Schema,
   type SessionRunnerRespawnDescriptorV1,
   replaceSessionRunnerRespawnModelBinding,
@@ -57,6 +60,7 @@ import { RequesterWorkAttributionStoredReadV1Schema, RequesterWorkAttributionV1S
 import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
 import { isPidPlaceholderSessionId, parseSessionTrackingKey, type SessionTrackingKey } from './sessions/sessionTrackingKey';
 import type { TrackedSession } from './types';
+import type { DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
 
 const RetainedConversationTranscriptSchema = lazyZodSchema(() => z.strictObject({
   agentId: ExternalSessionsAgentIdSchema,
@@ -116,6 +120,22 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
     approvalProfileId: z._default(z.nullable(ApprovalProfileIdV1Schema), READ_ONLY_APPROVAL_PROFILE_ID),
     approvalProfileTeamOrGroupDerived: z._default(z.nullable(z.boolean()), true),
   })),
+}));
+
+const SessionRespawnEnvironmentOwnerSchema = lazyZodSchema(() => z.strictObject({
+  serverId: z.string().check(z.minLength(1)),
+  accountId: z.string().check(z.minLength(1)),
+  machineId: z.string().check(z.minLength(1)),
+}));
+type SessionRespawnEnvironmentOwner = z.infer<typeof SessionRespawnEnvironmentOwnerSchema>;
+
+export function projectSessionRespawnEnvironmentOwner(accountId: string | null, machineId?: string): SessionRespawnEnvironmentOwner | undefined {
+  return accountId && machineId ? { serverId: configuration.activeServerId, accountId, machineId } : undefined;
+}
+
+const SessionLaunchEnvironmentSchema = lazyZodSchema(() => z.strictObject({
+  owner: SessionRespawnEnvironmentOwnerSchema,
+  sealed: DeviceLocalRespawnEnvironmentSchema,
 }));
 
 const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
@@ -240,7 +260,8 @@ const StoppedSessionRecordSchema = lazyZodSchema(() => z.union([
   z.strictObject({
     v: z.literal(2),
     sessionId: z.string().check(z.minLength(1)),
-    memberPlacement: RequesterWorkAttributionV1Schema,
+    memberPlacement: z.optional(RequesterWorkAttributionV1Schema),
+    launchEnvironment: z.optional(SessionLaunchEnvironmentSchema),
   }),
 ]));
 const StoppedSessionRecordStoredReadSchema = createStoredReadSchema(StoppedSessionRecordSchema);
@@ -279,20 +300,82 @@ export async function readTrackedSessionRecovery(tracked: Pick<TrackedSession, '
   return marker && marker.happySessionId === tracked.happySessionId ? readSessionRecoveryFromMarker(marker) : null;
 }
 
+function matchesRespawnEnvironmentOwner(recorded: SessionRespawnEnvironmentOwner, owner: SessionRespawnEnvironmentOwner): boolean {
+  return recorded.serverId === owner.serverId && recorded.accountId === owner.accountId && recorded.machineId === owner.machineId;
+}
+
+/** Read the original explicit start values independently of runner retirement. */
+export async function readRetainedSessionLaunchEnvironment(input: Readonly<{
+  sessionId: string;
+  owner: SessionRespawnEnvironmentOwner;
+  deviceLocalSecretStorage: DeviceLocalSecretStorage;
+}>): Promise<Record<string, string> | undefined> {
+  const record = await readStoppedSessionRecordFile(stoppedSessionRecordPath(input.sessionId));
+  const environment = record?.v === 2 && record.sessionId === input.sessionId ? record.launchEnvironment : undefined;
+  if (!environment || !matchesRespawnEnvironmentOwner(environment.owner, input.owner)) return undefined;
+  return openRespawnEnvironmentVariables({
+    sealedEnvironmentVariables: environment.sealed, deviceLocalSecretStorage: input.deviceLocalSecretStorage,
+  }) ?? undefined;
+}
+
+async function clearStoppedSessionLaunchEnvironment(path: string, sessionId: string, owner: SessionRespawnEnvironmentOwner): Promise<void> {
+  const stopped = await parseStoppedSessionRecordFile(path);
+  if (stopped?.v !== 2 || stopped.sessionId !== sessionId || !stopped.launchEnvironment
+    || !matchesRespawnEnvironmentOwner(stopped.launchEnvironment.owner, owner)) return;
+  if (stopped.memberPlacement) {
+    await writeJsonAtomic(path, { v: 2, sessionId, memberPlacement: stopped.memberPlacement });
+  } else {
+    await unlink(path);
+  }
+}
+
+/** Home confirmed deletion and the runner's stop already finished. */
+export async function forgetStoppedSessionLaunchEnvironment(sessionId: string, owner: SessionRespawnEnvironmentOwner): Promise<void> {
+  const path = stoppedSessionRecordPath(sessionId);
+  await runWithStoppedSessionMutationLock(path, () => clearStoppedSessionLaunchEnvironment(path, sessionId, owner));
+}
+
+/** Keep explicit values in the existing Session record, even while a runner owns its marker. */
+export async function keepSessionLaunchEnvironment(input: Readonly<{
+  sessionId: string;
+  owner: SessionRespawnEnvironmentOwner;
+  environmentVariables: Record<string, string>;
+  deviceLocalSecretStorage: DeviceLocalSecretStorage;
+}>): Promise<void> {
+  if (isPidPlaceholderSessionId(input.sessionId) || Object.keys(input.environmentVariables).length === 0) return;
+  const path = stoppedSessionRecordPath(input.sessionId);
+  await runWithStoppedSessionMutationLock(path, async () => {
+    const previous = await readStoppedSessionRecordFile(path);
+    if (previous?.v === 1 || previous?.launchEnvironment) return;
+    await writeJsonAtomic(path, {
+      v: 2, sessionId: input.sessionId, memberPlacement: previous?.memberPlacement,
+      launchEnvironment: SessionLaunchEnvironmentSchema.parse({
+        owner: input.owner,
+        sealed: sealDeviceLocalRespawnEnvironment(input.deviceLocalSecretStorage, input.environmentVariables),
+      }),
+    });
+  });
+}
+
 async function keepStoppedSessionRecord(marker: StoredDaemonSessionMarker): Promise<void> {
   const scoped = readStoppedScopedSessionFromMarker(marker);
   const memberPlacement = projectSessionMemberPlacement(marker);
-  const stopped = scoped ?? (memberPlacement && { v: 2 as const, sessionId: marker.happySessionId, memberPlacement });
-  if (!stopped && process.platform !== 'linux') return;
+  if (!scoped && !memberPlacement && process.platform !== 'linux') return;
   const path = stoppedSessionRecordPath(marker.happySessionId);
   await runWithStoppedSessionMutationLock(path, async () => {
-    if (stopped) {
-      await writeJsonAtomic(path, stopped);
+    if (scoped) {
+      await writeJsonAtomic(path, scoped);
       return;
     }
-    // An ordinary runner replaced the member. Keep an existing scoped start intact.
     const previous = await readStoppedSessionRecordFile(path);
-    if (previous && !('scopedSessionRequester' in previous)) await unlink(path);
+    if (!memberPlacement && previous?.v === 2 && !previous.memberPlacement && previous.launchEnvironment) return;
+    const launchEnvironment = previous?.v === 2 ? previous.launchEnvironment : undefined;
+    if (memberPlacement || launchEnvironment) {
+      await writeJsonAtomic(path, { v: 2, sessionId: marker.happySessionId, memberPlacement, launchEnvironment });
+    } else if (previous?.v === 2) {
+      // An ordinary runner replaced the member. Keep an existing scoped start intact.
+      await unlink(path);
+    }
   });
 }
 

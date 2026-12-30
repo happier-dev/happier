@@ -14,7 +14,7 @@ export async function writeFirstConversationAgentExecutable(directory: string, n
 export function createFirstConversationAgentFixture(promptMarker: string, options: Readonly<{
   /** The authored external Agent receives the SDK input-id array and composed
    * host prompt as its last arguments. Internal turn logic stays real. */
-  nativeReply?: Readonly<{ executableNames: readonly string[]; args: readonly string[] }>;
+  nativeReply?: Readonly<{ executableNames: readonly string[]; args: readonly string[]; useAgentLaunch?: true }>;
   /** Requester-owned launches need an empty native home. */
   requesterNativeHome?: true;
   /** The deterministic Agent runs only with the default permission intent. */
@@ -121,7 +121,7 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
             const text = await answer(services, request.cwd, input.input.text, input.inputIds, {
               kind: request.kind, providerSessionId: request.kind === 'resume' ? request.providerSessionId : ${JSON.stringify(options.nativeSession?.providerSessionId ?? null)},
               ${options.nativeSession ? 'openId: nativeOpenId,' : ''}
-            });
+            }${options.nativeReply?.useAgentLaunch ? ', context.session.services.nativeLaunch' : ''});
             emit({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text });
             emit({ kind: 'turn-complete', turnId: input.delivery.turnId });
             return { status: 'admitted' };

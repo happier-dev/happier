@@ -185,6 +185,7 @@ import {
     scopeConnectedAccountSessionPurposeBindingLease,
 } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { projectSessionRespawnEnvironmentOwner, readRetainedSessionLaunchEnvironment } from '../sessionRegistry';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resolveBackend';
@@ -500,6 +501,9 @@ export async function executeSpawnSessionRequest(
         : options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
     const credentialAccountId = readAccountIdFromToken(params.credentials.token);
     const requesterAccountId = requesterAttribution?.accountId ?? (scopedSession ? null : credentialAccountId);
+    const respawnEnvironmentOwner = !scopedSession && !requesterRuntime && requesterAccountId === credentialAccountId
+        && !readRestrictedMachineCredentialScope(params.credentials.token)
+        ? projectSessionRespawnEnvironmentOwner(credentialAccountId, params.machineId) : undefined;
     const openedStart = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization);
     const creationSetup = openedStart?.startValues?.creationSetup;
     const creationBinding = creationSetup && scopedStartAuthorization?.binding;
@@ -757,6 +761,19 @@ export async function executeSpawnSessionRequest(
             environmentVariablesValidation,
             persistedProviderResumeState,
         } = prepared;
+        const deviceLocalSecretStorage = params.deviceLocalSecretStorage;
+        // A supervisor can supply the last resolved environment for immediate restart.
+        // An ordinary reopen reads this Session's original literals.
+        const reopenLaunchEnvironment = normalizedExistingSessionId && !options.freshSessionCreation
+            && options.environmentVariables === undefined && respawnEnvironmentOwner && deviceLocalSecretStorage
+            ? await readRetainedSessionLaunchEnvironment({
+                sessionId: normalizedExistingSessionId,
+                owner: respawnEnvironmentOwner,
+                deviceLocalSecretStorage,
+            }) : undefined;
+        const explicitLaunchEnvironment = !normalizedExistingSessionId || options.freshSessionCreation
+            ? environmentVariablesValidation.env : undefined;
+        const launchEnvironment = reopenLaunchEnvironment ?? environmentVariablesValidation.env;
         // A scoped reopen reads its attach snapshot with signed Home authority later.
         // Its kept Session ID already identifies the local workspace it may reopen.
         const workspaceSessionId = options.scopedSessionReopen?.sessionId || normalizedExistingSessionId;
@@ -966,9 +983,11 @@ export async function executeSpawnSessionRequest(
                 ? { ok: true }
                 : undefined;
             recordPreparationPhase('plugin_runtime');
-            let profileLaunchEnvironment = profileResolution.environment ?? environmentVariablesValidation.env;
+            let profileLaunchEnvironment = reopenLaunchEnvironment
+                ? { ...profileResolution.environment, ...reopenLaunchEnvironment }
+                : profileResolution.environment ?? launchEnvironment;
             const transientProfileEnvironmentNames = (profileResolution.admittedEnvironment?.extraEnvironmentVariables ?? [])
-                .filter(({ name }) => !Object.hasOwn(environmentVariablesValidation.env, name))
+                .filter(({ name }) => !Object.hasOwn(launchEnvironment, name))
                 .map(({ name }) => name);
             let savedSecretEnvironmentNames: readonly string[] = [];
             let grantedLiteralEnvironmentNames: readonly string[] = [];
@@ -2668,6 +2687,8 @@ export async function executeSpawnSessionRequest(
                 },
                 onSpawnResourceCleanupArmed: () => undefined,
                 deviceLocalSecretStorage: params.deviceLocalSecretStorage,
+                respawnEnvironmentOwner,
+                explicitLaunchEnvironment,
             });
             cleanupPendingSessionAttach = spawnLifecycle.cleanupPendingSessionAttach;
             recordPreparationPhase('launch_custody');

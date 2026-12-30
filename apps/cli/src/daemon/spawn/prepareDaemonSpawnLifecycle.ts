@@ -74,6 +74,8 @@ export async function prepareDaemonSpawnLifecycle(input: Readonly<{
     /** The registry this spawn holds, read by the Session's post-report authority reconciliation. */
     readSpawnPluginRuntimeRegistry?: TrackedSession['readSpawnPluginRuntimeRegistry'];
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
+    respawnEnvironmentOwner?: Parameters<typeof persistAcceptedSpawnMarker>[0]['respawnEnvironmentOwner'];
+    explicitLaunchEnvironment?: Record<string, string>;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
     projectSetupOperation?: SpawnSessionOptions['projectSetupOperation'];
 }>): Promise<Readonly<{
@@ -198,6 +200,8 @@ export async function prepareDaemonSpawnLifecycle(input: Readonly<{
             await persistAcceptedSpawnMarker({
                 trackedSession,
                 deviceLocalSecretStorage: input.deviceLocalSecretStorage,
+                respawnEnvironmentOwner: input.respawnEnvironmentOwner,
+                explicitLaunchEnvironment: input.explicitLaunchEnvironment,
                 ...(options?.processPid !== undefined
                     ? { processPid: options.processPid }
                     : {}),

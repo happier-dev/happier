@@ -2,6 +2,8 @@ import type { ManagedSessionDirectories } from '@/session/creation/managedSessio
 import type { StopSessionResult } from './stopSessionContract';
 import { logger } from '@/ui/logger';
 import { removeGitTurnIdentity } from '@/scm/gitTurnIdentity';
+import { forgetStoppedSessionLaunchEnvironment, projectSessionRespawnEnvironmentOwner } from '../sessionRegistry';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { retireRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
 
 type Unsubscribe = () => void;
@@ -19,6 +21,7 @@ type ManagedSessionDirectoryRemovalParams = Readonly<{
   directories: Pick<ManagedSessionDirectories,
     'listRecords' | 'bind'>;
   token: string;
+  machineId?: string;
   stopSession: (sessionId: string) => Promise<StopSessionResult>;
   purgeBrowserStorageForSessionDeleted?: (sessionId: string) => Promise<void>;
   onSessionDeletedChange: Subscribe<Readonly<{ sessionId: string }>>;
@@ -39,6 +42,7 @@ export async function subscribeManagedSessionDirectoryRemoval(
       return await lookupSessionsByTags(args);
     });
 
+  const respawnEnvironmentOwner = projectSessionRespawnEnvironmentOwner(readAccountIdFromToken(params.token), params.machineId);
   const unsubscribes = [
     params.onSessionDeletedChange(async ({ sessionId }) => {
       // Home inactivity is not physical death: an automatic successor can still
@@ -49,6 +53,7 @@ export async function subscribeManagedSessionDirectoryRemoval(
       if (stopped.status !== 'stopped' && stopped.status !== 'not_found') {
         throw new Error('deleted_session_runner_retirement_incomplete');
       }
+      if (respawnEnvironmentOwner) await forgetStoppedSessionLaunchEnvironment(sessionId, respawnEnvironmentOwner);
       // Inactive Sessions have no child-exit signal to release their Browser storage.
       await params.purgeBrowserStorageForSessionDeleted?.(sessionId);
       await removeGitTurnIdentity(sessionId);

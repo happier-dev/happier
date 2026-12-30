@@ -110,6 +110,10 @@ hdev spawn --path /path/to/repo --title "Repo session"
   is everything after the first `=`. It is carried only on the CLI's
   direct-to-daemon creation path, so it never enters server-visible creation
   state and is not available when a Session is started from the app or the API.
+  In the 0.3 Developer Preview, these values stay on the original Machine. Its
+  daemon uses them again when it wakes the same Session after an idle stop or
+  reopens it in the background. The Session gets current Preset, Project,
+  Machine settings, and Connected Account values on each reopen.
 
 ### Start in a Project
 
