@@ -25,6 +25,8 @@ export type TriageJobTask = Readonly<{
   report?: string;
   /** When it was finished. */
   completedAt?: number;
+  /** The Session that made the job; only its owner is told. */
+  leadSessionId?: string;
   blockers: readonly TriageEntryRefV1[];
 }>;
 function isUnfinished(state: Task['state']): boolean {
@@ -116,6 +118,7 @@ function projectTask(row: Row, blockers: readonly TriageEntryRefV1[]): TriageJob
     readiness: task.readiness, dueAt: task.dueAt, version: task.version, access: task.access, groupTask: row.group, blockers,
     ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), report: task.report?.trim() || undefined } : {}),
     ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
+    ...(task.savedLeadSessionId === undefined ? {} : { leadSessionId: task.savedLeadSessionId }),
     assignee: task.assignee ?? (task.owner === undefined ? undefined : { kind: 'person', accountId: task.owner }) };
 }
 

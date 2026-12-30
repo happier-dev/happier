@@ -31,16 +31,19 @@ const list: TaskList = {
 };
 
 /** Stands in for the App, which knows which of these Sessions waits for an answer. */
-function QuestionHost(props: React.PropsWithChildren<{ answerable: string }>) {
+function QuestionHost(props: React.PropsWithChildren<{ answerable: string; onCandidates?: (sessionIds: string[]) => void }>) {
   const host = useOptionalPluginUiPresentationHost()!;
-  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderSessionQuestion: ({ candidates }: SessionQuestionProps) =>
-    candidates.find(candidate => candidate.sessionId === props.answerable)?.detail ?? null }}>
+  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderSessionQuestion: ({ candidates }: SessionQuestionProps) => {
+    props.onCandidates?.(candidates.map(candidate => candidate.sessionId));
+    return candidates.find(candidate => candidate.sessionId === props.answerable)?.detail ?? null;
+  } }}>
     {props.children}
   </PluginUiPresentationHostProviderInternal>;
 }
 
-async function show(sessions: Readonly<Record<string, string>>, answerable: string) {
-  const built = buildTriageJob(list, internalTaskRef('job', 'owner', 'owner'))!;
+async function show(sessions: Readonly<Record<string, string>>, answerable: string,
+  options: Readonly<{ tasks?: TaskList; phase?: boolean; onCandidates?: (sessionIds: string[]) => void }> = {}) {
+  const built = buildTriageJob(options.tasks ?? list, internalTaskRef('job', 'owner', 'owner'))!;
   const pieces = built.pieces.map(piece => piece.title in sessions
     ? { ...piece, group: 'needs_you' as const } : piece);
   const model = { ...built, pieces };
@@ -50,8 +53,8 @@ async function show(sessions: Readonly<Record<string, string>>, answerable: stri
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(function Surface() {
       const words = useTriageJobWords(model);
-      return <QuestionHost answerable={answerable}>
-        <TriageJobTop model={model} words={words} start={null} questionSessionId={session}
+      return <QuestionHost answerable={answerable} onCandidates={options.onCandidates}>
+        <TriageJobTop model={model} words={words} start={null} questionSessionId={session} around={options.phase === true ? model : null}
           onOpen={() => undefined} onSeeCanStart={() => undefined} renderWho={() => null} />
       </QuestionHost>;
     }),
@@ -60,6 +63,13 @@ async function show(sessions: Readonly<Record<string, string>>, answerable: stri
   }); });
   // The picture names its squares for a screen reader; only the words beside the question count here.
   return [...document.querySelectorAll<HTMLElement>('[role="button"]')].map(row => row.textContent ?? '').join('\n');
+}
+
+/** Whose question the top asks the App for, first one first. */
+async function candidates(sessions: Readonly<Record<string, string>>, tasks: TaskList, phase = false) {
+  let asked: string[] = [];
+  await show(sessions, 'nobody', { tasks, phase, onCandidates: ids => { asked = ids; } });
+  return asked;
 }
 
 it('names the Task whose agent asks, also in a short job', async () => {
@@ -71,4 +81,15 @@ it('names the Task that holds the most up when one Session works on several', as
   const shown = await show({ 'Agree on the texts': 'one-session', 'Build the cart': 'one-session' }, 'one-session');
   expect(shown).toContain('Build the cart');
   expect(shown).not.toContain('Agree on the texts');
+});
+
+it('asks what the Session that planned the job wants to know, after the agents at work', async () => {
+  const planned: TaskList = { ...list, todos: list.todos.map(row => row.id === 'job' ? { ...row, savedLeadSessionId: 'session-lead' } : row) };
+  expect(await candidates({}, planned)).toEqual(['session-lead']);
+  expect(await candidates({ 'Agree on the texts': 'session-texts' }, planned)).toEqual(['session-texts', 'session-lead']);
+});
+
+it('leaves that question to the job when only a phase is open', async () => {
+  const planned: TaskList = { ...list, todos: list.todos.map(row => row.id === 'job' ? { ...row, savedLeadSessionId: 'session-lead' } : row) };
+  expect(await candidates({ 'Agree on the texts': 'session-texts' }, planned, true)).toEqual(['session-texts']);
 });
