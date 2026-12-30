@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { relative, sep } from 'node:path';
 import { isRecord, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   buildAgentProviderLimitDiagnostic,
@@ -62,6 +64,36 @@ function projectGeminiTerminalEvidence(evidence: AgentAcpTerminalEvidence): Plug
   });
 }
 
+const GEMINI_PLAN_TITLE_PREFIX = 'Requesting plan approval for: ';
+
+/** The plan Gemini wrote for this conversation: `<tmp>/<project>/<session>/plans/...`. Anything else keeps the title. */
+function readGeminiPlan(tmpDir: string, sessionId: string, planPath: string): string | undefined {
+  const [project, ownerSessionId, folder] = relative(tmpDir, planPath).split(sep);
+  if (project === '..' || ownerSessionId !== sessionId || folder !== 'plans') return undefined;
+  try { return readFileSync(planPath, 'utf8') || undefined; } catch { return undefined; }
+}
+
+export function createGeminiAcpPermissions(tmpDir: string): NonNullable<AgentAcpRuntimeDefinition['permissions']> {
+  return {
+    projectPlanReview(request) {
+      const { toolCall, options } = request;
+      // Gemini names the tool in front of the call ID, or of its own time stamp when the model sent no ID.
+      if (!/^exit_plan_mode(?:__|-)/.test(toolCall.toolCallId ?? '') || toolCall.kind !== 'other'
+        || options.length !== 2
+        || !options.some(option => option.optionId === 'proceed_once' && option.kind === 'allow_once')
+        || !options.some(option => option.optionId === 'cancel' && option.kind === 'reject_once')) return null;
+      const { title } = toolCall;
+      if (typeof title !== 'string') return {};
+      // Gemini CLI 0.74.1 sends only the path in the title. Its ACP request's
+      // sessionId names the directory containing the plan.
+      if (!title.startsWith(GEMINI_PLAN_TITLE_PREFIX) || !('sessionId' in request) || typeof request.sessionId !== 'string') {
+        return { plan: title };
+      }
+      return { plan: readGeminiPlan(tmpDir, request.sessionId, title.slice(GEMINI_PLAN_TITLE_PREFIX.length)) ?? title };
+    },
+  };
+}
+
 export const GEMINI_ACP_RUNTIME_DEFINITION = Object.freeze({
   // Gemini CLI advertises Plan only when enabled. The host still mediates
   // read-only permission requests under the vendor's default approval mode.
@@ -71,16 +103,6 @@ export const GEMINI_ACP_RUNTIME_DEFINITION = Object.freeze({
     'safe-yolo': ['autoEdit'],
     yolo: ['yolo'],
     plan: ['plan'],
-  },
-  permissions: {
-    projectPlanReview({ toolCall, options }) {
-      // Gemini names the tool in front of the call ID, or of its own time stamp when the model sent no ID.
-      if (!/^exit_plan_mode(?:__|-)/.test(toolCall.toolCallId ?? '') || toolCall.kind !== 'other'
-        || options.length !== 2
-        || !options.some(option => option.optionId === 'proceed_once' && option.kind === 'allow_once')
-        || !options.some(option => option.optionId === 'cancel' && option.kind === 'reject_once')) return null;
-      return typeof toolCall.title === 'string' ? { plan: toolCall.title } : {};
-    },
   },
   timeouts: {
     initMs: 120_000,

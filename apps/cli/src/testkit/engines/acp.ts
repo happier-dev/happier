@@ -98,6 +98,7 @@ type Message = Readonly<{ id?: number | string; method?: string; params?: any; r
 const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}) => (
   run: (engine: SimulatedEngine & {
     readLaunchEnvironment(): Readonly<Record<string, string>>;
+    readGeminiLaunchHome(): string | undefined;
     readLaunchArguments(): readonly string[][];
     readOpenMcpNames(): readonly string[][];
     vendor: {
@@ -553,6 +554,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         readLaunchEnvironment() {
           return JSON.parse(readFileSync(launchEnvironmentPath, 'utf8')) as Record<string, string>;
         },
+        readGeminiLaunchHome: () => launchEnv.GEMINI_CLI_HOME,
         readOpenMcpNames: () => openMcpNames,
         readLaunchArguments() {
           if (!existsSync(launchArgumentsPath)) return [];

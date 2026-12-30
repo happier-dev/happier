@@ -335,29 +335,50 @@ it('shows the Grok native plan and preserves the saved permission after review',
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan', 'autoEdit', 'yolo']));
 
-const geminiPlanTitle = 'Exit Plan Mode: ready to implement (.gemini/plans/example.md)';
+const geminiPlan = '# Implementation plan\n\n1. Create made.txt.\n';
 
-it.each(['exit_plan_mode__1', 'exit_plan_mode-1767000000000-0'])('shows the Gemini native plan title of %s and keeps saved Read only after approval', toolCallId =>
+it.each([
+  { file: 'native', toolCallId: 'exit_plan_mode__exit_plan_mode_1798594739998_0' },
+  { file: 'missing', toolCallId: 'exit_plan_mode-1798594739998-0' },
+  { file: 'another session', toolCallId: 'exit_plan_mode__exit_plan_mode_1798594739998_0' },
+] as const)('shows the Gemini $file plan review and keeps saved Read only after approval', ({ file, toolCallId }) =>
   withGeminiEngine(async engine => {
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
     const { vendor } = engine;
     const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan',
       undefined, undefined, undefined, 'read-only');
     try {
       await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
       const permissionUpdatedAt = session.readMetadata()?.permissionModeUpdatedAt;
-      await vendor.replay!([{
-        id: 'gemini-plan-review', method: 'session/request_permission',
-        params: {
-          sessionId: '$conversation',
-          options: [
-            { optionId: 'proceed_once', name: 'Proceed Once', kind: 'allow_once' },
-            { optionId: 'cancel', name: 'Cancel', kind: 'reject_once' },
-          ],
-          toolCall: { toolCallId, title: geminiPlanTitle, kind: 'other', status: 'pending' },
+      const launchHome = engine.readGeminiLaunchHome();
+      if (!launchHome) throw new Error('Gemini was launched without its native home');
+      const providerSessionId = file === 'another session' ? 'different-conversation' : vendor.prompts[0]!.conversation;
+      const planDir = join(launchHome, '.gemini', 'tmp', 'ws', providerSessionId, 'plans');
+      const planPath = join(planDir, 'plan.md');
+      if (file !== 'missing') {
+        await mkdir(planDir, { recursive: true });
+        await writeFile(planPath, geminiPlan);
+      }
+      // Gemini CLI 0.74.1 announces the same pending tool call before asking for approval.
+      const title = `Requesting plan approval for: ${planPath}`;
+      const toolCall = { toolCallId, status: 'pending', title, content: [], locations: [], kind: 'other' };
+      await vendor.replay!([
+        { method: 'session/update', params: { sessionId: '$conversation', update: { sessionUpdate: 'tool_call', ...toolCall } } },
+        {
+          id: 0, method: 'session/request_permission',
+          params: {
+            sessionId: '$conversation',
+            options: [
+              { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+            ],
+            toolCall,
+          },
         },
-      }]);
+      ]);
       await vi.waitFor(() => expect(Object.values(session.pendingAsks)).toContainEqual(expect.objectContaining({
-        tool: 'ExitPlanMode', arguments: { plan: geminiPlanTitle },
+        tool: 'ExitPlanMode', arguments: { plan: file === 'native' ? geminiPlan : title },
       })));
       await session.answer('approved');
       await vendor.replay!([]);

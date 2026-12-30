@@ -15,11 +15,11 @@ import {
   AgentRuntimeJsonValueSchema,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 export { geminiExternalSessionsContribution } from '../surfaces/sessions/external/contribution.js';
 
-import { GEMINI_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
+import { createGeminiAcpPermissions, GEMINI_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
 import { buildGeminiAcpToolNameResolver } from '../acp/toolNames.js';
 import {
   GEMINI_ACP_AUTH_META_ENV,
@@ -31,7 +31,7 @@ import {
 import { prepareGeminiNativeMcpShaping } from '../mcp/shaping.js';
 import { restoreReleasedGeminiChat } from '../connectedServices/chatSessionFiles.js';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../connectedServices/runtimeAuthAdapter.js';
-import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY, GEMINI_NATIVE_PATH_ENV_KEYS, readGeminiNativePathEnvironment, resolveGeminiSessionHome } from '../utils/configPaths.js';
+import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY, GEMINI_NATIVE_PATH_ENV_KEYS, readGeminiNativePathEnvironment, resolveGeminiConfigPaths, resolveGeminiSessionHome } from '../utils/configPaths.js';
 
 const geminiRuntimeAuthAdapter = createGeminiConnectedServiceRuntimeAuthAdapter();
 
@@ -193,6 +193,7 @@ async function openGeminiAcpRuntime<
         },
       },
       definition: { ...GEMINI_ACP_RUNTIME_DEFINITION, toolNameResolver: buildGeminiAcpToolNameResolver(request),
+        permissions: createGeminiAcpPermissions(join(resolveGeminiConfigPaths(shaping.env).geminiDir, 'tmp')),
         ...(providerModel ? { models: {
           projectModel: (_rawModel, normalizedModel) => normalizedModel,
           projectModelState: ({ normalizedModelState }) => (
