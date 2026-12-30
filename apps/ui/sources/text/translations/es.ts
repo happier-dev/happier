@@ -10358,6 +10358,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       inputStopped: "No enviado: se detuvo el turno",
     },
     startFailure: {
+      sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+        `El grupo «${pool}» usa una cuenta que alguien comparte contigo y que no se puede usar para este inicio. Elige una de tus propias cuentas.`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
         `${agent} no se inició a tiempo mientras se conectaba a los servidores de herramientas: ${names}. Desactiva el que no responda o inténtalo de nuevo.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

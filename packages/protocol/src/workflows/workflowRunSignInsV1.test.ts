@@ -250,6 +250,23 @@ it.each(signInCases)(
   },
 );
 
+it.each(['model', 'binding'] as const)('uses the authored Team %s instead of the saved Agent default', source => {
+  const agentTarget = agent('claude');
+  const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+  const team = { teamId: 'team', resourceId: 'shared', expectedResourceRevision: 1, deliveryMode: 'brokered' as const };
+  const selection = source === 'model'
+    ? { modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...team, agentTargetKey, modelId: 'team-model' } } }
+    : { teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'provider_model' as const }, ...team,
+      providerModelSelection: { agentTargetKey, modelId: 'team-model' } }] };
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+    blocks: [{ kind: 'step', id: 'work', document: { text: 'Go' }, execution: { agentTarget, ...selection } }] });
+  const needs = readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition } }, savedSources: [] });
+  expect(needs.agentTargets.has(agentTargetKey)).toBe(false);
+  expect(readWorkflowStepAccountsV1({ agentTarget, ...selection }, {
+    defaultsByAgentTargetKey: { [agentTargetKey]: ConnectedServiceBindingsV2Schema.parse(bindings(work.pool)) },
+  })).toBeUndefined();
+});
+
 it('names only the Agents and accounts chosen by actual starts', () => {
   const step = (id: string, execution: Record<string, unknown>) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: agent('claude') },
@@ -317,7 +334,7 @@ it('lends for a Pool the account it uses when the Run starts, once, and keeps to
   const choices = [work.pool, work.pool, { ...work.pool, groupId: 'empty' }, work.connected].map(binding => ConnectedServiceBindingsV2Schema.parse(bindings(binding)));
   const [pool, , empty] = choices;
   const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? { kind: 'personal' as const, accountId: 'spare' } : null);
-  const pools = await readWorkflowRunPoolAccountsV1(choices, readPoolAccount);
+  const { personal: pools } = await readWorkflowRunPoolAccountsV1(choices, readPoolAccount);
   expect(readPoolAccount.mock.calls).toEqual([[{ service, groupId: 'pool' }], [{ service, groupId: 'empty' }]]);
   expect(pools).toEqual([{ service, groupId: 'pool', accountId: 'spare' }]);
   expect(listWorkflowRunLentAccountsV1(choices, pools)).toEqual([{ service, accountId: 'spare' }, { service, accountId: 'work' }]);

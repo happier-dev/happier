@@ -27,6 +27,17 @@ import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/e
 
 import { releaseRetainedExecutionRunHost, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { ApiClient } from '@/api/api';
+import { startExecutionRun } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
+import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
+import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
+import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { resolveExecutionRunConnectedServicesEnv } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
+import { writeDaemonState } from '@/persistence';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
+import { deriveConnectedServiceRunMaterializeToken } from '../connectedServices/runs/capabilityToken';
 import { listQualifiedConnectedAccountGroupsV4, listQualifiedConnectedAccountsV4, readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -190,10 +201,12 @@ async function prepareWorkflowStart(start: WorkflowStart, installation: Paramete
 
 /** Owner and guest each have a login group "main"; a guest's background Run meets a short limit on theirs. */
 async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'standard' | 'off'>>,
-  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true; subscription?: true }>, workflowStart?: WorkflowStart) {
+  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true; subscription?: true }>, workflowStart?: WorkflowStart,
+  plainStart?: 'personal' | 'shared') {
   const directory = await mkdtemp(join(tmpdir(), 'happier-guest-run-choice-'));
   const groupReads: string[] = [];
   const liveCredentialReads: string[] = [];
+  const accountLists: string[] = [];
   const accountOf = (authorization: unknown) => String(authorization) === `Bearer ${signIn('guest').token}` ? 'guest' as const : 'owner' as const;
   // Each person's Home answers their own sign-in with their own group.
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -205,15 +218,24 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       case '/v1/account/profile': return { status: 200, data: { id: account } };
       case '/v1/account/encryption/currentness': return { status: 200, data: { mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       case '/v4/connect/qualified/configuration': return { status: 404, data: null };
-      case '/v4/connect/qualified/accounts': return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-        accounts: ['work', 'backup'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'api-key',
-          revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [] })) }) };
-      case '/v4/connect/qualified/group':
+      case '/v4/connect/qualified/accounts':
+        accountLists.push(account);
+        return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+          accounts: ['work', 'backup'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'api-key',
+            revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [] })) }) };
+      case '/v4/connect/qualified/group': {
         groupReads.push(account);
+        const shared = account === 'guest' && plainStart === 'shared';
         return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'main' },
           incarnation: `${account}-main`, displayName: 'Main', policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, resumePromptMode: choices[account] },
-          activeConnectedAccountId: 'work', generation: 7, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
-          members: ['work', 'backup'].map((connectedAccountId, index) => ({ v: 1, connectedAccountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })) }) } };
+          activeConnectedAccountId: shared ? null : 'work', ...(shared ? { activeTeamCredentialMemberKey: 'shared' } : {}),
+          generation: 7, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+          members: [
+            ...['work', 'backup'].map((connectedAccountId, index) => ({ v: 1, connectedAccountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })),
+            ...(shared ? [{ v: 1, memberKey: 'shared', teamCredential: { teamId: teamSelection.teamId, resourceId: teamSelection.use.resourceId },
+              priority: 3, enabled: true, state: { planUnavailableUntilMs: Date.now() + 60_000 }, createdAt: 1, updatedAt: 1 }] : []),
+          ] }) } };
+      }
       case '/v4/connect/qualified/credential':
         liveCredentialReads.push(account);
         return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
@@ -242,7 +264,8 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
   const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.claude'], connectedAccounts: purposes.owner } });
   const registry = new ConnectedServiceRuntimeRegistry();
-  const runId = encryptedStart?.team ? deriveExecutionRunIdFromActionRequestId('start') : 'guest-background-run';
+  const actionRequestId = plainStart === 'shared' ? 'plain-guest-shared-pool' : 'start';
+  const runId = encryptedStart?.team || plainStart === 'shared' ? deriveExecutionRunIdFromActionRequestId(actionRequestId) : 'guest-background-run';
   let lost: typeof accessLost;
   const guestHere = () => {
     if (lost === 'not known') throw new Error('fixture_home_unreachable');
@@ -278,6 +301,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
   try {
     const attribution = { serverId, accountId: 'guest', machineId, installationId: fixture.installation!.installationId };
     bootstrap = { attribution, credentials: guestCredentials, serverHttpBaseUrl: homeUrl, getBoundSessionId: () => null,
+      accountEncryptionMode: 'plain', allowNativeAccountCredentials: false,
       savedSecretOperationContext: { readSnapshot: () => ({ settings: {} }), subscribeAccountSettings: () => () => {} },
       isCurrent: async () => guestHere() } as unknown as AdmittedRequesterSessionBootstrap;
     if (encryptedStart) {
@@ -349,6 +373,60 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       });
       return { result, usedLentAccount, groupReads, liveCredentialReads };
     }
+    if (plainStart === 'shared') {
+      const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
+      const controlToken = 'guest-run-choice-fixture';
+      const app = createDaemonControlApp({
+        getChildren: () => [], machineId, controlToken, stopSession: async () => ({ status: 'not_found' }),
+        spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+        requestShutdown() {}, onHappySessionWebhook() {},
+        verifyRunMaterializeToken: token => token === deriveConnectedServiceRunMaterializeToken(controlToken),
+        materializeConnectedServicesForExecutionRun: routes.materializeConnectedServicesForExecutionRun,
+        releaseConnectedServicesForExecutionRun: routes.releaseConnectedServicesForExecutionRun,
+      });
+      const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
+      try {
+        const address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }));
+        writeDaemonState({
+          pid: process.pid, httpPort: Number(address.port), controlToken, startedAt: 1, startedWithCliVersion: '0.3.0',
+        });
+        const runs = new Map<string, ExecutionRunState>();
+        const controllers = new Map<string, ExecutionRunController>();
+        const terminalMarkerWritePromises = new Map<string, Promise<void>>();
+        const enqueueMarkerWrite: Parameters<typeof startExecutionRun>[0]['enqueueMarkerWrite'] = (_runId, write) => write();
+        const { promise: settled, resolve: resolveSettlement, reject: rejectSettlement } = Promise.withResolvers<void>();
+        const started = await startExecutionRun({
+          params: { actionRequestId, sessionId: null, intent: 'agent', cwd: directory, requesterWorkAttributionV1: attribution,
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Repair the build',
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+          parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+          createRuntime: options => createTestExecutionRunHostRuntime({ onProvisionRuntime: async () => {
+            if (!options.runId) throw new Error("Expected a request-bound Run identity");
+            await resolveExecutionRunConnectedServicesEnv({
+              runId: options.runId, backendId: 'claude', backendSourceKind: 'built_in', agentCatalogEntry: null,
+              launchAuthority: 'requester', cwd: directory,
+              resolvedSelection: { source: 'session_default', hadCredentials: true,
+                bindings: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId: 'main' } } } },
+            });
+          } }),
+          getNowMs: () => 1, budgetRegistry: null, runs, controllers, enqueueMarkerWrite, writeActivityMarker: async () => {},
+          finishRun: async (runId, next, toolResult, structuredMeta) => {
+            try {
+              await finishExecutionRun({ runId, next, toolResult, structuredMeta, runs, controllers, budgetRegistry: null,
+                parentProvider: 'claude', sendAcp: async () => {}, enqueueMarkerWrite, terminalMarkerWritePromises });
+              resolveSettlement();
+            } catch (error) { rejectSettlement(error); throw error; }
+          },
+          executeBoundedRun: async () => { rejectSettlement(new Error('Refused provisioning must not dispatch input')); },
+          send: async () => ({ ok: true }), voiceAgentManager,
+        });
+        await settled;
+        return { result: projectExecutionRunPublicState(runs.get(started.runId)!), groupReads, liveCredentialReads, accountLists };
+      } finally {
+        await voiceAgentManager.dispose();
+        await app.close();
+      }
+    }
     await retainExecutionRunState(state, undefined, attribution);
     const materialized = await routes.materializeConnectedServicesForExecutionRun!({ activationId: randomUUID(), runId, runnerPid: process.pid,
       agentId: 'claude', cwd: directory, connectedServices: { v: 2, bindingsByServiceId: {
@@ -357,7 +435,8 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
             source: 'team_resource', deliveryMode: 'direct', resourceId: encryptedStart.chooses, disclosedMember: teamAccount,
           },
         } : { [encryptedStart?.subscription ? `${subscription.pluginId}/${subscription.localId}` : serviceId]: encryptedStart ? { source: 'connected', selection: 'profile', profileId: encryptedStart.chooses }
-          : { source: 'connected', selection: 'group', groupId: 'main', profileId: 'work' } }) } } });
+          : { source: 'connected', selection: 'group', groupId: 'main', ...(plainStart ? {} : { profileId: 'work' }) } }) } } });
+    if (plainStart) return { result: materialized, groupReads, liveCredentialReads };
     if (encryptedStart) return { result: materialized, groupReads };
     if (!materialized.ok) throw new Error(JSON.stringify(materialized));
     groupReads.length = 0;
@@ -376,6 +455,24 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+it("refuses a Plain Full guest's shared active Pool member before opening an owned backup", async () => {
+  const settled = await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, undefined, undefined, 'shared');
+  expect(settled, JSON.stringify(settled.result)).toMatchObject({
+    result: { status: 'failed', error: { code: 'connected_account_not_lendable', poolName: 'Main', inputDispatch: 'not_attempted' } },
+    groupReads: ['guest'],
+    liveCredentialReads: [],
+    accountLists: [],
+  });
+}, 120_000);
+
+it("uses the Plain Full guest's personal active Pool member without reading the owner's group", async () => {
+  expect(await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, undefined, undefined, 'personal')).toMatchObject({
+    result: { ok: true, env: { ANTHROPIC_API_KEY: 'guest-api-key' } },
+    groupReads: ['guest', 'guest', 'guest'],
+    liveCredentialReads: ['guest'],
+  });
+}, 120_000);
 
 it("follows the guest's own choice for going on after a limit in their background Run, not the owner's", async () => {
   expect(await recoverGuestRun({ owner: 'standard', guest: 'off' })).toEqual({ groupReads: ['guest'],

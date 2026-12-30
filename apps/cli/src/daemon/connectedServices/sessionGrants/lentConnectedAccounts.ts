@@ -31,7 +31,7 @@ export type ReadLentConnectedAccounts = (connectedServices: ConnectedServiceBind
 export class LentConnectedAccountsRefusedError extends Error {
   /** Names the refusal to every reader of a failure cause: a cause made from any other error drops an unknown code. */
   readonly failureCause: ActionFailureCauseV1;
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly poolName?: string) {
     super(message);
     this.name = 'LentConnectedAccountsRefusedError';
     this.failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null };

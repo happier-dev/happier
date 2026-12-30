@@ -489,6 +489,25 @@ describe('start values for another person\'s Machine', () => {
     }
   });
 
+  it('names the shared Pool when a personal Provider model is already selected', async () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const spawnInput = {
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'night-shift' },
+      } },
+      modelSelection: { v: 1 as const, updatedAt: 0,
+        ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_personal', modelId: 'personal-model' } },
+    };
+    const { reads } = prepare({ spawnInput });
+    const resolvePoolTeamModel = vi.fn(async () => { throw new Error('The explicitly selected Provider owns this start'); });
+    await expect(prepareRestrictedSessionStartV1({ ...reads, spawnInput, resolvePoolTeamModel,
+      readPoolMember: async () => ({ kind: 'shared', poolName: 'Night Shift',
+        teamCredential: { teamId: 'team-sharing-with-requester', resourceId: 'colleague-account' } }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable',
+      error: expect.stringContaining('Night Shift'), effectAttempted: false, details: { serviceId, poolName: 'Night Shift' } });
+  });
+
   it('sends a value the person marked as not secret', async () => {
     const launchProfile = profile({ extraEnvironmentVariables: [{ name: 'KEYBOARD', value: 'azerty', isSecret: false }] });
     await expect(prepare({ profile: launchProfile }).result).resolves.toEqual({ ok: true, startValues: { launchProfile } });

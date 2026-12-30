@@ -11011,6 +11011,8 @@ const enSession = {
     inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
+    sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+      `The pool “${pool}” is using an account that somebody shares with you, and this start can't use it. Choose one of your own accounts.`,
     mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
       `${agent} didn’t start in time while connecting to its tool servers: ${names}. Turn off the one that doesn’t answer, or try again.`,
     codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

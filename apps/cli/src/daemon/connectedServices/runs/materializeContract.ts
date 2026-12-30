@@ -223,6 +223,7 @@ export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictO
         ConnectedServiceRunCurrentnessErrorCodeSchema,
     ]),
     modelId: z.optional(z.string()),
+    poolName: z.optional(z.string()),
     errorMessage: z.optional(z.string()),
     uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),

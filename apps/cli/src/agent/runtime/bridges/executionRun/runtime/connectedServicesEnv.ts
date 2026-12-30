@@ -68,7 +68,8 @@ export class ExecutionRunConnectedServicesError extends Error {
     readonly details?: Readonly<{ failureCause: NonNullable<SessionRuntimeIssueV1["failureCause"]> }>;
     readonly failureCause?: NonNullable<SessionRuntimeIssueV1["failureCause"]>['actionCause'];
 
-    constructor(message: string, errorCode?: string, readonly uxDiagnostic?: ConnectedServiceUxDiagnosticV1, failureCause?: SessionRuntimeIssueV1["failureCause"]) {
+    constructor(message: string, errorCode?: string, readonly uxDiagnostic?: ConnectedServiceUxDiagnosticV1, failureCause?: SessionRuntimeIssueV1["failureCause"],
+        readonly poolName?: string) {
         super(message);
         this.name = 'ExecutionRunConnectedServicesError';
         this.errorCode = errorCode ?? 'connected_service_run_materialization_failed';
@@ -376,7 +377,8 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
         });
         throw new ExecutionRunConnectedServicesError(errorMessage, errorCode,
             response && 'uxDiagnostic' in response ? response.uxDiagnostic : undefined,
-            response && 'failureCause' in response ? response.failureCause : undefined);
+            response && 'failureCause' in response ? response.failureCause : undefined,
+            response && 'poolName' in response ? response.poolName : undefined);
     }
 
     // The credential collector's secret set for these materializations: kept out of what this Run's

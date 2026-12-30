@@ -1,7 +1,7 @@
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
 import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
-import { packWorkflowStartContentV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
+import { createSharedPoolRunSignInRefusalV1, packWorkflowStartContentV1, resolveSharedPoolStartModelV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectSessionApprovalProfilePolicyV1, SessionApprovalProfilePolicyV1Schema, type ApprovalProfileV1, type SessionApprovalProfilePolicyV1 } from '../../actions/approvalProfileActionRowV1.js';
@@ -943,13 +943,16 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     if (member.kind === 'personal') {
       bindingsByServiceId[serviceId] = { source: 'connected', selection: 'profile', profileId: member.accountId };
     } else {
-      if (!input.resolvePoolTeamModel || !spawnInput.agentTarget || modelSelection || connectionId
+      const { resolvePoolTeamModel } = input;
+      const { agentTarget } = spawnInput;
+      if (!resolvePoolTeamModel || !agentTarget || modelSelection || connectionId
         || model && 'source' in model && model.source === 'team_resource'
         || spawnInput.teamCredentialBindings?.some(({ slot }) => slot.kind === 'provider_model')) {
-        return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
+        const failure = createSharedPoolRunSignInRefusalV1(member.poolName);
+        return refuse(failure.errorCode, failure.error, { serviceId, poolName: member.poolName });
       }
-      const selected = await input.resolvePoolTeamModel(member.teamCredential, spawnInput.agentTarget,
-        model?.modelId === 'default' ? undefined : model?.modelId);
+      const selected = await resolveSharedPoolStartModelV1(member.poolName, () =>
+        resolvePoolTeamModel(member.teamCredential, agentTarget, model?.modelId === 'default' ? undefined : model?.modelId));
       if ('ok' in selected) return selected;
       modelSelection = selected;
       delete bindingsByServiceId[serviceId];

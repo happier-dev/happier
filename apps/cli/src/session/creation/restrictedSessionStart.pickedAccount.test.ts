@@ -87,11 +87,12 @@ describe('Restricted Session with the current shared Pool account', () => {
   afterAll(async () => { await runtime?.dispose(); });
 
   it.each([
-    { pick: 'explicit', machineId: 'colleague-machine', custodianAccountId: 'colleague' },
-    { pick: 'default', machineId: 'colleague-machine', custodianAccountId: 'colleague' },
-    { pick: 'explicit', machineId: 'own-restricted-machine', custodianAccountId: 'requester' },
-    { pick: 'default', machineId: 'own-restricted-machine', custodianAccountId: 'requester' },
-  ] as const)('uses the $pick Pool on $machineId', async ({ pick, machineId, custodianAccountId }) => {
+    { pick: 'explicit', machineId: 'colleague-machine', custodianAccountId: 'colleague', modelRequired: false },
+    { pick: 'default', machineId: 'colleague-machine', custodianAccountId: 'colleague', modelRequired: false },
+    { pick: 'explicit', machineId: 'own-restricted-machine', custodianAccountId: 'requester', modelRequired: false },
+    { pick: 'default', machineId: 'own-restricted-machine', custodianAccountId: 'requester', modelRequired: false },
+    { pick: 'explicit', machineId: 'colleague-machine', custodianAccountId: 'colleague', modelRequired: true },
+  ] as const)('prepares the $pick Pool on $machineId (model required: $modelRequired)', async ({ pick, machineId, custodianAccountId, modelRequired }) => {
     const serverHttpBaseUrl = `https://shared-pool-${pick}-${machineId}.test`;
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
@@ -109,7 +110,7 @@ describe('Restricted Session with the current shared Pool account', () => {
       endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses',
     });
     const group = QualifiedConnectedAccountGroupV4Schema.parse({
-      v: 1, ref: groupRef, incarnation: 'csgi_0123456789ABCDEFGHJKMNPQRS', displayName: 'Pool', policy: {},
+      v: 1, ref: groupRef, incarnation: 'csgi_0123456789ABCDEFGHJKMNPQRS', displayName: 'Night Shift', policy: {},
       activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'borrowed', generation: 1,
       runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
       members: [
@@ -126,11 +127,11 @@ describe('Restricted Session with the current shared Pool account', () => {
       readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
       directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
       sourcePresentation: { kind: 'connected_service', service },
-      providerModels: [{
+      providerModels: (modelRequired ? [modelId, 'alternate-model'] : [modelId]).map(modelId => ({
         selection: { kind: 'team_credential_provider_model', ...teamCredential, expectedResourceRevision: resourceRevision,
           deliveryMode: 'brokered', agentTargetKey, modelId },
         descriptor: { id: modelId, name: 'Shared model' }, sourceRevision: 'shared-catalog-7', availability: 'available', application,
-      }],
+      })),
     });
     const purposeCatalog = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 3,
       content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [{ purpose: { consumer: agentTarget.identity, purpose: 'primary' },
@@ -170,10 +171,15 @@ describe('Restricted Session with the current shared Pool account', () => {
       credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId, custodianAccountId, isCurrent: async () => true,
       spawnInput: { agentTarget, ...(pick === 'explicit' ? { connectedServices } : {}) },
     });
-    expect(result).toMatchObject({ ok: true, modelSelection: { v: 2, ref: {
-      source: 'team_resource', ...teamCredential, expectedResourceRevision: resourceRevision, deliveryMode: 'brokered', agentTargetKey, modelId,
-    } } });
-    expect(result.ok && result.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
+    if (modelRequired) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'team_credential_model_selection_required', effectAttempted: false,
+        error: expect.stringContaining(group.displayName), details: { poolName: group.displayName } });
+    } else {
+      expect(result).toMatchObject({ ok: true, modelSelection: { v: 2, ref: {
+        source: 'team_resource', ...teamCredential, expectedResourceRevision: resourceRevision, deliveryMode: 'brokered', agentTargetKey, modelId,
+      } } });
+      expect(result.ok && result.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
+    }
     expect(get.mock.calls.some(([url]) => new URL(String(url)).pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`))
       .toBe(pick === 'default');
     expect(transport.call).not.toHaveBeenCalled();

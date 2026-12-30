@@ -1,3 +1,4 @@
+import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
@@ -109,6 +110,7 @@ type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     | 'vendorResumeId'
     | 'allowQuotaExhaustedPoolLaunch'
     | 'admitTeamGroupMember'
+    | 'refuseSharedPoolMember'
     | 'resumeReachabilityRequired'
     | 'modelId'
     | 'resolveQualifiedPurposeBindingSnapshot'
@@ -1136,6 +1138,13 @@ export function createExecutionRunConnectedServicesBridge(
                                     return { deferred: true } as const;
                                 },
                             } : {}),
+                        ...(!input.recovery && !runner.lentConnectedAccounts && runner.lentAccountsOwnMachine === false
+                            && runner.requesterSessionBootstrap?.accountEncryptionMode === 'plain' ? {
+                                refuseSharedPoolMember: poolName => {
+                                    const refusal = createSharedPoolRunSignInRefusalV1(poolName);
+                                    throw new LentConnectedAccountsRefusedError(refusal.code, refusal.message, poolName);
+                                },
+                            } : {}),
                         allowQuotaExhaustedPoolLaunch: true,
                         resumeReachabilityRequired: Boolean(nativeResumeId
                             && (input.recovery || contributionLease.catalogEntry?.verifyResumeReachable)),
@@ -1189,7 +1198,8 @@ export function createExecutionRunConnectedServicesBridge(
                     if (error instanceof LentConnectedAccountsRefusedError || error instanceof ConnectedAccountOwnMachineRequiredError) {
                         logger.warn('[DAEMON RUN] Execution-run connected account refused', { runId: input.runId, agentId, errorCode: error.code });
                         return { ...blocked(error.message), failureCause: { code: error.code, phase: 'authentication',
-                            failureReason: 'authentication_required', retryable: false } };
+                            failureReason: 'authentication_required', retryable: false },
+                            ...(error instanceof LentConnectedAccountsRefusedError && error.poolName ? { poolName: error.poolName } : {}) };
                     }
                     if (error instanceof SessionTeamCredentialLaunchUnavailableError) {
                         return { ...blocked(error.message), failureCause: error.failureCause };

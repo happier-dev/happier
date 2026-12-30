@@ -994,7 +994,7 @@ export async function readAppliedParentConnectedServices(
   return parsed.success ? parsed.data : { status: 'unavailable' };
 }
 
-type ExecutionRunConnectedServicesRefusal = { ok?: false; error?: string; errorCode?: string; errorMessage?: string; uxDiagnostic?: ConnectedServiceUxDiagnosticV1; failureCause?: SessionRuntimeIssueV1["failureCause"] };
+type ExecutionRunConnectedServicesRefusal = { ok?: false; error?: string; errorCode?: string; errorMessage?: string; poolName?: string; uxDiagnostic?: ConnectedServiceUxDiagnosticV1; failureCause?: SessionRuntimeIssueV1["failureCause"] };
 
 /** Why the daemon did not give a Run what it asked for, without secrets. */
 async function readExecutionRunConnectedServicesRefusal(response: unknown, fallbackMessage: string): Promise<ExecutionRunConnectedServicesRefusal> {
@@ -1006,6 +1006,7 @@ async function readExecutionRunConnectedServicesRefusal(response: unknown, fallb
   const refusal = ConnectedServiceRunRejectedStartResultSchema.safeParse(failure?.response ?? response);
   if (refusal.success && !refusal.data.ok) {
     return { ok: false, errorCode: refusal.data.errorCode,
+      ...(refusal.data.poolName ? { poolName: refusal.data.poolName } : {}),
       ...(refusal.data.uxDiagnostic ? { uxDiagnostic: refusal.data.uxDiagnostic } : {}),
       ...(refusal.data.failureCause ? { failureCause: refusal.data.failureCause } : {}),
       ...(typeof failure?.error === 'string' ? { error: sanitizeConnectedServiceDiagnosticString(failure.error) } : {}),

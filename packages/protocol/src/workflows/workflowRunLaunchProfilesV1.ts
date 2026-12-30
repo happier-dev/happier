@@ -19,6 +19,7 @@ import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.
 import type { ProviderConnectionId } from '../providers/ids.js';
 import { readSessionModelRefProviderConnectionId } from '../providers/selection/projection.js';
 import { PersonalSessionModelRefSchema, SessionModelSelectionSchema, type SessionModelSelection } from '../providers/selection/v2.js';
+import { readAuthoredSessionModelSelection, type SessionTeamCredentialBindingIntentListV1 } from '../teams/credentials/sessionBindingIntentV1.js';
 import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSessionStartV1.js';
 import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
@@ -394,16 +395,18 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     if (bindings.success) connectedServices.push(bindings.data);
   };
   const addSignIns = (target: unknown, model: unknown, connectedServices: unknown,
-    presetModel?: SessionModelSelection | null, named?: readonly string[]) => {
+    presetModel?: SessionModelSelection | null, named?: readonly string[], teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1) => {
     const agentTarget = AgentExecutionTargetV1Schema.safeParse(target).data;
-    const ref = SessionModelSelectionSchema.safeParse(model).data?.ref ?? PersonalSessionModelRefSchema.safeParse(model).data;
+    const modelSelection = SessionModelSelectionSchema.safeParse(model).data;
+    const ref = readAuthoredSessionModelSelection({ agentTarget, modelSelection, teamCredentialBindings })?.ref
+      ?? PersonalSessionModelRefSchema.safeParse(model).data;
     const provider = ref && readSessionModelRefProviderConnectionId(ref);
     const presetProvider = presetModel && readSessionModelRefProviderConnectionId(presetModel.ref);
     if (provider) providerConnectionIds.add(provider);
     if (presetProvider) providerConnectionIds.add(presetProvider);
     if (agentTarget) addAgent(agentTarget, !!named?.length || !!readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices,
-      providerConnectionId: presetModel === undefined ? provider
-        : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetProvider : undefined,
+      modelRef: presetModel === undefined ? ref
+        : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetModel.ref : undefined,
     }), named?.length ? new Set(named) : undefined);
     addAccounts(connectedServices);
     return agentTarget;
@@ -425,6 +428,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   });
   const addStart = (definition: WorkflowDefinitionV1 | undefined, start: Readonly<{
     agentTarget?: unknown; modelSelection?: unknown; connectedServices?: unknown; profileId?: unknown; roleId?: string;
+    teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
     presetFallback?: Readonly<{ agentTargetKey: string; modelSelection?: SessionModelSelection }>;
   }>, selectedRoleId?: string) => {
     const preset = typeof start.profileId === 'string' ? profiles.get(start.profileId) : undefined;
@@ -438,7 +442,8 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const { preferredModelSelection = start.presetFallback?.modelSelection } = preset ?? {};
     // A Preset can replace or clear a Role's model. Keep the Role's Provider as a candidate.
     const resolvedTarget = addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
-      ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined);
+      ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined,
+      undefined, start.teamCredentialBindings);
     // The receiver resolves Preset accounts against the Agent's purposes.
     if (start.connectedServices === undefined) for (const { purpose, choice } of preset?.connectedAccounts ?? []) {
       if (choice.account !== 'personal') continue;

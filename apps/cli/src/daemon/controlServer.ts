@@ -3406,6 +3406,7 @@ export function createDaemonControlApp({
           ok: false as const,
           errorCode: result.errorCode,
           ...('modelId' in result && result.modelId ? { modelId: result.modelId } : {}),
+          ...(result.poolName ? { poolName: result.poolName } : {}),
           ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
           ...(result.uxDiagnostic ? { uxDiagnostic: result.uxDiagnostic } : {}),
           ...(result.failureCause ? { failureCause: result.failureCause } : {}),

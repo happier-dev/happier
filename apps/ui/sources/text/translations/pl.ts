@@ -10196,6 +10196,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       inputStopped: "Nie wysłano: tura została zatrzymana",
     },
     startFailure: {
+      sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+        `Pula „${pool}” korzysta z konta, które ktoś Ci udostępnia i którego nie można użyć do tego uruchomienia. Wybierz jedno ze swoich kont.`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
         `${agent}: przekroczono czas uruchamiania podczas łączenia z serwerami narzędzi: ${names}. Wyłącz ten, który nie odpowiada, lub spróbuj ponownie.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

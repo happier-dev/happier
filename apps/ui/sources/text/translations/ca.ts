@@ -9678,6 +9678,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {
+          sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+            `El grup «${pool}» fa servir un compte que algú comparteix amb tu i que no es pot fer servir per a aquest inici. Tria un dels teus comptes.`,
           mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
             `${agent} no s’ha iniciat a temps mentre es connectava als servidors d’eines: ${names}. Desactiva el que no respongui o torna-ho a provar.`,
           codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

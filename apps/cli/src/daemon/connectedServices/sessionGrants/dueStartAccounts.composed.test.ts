@@ -5,6 +5,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/ac
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -46,7 +47,7 @@ function homeWith(accessToken: string | null) {
   onTestFinished(() => home.mockRestore());
 }
 
-type Execution = { connectedServices?: typeof picked; modelSelection?: SessionModelSelection };
+type Execution = { connectedServices?: ConnectedServiceBindingsV2; modelSelection?: SessionModelSelection };
 const lender = { credentials: { token: `h.${Buffer.from(JSON.stringify({ sub: 'person' })).toString('base64url')}.s`, encryption: { type: 'legacy' as const, secret } },
   serverHttpBaseUrl: 'http://home.test', accountMode: 'e2ee' as const, isCurrent: async () => true };
 const readAtDueTime = async (execution: Execution = { connectedServices: picked }) => await readDueStartSignIns(lender, startWith(execution));
@@ -54,6 +55,32 @@ const startWith = (execution: Execution): Parameters<typeof readDueStartSignIns>
   definition: { inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'work', input: [], result: { kind: 'text' },
     document: { text: 'Work', references: [], attachments: [] }, execution: { ...execution, conversation: { kind: 'fresh' as const } } }] },
   workspace: { directory: '/tmp' }, executionTarget: { kind: 'session' } } });
+
+it.each(['due', 'kept'] as const)('names the shared pool before a %s Workflow starts', async kind => {
+  const pooled = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    source: 'connected' as const, selection: 'group' as const, groupId: 'schedule-pool',
+  } } };
+  const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    expect(new URL(url).pathname).toBe('/v4/connect/qualified/group');
+    return { status: 200, data: { group: {
+      v: 1, ref: { service, groupId: 'schedule-pool' }, incarnation: 'schedule-pool-incarnation',
+      displayName: 'Scheduled coding', policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'shared',
+      generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+      members: [
+        { v: 1, connectedAccountId: account.accountId, state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 },
+        { v: 1, memberKey: 'shared', teamCredential: { teamId: 'lender-team', resourceId: 'lender-account' },
+          state: { v: 1 }, priority: 2, enabled: true, createdAt: 1, updatedAt: 1 },
+      ],
+    } } };
+  });
+  onTestFinished(() => home.mockRestore());
+  const execution = { connectedServices: pooled };
+  const result = kind === 'due' ? readAtDueTime(execution) : readKeptWorkflowSignIns(lender, startWith(execution), 'computer-of-friend', false);
+  await expect(result).rejects.toMatchObject({
+    errorCode: 'connected_account_not_lendable', error: expect.stringContaining('Scheduled coding'),
+    details: { poolName: 'Scheduled coding' }, effectAttempted: false,
+  });
+});
 
 it('brings the sign-in as it is when the Run is due, without the part that renews it', async () => {
   homeWith('renewed');

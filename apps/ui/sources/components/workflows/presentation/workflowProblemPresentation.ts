@@ -57,7 +57,7 @@ import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import {
-    describeActionExecutionPrerequisite, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
+    describeActionExecutionPrerequisite, describeConnectedAccountPoolRefusal, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
     presentActionExecutionFailure, resolveActionExecutionFailureMessage,
 } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
@@ -532,6 +532,8 @@ function resolveWorkflowProblemCopy(
         repair: 'none', repairLabel: null, accessibilitySemantics: 'status',
     };
     const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
+    const accountPool = describeConnectedAccountPoolRefusal(error instanceof WorkflowActionError ? error.actionFailure : error);
+    if (accountPool) return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: accountPool };
     const scheduleCopy = scope === 'schedule' && error instanceof WorkflowActionError ? SCHEDULE_EDIT_COPY[error.rawCode ?? ''] : undefined;
     if (scheduleCopy) return present(code, { ...GENERIC_SHAPE, messageKey: scheduleCopy, repair: 'none' });
     if (

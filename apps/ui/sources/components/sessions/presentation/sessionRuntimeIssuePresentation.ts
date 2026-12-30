@@ -546,7 +546,13 @@ export function readExecutionRunIssueReason(presented: ReturnType<typeof present
         ?? (issue.code === 'credential_scope_denied' ? t('errors.permissionDenied') : null);
 }
 
-type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;
+type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure' | 'poolName'>>;
+
+export function presentSharedPoolSignInRefusal(code: unknown, poolName: unknown): string | null {
+    return code === 'connected_account_not_lendable' && typeof poolName === 'string' && poolName.length > 0
+        ? t('session.startFailure.sharedPoolNotLendable', { pool: poolName })
+        : null;
+}
 
 function presentUnavailableToolApproval(error: ExecutionRunFailureInput): string | null {
     const tool = error.refusedTool;
@@ -599,8 +605,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     providerKeyError?: ProviderErrorV1;
 }> | null {
     if (!error) return null;
-    const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
-    if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
+    const credentialFailure = presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
+    if (credentialFailure) return { message: credentialFailure, reset: null, recovery: null };
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
     if (setupFailure) return { message: setupFailure, reset: null, recovery: null };
     if (error.refusedTool) {
@@ -651,8 +657,8 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null {
     if (!error) return null;
     if (error.runtimeIssueV1 && !error.finiteCommandFailure && !error.refusedTool) {
-        const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
-        if (teamCredentialFailure) return { summary: teamCredentialFailure, reset: null };
+        const credentialFailure = presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
+        if (credentialFailure) return { summary: credentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         if (issue.summary && !readExecutionRunIssueReason(issue, error.runtimeIssueV1)) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
     }

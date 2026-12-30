@@ -10907,6 +10907,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       inputStopped: "Не отправлено: ход был остановлен",
     },
     startFailure: {
+      sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+        `Пул «${pool}» использует аккаунт, которым с вами поделились. Этот аккаунт нельзя использовать для текущего запуска. Выберите один из своих аккаунтов.`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
         `${agent}: время запуска истекло при подключении к серверам инструментов: ${names}. Отключите тот, который не отвечает, или попробуйте ещё раз.`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

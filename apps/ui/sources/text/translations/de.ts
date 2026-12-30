@@ -10405,6 +10405,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           inputStopped: "Nicht gesendet: Der Durchgang wurde gestoppt",
         },
         startFailure: {
+          sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+            `Der Pool „${pool}“ nutzt ein Konto, das jemand mit dir teilt und das für diesen Start nicht verwendet werden kann. Wähle eines deiner eigenen Konten.`,
           mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
             `${agent} ist beim Verbinden mit den Werkzeugservern nicht rechtzeitig gestartet: ${names}. Schalte den aus, der nicht antwortet, oder versuche es erneut.`,
           codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

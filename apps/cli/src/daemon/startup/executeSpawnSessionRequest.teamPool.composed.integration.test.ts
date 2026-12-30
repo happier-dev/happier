@@ -5,10 +5,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type TestCon
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import tweetnacl from 'tweetnacl';
 import { io } from 'socket.io-client';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, deriveSessionCreationTagV1,
@@ -267,7 +268,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
   const runJourney = async (brokerOnly: boolean, onTestFailed: TestContext['onTestFailed'], resumeOnly = false, uiAuthoring: boolean | 'profile' = false,
     startupOutcomes?: readonly ('exited' | 'acknowledged' | 'misbound')[], pendingRestart = false, preRunnerRefusalOnly = false,
     /** The person chose their pool itself, or a gateway that spends it. */
-    ownPool?: 'direct' | 'gateway' | 'native', bundledAgent?: 'codex' | 'claude' | 'pi', accountMode: 'plain' | 'e2ee' = 'plain', providerPoolChoice = false) => withTempHappyCliEntrypoint(async entrypoint => {
+    ownPool?: 'direct' | 'gateway' | 'native', bundledAgent?: 'codex' | 'claude' | 'pi', accountMode: 'plain' | 'e2ee' = 'plain', providerPoolChoice = false, coldCliOffers?: 1 | 2) => withTempHappyCliEntrypoint(async entrypoint => {
     let phase = 'setup';
     let borrowedActive = false;
     let beforeSessionWrite: (() => Promise<unknown>) | undefined;
@@ -553,7 +554,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               capabilities: { reasoningControls: 'supported' },
               modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high',
                 options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }],
-            } : {}) }], supportsFreeform: false }) };
+            } : {}) }, ...(coldCliOffers === 2 ? [{ id: 'alternate-model', name: 'Alternate model' }] : [])], supportsFreeform: false }) };
         },
       });
       const project = (application: import('@happier-dev/protocol').ProviderBrokerApplicationBindingV1) => sourceRuntime.projectModels({
@@ -1431,6 +1432,74 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               agentTarget,
               connectedServices: ownPoolServices,
               ...(!bundledAgent || bundledAgent === 'codex' ? { modelSelection: explicitPoolSelection } : {}) };
+            if (coldCliOffers) {
+              phase = 'own-pool:standalone-cli';
+              const cliRoot = resolve(import.meta.dirname, '../../..');
+              const cli = spawn(process.execPath, [
+                '--conditions=happier-source',
+                '--import', resolve(cliRoot, '../../packages/cli-common/registerSourceRuntime.mjs'),
+                '--input-type=module', '-e', `
+                  import { createInterface } from 'node:readline';
+                  import { prepareRestrictedSessionStart } from './src/session/creation/restrictedSessionStart.ts';
+                  import { normalizeSessionCreateSpawnRequest } from './src/cli/commands/session/create/normalizeSessionCreateSpawnRequest.ts';
+                  import { parseSessionCreateSpawnOptions } from './src/cli/commands/session/create/parseSessionCreateSpawnOptions.ts';
+                  for await (const line of createInterface({ input: process.stdin })) {
+                    const { argv, ...input } = JSON.parse(line);
+                    try {
+                      if (argv) {
+                        const { spawnRequest } = parseSessionCreateSpawnOptions(argv);
+                        const { input: { modelSelection } } = await normalizeSessionCreateSpawnRequest(spawnRequest,
+                          undefined, { creationKey: input.spawnInput.creationKey });
+                        input.spawnInput.modelSelection = modelSelection;
+                      }
+                      const prepared = await prepareRestrictedSessionStart({ ...input, isCurrent: async () => true });
+                      console.log(JSON.stringify(prepared));
+                    } catch (error) {
+                      console.log(JSON.stringify({ thrown: { name: error.name, code: error.code } }));
+                    }
+                  }
+                `,
+              ], { cwd: cliRoot, stdio: ['pipe', 'pipe', 'inherit'], env: { HOME: directory, USERPROFILE: directory,
+                HAPPIER_HOME_DIR: join(directory, 'cli'), HAPPIER_SERVER_URL: origin, HAPPIER_LOCAL_SERVER_URL: origin,
+                PATH: process.env.PATH } });
+              const closed = once(cli, 'close');
+              const replies = createInterface({ input: cli.stdout })[Symbol.asyncIterator]();
+              const run = async (options: { modelId?: string; bringsSignIn: boolean }) => {
+                cli.stdin.write(JSON.stringify({
+                  credentials, serverHttpBaseUrl: origin, serverIdentityId: homeIdentityId, machineId: worker.machineId,
+                  custodianAccountId: custodian.id, bringsSignIn: options.bringsSignIn,
+                  spawnInput: { creationKey: 'standalone', agentTarget, connectedServices: ownPoolServices },
+                  ...(options.modelId ? { argv: ['create', '--path', directory, '--agent', launchAgentTargetKey,
+                    '--model', options.modelId] } : {}),
+                }) + '\n');
+                const reply = await replies.next();
+                if (reply.done) throw new Error('Standalone command closed without a start preparation result');
+                return JSON.parse(reply.value);
+              };
+              const selection = (modelId: string) => ({ ok: true, modelSelection: { ref: { source: 'team_resource',
+                deliveryMode: 'brokered', resourceId: resource.id, teamId: team.id, modelId } } });
+              try {
+                await makeActive('borrowed');
+                expect(await run({ bringsSignIn: false })).toMatchObject(coldCliOffers === 1 ? selection(offered.descriptor.id)
+                  : { ok: false, errorCode: 'team_credential_model_selection_required', effectAttempted: false });
+                if (coldCliOffers === 2) {
+                  expect(await run({ modelId: 'alternate-model', bringsSignIn: true })).toMatchObject(selection('alternate-model'));
+                  await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
+                  expect(await run({ modelId: 'alternate-model', bringsSignIn: true })).toMatchObject({
+                    ok: false, errorCode: 'team_credential_access_removed', effectAttempted: false,
+                  });
+                  expect(requests).toEqual([]);
+                }
+                await makeActive('own');
+                expect(await run({ bringsSignIn: false })).toMatchObject({ ok: true, connectedServices: { v: 2, bindingsByServiceId: {
+                  [qualifiedConnectedAccountPreferenceServiceKey(service)]: { source: 'connected', selection: 'profile', profileId: 'own-account' },
+                } } });
+              } finally {
+                cli.stdin.end();
+                await closed;
+              }
+              return;
+            }
             /** The Home's record of the shared account this Session runs on. */
             const savedAccount = async () => (await db.sessionTeamCredentialBinding.findMany({ where: { sessionId } }))
               .map(row => ({ slotKind: row.slotKind, resourceId: row.resourceId }));
@@ -2062,6 +2131,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     ({ onTestFailed }) => runJourney(false, onTestFailed, true, false, ['exited', 'acknowledged', 'misbound']));
   it('runs a person\'s own pool on the shared account active in it, at a start and at every reopen',
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'direct'));
+  for (const offers of [1, 2] as const) {
+    it(`authors a foreign pool start in a standalone command with ${offers} offered models`,
+      ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, true, false, 'native', 'codex', 'plain', false, offers));
+  }
   it('requires a model for a compatible Provider pool named by a start or a Workflow default',
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, undefined, 'codex', 'plain', true));
   it('starts and reopens a native model Session with an active lent account',

@@ -506,14 +506,14 @@ export function readActiveSharedPoolMemberV4(group: QualifiedConnectedAccountGro
 
 export type ActiveConnectedAccountPoolMemberV4 =
   | Readonly<{ kind: 'personal'; accountId: string }>
-  | Readonly<{ kind: 'shared'; teamCredential: ActiveSharedPoolMemberV4['teamCredential'] }>;
+  | Readonly<{ kind: 'shared'; teamCredential: ActiveSharedPoolMemberV4['teamCredential']; poolName: string }>;
 
 /** The account the Home selected for this Pool, including a Team's shared account. */
 export function readActiveConnectedAccountPoolMemberV4(group: QualifiedConnectedAccountGroupV4 | null | undefined): ActiveConnectedAccountPoolMemberV4 | null {
   if (!group) return null;
   if (group.activeConnectedAccountId) return { kind: 'personal', accountId: group.activeConnectedAccountId };
   const shared = readActiveSharedPoolMemberV4(group);
-  return shared ? { kind: 'shared', teamCredential: shared.teamCredential } : null;
+  return shared ? { kind: 'shared', teamCredential: shared.teamCredential, poolName: group.displayName ?? group.ref.groupId } : null;
 }
 
 export type QualifiedConnectedServiceUsageSourceV4 = z.infer<

@@ -7,6 +7,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiRunStartContentPorts, createUiStartToolServerReader, prepareUiWorkflowStartContent, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -120,7 +121,7 @@ import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows
 import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
     type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -271,8 +272,11 @@ export type UiActionSentRequest = {
         binding: ExternalActionEncryptionBindingV2;
         input: ReturnType<typeof projectNativeJsonValueForTransport>;
         envelope: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
-        /** Pool reads made while preparing this foreign Run, for the same start's account lending. */
-        runStartPools?: ReturnType<typeof createStartPoolReads>['groups'];
+        /** Keep the admitted saved choices and pool reads together on a retry of the same start. */
+        runStartPools?: Readonly<{
+            groups: ReturnType<typeof createStartPoolReads>['groups'];
+            defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> | undefined;
+        }>;
         /** The one-request key it was sealed with for another Account's Machine; never this Account's own key. */
         requestKey?: ExternalActionInvocationMaterialV2;
     }>;
@@ -1791,32 +1795,38 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     catch { return failure('invalid_parameters'); }
     const foreignRunStart = foreignGuest && receivingMachineId && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
         && !isAttachedExecutionRunStartV1(binding.actionId, input);
+    const foreignReviewStart = foreignGuest && receivingMachineId && (encryptedReviewStart || plainScopedReview);
     const startPools = createStartPoolReads(account, params.signal, { authority: params.authority,
-        surface: params.invocation?.surface, actionCaller: params.invocation?.caller }, retainedRunStart?.runStartPools);
+        surface: params.invocation?.surface, actionCaller: params.invocation?.caller }, retainedRunStart?.runStartPools?.groups);
+    let preparedRunDefaults = retainedRunStart?.runStartPools?.defaultsByAgentTargetKey;
     if (foreignRunStart && !retainedRunStart) {
-        const start = readRecord(input);
-        const chosen = readRunConnectedServiceSelectionV1(start);
-        const agent = readBackgroundRunAgentTargetV1(start);
-        if (chosen.ok && chosen.bindings && agent) {
-            try {
-                const { modelId, modelSelection, teamCredentialModel, ...rest } = start;
-                const selectedModel = readRecord(modelSelection);
-                const picked = await startPools.selectBorrowedModel({ connectedServices: chosen.bindings,
-                    agentTargetKey: agent.key, machineId: receivingMachineId,
-                    modelId: typeof selectedModel.modelId === 'string' ? selectedModel.modelId
-                        : typeof modelId === 'string' ? modelId : undefined,
-                    otherModelSource: Boolean(selectedModel.providerConnectionId || selectedModel.source === 'team_resource' || teamCredentialModel) });
-                if (picked) {
-                    const defaultServiceIds = chosen.defaultServiceIds.filter(id => id !== picked.serviceId);
-                    const connectedServices = defaultServiceIds.length || Object.keys(picked.connectedServices.bindingsByServiceId).length
-                        ? picked.connectedServices : null;
-                    input = projectNativeJsonValueForTransport({ ...rest, connectedServices,
-                        connectedServicesDefaultServiceIds: defaultServiceIds, teamCredentialModel: picked.model });
-                }
-            } catch (error) {
-                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
-                return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+        try {
+            // The plain Full requester can spot an unsupported saved share before the receiver creates a Run.
+            const savedPoolSignIn = custody.accountMode === 'plain' && !scopedDetachedRunCandidate
+                ? custody.accessClass === 'full' ? 'refuse-shared' : 'defer'
+                : undefined;
+            const picked = await startPools.selectBorrowedModel(input, receivingMachineId, savedPoolSignIn);
+            preparedRunDefaults = picked.defaultsByAgentTargetKey;
+            if (picked.input) input = projectNativeJsonValueForTransport(picked.input);
+        } catch (error) {
+            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+            return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+        }
+    }
+    let borrowedReviewModel = Boolean(foreignReviewStart && retainedRunStart);
+    if (foreignReviewStart && !retainedRunStart) {
+        try {
+            const { prepareBorrowedInitialReviewModelV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+            const picked = await prepareBorrowedInitialReviewModelV1(input, { allowAttached: custody.accessClass === 'restricted',
+                selectBorrowedModel: selection => startPools.selectBorrowedModel(selection, receivingMachineId) });
+            preparedRunDefaults = picked.defaultsByAgentTargetKey;
+            if (picked.input) {
+                input = projectNativeJsonValueForTransport(picked.input);
+                borrowedReviewModel = true;
             }
+        } catch (error) {
+            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+            return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
         }
     }
     const restrictedWorkflowRequest = restrictedWorkflowCandidate ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
@@ -2331,10 +2341,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainGuestBackgroundStart
             ? { providers: plainDetachedProviderSignIns.providers } : plainDetachedProviderSignIns } : {}),
         ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}) });
-    if (params.sentRequest && !retainedRoot && !resent && (sealed.v === 2 || foreignRunStart)) {
+    const keepStartPools = foreignRunStart || borrowedReviewModel;
+    if (params.sentRequest && !retainedRoot && !resent && (sealed.v === 2 || keepStartPools)) {
         const requestKey = codecMaterial ?? transportMaterial;
         params.sentRequest.sent = { binding, input, envelope: sealed, ...(requestKey ? { requestKey } : {}),
-            ...(foreignRunStart ? { runStartPools: startPools.groups } : {}) };
+            ...(keepStartPools ? { runStartPools: { groups: startPools.groups, defaultsByAgentTargetKey: preparedRunDefaults } } : {}) };
     }
     const rootHandoff = params.movesSession?.handoff?.authorization.binding.handoffAdmission;
     const handoffAdmission = rootHandoff?.recap
@@ -2604,7 +2615,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             ? params.runResumeModelSelection : undefined;
                         runSignIns = await readBackgroundRunSignInsInContext(account,
                             resumeModelSelection ? { modelSelection: resumeModelSelection } : foreignRunStart ? input : params.input,
-                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, startPools.readPoolMember);
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, startPools.readPoolMember, preparedRunDefaults);
                     }
                     if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
                         const { content, omissions } = await prepareRestrictedRunStartContentV1(runInput, root.machineId,
@@ -2700,8 +2711,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }
                     if (!root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
                         const { readInitialReviewRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                        const reviewSignIns = await readInitialReviewRunSignInsInContext(account, params.input,
-                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, root.restrictedTarget === true);
+                        const reviewSignIns = await readInitialReviewRunSignInsInContext(account, input,
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, root.restrictedTarget === true,
+                            startPools.readPoolMember, preparedRunDefaults);
                         if (reviewSignIns) {
                             const { content, omissions } = await prepareRestrictedRunStartContentV1(reviewSignIns.selection, root.machineId,
                                 createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
@@ -3048,7 +3060,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...plainWorkflowSignIns, ...startContent };
                 } else {
                     const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-                    const start = plainScopedReview ? readInitialDetachedReviewEngineRunSelectionV1(params.input)?.selection : runInput;
+                    const start = plainScopedReview ? readInitialDetachedReviewEngineRunSelectionV1(input)?.selection : runInput;
                     const prepared = start && await prepareRestrictedRunStartContentV1(start, root.machineId,
                         createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
                     runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...plainDetachedProviderSignIns,

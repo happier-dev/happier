@@ -19,9 +19,10 @@ import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrie
 import { HappyError } from '@/utils/errors/errors';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { actionTargetUnavailable, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { presentRecordedApprovalFailure } from '@/components/tools/shell/approvals/approvalFailurePresentation';
@@ -32,6 +33,24 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('localizes a shared pool start refusal for the requester', async () => {
+        await preloadTranslations('fr');
+        const previous = getPreferredLanguage();
+        const poolName = 'Night Shift';
+        const failure = parseActionExecuteFailure(createSharedPoolRunSignInRefusalV1(poolName));
+        try {
+            setPreferredLanguageFromSettings('fr');
+            const reason = resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true });
+            expect(reason).toContain(poolName);
+            expect(reason).toMatch(/Choisis/);
+            expect(resolveActionExecutionFailureMessage(failure, 'Fallback', {
+                closedCodesOnly: true, detailsAudience: 'recipient',
+            })).not.toContain(poolName);
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
     it('localizes a read-only fixer refusal from standalone Review Apply', async () => {
         await preloadTranslations('de');
         const previous = getPreferredLanguage();

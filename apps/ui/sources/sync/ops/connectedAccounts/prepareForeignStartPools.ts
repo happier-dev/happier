@@ -1,8 +1,9 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { prepareBorrowedBackgroundRunModelV1, type SavedRunPoolSignInV1 } from '@happier-dev/protocol/execution/runs/borrowedPoolModelV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { readActiveConnectedAccountPoolMemberV4, type ActiveConnectedAccountPoolMemberV4, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { mergeTeamCredentialCatalogResourcesV1, selectActivePoolTeamModelV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 import { TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
@@ -78,28 +79,20 @@ export function createStartPoolReads(
         groups,
         readPoolMember,
         selectBorrowedPoolModel,
-        async selectBorrowedModel(input: Readonly<{
-            connectedServices?: ConnectedServiceBindingsV2 | null;
-            agentTargetKey: string;
-            machineId: string;
-            modelId?: string;
-            otherModelSource: boolean;
-        }>) {
-            const bindings = Object.entries(input.connectedServices?.bindingsByServiceId ?? {});
-            const shared = [];
-            for (const [serviceId, binding] of bindings) {
-                if (binding.source !== 'connected' || binding.selection !== 'group') continue;
-                const service = parseQualifiedPluginContributionKey(serviceId);
-                if (!service) continue;
-                const member = await readPoolMember({ service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId });
-                if (member?.kind === 'shared') shared.push({ serviceId, teamCredential: member.teamCredential });
-            }
-            if (!shared.length) return null;
-            if (shared.length !== 1 || input.otherModelSource) refuse('connected_account_not_lendable');
-            const { serviceId, teamCredential } = shared[0]!;
-            const model = await selectBorrowedPoolModel(teamCredential, { ...input, allowDirect: false });
-            return { model, serviceId, connectedServices: { v: 2 as const,
-                bindingsByServiceId: Object.fromEntries(bindings.filter(([key]) => key !== serviceId)) } };
+        async selectBorrowedModel(input: unknown, machineId: string, savedPoolSignIn?: SavedRunPoolSignInV1) {
+            return await prepareBorrowedBackgroundRunModelV1(input, {
+                readDefault: async (target, serviceIds) => {
+                    const { readAgentSignInDefaultsInContext } = await import('./lendConnectedAccounts');
+                    const key = buildBackendTargetKeyV2(target);
+                    const defaults = await readAgentSignInDefaultsInContext(account, [target], machineId, signal, 'local',
+                        serviceIds ? new Map([[key, serviceIds]]) : undefined);
+                    return defaults[key];
+                },
+                readPoolMember,
+                selectBorrowedPoolModel: (credential, agent, modelId) => selectBorrowedPoolModel(credential, {
+                    agentTargetKey: agent.key, machineId, modelId, allowDirect: false,
+                }),
+            }, savedPoolSignIn);
         },
     };
 }

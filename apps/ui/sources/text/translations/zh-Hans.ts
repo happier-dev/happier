@@ -10049,6 +10049,8 @@ export const zhHans: TranslationStructure = {
       inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {
+      sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+        `池“${pool}”正在使用他人与你共享的账号，本次启动无法使用该账号。请选择你自己的账号。`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
         `${agent} 在连接工具服务器时未能及时启动：${names}。请关闭没有响应的服务器，或重试。`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

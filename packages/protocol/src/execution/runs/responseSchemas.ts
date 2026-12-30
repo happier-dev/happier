@@ -295,6 +295,7 @@ export const ExecutionRunErrorSchema: z.ZodMiniObject<{
     failureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
     refusedTool: z.ZodMiniOptional<typeof ExecutionRunRefusedToolSchema>;
     finiteCommandFailure: z.ZodMiniOptional<typeof FiniteCommandFailureDetailsV1Schema>;
+    poolName: z.ZodMiniOptional<z.ZodMiniString<string>>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   code: z.string().check(z.minLength(1)),
   message: z.optional(z.string()),
@@ -307,6 +308,7 @@ export const ExecutionRunErrorSchema: z.ZodMiniObject<{
   failureCause: z.optional(ActionFailureCauseV1Schema),
   refusedTool: z.optional(ExecutionRunRefusedToolSchema),
   finiteCommandFailure: z.optional(FiniteCommandFailureDetailsV1Schema),
+  poolName: z.optional(z.string()),
 }));
 export type ExecutionRunError = z.infer<typeof ExecutionRunErrorSchema>;
 

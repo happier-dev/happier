@@ -59,7 +59,7 @@ import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/mac
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
-import { presentExecutionRunStartupUnavailable, presentModelChangeFailureCause, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunStartupUnavailable, presentModelChangeFailureCause, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSharedPoolSignInRefusal, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
@@ -303,6 +303,17 @@ export function describePresetArchiveShareRecordFailure(code: unknown, details: 
 
 type FailureMessageOptions = FailurePresentationOptions & Readonly<{ onQuestionHomeUnreachable?: () => void }>;
 
+export function describeConnectedAccountPoolRefusal(value: unknown): string | null {
+    const refusal = asRecord(value);
+    const pool = asRecord(refusal?.details)?.poolName;
+    if (!refusal || typeof pool !== 'string' || pool.length === 0) return null;
+    const sharedPool = presentSharedPoolSignInRefusal(refusal.errorCode, pool);
+    if (sharedPool) return sharedPool;
+    const reason = readFailureFallbackMessage(refusal) ?? presentSessionStartupFailureCause(refusal.errorCode)
+        ?? t('common.requestFailed');
+    return `“${pool}” · ${reason}`;
+}
+
 function readFailureMessage(value: unknown, options?: FailureMessageOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
@@ -355,6 +366,8 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const roleLeftOut = readRoleLeftOutV1(options?.detailsAudience === 'recipient' ? undefined : record.details);
     if (roleLeftOut) return t(`workflows.problem.roleLeftOut.${roleLeftOut.reason}`, { role: roleLeftOut.name });
     if (options?.detailsAudience !== 'recipient') {
+        const accountPool = describeConnectedAccountPoolRefusal(record);
+        if (accountPool) return accountPool;
         const details = asRecord(record.details);
         const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(details?.teamCredential).data;
         if (teamCredential && teamCredential.reasonCode === code) {

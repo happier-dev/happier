@@ -165,7 +165,7 @@ it('uses the guest’s lent Provider and prepares only the accounts sent for eac
     const providerKeys = await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
       async refs => new Map(refs.filter(ref => ref === keyRef).map(ref => [ref, { value: key, sendable: true }])));
     const choices = connectedServices ? [connectedServices] : [];
-    const pools = await readWorkflowRunPoolAccountsV1(choices, async pool => pool.groupId === 'named-pool' ? { kind: 'personal', accountId: 'pool-member' } : null);
+    const { personal: pools } = await readWorkflowRunPoolAccountsV1(choices, async pool => pool.groupId === 'named-pool' ? { kind: 'personal', accountId: 'pool-member' } : null);
     const accounts = listWorkflowRunLentAccountsV1(choices, pools).map((account): WorkflowRunSignInsV1['accounts'][number] => ({
       account,
       content: { kind: 'connectedService', authenticationModeId: 'manual', credentialRevision: `csr_${'a'.repeat(22)}`,

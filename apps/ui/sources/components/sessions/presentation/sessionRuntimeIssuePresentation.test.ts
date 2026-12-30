@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
     AGENT_STARTUP_FAILURE_PREVIEWS,
     REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS,
@@ -25,6 +25,15 @@ import { projectMachineActionRpcFailure } from '@happier-dev/protocol/actions/ex
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const KNOWN_CODE = 'native_agent_privileged_effect_authority_unavailable';
+
+it('names the refused shared Pool in both views of the failed Run', async () => {
+    await useLanguage('en');
+    const refused = ExecutionRunErrorSchema.parse({ code: 'connected_account_not_lendable', poolName: 'Main',
+        inputDispatch: 'not_attempted' });
+    const copy = t('session.startFailure.sharedPoolNotLendable', { pool: 'Main' });
+    expect(presentExecutionRunFailure(refused)?.message).toBe(copy);
+    expect(presentExecutionRunFailureSummary(refused)?.summary).toBe(copy);
+});
 
 it('names candidate tool servers when the Agent times out opening its conversation', async () => {
     await useLanguage('en');

@@ -10669,6 +10669,8 @@ localTailscale: {
       inputStopped: "未送信：ターンが停止されました",
     },
     startFailure: {
+      sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+        `プール「${pool}」は、誰かがあなたと共有しているアカウントを使っています。この起動にはそのアカウントを使えません。自分のアカウントを選んでください。`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
         `${agent} はツールサーバーへの接続中に時間内に起動できませんでした: ${names}。応答しないサーバーをオフにするか、もう一度お試しください。`,
       codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

@@ -6,6 +6,7 @@ import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/conn
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { CONNECTED_ACCOUNT_NOT_LENDABLE } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { describeToolPermissionRefusalV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -299,7 +300,10 @@ export function projectExecutionRunError(
   const code = ownCode === 'provider_endpoint_auth_required' && runtimeIssueV1?.source === 'auth_error'
     ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : ownCode;
   const finiteCommandFailure = readExecutionRunFiniteCommandFailure(ownCode, error);
+  const poolName = ownCode === CONNECTED_ACCOUNT_NOT_LENDABLE && error && typeof error === 'object'
+    && 'poolName' in error && typeof error.poolName === 'string' ? redactTranscriptSecrets(error.poolName) : undefined;
   return { code, message,
+    ...(poolName ? { poolName } : {}),
     ...(finiteCommandFailure ? { finiteCommandFailure } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(reason ? { details: { reason } } : {}),

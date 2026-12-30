@@ -1,6 +1,5 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { selectActivePoolTeamModelV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
-import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { getAgentCore } from '@happier-dev/agents';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
@@ -8,8 +7,6 @@ import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/con
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { ScmGitIdentitySchema } from '@happier-dev/protocol/scm/gitIdentity';
 import { prepareRestrictedRunStartContentV1, prepareRestrictedWorkflowStartContentV1, prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -105,43 +102,19 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       const { readRequesterPoolMember } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
       return readRequesterPoolMember(input, group);
     },
-    resolvePoolTeamModel: ({ teamId, resourceId }, target, modelId) => runWithServerHttpBaseUrl(serverHttpBaseUrl, async (): Promise<SessionModelSelectionV2 | ActionExecuteFailure> => {
-      const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode, effectAttempted: false as const });
-      const agentId = input.resolvedSessionAgent?.agentId ?? resolveBundledAgentIdFromContributionIdentity(target.identity);
-      if (!agentId) return refuse('provider_incompatible_with_agent');
-      const agentTargetKey = buildBackendTargetKeyV2(target);
-      const [{ acquireAuthoritativePluginRuntimeRegistryLease }, { createAccountServerActionDeps },
-        { readSessionTeamCredentialApplications }, { readSessionTeamCredentialResourceCatalog },
-        { SessionTeamCredentialBindingRejectedError }, { readTeamCredentialLaunchFailureCode }] = await Promise.all([
-        import('@/plugins/runtime/reload/runtimeLease'), import('@/api/accountServerActionDeps'),
-        import('@/session/services/sessionTeamCredentialProviderCatalog'), import('@/session/services/sessionTeamCredentialCatalog'),
-        import('@/api/session/sessionCreationInitialAccess'), import('@/session/services/sessionTeamCredentialLaunchError'),
-      ]);
-      const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir });
+    resolvePoolTeamModel: async (teamCredential, target, modelId) => {
+      const { selectCliPoolTeamModel } = await import('@/session/services/sessionTeamCredentialProviderCatalog');
       try {
-        const applications = readSessionTeamCredentialApplications({ lease, agentId, agentTargetKey });
-        if (!applications.length) return refuse('provider_incompatible_with_agent');
-        const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token });
-        if (!homeDomainAction) return refuse('provider_catalog_unavailable');
-        const resources = await readSessionTeamCredentialResourceCatalog({
-          homeDomainAction, applications, teamIds: [teamId], resourceIds: [resourceId], executionMachineId: machineId, signal,
-        });
-        const resource = resources.find(row => row.teamId === teamId && row.id === resourceId);
-        if (!resource) return refuse(teamCredentialRefusalCodeV1('access_removed'));
-        const selected = selectActivePoolTeamModelV1({ resource, agentTargetKey, modelId, allowDirect: true });
-        if (!selected.selection) return refuse(selected.errorCode);
-        const { kind: _kind, ...ref } = selected.selection;
+        const { kind: _kind, ...ref } = await selectCliPoolTeamModel({ ...input, allowDirect: true }, teamCredential, {
+          key: buildBackendTargetKeyV2(target), target, resolvedAgentId: input.resolvedSessionAgent?.agentId,
+        }, modelId);
         return { v: 2, updatedAt: 0, ref: { source: 'team_resource', ...ref } };
       } catch (error) {
-        signal?.throwIfAborted();
-        if (error instanceof SessionTeamCredentialBindingRejectedError) return refuse(teamCredentialRefusalCodeV1(error.reason));
-        const code = readTeamCredentialLaunchFailureCode(error);
-        if (code) return refuse(code);
+        const failure = parseActionExecuteFailure(error);
+        if (failure) return failure;
         throw error;
-      } finally {
-        await lease.release().catch(() => logger.infoFile('[API] Team model catalog lease cleanup failed'));
       }
-    }),
+    },
   });
   return prepared.ok ? { ...prepared, readRequesterRoles, requesterAgentReads,
     readRequesterAccountSettings: async () => (await readOperation()).readSnapshot()?.settings } : prepared;

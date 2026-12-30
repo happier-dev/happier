@@ -1,3 +1,15 @@
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { selectActivePoolTeamModelV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/compatibility/v1';
+import type { StoredCredentials } from '@/persistence';
 import type { ActionExecutorDeps, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import { RpcError } from '@happier-dev/protocol/rpc/errors';
 import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
@@ -16,8 +28,52 @@ import {
   type TeamCredentialProviderApplicationV1,
 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { isDirectCredentialResourceWithdrawn, readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
-import { createDirectCredentialWithdrawalError, projectTeamCredentialLaunchFailure, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
+import { createDirectCredentialWithdrawalError, projectTeamCredentialLaunchFailure, readTeamCredentialLaunchFailureCode, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
 import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
+
+/** Choose the model on the requester's active borrowed pool member, using the addressed Machine's offer. */
+export async function selectCliPoolTeamModel(
+  input: Readonly<{ credentials: StoredCredentials; serverHttpBaseUrl: string; machineId?: string;
+    signal?: AbortSignal; allowDirect: boolean }>,
+  { teamId, resourceId }: Readonly<{ teamId: string; resourceId: string }>,
+  { key: agentTargetKey, target, resolvedAgentId }: Readonly<{ key: string; target: AgentExecutionTargetV1; resolvedAgentId?: string }>,
+  modelId?: string,
+): Promise<TeamCredentialProviderModelSelectionV1> {
+  const { credentials, serverHttpBaseUrl, machineId, signal, allowDirect } = input;
+  const refuse = (errorCode: string): never => {
+    throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false });
+  };
+  return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+    try {
+      // The command authors a selection from declarations. The receiving Machine admits it against its runtime.
+      const agentId = resolvedAgentId ?? (allowDirect
+        ? resolveBundledAgentIdFromContributionIdentity(target.identity)
+        : resolveExecutionRunRuntimeBackendId(target));
+      if (!agentId) return refuse('provider_incompatible_with_agent');
+      const registry = readCurrentContributionRegistry();
+      const applications = projectTeamCredentialApplications(registry, agentTargetKey,
+        registry.agentDefinitionsById.get(agentId)?.definition.providerRequirements);
+      if (!applications.length) return refuse('provider_incompatible_with_agent');
+      const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
+      const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token });
+      if (!homeDomainAction) return refuse('provider_catalog_unavailable');
+      const resources = await readSessionTeamCredentialResourceCatalog({
+        homeDomainAction, applications, teamIds: [teamId], resourceIds: [resourceId], executionMachineId: machineId, signal,
+      });
+      const resource = resources.find(row => row.teamId === teamId && row.id === resourceId);
+      if (!resource) return refuse(teamCredentialRefusalCodeV1('access_removed'));
+      const selected = selectActivePoolTeamModelV1({ resource, agentTargetKey, modelId, allowDirect });
+      if (!selected.selection) return refuse(selected.errorCode);
+      return selected.selection;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof SessionTeamCredentialBindingRejectedError) return refuse(teamCredentialRefusalCodeV1(error.reason));
+      const code = readTeamCredentialLaunchFailureCode(error);
+      if (code) return refuse(code);
+      throw error;
+    }
+  });
+}
 
 /** Read the Home projection for the authored selection without opening a Provider binding. */
 export function createSessionTeamConfigOptionModelReader(
@@ -117,9 +173,17 @@ export function readSessionTeamCredentialApplications(input: Readonly<{
     agentId: string;
     agentTargetKey: string;
 }>, requirements = readLeasedAgentProviderRequirements(input)) {
-    const target = { agentTargetKey: input.agentTargetKey, acceptedProtocols: requirements?.acceptsProtocols ?? [] };
+    return projectTeamCredentialApplications(input.lease.registry.contributes, input.agentTargetKey, requirements);
+}
+
+function projectTeamCredentialApplications(
+    registry: Pick<ResolvedContributionRegistry, 'providersByContributionKey'>,
+    agentTargetKey: string,
+    requirements: AgentProviderRequirementsV1 | null | undefined,
+): TeamCredentialProviderApplicationV1[] {
+    const target = { agentTargetKey, acceptedProtocols: requirements?.acceptsProtocols ?? [] };
     return [
-        ...projectAgentProviderBrokerApplications({ ...target, registry: input.lease.registry.contributes }),
+        ...projectAgentProviderBrokerApplications({ ...target, registry }),
         ...projectCustomDirectTeamCredentialApplicationsV1(target),
     ];
 }

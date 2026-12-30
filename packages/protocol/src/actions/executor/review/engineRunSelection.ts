@@ -5,6 +5,8 @@ import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../
 import { readBackgroundRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1 } from '../../../workflows/workflowRunSignInsV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
+import type { prepareBorrowedBackgroundRunModelV1 } from '../../../execution/runs/borrowedPoolModelV1.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
 
 type EngineRunFields = Partial<Omit<ReviewEngineReviewerSelectionV1, 'kind' | 'engineId'>>
   & Readonly<{ connectedServices?: unknown; connectedServicesByBackendTargetKey?: unknown }>;
@@ -53,6 +55,23 @@ export function readInitialReviewEngineRunSelectionV1(input: unknown, { allowAtt
     runnerAgentTarget: reviewer.runnerAgentTarget, connectedServices: selection.connectedServices,
     modelId: selection.modelId, modelSelection: selection.modelSelection, teamCredentialModel: selection.teamCredentialModel });
   return { reviewer: choice, selection: { ...selection, cwd: reviewer.cwd ?? review.data.cwd } };
+}
+
+/** A direct Review carries the resolved Team model on its existing reviewer selection. */
+export async function prepareBorrowedInitialReviewModelV1(input: unknown, { allowAttached = false, selectBorrowedModel }: {
+  allowAttached?: boolean;
+  selectBorrowedModel(selection: NonNullable<ReturnType<typeof readInitialReviewEngineRunSelectionV1>>['selection']): ReturnType<typeof prepareBorrowedBackgroundRunModelV1>;
+}): Promise<Awaited<ReturnType<typeof prepareBorrowedBackgroundRunModelV1>>> {
+  const choice = readInitialReviewEngineRunSelectionV1(input, { allowAttached });
+  if (!choice) return { defaultsByAgentTargetKey: {} };
+  const picked = await selectBorrowedModel(choice.selection);
+  if (!picked.input) return picked;
+
+  const { reviewers, connectedServicesByBackendTargetKey, modelSelection, ...review } = readRecord(input);
+  const { modelSelection: authoredModel, ...reviewer } = readRecord(Array.isArray(reviewers) ? reviewers[0] : undefined);
+  const { connectedServices, teamCredentialModel } = picked.input;
+  return { ...picked, input: { ...review, reviewers: [{ ...reviewer, connectedServices, teamCredentialModel,
+    modelId: readRecord(teamCredentialModel).modelId }] } };
 }
 
 /** Selected Providers for a plain detached start, which cannot lend a personal Connected Account. */

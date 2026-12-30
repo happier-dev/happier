@@ -8804,6 +8804,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             inputStopped: "未傳送：目前輪次已停止",
           },
           startFailure: {
+            sharedPoolNotLendable: ({ pool }: { pool: string }) =>
+              `集區「${pool}」正在使用他人與你分享的帳號，本次啟動無法使用該帳號。請選擇你自己的帳號。`,
             mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
               `${agent} 在連線工具伺服器時未能及時啟動：${names}。請關閉沒有回應的伺服器，或再試一次。`,
             codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>

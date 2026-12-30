@@ -8,7 +8,7 @@ import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protoco
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef, QualifiedConnectedAccountPurposeBindingV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, readActiveConnectedAccountPoolMemberV4, type ActiveConnectedAccountPoolMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceCredentialReconnectCauseV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
@@ -54,10 +54,7 @@ import { selectConnectedServiceAuthGroupCandidate, resolveConnectedServiceAuthGr
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from './runs/materializeContract';
 import { ConnectedServiceSpawnNoEligibleMemberError } from './accountGroups/selection/ConnectedServiceSpawnNoEligibleMemberError';
 export { ConnectedServiceSpawnNoEligibleMemberError } from './accountGroups/selection/ConnectedServiceSpawnNoEligibleMemberError';
-import {
-  buildQualifiedConnectedAccountAuthGroupSwitchState,
-  readActiveTeamCredentialGroupMember,
-} from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
+import { buildQualifiedConnectedAccountAuthGroupSwitchState } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import {
   buildConnectedServiceAuthGroupSwitchStateFromAccountUsage,
   type AccountUsageStoreForAuthGroupSwitchState,
@@ -681,7 +678,8 @@ type DeferredTeamGroupMember = Readonly<{
 }>;
 
 type TeamGroupMemberAdmission = (input: Readonly<{
-  resource: NonNullable<ReturnType<typeof readActiveTeamCredentialGroupMember>>['teamCredential'];
+  resource: Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>['teamCredential'];
+  poolName: string;
   service: QualifiedConnectedAccountServiceRef;
   groupId: string;
 }>, soleSelection: boolean) => Promise<AdmittedTeamGroupMember | Readonly<{ deferred: true }>>;
@@ -689,6 +687,7 @@ type TeamGroupMemberAdmission = (input: Readonly<{
 async function resolveCredentialBindings(params: Readonly<{
   signal?: AbortSignal;
   admitTeamGroupMember?: TeamGroupMemberAdmission;
+  refuseSharedPoolMember?: (poolName: string) => never;
   agentId: CatalogAgentId;
   modelId?: string;
   credentials: StoredCredentials;
@@ -804,8 +803,11 @@ async function resolveCredentialBindings(params: Readonly<{
     if (group.members.length === 0) {
       throw new ConnectedServiceSpawnNoEligibleMemberError([], selection.serviceId);
     }
-    const teamMember = params.admitTeamGroupMember && readActiveTeamCredentialGroupMember(group);
-    if (teamMember && 'teamCredential' in teamMember) {
+    const teamMember = (params.refuseSharedPoolMember || params.admitTeamGroupMember) && readActiveConnectedAccountPoolMemberV4(group);
+    if (teamMember && teamMember.kind === 'shared') {
+      params.refuseSharedPoolMember?.(teamMember.poolName);
+    }
+    if (teamMember && teamMember.kind === 'shared' && params.admitTeamGroupMember) {
       const state = buildQualifiedConnectedAccountAuthGroupSwitchState({
         group, profiles: [], includeBorrowedForSelectionRead: true,
       });
@@ -838,7 +840,9 @@ async function resolveCredentialBindings(params: Readonly<{
           kind: 'resolution_unavailable', serviceId: selection.serviceId, groupId: selection.groupId,
         });
       }
-      const admittedTeamMember = await params.admitTeamGroupMember!({ resource: teamMember.teamCredential, service: qualifiedService, groupId: selection.groupId }, params.selections.length === 1);
+      const admittedTeamMember = await params.admitTeamGroupMember({
+        resource: teamMember.teamCredential, poolName: teamMember.poolName, service: qualifiedService, groupId: selection.groupId,
+      }, params.selections.length === 1);
       params.signal?.throwIfAborted();
       return 'deferred' in admittedTeamMember
         ? { deferredTeamGroupMember: { serviceId: selection.serviceId, groupId: selection.groupId } }
@@ -1492,6 +1496,7 @@ type SpawnAuthInput = Readonly<{
   candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   admitTeamGroupMember?: TeamGroupMemberAdmission;
+  refuseSharedPoolMember?: (poolName: string) => never;
   resolveQualifiedPurposeBindingSnapshot?: (
     bindings: ConnectedServicesBindingsV2,
   ) => AgentSpawnQualifiedPurposeBindingSnapshot | null;
@@ -1508,7 +1513,7 @@ type SpawnAuthAdmissionInput = Pick<SpawnAuthInput,
   'signal' | 'agentId' | 'modelId' | 'connectedServicesBindingsRaw' | 'materializationKey' |
   'credentials' | 'ownMachine' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
   'sessionId' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'credentialRefreshService' |
-  'resolveQualifiedPurposeBindingSnapshot' | 'allowQuotaExhaustedPoolLaunch' | 'admitTeamGroupMember'
+  'resolveQualifiedPurposeBindingSnapshot' | 'allowQuotaExhaustedPoolLaunch' | 'admitTeamGroupMember' | 'refuseSharedPoolMember'
 >;
 
 export type ConnectedServiceSpawnAdmission = NonNullable<Awaited<ReturnType<typeof admitConnectedServiceAuthForSpawn>>>;
@@ -1542,6 +1547,7 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
     qualifiedPurposeBindingSnapshot: authoredPurposeSnapshot,
     signal: params.signal,
     admitTeamGroupMember: params.admitTeamGroupMember,
+    refuseSharedPoolMember: params.refuseSharedPoolMember,
     ...(params.modelId ? { modelId: params.modelId } : {}),
     allowQuotaExhaustedPoolLaunch: params.allowQuotaExhaustedPoolLaunch,
     observeOnly: params.observeOnly,

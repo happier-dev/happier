@@ -11693,7 +11693,7 @@ export async function startDaemonSessionControlRuntime(
           const resolved = await withSessionAccountHome(context, () =>
             resolveConnectedServiceAuthForLaunch({
               ...input,
-              admitTeamGroupMember: context ? undefined : admitTeamGroupMember,
+              admitTeamGroupMember,
               activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot, context),
               ...(parentSessionId ? { sessionId: parentSessionId } : {}),
               activeServerDir:

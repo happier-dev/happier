@@ -2703,20 +2703,6 @@ async function prepareOriginalAccountAction(
     actionId, requestId, target: input.target } satisfies ExternalActionEncryptionBindingV2 : undefined;
   const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(actionId, input.input);
   const workflowPreparation = workflowPlacement?.kind === 'bound' ? workflowPlacement.workflowPreparation : undefined;
-  let plainDetachedProviderSignIns: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').readPlainDetachedStartProviderSignIns>>;
-  if (mode.mode === 'plain' && receiverMachineId && detachedMachine
-    && (scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
-    try {
-      const { readPlainDetachedStartProviderSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-      plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignIns({ credentials: input.credentials,
-        accountMode: mode.mode, serverHttpBaseUrl: homeUrl, custodianAccountId: detachedMachine.access?.custodian.accountId,
-        isCurrent, signal: input.signal }, actionId, input.input, receiverMachineId);
-      if (!await isCurrent()) return fail('requester_account_material_unavailable');
-    } catch (error) {
-      input.signal?.throwIfAborted();
-      return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.requester_provider_catalog');
-    }
-  }
   let runManagedDefaults: Awaited<ReturnType<typeof import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').loadScopedRunManagedDefaultsV1>> | undefined;
   if (scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
     const { loadScopedRunManagedDefaultsV1, SCOPED_RUN_DEFAULTS_UNAVAILABLE } =
@@ -2751,13 +2737,62 @@ async function prepareOriginalAccountAction(
       return parseActionExecuteFailure(error) ?? SCOPED_RUN_DEFAULTS_UNAVAILABLE;
     }
   }
+  let borrowedRunModel: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').prepareCliBorrowedBackgroundRunModel>> | undefined;
+  if ((foreign || scopedDetachedRun) && directDetachedMachineAction && !scopedController
+    && !input.executeOnRequester && !requesterRunTeamCredential && !automationCeiling
+    && input.credentials.credentialProvenance !== 'api_token' && receiverMachineId && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
+    try {
+      const { prepareCliBorrowedBackgroundRunModel } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+      borrowedRunModel = await phase('borrowed_run_model', () => prepareCliBorrowedBackgroundRunModel({ credentials: input.credentials,
+        accountMode: mode.mode, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal }, input.input, receiverMachineId,
+      readsPlainRequester ? 'refuse-shared' : undefined));
+    } catch (error) {
+      return projectRequesterSealFailure(error, input.signal);
+    }
+  }
+  let startInput = borrowedRunModel?.input ?? input.input;
+  let borrowedReviewModel: typeof borrowedRunModel;
+  if ((fullGuestReview || scopedReview) && receiverMachineId && !input.executeOnRequester && !automationCeiling
+    && input.credentials.credentialProvenance !== 'api_token') {
+    try {
+      const [{ prepareBorrowedInitialReviewModelV1 }, { prepareCliBorrowedBackgroundRunModel }] = await Promise.all([
+        import('@happier-dev/protocol/actions/executor/review/engineRunSelection'),
+        import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts'),
+      ]);
+      const review = await prepareBorrowedInitialReviewModelV1(input.input, {
+        allowAttached: false,
+        selectBorrowedModel: async selection => {
+          borrowedReviewModel = await prepareCliBorrowedBackgroundRunModel({ credentials: input.credentials,
+            accountMode: mode.mode, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal }, selection, receiverMachineId);
+          return borrowedReviewModel;
+        },
+      });
+      startInput = review.input ?? startInput;
+    } catch (error) {
+      return projectRequesterSealFailure(error, input.signal);
+    }
+  }
+  let plainDetachedProviderSignIns: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').readPlainDetachedStartProviderSignIns>>;
+  if (mode.mode === 'plain' && receiverMachineId && detachedMachine
+    && (scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
+    try {
+      const { readPlainDetachedStartProviderSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+      plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignIns({ credentials: input.credentials,
+        accountMode: mode.mode, serverHttpBaseUrl: homeUrl, custodianAccountId: detachedMachine.access?.custodian.accountId,
+        isCurrent, signal: input.signal }, actionId, startInput, receiverMachineId);
+      if (!await isCurrent()) return fail('requester_account_material_unavailable');
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.requester_provider_catalog');
+    }
+  }
   const plainGuestBackgroundStart = mode.mode === 'plain' && foreign
     && (restrictedWorkflow || scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1);
   let originalEnvelope = workflowPlacement?.kind === 'bound' ? workflowPlacement.retainedRoot?.envelope : undefined;
   if (!originalEnvelope) {
     // Requester execution keeps private input locally. Project the admission input
     // to JSON before either envelope codec so native optional fields can be absent.
-    const requestedInput = projectNativeJsonValueForTransport(input.executeOnRequester?.input ?? input.input);
+    const requestedInput = projectNativeJsonValueForTransport(input.executeOnRequester?.input ?? startInput);
     // The Session's key and grants are published on the Machine's accepted receipt, so a scoped start always asks for it.
     const envelopeInput = restrictedStart
       ? projectNativeJsonValueForTransport({ ...readRecord(requestedInput), observeSessionCommit: true,
@@ -3184,9 +3219,9 @@ async function prepareOriginalAccountAction(
           && isScopedReviewStartBindingV1(root);
         if (fullGuestReview || scopedReview || admittedRestrictedAttachedReview) {
           const { readInitialReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-          const choice = readInitialReviewEngineRunSelectionV1(input.input, { allowAttached: admittedRestrictedAttachedReview });
+          const choice = readInitialReviewEngineRunSelectionV1(startInput, { allowAttached: admittedRestrictedAttachedReview });
           if (choice) {
-            if (fullGuestReview && !choice.selection.runnerAgentTarget) return {
+            if (fullGuestReview && !choice.selection.runnerAgentTarget && !choice.selection.teamCredentialModel) return {
               ...fail('requester_agent_credential_isolation_unavailable'), error: 'Choose your own Agent sign-in to start this Review.',
             };
             const lender = { credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: root.custodianAccountId,
@@ -3196,7 +3231,7 @@ async function prepareOriginalAccountAction(
               import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts'), import('@/session/roles/roleSources'),
               import('@/session/creation/requesterAgentReads'), import('@happier-dev/protocol/prompts/roles/requesterRolesV1'),
             ]);
-            const signIns = await readBackgroundRunSignIns(lender, choice.selection, root.machineId);
+            const signIns = await readBackgroundRunSignIns(lender, choice.selection, root.machineId, borrowedReviewModel);
             const requesterReads = createRequesterAgentReads(lender);
             const { prepareCliRestrictedRunStartContent } = await import('@/session/creation/restrictedSessionStart');
             const { content, omissions } = await prepareCliRestrictedRunStartContent({ ...lender,
@@ -3263,7 +3298,7 @@ async function prepareOriginalAccountAction(
           const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
           runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
             serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId },
-            input.input, root.machineId));
+            startInput, root.machineId, borrowedRunModel));
         }
         if (encryptedForeignRun && resumesRun && input.runResumeReceipt) {
           const { runId } = readRecord(input.input);
@@ -3284,7 +3319,7 @@ async function prepareOriginalAccountAction(
             startEnvironments: [{ ...launch.environment, receipt: input.runResumeReceipt }] };
         } else if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !root.workflowActionOrigin) {
           const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
-          const launchInput = readRecord(input.input);
+          const launchInput = readRecord(startInput);
           const requesterReads = createRequesterAgentReads({ credentials: input.credentials,
             serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId });
           const launch = await phase('run_start_environment', () => requesterReads.prepareRunStartEnvironment(launchInput));
@@ -3483,7 +3518,7 @@ async function prepareOriginalAccountAction(
               runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...workflowChoices?.signIns, ...startContent };
             } else if (root.actionId === REVIEW_START_ACTION_ID_V1) {
               const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-              const choice = readInitialDetachedReviewEngineRunSelectionV1(input.input);
+              const choice = readInitialDetachedReviewEngineRunSelectionV1(startInput);
               const { prepareCliRestrictedRunStartContent } = await import('@/session/creation/restrictedSessionStart');
               const prepared = choice && await prepareCliRestrictedRunStartContent(startReads, createRequesterAgentReads(startReads), choice.selection);
               runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...plainDetachedProviderSignIns,
