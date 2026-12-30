@@ -3,8 +3,9 @@ import {
   WorkerKeptArtifactAddressV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString,
 } from '@happier-dev/plugin-sdk/protocol';
 
-import { TriageSourceReadSessionLinksResultV1Schema, type TriageEntryRefV1, type TriageSourceSessionLinksSliceV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageSourceReadSessionLinksResultV1Schema, type TriageDetailSurfaceInputV1, type TriageEntryRefV1, type TriageSourceSessionLinksSliceV1 } from '@happier-dev/triage-protocol/v1';
 import type { InternalTaskListProjection } from './listProjection.js';
+import { readDiscussionTaskBody } from '../ui/detail/formatDiscussionTaskBody.js';
 
 type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1ProtocolSchema.parse>;
 
@@ -31,7 +32,14 @@ const earlierResultSchema = defineProtocolObject({
 }, { policy: 'closed' });
 export type InternalTaskEarlierResultV1 = ReturnType<typeof earlierResultSchema.parse>;
 
+const discussionQuoteAuthorsSchema = defineProtocolArray(defineProtocolObject({
+  name: defineProtocolString({ minLength: 1 }),
+  accountId: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' }));
+
 export type InternalTaskDetailDataV1 = Readonly<{
+  /** Added for this viewer's mounted Notes surface from the admitted Discussion read. */
+  discussionQuoteAuthors?: ReturnType<typeof discussionQuoteAuthorsSchema.parse>;
   state?: string;
   notes?: string;
   access?: InternalTaskDetailAccessV1;
@@ -78,6 +86,7 @@ export function readInternalTaskDetailDataV1(
   const record = value as Record<string, unknown>;
   const pauseAccess = ResourceCallerAccessV1ProtocolSchema.safeParse(record.pauseAccess);
   const access = ResourceCallerAccessV1ProtocolSchema.safeParse(record.access);
+  const discussionQuoteAuthors = discussionQuoteAuthorsSchema.safeParse(record.discussionQuoteAuthors);
   const earlierResult = earlierResultSchema.safeParse(record.earlierResult);
   const sessionLinks = TriageSourceReadSessionLinksResultV1Schema.safeParse(record.sessionLinks);
   const links = readLinks(record.links);
@@ -110,6 +119,7 @@ export function readInternalTaskDetailDataV1(
     ...(typeof record.notes === 'string' ? { notes: record.notes } : {}),
     ...(pauseAccess.success ? { pauseAccess: pauseAccess.data } : {}),
     ...(access.success ? { access: access.data } : {}),
+    ...(discussionQuoteAuthors.success ? { discussionQuoteAuthors: discussionQuoteAuthors.data } : {}),
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
     ...(earlierResult.success ? { earlierResult: earlierResult.data } : {}),
@@ -118,6 +128,21 @@ export function readInternalTaskDetailDataV1(
     ...(attemptBinding?.success !== true ? {} : { claim: { attemptBinding: attemptBinding.data,
       ...(typeof claim?.claimedAt === 'number' ? { claimedAt: claim.claimedAt } : {}) } }),
   };
+}
+
+/** Pass only the identities used in the notes to the separately bundled native Task surface. */
+export function withInternalTaskDiscussionQuoteAuthors(
+  input: TriageDetailSurfaceInputV1,
+  accounts: ReadonlyMap<string, string> | undefined,
+): TriageDetailSurfaceInputV1 {
+  const data = input.detailData;
+  if (!accounts?.size || !data || typeof data !== 'object' || !('notes' in data) || typeof data.notes !== 'string') return input;
+  const names = new Set(readDiscussionTaskBody(data.notes).quotes.map(quote => quote.author));
+  const discussionQuoteAuthors = [...names].flatMap(name => {
+    const accountId = accounts.get(name);
+    return accountId === undefined ? [] : [{ name, accountId }];
+  });
+  return discussionQuoteAuthors.length === 0 ? input : { ...input, detailData: { ...data, discussionQuoteAuthors } };
 }
 
 export function projectInternalTaskExactListEntryV1(

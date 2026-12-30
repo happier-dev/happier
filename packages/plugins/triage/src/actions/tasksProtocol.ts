@@ -46,6 +46,7 @@ const TriageTaskDraftDiscussionOriginV1Schema = defineProtocolObject({
     quotes: defineProtocolArray(defineProtocolObject({
         messageId: defineProtocolString({ minLength: 1 }),
         author: defineProtocolString(),
+        authorAccountId: defineProtocolString({ minLength: 1 }).optional(),
         text: defineProtocolString(),
     }, { policy: 'closed' }), { minItems: 1 }),
 }, { policy: 'closed' });

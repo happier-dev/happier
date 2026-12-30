@@ -48,7 +48,7 @@ import type {
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
-import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { readInternalTaskDetailDataV1, withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
@@ -1812,7 +1812,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           <TriageEvidenceDisclosureProvider disclosure={evidenceDisclosure}>
             <TargetedSurface
               surface={lookup.surface}
-              input={detail.input}
+              input={isInternalTaskReferenceV1(row.entryRef)
+                ? withInternalTaskDiscussionQuoteAuthors(detail.input, task.linkedDiscussion?.read?.quoteAuthorAccounts)
+                : detail.input}
               // A task's source detail is its Notes chapter: one reading line while it loads (delta check 38).
               {...(isTask ? { size: 'line' as const } : {})}
             // Remounts on entry and on connection, and on nothing else: a refresh
@@ -1867,7 +1869,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const headerInTask = props.pushed === true && openTask !== null;
   // While the Publish step is open its bar holds the page's actions.
   const publishTask = publishing && openTask !== null;
-  const taskDiscussion = isTask ? props.exactRead?.taskFields?.discussion : undefined;
   const headerContents = (
     <>
       <TriageDetailHeaderView
@@ -1888,7 +1889,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onLoadMoreLinkedSessions: sessionSelection.onLoadMore,
         } : {})}
       />
-      {taskDiscussion == null ? null : <TriageTaskDiscussionLink discussion={taskDiscussion} />}
+      {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionLink discussion={task.linkedDiscussion} />}
 
       {pinned || publishTask ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}

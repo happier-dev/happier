@@ -96,6 +96,9 @@ import { CORE_COLLECTION_ADD_MENU_HOST } from '@/components/ui/lists/collection/
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
+import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
+import { useSurfaceContext } from '@happier-dev/plugin-ui';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import { SetupBlockGrid } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import type { DictationButtonProps, StatusCellProps, VoiceMarkArtProps, SetupBlockTileProps, SetupBlockGridProps } from '@happier-dev/plugin-ui';
@@ -546,6 +549,19 @@ const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
     lastLook: createDatabaseStatsLastLook,
 });
 
+type PluginAvatarPresentation = Parameters<NonNullable<PluginUiPresentationHost['renderAvatar']>>[0];
+
+function PluginAccountAvatar({ accountId, ...input }: PluginAvatarPresentation & { accountId: string }) {
+    const { accountScope } = useSurfaceContext();
+    const accountIds = React.useMemo(() => accountScope ? [accountId] : [], [accountScope, accountId]);
+    const actors = useHomeAccountProfiles(accountScope?.serverId, accountIds, accountScope?.accountId);
+    const avatar = resolveAccountActorAvatar(
+        { serverId: accountScope?.serverId ?? '', accountId }, actors.get(accountId), accountScope ?? null,
+    );
+    return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={input.size} accessibilityLabel={input.name}
+        supporter={('supporter' in avatar && avatar.supporter) || input.supporter} testID={input.testID} />;
+}
+
 function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDirection) {
     return Object.freeze({
     useScmFileViewed,
@@ -768,8 +784,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderQRCode(input: Readonly<{ data: string; size: number; testID?: string }>) {
         return <PluginUiPrivateQRCode data={input.data} size={input.size} testID={input.testID} />;
     },
-    /** A person's mark through the one avatar owner: the generated mark with its monogram, by name. */
-    renderAvatar(input: Readonly<{ name: string; size: number; supporter?: boolean; testID?: string }>) {
+    /** The App's Account face or its name-based mark. */
+    renderAvatar(input: PluginAvatarPresentation) {
+        if (input.accountId !== undefined) return <PluginAccountAvatar {...input} accountId={input.accountId} />;
         return <Avatar id={input.name} title size={input.size} accessibilityLabel={input.name} supporter={input.supporter} testID={input.testID} />;
     },
     });

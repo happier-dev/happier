@@ -1598,7 +1598,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         // The Task is read by others and by agents, where "You" would be somebody else: the writer stands there by name.
         const prepared = prepareSelection(selected, (accountId) => {
             const own = accountId === props.scope.accountId ? participantProfiles.accounts.get(accountId) : undefined;
-            return (own && resolveAccountActorWrittenName(own)) ?? resolveAccountLabel(accountId);
+            if (accountId !== props.scope.accountId) return resolveAccountLabel(accountId);
+            return (own && resolveAccountActorWrittenName(own)) ?? resolveAccountActorWrittenName(viewer);
         });
         if (!prepared) return false;
         try {
@@ -1608,7 +1609,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     serverId: prepared.source.serverId,
                     discussionId: prepared.source.discussionId,
                     ...(discussionTitleForDraft == null ? {} : { title: discussionTitleForDraft }),
-                    quotes: prepared.entries.map(({ id, label, text }) => ({ messageId: id, author: label, text })),
+                    quotes: prepared.entries.map(({ id, label, text, authorAccountId }) => ({
+                        messageId: id, author: label, text,
+                        ...(authorAccountId === undefined ? {} : { authorAccountId }),
+                    })),
                 } },
             }, { retainEffectResult: true });
             if (result.ok && result.result && typeof result.result === 'object'
@@ -1618,7 +1622,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         if (taskExecution.isCurrent()) Modal.alert(t('common.error'), t('session.collaboration.discussion.selection.makeTaskError'));
         return false;
-    }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, taskDetailsTarget, taskExecution.execute, taskExecution.isCurrent]);
+    }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, taskDetailsTarget, taskExecution.execute, taskExecution.isCurrent, viewer]);
     const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[]>(() => [
         ...(canAskAgent ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: !canMakeTask, onPress: askAgentAboutSelection }] : []),
         ...(canMakeTask ? [{ testID: 'session-discussion-selection-make-task', label: t('session.collaboration.discussion.selection.makeTask'), icon: 'list-checks' as const, primary: true, onPress: makeTaskFromSelection }] : []),

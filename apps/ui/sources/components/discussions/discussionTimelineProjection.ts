@@ -71,6 +71,7 @@ export function projectDiscussionMessageReferences(
   labels: DiscussionParticipantLabels & Readonly<{
     task?: (entry: TriageEntryRefV1) => string | null;
     omitTask?: (entry: TriageEntryRefV1) => boolean;
+    taskText?: (entry: TriageEntryRefV1) => string | undefined;
     omitTextAt?: number;
   }> = {},
   mode?: Parameters<typeof readDiscussionMessagePartsV1>[1],
@@ -138,6 +139,8 @@ export function projectDiscussionMessageReferences(
       }
       if (part.t === 'triage_entry') {
         if (labels.omitTask?.(part.entry)) return '';
+        const taskText = labels.taskText?.(part.entry);
+        if (taskText !== undefined) return taskText;
         const label = labels.task?.(part.entry) ?? (isInternalTaskReferenceV1(part.entry)
           ? t('session.collaboration.discussion.quote.task') : 'Triage');
         entries.push({

@@ -16,11 +16,11 @@ import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-d
 import type { PluginUiDataClient, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
-  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TriageSourceDescriptorV1Schema,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TriageDetailSurfaceInputV1Schema, TriageSourceDescriptorV1Schema,
   type TriageTaskCapabilitiesV1, type TriageTaskFieldV1, type TriageTaskFieldsV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { testkitEntryRef, testkitObservation } from '../../corpus/testkit/observations.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
-import { TriageCreateTaskActionInputV1Schema, TriageEditTaskActionInputV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../actions/tasksProtocol.js';
+import { TriageCreateTaskActionInputV1Schema, TriageEditTaskActionInputV1Schema, TriageTaskDraftV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../actions/tasksProtocol.js';
 import { TriageListEntriesInputV1Schema } from '../../actions/listEntriesProtocol.js';
 import type { TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
@@ -34,6 +34,9 @@ import { TriageEntryActionControls } from '../header/entryActionControls.js';
 import { TriageTaskStory } from './taskStory.js';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
 import { internalTaskRef } from '../../internalTasks/source.js';
+import { InternalTaskDetail } from '../../internalTasks/detail.js';
+import { withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
+import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
@@ -1121,7 +1124,7 @@ it('keeps message context and an optional Session link through create, and shows
 it('lets a person leave out and put back Discussion quotes before saving them with their own notes', async () => {
   const source = createTriageSourceV1Fixture();
   const originDiscussion = { serverId: 'home-a', discussionId: 'discussion-a', title: 'Release checklist', quotes: [
-    { messageId: 'one', author: 'Alice', text: 'First line\n> **quoted Markdown**' },
+    { messageId: 'one', author: 'Alice', authorAccountId: 'my-account', text: 'First line\n> **quoted Markdown**' },
     { messageId: 'three', author: 'Bob', text: 'Second quote' },
   ] };
   const writes: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
@@ -1132,9 +1135,10 @@ it('lets a person leave out and put back Discussion quotes before saving them wi
       configured: source.configuredInstance, sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
       displayLabel: 'Engineering',
     }]} sourcesLoaded sourcesUnavailableReason={null}
-      draft={{ title: 'Editable title', body: 'Own notes', originDiscussion }}
+      draft={TriageTaskDraftV1Schema.parse({ title: 'Editable title', body: 'Own notes', originDiscussion })}
       onApplied={async () => undefined} onClose={() => undefined} />),
     surfaceContext: createSurfaceContextFixture({
+      accountScope: { serverId: 'home-a', accountId: 'my-account' },
       targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create', false,
         ['title', 'body', 'discussion']),
     }),
@@ -1146,6 +1150,8 @@ it('lets a person leave out and put back Discussion quotes before saving them wi
     } },
   });
   mounted.push(fixture);
+  expect(document.body.textContent).toContain('You');
+  expect(document.body.textContent).not.toContain('Alice');
   expect(document.body.textContent).toContain('Second quote');
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave out what Bob said' })); });
   expect(document.body.textContent).not.toContain('Second quote');
@@ -1161,6 +1167,64 @@ it('lets a person leave out and put back Discussion quotes before saving them wi
     title: 'Editable title', body: '> **Alice**\n>\n> First line\n> > **quoted Markdown**\n\nOwn notes',
     discussion: { serverId: 'home-a', discussionId: 'discussion-a' },
   }]);
+});
+
+it.each(['readable', 'ambiguous', 'denied'] as const)('shows saved quote faces using the same linked Discussion read (%s)', async (access) => {
+  const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const entryRef = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal' });
+  const observation = testkitObservation({ sourceInstanceId: instance.instance.sourceInstanceId });
+  const row = foldTriageListWindow({ observations: [{ ...observation, entryRef }], lanes: [],
+    configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
+    lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1_000 }).rows[0]!;
+  const discussion = { serverId: 'home-a', discussionId: 'thread-1' };
+  const notes = '> **Alice**\n>\n> One\n\n> **Bob**\n>\n> Two\n\n> **bob**\n>\n> Three';
+  const exact = createTriageSourceV1Fixture().detailInput;
+  const launchInput = TriageDetailSurfaceInputV1Schema.parse({ ...exact, instance,
+    observation: { ...exact.observation, entryRef }, detailData: { state: 'unstarted', notes } });
+  const actions: string[] = [];
+  function Faces({ children }: { children: React.ReactNode }) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host,
+      renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} />,
+    }}>{children}</PluginUiPresentationHostProviderInternal>;
+  }
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'saved-discussion-quotes', mountNonce: access },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(context => <Faces>
+      <TriageEditTaskScope row={row} instance={instance} disabled={false}
+        taskFields={{ discussion }} onApplied={async () => undefined}>
+        {({ linkedDiscussion }) => <>
+          {linkedDiscussion && <TriageTaskDiscussionLink discussion={linkedDiscussion} />}
+          <InternalTaskDetail {...context}
+            launchInput={withInternalTaskDiscussionQuoteAuthors(launchInput, linkedDiscussion?.read?.quoteAuthorAccounts)} />
+        </>}
+      </TriageEditTaskScope>
+    </Faces>),
+    surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: discussion.serverId, accountId: 'alice-id' },
+      targetedContributions: targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'edit', false, ['discussion']) }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: ({ action }) => {
+      if (typeof action === 'string') actions.push(action);
+      if (action === 'discussion.get') {
+        if (access === 'denied') throw new Error('Discussion unavailable to this viewer');
+        return { discussion: { title: 'Release checklist', capabilities: { postMessages: true }, participantAccounts: [
+          { v: 1, accountId: 'alice-id', profile: { name: 'Alice' } },
+          { v: 1, accountId: 'bob-id', profile: { name: 'Bob' } },
+          ...(access === 'ambiguous' ? [{ v: 1, accountId: 'other-alice', profile: { name: 'Alice' } }] : []),
+        ] } };
+      }
+      throw new Error(`Unexpected action ${action}`);
+    } },
+  });
+  mounted.push(fixture);
+  await fixture.findByRole('link', { name: access === 'denied' ? 'A Discussion' : 'Release checklist' });
+  await expect(fixture.getByText(access === 'readable' ? 'You' : 'Alice')).resolves.toBeDefined();
+  await expect(fixture.getByText(access === 'readable' ? 'Face: alice-id' : 'Face: Alice')).resolves.toBeDefined();
+  await expect(fixture.getByText(access === 'denied' ? 'Face: Bob' : 'Face: bob-id')).resolves.toBeDefined();
+  await expect(fixture.getByText('Face: bob')).resolves.toBeDefined();
+  expect(actions).toEqual(['discussion.get']);
 });
 
 type NativeTaskTest = Readonly<{

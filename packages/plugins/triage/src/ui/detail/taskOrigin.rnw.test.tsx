@@ -16,7 +16,7 @@ import { TRIAGE_ACCOUNT_RESOURCES } from '../../accountDefinition.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import { setTaskOriginError, setTaskOriginReview } from '../../corpus/marks/setPinned.js';
 import { TriageTaskOrigin, TriageTaskOriginLink } from './taskOrigin.js';
-import { TriageTaskDiscussionLink, useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
+import { TriageTaskDiscussionLink, useTaskDiscussion, useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -299,7 +299,10 @@ it.each([
   const fixture = await createPluginUiTestkit({
     identity: { instanceId: 'task-discussion', mountNonce: serverId },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-    surface: defineUiSurface(() => <TriageTaskDiscussionLink discussion={{ serverId, discussionId: 'thread-1' }} />),
+    surface: defineUiSurface(() => {
+      const discussion = useTaskDiscussion({ serverId, discussionId: 'thread-1' });
+      return discussion === undefined ? null : <TriageTaskDiscussionLink discussion={discussion} />;
+    }),
     surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'sarah' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: {
@@ -322,7 +325,8 @@ it('links one Discussion, replaces it in one press and unlinks it, reading the l
   let lists = 0;
   function Linked() {
     const [discussion, setDiscussion] = React.useState<TriageTaskFieldsV1['discussion']>({ serverId: 'fixture-home', discussionId: 'falling' });
-    const discussionDirectory = useTriageTaskDiscussionDirectory(discussion);
+    const linked = useTaskDiscussion(discussion);
+    const discussionDirectory = useTriageTaskDiscussionDirectory(discussion, linked);
     return <PropertyList presentation="pills" items={projectTriageTaskPropertiesV1({
       fields: ['discussion'], values: { discussion: discussion ?? null }, candidates: new Map(), text,
       ...(discussionDirectory === undefined ? {} : { discussionDirectory }),

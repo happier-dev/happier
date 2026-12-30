@@ -1,30 +1,56 @@
 import * as React from 'react';
 import { HappierText, HappierTextLinkButton, Row, Text, usePluginHostApi, usePluginTheme, usePluginTranslation, useSurfaceContext, type PropertyChoice, type PropertyChoiceDirectory } from '@happier-dev/plugin-ui';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
+import { formatDiscussionTaskQuoteAuthor } from './formatDiscussionTaskBody.js';
 
 type TaskDiscussion = NonNullable<TriageTaskFieldsV1['discussion']>;
 
+type TaskDiscussionRead = Readonly<{
+  title: string | null;
+  canPost: boolean;
+  quoteAuthorAccounts: ReadonlyMap<string, string>;
+}>;
+
+export type TriageLinkedTaskDiscussion = Readonly<{ address: TaskDiscussion; read: TaskDiscussionRead | null }>;
+
 /** The linked Discussion as this viewer can read it on this Home. */
-function useTaskDiscussion(discussion: TaskDiscussion | null) {
+export function useTaskDiscussion(discussion: TriageTaskFieldsV1['discussion']): TriageLinkedTaskDiscussion | undefined {
   const host = usePluginHostApi();
   const homeServerId = useSurfaceContext().accountScope?.serverId;
-  const discussionId = discussion !== null && discussion.serverId === homeServerId ? discussion.discussionId : null;
+  const discussionId = discussion?.serverId === homeServerId ? discussion?.discussionId ?? null : null;
   const [read, setRead] = React.useState<{
-    host: typeof host; discussionId: string; title: string | null; canPost: boolean;
+    host: typeof host; discussionId: string; result: TaskDiscussionRead;
   } | null>(null);
+  const current = read?.host === host && read.discussionId === discussionId ? read.result : null;
+  if (read !== null && current === null) setRead(null);
   React.useEffect(() => {
     if (discussionId === null) return;
     const controller = new AbortController();
     void host.executeAction('discussion.get', { discussionId }, { signal: controller.signal }).then(result => {
       if (!controller.signal.aborted && !isPluginActionApprovalRequestCreated(result)) {
-        setRead({ host, discussionId, title: result.discussion.title, canPost: result.discussion.capabilities.postMessages });
+        const candidates = new Map<string, string | null>();
+        for (const actor of result.discussion.participantAccounts ?? []) {
+          const label = classifyAccountActorLabelV1(actor, false);
+          if (label.kind !== 'profile') continue;
+          const name = formatDiscussionTaskQuoteAuthor(label.label);
+          if (!candidates.has(name) || candidates.get(name) === actor.accountId) candidates.set(name, actor.accountId);
+          else candidates.set(name, null);
+        }
+        const quoteAuthorAccounts = new Map<string, string>();
+        for (const [name, accountId] of candidates) {
+          if (accountId !== null) quoteAuthorAccounts.set(name, accountId);
+        }
+        setRead({ host, discussionId, result: { title: result.discussion.title,
+          canPost: result.discussion.capabilities.postMessages, quoteAuthorAccounts } });
       }
     }).catch(() => undefined);
     return () => controller.abort();
   }, [host, discussionId]);
-  return read?.host === host && read.discussionId === discussionId ? read : null;
+  return React.useMemo(() => discussion == null ? undefined : { address: discussion, read: current },
+    [discussion, current]);
 }
 
 /** The Discussions a Happier task can be linked to: the viewer's own list on this Home, read when the picker opens. */
@@ -39,11 +65,11 @@ export type TriageTaskDiscussionDirectoryV1 = Readonly<{
 /** `undefined` says this task keeps no Discussion link that can be changed here. */
 export function useTriageTaskDiscussionDirectory(
   discussion: TriageTaskFieldsV1['discussion'],
+  linked: TriageLinkedTaskDiscussion | undefined,
 ): TriageTaskDiscussionDirectoryV1 | undefined {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const serverId = useSurfaceContext().accountScope?.serverId;
-  const linked = useTaskDiscussion(discussion ?? null);
   const [page, setPage] = React.useState<Readonly<{ status: 'loading' | 'ready' | 'failed'; choices: readonly PropertyChoice[]; next: string | null }>>(FIRST_PAGE);
   const reading = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => reading.current?.abort(), [host, serverId]);
@@ -59,7 +85,7 @@ export function useTriageTaskDiscussionDirectory(
     }).catch(() => { if (!controller.signal.aborted) setPage(current => ({ ...current, status: 'failed' })); });
   }, [host, text]);
   return React.useMemo(() => discussion === undefined || serverId === undefined ? undefined : {
-    serverId, title: linked?.title ?? null, canPost: linked?.canPost ?? false, choices: page.choices,
+    serverId, title: linked?.read?.title ?? null, canPost: linked?.read?.canPost ?? false, choices: page.choices,
     state: {
       onOpen: () => read(null),
       status: page.status === 'failed' ? 'unavailable' as const : page.status === 'loading' && page.choices.length > 0 ? 'ready' as const : page.status,
@@ -78,11 +104,11 @@ const FIRST_PAGE = Object.freeze({ status: 'loading' as const, choices: Object.f
  * Where a task came from, under its name, and the way back there. The task keeps only its address, so its name is read with this reader's own
  * access; whoever may not read it sees that there is one, and the Discussion's page says the rest.
  */
-export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: TaskDiscussion }>) {
+export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: TriageLinkedTaskDiscussion }>) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
-  const { serverId, discussionId } = discussion;
-  const title = useTaskDiscussion(discussion)?.title ?? null;
+  const { serverId, discussionId } = discussion.address;
+  const title = discussion.read?.title ?? null;
   const theme = usePluginTheme();
   const name = title ?? text('plugins.triage.tasks.unnamedDiscussion', 'A Discussion');
   // Only the Discussion's name is the link; the words around it stand where the language puts them.

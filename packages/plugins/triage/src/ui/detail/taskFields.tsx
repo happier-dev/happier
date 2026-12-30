@@ -28,7 +28,7 @@ import { useTriageTaskCommit, useTriageTaskWriteState, type TaskEditRead } from 
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
 import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, projectTriageTaskInventoryRelationsV1, readTriageTaskShareRefV1, taskRelationReadFailed, type TriageTaskRelationReadV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
-import { useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
+import { useTaskDiscussion, useTriageTaskDiscussionDirectory, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
 import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
@@ -61,6 +61,8 @@ export const TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1 = 'triage-task-text-editor';
 export const TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1 = 'triage-task-draft-title';
 export const TRIAGE_TASK_DRAFT_CREATE_TEST_ID_V1 = 'triage-task-draft-create';
 /** The draft fills its pane: its document scrolls and its Create stays pinned at the foot. */
+/** What was said stands off the title it is about. */
+const TASK_DRAFT_QUOTES_STYLE = { paddingTop: 12 } as const;
 const TASK_DRAFT_FILL_STYLE = Object.freeze({ flex: 1, minHeight: 0 });
 /** Cancel and Create end the foot's line, on whichever line they stand. */
 const TASK_DRAFT_ACTIONS_STYLE = Object.freeze({ marginLeft: 'auto' as const, maxWidth: '100%' as const });
@@ -342,8 +344,8 @@ export function TriageCreateTaskFields(props: Readonly<{
     </Stack>}
   </Stack>;
   // What was said, under who said it, stands between the title and the person's own notes, as it is saved.
-  const discussionQuotes = originDiscussion === undefined ? null : <Stack gap="medium">
-    {keptQuotes.map(quote => <TriageDiscussionQuote key={quote.messageId} author={quote.author} words={quote.text}
+  const discussionQuotes = originDiscussion === undefined ? null : <Stack gap="large" style={TASK_DRAFT_QUOTES_STYLE}>
+    {keptQuotes.map(quote => <TriageDiscussionQuote key={quote.messageId} author={quote.author} authorAccountId={quote.authorAccountId} words={quote.text}
       trailing={<IconButton icon={<Icon name="close" size="small" tone="secondary" />} disabled={write.busy}
         accessibilityLabel={text('plugins.triage.tasks.draft.leaveOutQuote', 'Leave out what {author} said', { author: quote.author })}
         onPress={() => setLeftOut(previous => new Set([...previous, quote.messageId]))} />} />)}
@@ -1032,6 +1034,7 @@ export type TriageTaskRelationChapterV1 = Readonly<{
 
 /** Where the detail places a task's parts (lab t1: status leads the action row, relations are chapters). */
 export type TriageEditTaskPlacementV1 = Readonly<{
+  linkedDiscussion?: TriageLinkedTaskDiscussion;
   /**
    * What the entry is, leading its one action row: a task's Status button (a menu of the source's own workflow), then
    * its properties as pills (polish-1130 §2: Assignee, Labels…), each opening its own picker; for an entry that is not
@@ -1245,7 +1248,9 @@ export function TriageEditTaskScope(props: Readonly<{
     return { kind: taskInventory.failed || inventoryRelations.invalid.has(key) ? 'failed' : 'unavailable' };
   }
   const labelTones = useTriageTaskLabelTones(snapshot?.labelColors, props.onApplied);
-  const discussionDirectory = useTriageTaskDiscussionDirectory(isTask ? values?.discussion : undefined);
+  const discussion = isTask ? values?.discussion : undefined;
+  const discussionLink = useTaskDiscussion(discussion);
+  const discussionDirectory = useTriageTaskDiscussionDirectory(discussion, discussionLink);
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
   const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1),
@@ -1263,7 +1268,7 @@ export function TriageEditTaskScope(props: Readonly<{
     && resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'edit') !== undefined;
   // The same provider tree on every path, so a read that lands never remounts the detail under it.
   const place = (placement: TriageEditTaskPlacementV1, facts: TriageStoryFactsV1 | null) => (
-    <TriageStoryFactsProvider value={facts}>{props.children(placement)}</TriageStoryFactsProvider>
+    <TriageStoryFactsProvider value={facts}>{props.children({ ...placement, linkedDiscussion: discussionLink })}</TriageStoryFactsProvider>
   );
   // The entry's state as a read-only pill, led by its lifecycle glyph from the one glyph owner the row marks use (open,
   // merged…): what a pull request leads with, and a task whose source offers no Status control (delta check 31).

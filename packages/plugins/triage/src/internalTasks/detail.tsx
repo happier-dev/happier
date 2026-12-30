@@ -32,10 +32,8 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   const taskKey = JSON.stringify([collisionScope, taskId]);
   const ownerAccountId = input === null || collisionScope === 'personal' ? undefined
     : internalTaskOwnerAccountIdV1(input.observation.entryRef, '') ?? undefined;
-  const admittedDetail = React.useMemo(() => {
-    const parsed = readInternalTaskDetailDataV1(input?.detailData);
-    return parsed?.state !== undefined ? parsed : null;
-  }, [input?.detailData]);
+  const detailData = React.useMemo(() => readInternalTaskDetailDataV1(input?.detailData), [input?.detailData]);
+  const admittedDetail = detailData?.state === undefined ? null : detailData;
   const sourceUpdatedAtMs = input?.observation.sourceUpdatedAtMs ?? null;
   const snapshotVersion = input?.observation.snapshot.version ?? null;
   const [read, setRead] = React.useState<Readonly<{ host: typeof host; taskKey: string; task: Task | null; failed: boolean; reason?: string }> | null>(null);
@@ -82,7 +80,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
     {/* The last good read stays; a failed refresh over it is one quiet line, not an error card above the notes. */}
     {failed ? <Status tone="warning" label={text('plugins.triage.internal.unavailable', 'This task could not be read')} /> : null}
     {detail.notes?.trim()
-      ? <InternalTaskNotes notes={detail.notes} />
+      ? <InternalTaskNotes notes={detail.notes} discussionQuoteAuthors={detailData?.discussionQuoteAuthors} />
       // No notes yet: one quiet line where they will go (the Notes pencil writes them), never an empty chapter. A
       // View-only reader cannot add any, so for them the chapter simply holds nothing.
       : access === 'view' ? null
@@ -93,11 +91,16 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
 }
 
 /** A task made from a Discussion leads with what was said there, each under who said it; the rest are its notes. */
-function InternalTaskNotes({ notes }: Readonly<{ notes: string }>): React.ReactElement {
+function InternalTaskNotes({ notes, discussionQuoteAuthors }: Readonly<{
+  notes: string;
+  discussionQuoteAuthors: NonNullable<ReturnType<typeof readInternalTaskDetailDataV1>>['discussionQuoteAuthors'];
+}>): React.ReactElement {
   const body = React.useMemo(() => readDiscussionTaskBody(notes), [notes]);
+  const accounts = React.useMemo(() => new Map(discussionQuoteAuthors?.map(({ name, accountId }) => [name, accountId])),
+    [discussionQuoteAuthors]);
   if (body.quotes.length === 0) return <Markdown value={notes} />;
   return <Stack gap="medium">
-    {body.quotes.map((quote, index) => <TriageDiscussionQuote key={index} author={quote.author} words={quote.text} />)}
+    {body.quotes.map((quote, index) => <TriageDiscussionQuote key={index} author={quote.author} authorAccountId={accounts.get(quote.author)} words={quote.text} />)}
     {body.notes.trim() ? <Markdown value={body.notes} /> : null}
   </Stack>;
 }

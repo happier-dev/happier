@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
 import { prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
@@ -132,13 +133,33 @@ describe('prepareDiscussionSelectionHandoff', () => {
                 messageIds: ['m1', 'agent', 'm3'],
             },
             entries: [
-                expect.objectContaining({ id: 'm1', label: 'Alice Example', text: 'First' }),
+                expect.objectContaining({ id: 'm1', authorAccountId: 'alice', label: 'Alice Example', text: 'First' }),
                 expect.objectContaining({ id: 'agent', label: 'Payments reviewer · Via Agent', text: 'agent' }),
-                expect.objectContaining({ id: 'm3', label: 'Bob Example', text: 'Hi @Carol Example' }),
+                expect.objectContaining({ id: 'm3', authorAccountId: 'bob', label: 'Bob Example', text: 'Hi @Carol Example' }),
             ],
         });
+        expect(result?.entries[1]).not.toHaveProperty('authorAccountId');
         expect(result?.text).not.toContain('Assistant');
         expect(result?.source).not.toHaveProperty('draftCorrelationId');
+    });
+
+    it('keeps a returned Task’s title in quotes and leaves out a bare Task reference', () => {
+        const card = { t: 'triage_entry' as const, entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', 'alice') } };
+        const selection = prepareDiscussionSelectionHandoff({
+            serverId: 'home-a', discussionId: 'discussion-a', selectedMessageIds: ['returned', 'bare'],
+            messages: [
+                message({ id: 'returned', seq: 1, authorAccountId: 'alice',
+                    producerV1: { v: 1, kind: 'agent', sessionId: 'session-a' },
+                    content: { v: 1, parts: [card, { t: 'text', text: 'Check the totals' }, { t: 'text', text: '\n\nThe figures match.' }] } }),
+                message({ id: 'bare', seq: 2, authorAccountId: 'alice',
+                    content: { v: 1, parts: [{ t: 'text', text: 'One more thing.' }, card] } }),
+            ],
+            resolveAccountLabel: () => 'Alice', resolveSessionLabel: () => 'Reviewer', format: 'plain',
+            roleLabels: { user: 'User', assistant: 'Assistant' }, agentAttributionLabel: 'Via Agent',
+        });
+        expect(selection?.entries.map(entry => entry.text)).toEqual([
+            '"Check the totals"\n\nThe figures match.', 'One more thing.',
+        ]);
     });
 
     it('uses the canonical unknown speaker without leaking Account ids, and refuses unresolved mentions', () => {
