@@ -585,7 +585,7 @@ describe('SessionView attachments gating', () => {
   it.each([
     ['session_encryption_mode_mismatch', true, 'attachments.alerts.homePictureEncryptionMismatch'],
     ['storage_policy_requires_plaintext', true, 'attachments.alerts.homePictureEncryptionMismatch'],
-    ['session_encryption_mode_mismatch', false, 'common.requestFailed'],
+    ['session_encryption_mode_mismatch', false, 'session.pendingMessages.admissionRejected.encryptionModeMismatch'],
   ] as const)('reports %s for a Home composer Send with picture=%s', async (code, withPicture, expectedReason) => {
     featureEnabledState['attachments.uploads'] = true;
     featureEnabledState['attachments.homeSessionPictures'] = true;
