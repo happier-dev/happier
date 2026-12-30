@@ -134,8 +134,12 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
     prepare: () => prepare(transition), onSettled: execution => settle(execution, word(transition)),
   });
   /** The same transition write as a titled `Action.Control`'s controller (a Button carries no binding). */
-  const control = (transition: TaskTransition): PluginUiActionControlController => ({
-    prepare: () => prepare(transition), onSettled: execution => { settle(execution, word(transition)); },
+  const control = (transition: TaskTransition, onApplied: (result: NonNullable<ReturnType<typeof useTriageTaskCommit>['result']>) => void): PluginUiActionControlController => ({
+    prepare: () => prepare(transition),
+    onSettled: execution => {
+      const result = settle(execution, word(transition));
+      if (result?.kind === 'applied') onApplied(result);
+    },
   });
   const fields = selected?.requiredFields ?? [];
   const unsupported = fields.some(field => field.kind === 'unsupported');
@@ -1584,8 +1588,11 @@ export function TriageEditTaskScope(props: Readonly<{
   const hasReviewStep = acceptance === undefined || acceptance.asked === true || acceptance.mergeOnly === true || acceptance.by !== undefined;
   const completeTransition = readyForReview && hasReviewStep ? transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0) : undefined;
+  const onAccepted = (result: NonNullable<typeof acceptedWrite>) => { setAcceptedWrite(result); props.onAccepted?.(); };
   const completeController = completeTransition === undefined ? null
-    : acceptance?.asked !== true ? workflow.control(completeTransition) : {
+    : acceptance?.asked !== true ? workflow.control(completeTransition,
+      // Inside a job this step is an Accept too; on its own the Task is only ticked off, and the write says so itself.
+      result => { if (props.parentNamed) onAccepted(result); }) : {
       // The yes is for the edition on screen, so it names it; the same transition write carries it.
       prepare: () => {
         setChangedSincePress(false);
@@ -1597,7 +1604,7 @@ export function TriageEditTaskScope(props: Readonly<{
       },
       onSettled: (execution: PluginUiActionControlExecution) => {
         const result = write.settle(execution) ?? null;
-        if (result?.kind === 'applied') { setAcceptedWrite(result); props.onAccepted?.(); }
+        if (result?.kind === 'applied') onAccepted(result);
         if (!isTaskVersionConflict(result)) return;
         // Nothing was accepted: show what is there now, and let the person say yes to that.
         setChangedSincePress(true);

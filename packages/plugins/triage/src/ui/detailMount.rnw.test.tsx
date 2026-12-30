@@ -5571,6 +5571,20 @@ it('takes a yes back from the card that says it, and the Task asks for it again'
     } finally { await graph.kit.dispose(); }
 });
 
+it('says what a yes did also when the Task is ready only because its Agent finished', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
+        await seesText('You accepted “Existing task”');
+        await pressGraphButton(page, 'Undo');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review', done: false }));
+    } finally { await graph.kit.dispose(); }
+});
+
 it.each([false, true])('accepts nothing when something newer came back meanwhile, shows it, and accepts that (encrypted Home: %s)', async encrypted => {
     const graph = await graphFixture({ encrypted });
     try {
