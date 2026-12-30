@@ -26,6 +26,8 @@ export function createArtifactResourceClient() {
     let send: ((request: ArtifactHtmlResourceRequestV1) => void) | undefined;
     let disconnected = false;
     const pending = new Map<number, PendingResource>();
+    // Keep an early response only until the declared startup consumer takes it.
+    const startup = new Map<string, Promise<ArrayBuffer>>();
     function sendResource(resource: PendingResource) {
         try {
             send?.(resource.request);
@@ -56,33 +58,62 @@ export function createArtifactResourceClient() {
             disconnected = true;
             for (const resource of pending.values()) resource.reject(new ArtifactResourceError('artifact_lease_revoked'));
             pending.clear();
+            startup.clear();
         },
     };
+    function requestBytes(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+        return new Promise((resolve, reject) => {
+            const request = { kind: ARTIFACT_HTML_RESOURCE_READ_V1, path, id: ++id } as const;
+            const abort = () => {
+                pending.delete(request.id);
+                reject(signal?.reason);
+            };
+            signal?.addEventListener('abort', abort, { once: true });
+            const resource: PendingResource = {
+                request,
+                resolve(bytes) {
+                    signal?.removeEventListener('abort', abort);
+                    resolve(bytes);
+                },
+                reject(error) {
+                    signal?.removeEventListener('abort', abort);
+                    reject(error);
+                },
+            };
+            pending.set(request.id, resource);
+            sendResource(resource);
+        });
+    }
+
     return {
         transport,
-        read(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+        preload(paths: readonly string[]) {
+            for (const path of paths) {
+                const bytes = requestBytes(path);
+                startup.set(path, bytes);
+                void bytes.catch(() => startup.delete(path));
+            }
+        },
+        read(path: string, signal?: AbortSignal, consumer?: 'worker-script' | 'worker-resource'): Promise<ArrayBuffer> {
             if (signal?.aborted) return Promise.reject(signal.reason);
             if (disconnected) return Promise.reject(new ArtifactResourceError('artifact_lease_revoked'));
-            return new Promise((resolve, reject) => {
-                const request = { kind: ARTIFACT_HTML_RESOURCE_READ_V1, path, id: ++id } as const;
-                const abort = () => {
-                    pending.delete(request.id);
-                    reject(signal?.reason);
-                };
+            const bytes = startup.get(path);
+            if (!bytes) return requestBytes(path, signal);
+            return new Promise<ArrayBuffer>((resolve, reject) => {
+                const abort = () => reject(signal?.reason);
                 signal?.addEventListener('abort', abort, { once: true });
-                const resource: PendingResource = {
-                    request,
-                    resolve(bytes) {
-                        signal?.removeEventListener('abort', abort);
-                        resolve(bytes);
-                    },
-                    reject(error) {
-                        signal?.removeEventListener('abort', abort);
-                        reject(error);
-                    },
-                };
-                pending.set(request.id, resource);
-                sendResource(resource);
+                void bytes.then(value => {
+                    signal?.removeEventListener('abort', abort);
+                    if (signal?.aborted) return;
+                    if (disconnected) { reject(new ArtifactResourceError('artifact_lease_revoked')); return; }
+                    if (consumer) startup.delete(path);
+                    // The worker port transfers ownership. Other reads may still
+                    // be using the same admitted response within the page.
+                    resolve(consumer === 'worker-resource' ? value.slice(0) : value);
+                }, error => {
+                    signal?.removeEventListener('abort', abort);
+                    reject(error);
+                });
             });
         },
     };
@@ -222,7 +253,7 @@ export function serveArtifactWorkerResources(
         const request = readArtifactHtmlResourceRequestV1(data);
         if (!request) return;
         const response = { kind: ARTIFACT_HTML_RESOURCE_RESULT_V1, id: request.id } as const;
-        const bytes = paths.has(request.path) ? read(request.path, signal) : Promise.reject(new ArtifactResourceError('artifact_file_not_declared'));
+        const bytes = paths.has(request.path) ? read(request.path, signal, 'worker-resource') : Promise.reject(new ArtifactResourceError('artifact_file_not_declared'));
         void bytes.then(bytes => {
             port.postMessage({ ...response, bytes } satisfies ArtifactHtmlResourceResponseV1, [bytes]);
         }, error => {

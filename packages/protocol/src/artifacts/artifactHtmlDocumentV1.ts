@@ -200,6 +200,24 @@ function inspectArtifactHtmlDocumentV1(
   const parsed = parseHtml(text(bundle.entrypoint));
   const elements = collectFrameElements(parsed, egressCeiling);
   const attr = (element: Element, name: string): string | undefined => element.attrs.find(value => value.name === name)?.value;
+  const preload = new Set<string>();
+  if (deferred) {
+    const paths = Object.keys(deferred);
+    for (const element of elements) {
+      if (element.tagName !== 'meta' || attr(element, 'name') !== 'happier-deferred-preload') continue;
+      const source = attr(element, 'content');
+      const path = source === undefined ? null : locate(source, bundle.entrypoint);
+      if (path === null) continue;
+      if (Object.hasOwn(deferred, path)) {
+        preload.add(path);
+        continue;
+      }
+      // The hosted builder adds content hashes to emitted file names. A hint
+      // may select a unique asset by its build-time name.
+      const matches = paths.filter(candidate => candidate.replace(/-[A-Z0-9]+(?=\.[^.\/]+$)/u, '') === path);
+      if (matches.length === 1) preload.add(matches[0]!);
+    }
+  }
   const content = (element: Element): string => element.childNodes.filter((child): child is DefaultTreeAdapterTypes.TextNode => child.nodeName === '#text').map(child => child.value).join('');
   const setContent = (element: Element, value: string): void => { element.childNodes = []; defaultTreeAdapter.insertText(element, value); };
   const imports: Record<string, string | null> = Object.create(null);
@@ -519,7 +537,8 @@ function inspectArtifactHtmlDocumentV1(
   const deferredBootstrap = deferred === undefined ? '' : ',' + scriptJson(Object.fromEntries(
     Object.entries(deferred).map(([path, mime]) => [virtualUrl(path), { path, mime } satisfies ArtifactHtmlDeferredResourceV1]),
   ));
-  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))}${workerBootstrap}${deferredBootstrap});`;
+  const preloadBootstrap = preload.size === 0 ? '' : `,false,${scriptJson([...preload])}`;
+  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))}${workerBootstrap}${deferredBootstrap}${preloadBootstrap});`;
   setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);

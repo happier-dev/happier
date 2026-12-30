@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { runInNewContext } from 'node:vm';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, artifactHtmlBundleFromBodyV1,
   isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
@@ -8,11 +9,46 @@ import { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicy
 import { readArtifactReturnedV1 } from './artifactReturnedV1.js';
 import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
 import { SESSION_WORK_OUTSIDE_SESSION_MESSAGE } from '../plugins/ui/sessionWorkResource.js';
+import { ARTIFACT_HTML_RESOURCE_TRANSPORT_V1, ARTIFACT_HTML_RESOURCE_RESULT_V1, type ArtifactHtmlResourceTransportV1 } from './artifactHtmlResourceWireV1.js';
 
 const bundle = { v: 1 as const, entrypoint: 'index.html', files: { 'index.html': {
   mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<h1>Hello</h1>')),
 } } };
 describe('Artifact HTML bundle V1', () => {
+  it('starts declared verified runtime reads while the first response is held', async () => {
+    const worker = 'assets/sheet.worker-TEST.js';
+    const wasm = 'assets/engine-TEST.wasm';
+    const markup = artifactHtmlBundleFromBodyV1(
+      '<meta name="happier-deferred-preload" content="./assets/sheet.worker.js">'
+      + '<meta name="happier-deferred-preload" content="./assets/engine.wasm">'
+      + '<meta name="happier-deferred-preload" content="./assets/absent.wasm">',
+    );
+    const html = buildArtifactHtmlDocumentV1(markup, {
+      generatedArtifactNonce: 'mount-nonce',
+      pluginAuthored: true,
+      deferredResources: { [worker]: 'text/javascript', [wasm]: 'application/wasm', 'assets/extra-TEST.wasm': 'application/wasm' },
+    });
+    const scripts = [...html.matchAll(/<script[^>]*>(.*?)<\/script>/gsu)].map(match => match[1]);
+    const browser = {
+      document: { currentScript: { previousElementSibling: { textContent: scripts[0] } } },
+      XMLHttpRequest: class { open() {} },
+      Worker: class {},
+      URL, fetch, Request, Response, ArrayBuffer, AbortController,
+    };
+    runInNewContext(scripts[1]!, browser);
+    const transport = Object.getOwnPropertyDescriptor(browser, ARTIFACT_HTML_RESOURCE_TRANSPORT_V1)!.value as ArtifactHtmlResourceTransportV1;
+    const requests: Parameters<Parameters<ArtifactHtmlResourceTransportV1['connect']>[0]>[0][] = [];
+    transport.connect(request => requests.push(request));
+    expect(requests.map(request => request.path)).toEqual([worker, wasm]);
+
+    const verify = browser.fetch('./assets/engine-TEST.wasm');
+    const bytes = Uint8Array.of(0, 97, 115, 109).buffer;
+    transport.receive({ kind: ARTIFACT_HTML_RESOURCE_RESULT_V1, id: requests[1]!.id, bytes });
+    expect(new Uint8Array(await (await verify).arrayBuffer())).toEqual(new Uint8Array(bytes));
+    expect(requests.map(request => request.path)).toEqual([worker, wasm]);
+    transport.disconnect();
+  });
+
   it('shows the Session entry point outside a live Work mount', () => {
     const source = artifactHtmlBundleFromBodyV1('<button id="native-work-row">Open</button>');
     const saved = buildArtifactHtmlDocumentV1(source, {

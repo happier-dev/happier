@@ -355,6 +355,7 @@ export function installArtifactHtmlGuestResourcesV1(
   resourceInstaller?: string,
   deferred?: ArtifactHtmlDeferredResourcesV1,
   inWorker = false,
+  preload?: readonly string[],
 ): void {
   const client = deferred === undefined ? undefined : createArtifactResourceClient();
   if (client && inWorker) {
@@ -370,6 +371,7 @@ export function installArtifactHtmlGuestResourcesV1(
     }, { once: true });
   } else if (client) {
     Object.defineProperty(globalThis, ARTIFACT_HTML_RESOURCE_TRANSPORT_V1, { value: client.transport });
+    if (preload) client.preload(preload);
   }
   const entryOrigin = new URL(entrypoint).origin;
   const deferredResource = (value: string) => {
@@ -427,7 +429,7 @@ export function installArtifactHtmlGuestResourcesV1(
       if (client && deferred) {
         const workerAsset = deferredResource(path);
         return launchDeferredArtifactWorker(async signal => {
-          const code = workerAsset ? artifactHtmlClassicWorkerPartsV1(await client.read(workerAsset.path, signal), path) : [readWorkerScript(path)];
+          const code = workerAsset ? artifactHtmlClassicWorkerPartsV1(await client.read(workerAsset.path, signal, 'worker-script'), path) : [readWorkerScript(path)];
           if (signal.aborted) return null;
           const init = `${resourceInstaller}(${JSON.stringify(readWorkerResources(path))},${JSON.stringify(path)},undefined,undefined,${JSON.stringify(deferred)},true);\n`;
           const address = URL.createObjectURL(new Blob([init, ...code], { type: 'text/javascript' }));
