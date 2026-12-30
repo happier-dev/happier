@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 
 const bar = vi.hoisted(() => ({ getMerged: (): unknown => undefined }));
 vi.mock('expo-router', async () => {
@@ -36,6 +37,18 @@ describe('the page of one experiment', () => {
         expect(screen.getTextContent()).toContain('You chose');
         expect(screen.findByTestId('experiment-measure-again')).not.toBeNull();
         for (const id of ['experiment-keep-remaining', 'experiment-keep-anyway']) expect(screen.findAllByTestId(id), id).toHaveLength(0);
+    });
+
+    it('says what the kept version takes on another computer, and draws nothing against the number from before', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const page = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>)).getTextContent();
+        const moved = await page('moved');
+        expect(moved).toContain(t('experiments.moved.other', { value: '2.6 s', there: '1.9 s', going: true }));
+        expect(moved).toContain(t('experiments.moved.otherLine', { value: '2.6 s' }));
+        expect(moved.split('1.9')).toHaveLength(2);
+        expect(await page('moved_same')).toContain(t('experiments.moved.same', { value: '2.6 s', going: true }));
+        expect(await page('moved_start')).toContain(t('experiments.moved.startLine', { value: '2.6 s' }));
+        expect(await page('moved_unmeasured')).toContain(t('experiments.moved.unmeasured'));
     });
 
     it('lets the person say which version the others are measured against', async () => {

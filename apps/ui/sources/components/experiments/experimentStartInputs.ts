@@ -1,5 +1,6 @@
 import { WorkflowGoalConditionV1Schema, type WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { z } from 'zod/mini';
 
 import {
@@ -99,6 +100,13 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
             ...(data.afterRound ? { afterRound: data.afterRound } : {}), ...(data.maxTries === undefined ? {} : { maxTries: String(data.maxTries) }), ...(data.maxElapsedMs === undefined ? {} : { hours: data.maxElapsedMs / HOUR_MS }), note: data.note ?? '',
         },
     };
+}
+
+const roundBeforeSchema = z.object({ [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: z.object({ runId: z.string() }) });
+
+/** The Run that this round goes on from. */
+export function readExperimentRunBefore(inputs: unknown): string | null {
+    return roundBeforeSchema.safeParse(inputs).data?.[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1].runId ?? null;
 }
 
 /** What the experiment improves and the command that measures it, as the start said them. */

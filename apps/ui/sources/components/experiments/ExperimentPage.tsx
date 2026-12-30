@@ -58,6 +58,8 @@ export function ExperimentPage(props: Readonly<{
     onMeasureAgain?: () => void;
     /** Offered where a limit came before it was good enough: another round with the same agreement. */
     more?: Readonly<{ tries: number; time: string; onStart: () => void }>;
+    /** Said once above it: this round runs on another computer. */
+    note?: React.ReactNode;
     /** The answer to the question between two tries. */
     question?: ExperimentAnswering;
     /** Today has no number: measure it once more, or have an agent repair the measurement. */
@@ -164,6 +166,7 @@ export function ExperimentPage(props: Readonly<{
                 {pageView === 'steps' ? <><View style={styles.phoneBar}>{tabs}</View><View style={styles.fill}>{props.steps}</View></> : (
                     <ScrollView contentContainerStyle={styles.phoneBody}>
                         <Headline view={view} phone />
+                        {props.note}
                         {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
                         <View style={styles.phoneTools}>{tabs}{controls}</View>
                         {pageView === 'path' ? <ExperimentLadder view={view} onOpen={open} />
@@ -179,6 +182,7 @@ export function ExperimentPage(props: Readonly<{
         <View testID="experiment-page" style={styles.root} onLayout={onMainLayout}>
             <PaneHeader title={view.title} onBack={props.onOpenExperiments} backLabel={props.onOpenExperiments ? t('experiments.crumb') : undefined}
                 toolbar={<View style={[styles.toolbar, roomy ? null : styles.toolbarTight]}>{tabs}{spending}{controls}{session}</View>} />
+            {props.note ? <View style={styles.note}>{props.note}</View> : null}
             <View style={styles.body}>
                 {pageView === 'steps' ? props.steps : pageView === 'list' ? <ExperimentTryList view={view} openId={openId} compact={false} onOpen={open} /> : (
                     <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} header={<Headline view={view} />} />
@@ -220,6 +224,7 @@ const styles = StyleSheet.create((theme) => ({
     toolbar: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
     toolbarTight: { gap: theme.space.s8 },
     controls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    note: { paddingHorizontal: theme.space.s32, paddingBottom: theme.space.s8 },
     body: { flex: 1, minHeight: 0, paddingHorizontal: theme.space.s32, paddingTop: theme.space.s12, gap: theme.space.s8 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     dockLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s24 },

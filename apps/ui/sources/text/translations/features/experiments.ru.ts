@@ -246,6 +246,18 @@ export const experiments: ExperimentsCopy = {
     chooseWhen: "Выбрать дни",
     uncommitted: "В этой папке есть незакоммиченные изменения. Каждая попытка начинается с последнего коммита, без них.",
   },
+  /** Another round on another computer measures there what the round before kept. */
+  moved: {
+    same: ({ value, going }) => `${going ? "Продолжаем. " : ""}У лучшей здесь снова ${value}`,
+    sameLine: "Значит, прежние измерения остаются в силе.",
+    other: ({ value, there, going }) => `${going ? "Продолжаем. " : ""}У лучшей здесь ${value}${there === null ? "" : `, раньше было ${there}`}`,
+    otherLine: ({ value }) => `Значит, этот раунд сравнивает с ${value}.`,
+    start: ({ going }) => going ? "Продолжаем с вашей исходной версии" : "Этот раунд начался с вашей исходной версии",
+    startLine: ({ value }) => `У неё здесь ${value}. В прошлом раунде ничего не осталось.`,
+    unmeasured: "Лучшую не удалось здесь измерить",
+    startUnmeasured: "Вашу исходную версию не удалось здесь измерить",
+    unmeasuredLine: ({ reason }) => reason === null ? "Поэтому этот раунд не смог начаться." : `${reason}. Поэтому этот раунд не смог начаться.`,
+  },
   placeTitle: "Где выполняется",
   startNote: "То, чем вы пользуетесь, пока не меняется",
   startNoteMeasure: "Сначала измеряется, как сегодня",

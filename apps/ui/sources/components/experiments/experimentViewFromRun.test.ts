@@ -144,12 +144,19 @@ type Observation = { metric: Measure; value: number };
 const samples = (metric: Measure, ...values: number[]): Observation[] => values.map((value) => ({ metric, value }));
 
 function improve({
-    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4),
-}: { primary?: Measure; goodEnough?: Measure; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
+    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained,
+}: { retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
     const run = occurrence();
     run.skipOtherWay('compare');
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
     const config = { ...recipe(primary, guards, repeats), goodEnough };
+    /** On another computer the round measures there what the round before kept, and starts from it. */
+    const starting = retained && baseline.then(async (today) => {
+        const there = await run.measurements('retained', [], retained.revision, retained.observations, 'retained-repeats');
+        const checked = await run.execute({ phase: 'read_baseline', baseline: today, retained: there, conditions: config.conditions });
+        if (!checked || !('starting' in checked) || !checked.starting) throw new Error('Expected the kept version to be the start');
+        return checked.starting;
+    });
     let previous: Extract<Phase, { phase: 'rule' }>['previous'];
     const trials: ReturnType<typeof json>[] = [];
     let misses = 0;
@@ -165,7 +172,7 @@ function improve({
     }
 
     async function admit(scope: Scope) {
-        const ruleInput = { phase: 'rule', ...config, previous, boldness: 'careful', misses, strikes: 3 } as const;
+        const ruleInput = { phase: 'rule', ...config, previous, starting: await starting, boldness: 'careful', misses, strikes: 3 } as const;
         const rule = await run.execute(ruleInput);
         run.row('what-counts-now', scope, { input: json(ruleInput), result: json(rule) });
         if (!rule || !('samples' in rule) || !rule.samples) throw new Error('Expected the experiment to admit a rule');
@@ -244,6 +251,30 @@ async function compare(primary: Measure, values: [number, number, number], confi
 }
 
 describe('experiment Run page evidence', () => {
+    it('compares a round on another computer only with what the kept version took there', async () => {
+        const run = improve({ before: samples(speed, 3.9), retained: { revision: revisions[5]!, observations: samples(speed, 2.6) } });
+        await run.trial(samples(speed, 2.4));
+        const view = run.view('running');
+        expect(view.moved).toEqual({ value: 2.6, sameAsToday: false });
+        expect(view.before).toMatchObject({ value: 2.6, readings: [2.6] });
+        expect(view.tries[0]).toMatchObject({ value: 2.4, baseId: null, name: 'Change 1', readings: [{ label: 'before', value: 2.6, values: [2.6] }, { label: 'with', value: 2.4 }] });
+        expect(describeExperimentHeadline(view).sentence).toBe(t('experiments.headlineBetterSoFar', { now: '2.4', before: '2.6 seconds' }));
+    });
+
+    it('knows that the round before kept nothing when it measured the starting version twice', async () => {
+        const run = improve({ before: samples(speed, 2.6), retained: { revision: revisions[0]!, observations: samples(speed, 2.6) } });
+        await run.trial(samples(speed, 2.8));
+        expect(run.view('running').moved).toEqual({ value: 2.6, sameAsToday: true });
+    });
+
+    it('ends before its first try, with the reason, when the kept version could not be measured there', async () => {
+        const run = improve({ before: samples(speed, 3.9) });
+        run.row('retained', [at('retained-repeats', 0)], { reason: { code: 'committed_revision_unavailable' } }, 'failed');
+        const view = run.view();
+        expect(view.moved).toEqual({ value: null, reason: 'committed_revision_unavailable', sameAsToday: false });
+        expect([view.end, view.before.value]).toEqual(['failed', 3.9]);
+    });
+
     it('does not count a catalog report as a measurement of the baseline version', async () => {
         const run = occurrence();
         run.row('baseline', [at('baseline-repeats', 0)], {

@@ -241,6 +241,18 @@ export const experiments: ExperimentsCopy = {
     chooseWhen: "曜日を選ぶ",
     uncommitted: "このフォルダーにはコミットされていない変更があります。どの試行も、それを含まない最新のコミットから始まります。",
   },
+  /** Another round on another computer measures there what the round before kept. */
+  moved: {
+    same: ({ value, going }) => `${going ? "続けます。" : ""}最良のものはここでも${value}です`,
+    sameLine: "前の測定はそのまま有効です。",
+    other: ({ value, there, going }) => `${going ? "続けます。" : ""}最良のものはここでは${value}です${there === null ? "" : `（前は${there}）`}`,
+    otherLine: ({ value }) => `このラウンドは${value}と比べます。`,
+    start: ({ going }) => going ? "最初のバージョンから続けます" : "このラウンドは最初のバージョンから始まりました",
+    startLine: ({ value }) => `ここでは${value}です。前のラウンドでは何も残りませんでした。`,
+    unmeasured: "最良のものをここで測定できませんでした",
+    startUnmeasured: "最初のバージョンをここで測定できませんでした",
+    unmeasuredLine: ({ reason }) => reason === null ? "そのため、このラウンドは始められませんでした。" : `${reason}。そのため、このラウンドは始められませんでした。`,
+  },
   placeTitle: "実行場所",
   startNote: "使っているものはまだ変わりません",
   startNoteMeasure: "まず今日の状態を測定します",

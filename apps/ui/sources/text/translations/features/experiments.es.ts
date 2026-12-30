@@ -244,6 +244,18 @@ export const experiments: ExperimentsCopy = {
     chooseWhen: "Elegir los días",
     uncommitted: "Esta carpeta tiene cambios sin confirmar. Cada intento parte del último commit, sin ellos.",
   },
+  /** Another round on another computer measures there what the round before kept. */
+  moved: {
+    same: ({ value, going }) => `${going ? "Seguimos. " : ""}La mejor vuelve a estar en ${value} aquí`,
+    sameLine: "Así que las mediciones de antes siguen valiendo.",
+    other: ({ value, there, going }) => `${going ? "Seguimos. " : ""}La mejor está en ${value} aquí${there === null ? "" : `, antes en ${there}`}`,
+    otherLine: ({ value }) => `Así que esta ronda compara con ${value}.`,
+    start: ({ going }) => going ? "Seguimos desde tu versión inicial" : "Esta ronda empezó con tu versión inicial",
+    startLine: ({ value }) => `Está en ${value} aquí. La ronda anterior no conservó nada.`,
+    unmeasured: "La mejor no se pudo medir aquí",
+    startUnmeasured: "Tu versión inicial no se pudo medir aquí",
+    unmeasuredLine: ({ reason }) => reason === null ? "Así que esta ronda no pudo empezar." : `${reason}. Así que esta ronda no pudo empezar.`,
+  },
   placeTitle: "Se ejecuta en",
   startNote: "Nada de lo que usas cambia todavía",
   startNoteMeasure: "Primero se mide cómo está hoy",

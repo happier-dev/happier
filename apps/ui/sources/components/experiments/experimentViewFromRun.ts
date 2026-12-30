@@ -17,7 +17,7 @@ const conditionSchema = z.object({
 });
 const ruleSchema = z.object({
     conditions: z.array(conditionSchema), goodEnough: z.nullable(conditionSchema), aimFor: z.string(), repeats: z.number(), differentBeginning: z.boolean(),
-    previous: z.nullish(z.object({ incumbent: z.optional(z.object({ round: z.number() })) })),
+    previous: z.nullish(z.object({ incumbent: z.optional(z.object({ round: z.optional(z.number()) })) })),
 });
 const buildSchema = z.object({ idea: z.string(), change: z.string(), lesson: z.string() });
 /** Versions side by side have one rule, on the evaluation itself; a path admits its rule anew for every try. */
@@ -190,7 +190,10 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const compared = run.mode === 'compare';
     const conditions = rule?.conditions ?? read(comparedRuleSchema, run.rule)?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
     const primary = rule?.goodEnough ?? conditions.find((condition) => condition.kind === 'measure' && !condition.mustStay);
-    const beforeValues = readValues(run.baselineReadings, primary);
+    // The evaluator compares the tries of a round on another computer with what the round before kept, as it was measured there.
+    const retained = compared ? undefined : run.retainedBaseline;
+    const retainedValues = readValues(retained?.readings ?? [], primary);
+    const beforeValues = retainedValues.length ? retainedValues : readValues(run.baselineReadings, primary);
     const baselineUnit = run.baselineReadings.flatMap(({ reading }) => reading.kind === 'unavailable' ? [] : [reading.unit])[0];
     const measure = createMeasure(rule, primary, primary?.unit ?? baselineUnit, labels);
     const beforeEstimate = middle(beforeValues);
@@ -245,7 +248,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const admitted = read(ruleSchema, attempt.rule);
         const build = read(buildSchema, attempt.build);
         const incumbent = admitted?.previous?.incumbent;
-        const baseId = incumbent ? byRound.get(incumbent.round) ?? null : null;
+        const baseId = incumbent?.round === undefined ? null : byRound.get(incumbent.round) ?? null;
         const measured = readValues(attempt.readings, primary);
         const evaluation = read(evaluationSchema, attempt.evaluation);
         const candidate = readCandidate(evaluation, attempt, compared);
@@ -312,12 +315,20 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         });
     }
 
-    const end = readEnd(run, reached, bestId !== null || hadGain || confirmed !== null, labels.paused);
+    const over = readEnd(run, reached, bestId !== null || hadGain || confirmed !== null, labels.paused);
+    const beforeValue = evaluatedBefore ?? beforeEstimate;
+    // Without that measurement there is nothing to compare with, and the round ends before its first try.
+    const unretained = retained !== undefined && retainedValues.length === 0 && beforeProblem === undefined && over !== null && run.attempts.length === 0;
+    const end = unretained && over !== 'stopped' ? 'failed' : over;
+    const retainedReason = unretained ? problem(readReadingProblem(retained.readings, retained.step, primary, conditions), retained.step) : undefined;
+    const moved = retained === undefined || (!unretained && (retainedValues.length === 0 || (run.attempts.length === 0 && end === null))) ? undefined
+        : { value: unretained ? null : beforeValue, ...(retainedReason ? { reason: retainedReason } : {}),
+            sameAsToday: !unretained && retained.readings[0]?.source.revision === run.baselineReadings[0]?.source.revision };
     const endReason = end === 'failed' && run.endReason && 'code' in run.endReason ? labels.describeUnmeasured({ reason: run.endReason }) : undefined;
     const objective = [run.rule, ...run.attempts.map((attempt) => attempt.rule)].map((step) => objectiveSchema.safeParse(step?.input).data?.objective).find((item) => item !== undefined);
     return {
-        title: objective ?? labels.title, measure, before: { value: evaluatedBefore ?? beforeEstimate, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
-        ...(compared ? { compared } : {}), ...(chosen ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
+        title: objective ?? labels.title, measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
+        ...(moved ? { moved } : {}), ...(compared ? { compared } : {}), ...(chosen ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
         ...(end === null && asksAfterId ? { asksAfterId } : {}),
         ...(end === null && run.endReason !== undefined ? { triesOver: true } : {}),
         ...(run.confirmation?.measurementSource === 'independent' ? { confirmedByOwnCheck: true } : {}),

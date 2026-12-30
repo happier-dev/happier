@@ -244,6 +244,18 @@ export const experiments: ExperimentsCopy = {
     chooseWhen: "Tria els dies",
     uncommitted: "Aquesta carpeta té canvis sense confirmar. Cada intent parteix de l’últim commit, sense ells.",
   },
+  /** Another round on another computer measures there what the round before kept. */
+  moved: {
+    same: ({ value, going }) => `${going ? "Continuem. " : ""}La millor torna a ser a ${value} aquí`,
+    sameLine: "Així que les mesures d’abans encara compten.",
+    other: ({ value, there, going }) => `${going ? "Continuem. " : ""}La millor és a ${value} aquí${there === null ? "" : `, abans a ${there}`}`,
+    otherLine: ({ value }) => `Així que aquesta ronda compara amb ${value}.`,
+    start: ({ going }) => going ? "Continuem des de la teva versió inicial" : "Aquesta ronda va començar amb la teva versió inicial",
+    startLine: ({ value }) => `És a ${value} aquí. La ronda anterior no va conservar res.`,
+    unmeasured: "La millor no s’ha pogut mesurar aquí",
+    startUnmeasured: "La teva versió inicial no s’ha pogut mesurar aquí",
+    unmeasuredLine: ({ reason }) => reason === null ? "Així que aquesta ronda no ha pogut començar." : `${reason}. Així que aquesta ronda no ha pogut començar.`,
+  },
   placeTitle: "S’executa a",
   startNote: "Encara no canvia res del que fas servir",
   startNoteMeasure: "Primer es mesura com està avui",

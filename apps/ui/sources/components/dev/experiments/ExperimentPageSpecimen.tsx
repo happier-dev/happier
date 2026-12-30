@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { ExperimentMessageBox } from '@/components/experiments/ExperimentMessageField';
 import { describeExperimentTime } from '@/components/experiments/experimentCopy';
 import type { ExperimentAnswer } from '@/components/experiments/useExperimentAnswer';
+import { ExperimentMovedNote, type ExperimentRoundBefore } from '@/components/experiments/ExperimentMovedNote';
 import { ExperimentPage, type ExperimentPageView } from '@/components/experiments/ExperimentPage';
 import { t } from '@/text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -35,6 +36,7 @@ const ready = tried(6, 'Make every page in advance', 'The shop put each page tog
 // Its reason is the Run's own message, not a word of the App, so it stays English in every language.
 const script = tried(7, 'Build the page with another script', 'The build stopped before the page was there.', ready, null, { outcome: 'unmeasured', reason: 'It didn’t build' });
 const code = tried(8, 'Load only this page’s code', 'It loaded the whole shop, with checkout and account.', ready, 1.8, { outcome: 'kept', lesson: 'Two thirds of the code was for other pages.' });
+const reviewsHere = tried(1, reviews.name, reviews.change!, null, 2.2, { outcome: 'kept', lesson: reviews.lesson!, readings: [around(2.6, 'before'), around(2.2, 'with'), around(2.2, 'again')] });
 
 const base = { title: 'Product page under 2 seconds', measure, before: { value: 3.4, readings: [3.3, 3.4, 3.5, 3.4, 3.6] }, maxTries: 12, reached: false, paused: false, end: null, confirmed: null } as const;
 const SCENES: Readonly<Record<string, ExperimentView>> = {
@@ -70,16 +72,24 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
         bestId: code.id, current: null, reached: true, confirmed: 'not_known', spending: '€3.40 of €6' },
     unanswered: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, { ...code, reason: t('experiments.endNotKnown'), readings: [around(2, 'before'), around(1.8, 'with')] }],
         bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'not_known', spending: '€3.61 of €6' },
+    moved: { ...base, before: { value: 2.6, readings: [2.5, 2.6, 2.7, 2.6, 2.6] }, moved: { value: 2.6, sameAsToday: false }, tries: [reviewsHere], bestId: reviewsHere.id, spending: '€0.42 of €6',
+        current: { id: 'try-2', order: 2, name: cache.name, change: cache.change, baseId: reviewsHere.id, stage: 'making', readingsDone: 0, readingsTotal: 5, readings: [] } },
+    get moved_same() { return this.moved; },
+    get moved_start() { return { ...this.moved!, moved: { value: 2.6, sameAsToday: true } }; },
+    moved_unmeasured: { ...base, tries: [], bestId: null, current: null, end: 'failed', moved: { value: null, reason: t('workflows.problem.committedRevisionUnavailable'), sameAsToday: false } },
     get source() { return { ...this.compared!, tries: this.compared!.tries.map((item) => ({ ...item, id: `compare-trials:${item.order}` })), bestId: 'compare-trials:2' }; },
     measuring: { ...base, before: { value: null, readings: [] }, tries: [], bestId: null, current: null },
 };
 
 export const EXPERIMENT_SCENES = SCENES;
 
+/** What the round before kept, for the scenes on another computer. */
+const ROUND_BEFORE: Readonly<Record<string, ExperimentRoundBefore>> = { moved: { kept: { value: 1.9 } }, moved_same: { kept: { value: 2.6 } }, moved_start: { kept: null }, moved_unmeasured: { kept: { value: 1.9 } } };
+
 /** `?scene=source`: what it compares was measured by a Run this Account can't open. Asking for it brings the Home's own refusal. */
 const measured = (index: number) => ({ runId: 'cmexperimentsource0000000', invocationRecordId: `measured-${index}`, invocationAttempt: '0' });
 const SOURCE_EXPERIMENT: ExperimentRun = {
-    mode: 'compare', runId: 'this-experiment', state: 'succeeded', baselineReadings: [], keptVersion: { status: 'none' },
+    mode: 'compare', runId: 'this-experiment', machineId: 'this-computer', state: 'succeeded', baselineReadings: [], keptVersion: { status: 'none' },
     attempts: [1, 2, 3].map((index) => ({
         scope: { blockId: 'compare-trials', index }, state: 'completed', usageCoverage: 'complete',
         readings: [{ source: { invocation: measured(index), revision: 'a'.repeat(40), environment: 'shop', runner: 'shop' },
@@ -88,7 +98,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|source`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|source|moved|moved_same|moved_start|moved_unmeasured`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -102,6 +112,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
     return (
         <ExperimentPage view={view} tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
+            note={view.moved ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
             onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
             initialView={props.view === 'list' ? 'list' : 'path' satisfies ExperimentPageView}

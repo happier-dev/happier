@@ -241,6 +241,18 @@ export const experiments: ExperimentsCopy = {
     chooseWhen: "選擇日期",
     uncommitted: "此資料夾有尚未提交的變更。每次嘗試都從最後一次提交開始，不包含這些變更。",
   },
+  /** Another round on another computer measures there what the round before kept. */
+  moved: {
+    same: ({ value, going }) => `${going ? "繼續。" : ""}最好的版本在這裡仍是 ${value}`,
+    sameLine: "所以之前的測量仍然有效。",
+    other: ({ value, there, going }) => `${going ? "繼續。" : ""}最好的版本在這裡是 ${value}${there === null ? "" : `，之前是 ${there}`}`,
+    otherLine: ({ value }) => `所以這一輪與 ${value} 比較。`,
+    start: ({ going }) => going ? "從你的初始版本繼續" : "這一輪從你的初始版本開始",
+    startLine: ({ value }) => `它在這裡是 ${value}。上一輪什麼都沒有保留。`,
+    unmeasured: "最好的版本無法在這裡測量",
+    startUnmeasured: "你的初始版本無法在這裡測量",
+    unmeasuredLine: ({ reason }) => reason === null ? "所以這一輪沒能開始。" : `${reason}。所以這一輪沒能開始。`,
+  },
   placeTitle: "執行位置",
   startNote: "你正在使用的東西還不會改變",
   startNoteMeasure: "會先測量今天的狀態",

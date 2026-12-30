@@ -251,6 +251,18 @@ export const experiments = {
     chooseWhen: "Choose the days",
     uncommitted: "This folder has changes that aren’t committed. Every try starts from the last commit, without them.",
   },
+  /** Another round on another computer measures there what the round before kept. */
+  moved: {
+    same: ({ value, going }: Readonly<{ value: string; going: boolean }>) => `${going ? "Going on. " : ""}The best one is at ${value} here again`,
+    sameLine: "So the readings from before still count.",
+    other: ({ value, there, going }: Readonly<{ value: string; there: string | null; going: boolean }>) => `${going ? "Going on. " : ""}The best one is at ${value} here${there === null ? "" : `, ${there} before`}`,
+    otherLine: ({ value }: Readonly<{ value: string }>) => `So this round compares with ${value}.`,
+    start: ({ going }: Readonly<{ going: boolean }>): string => going ? "Going on from your starting version" : "This round began with your starting version",
+    startLine: ({ value }: Readonly<{ value: string }>) => `It’s at ${value} here. The round before kept nothing.`,
+    unmeasured: "The best one couldn’t be measured here",
+    startUnmeasured: "Your starting version couldn’t be measured here",
+    unmeasuredLine: ({ reason }: Readonly<{ reason: string | null }>) => reason === null ? "So this round couldn’t start." : `${reason}. So this round couldn’t start.`,
+  },
   placeTitle: "Runs on",
   startNote: "Nothing you use changes yet",
   startNoteMeasure: "It’s measured as it is today first",

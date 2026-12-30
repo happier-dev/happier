@@ -79,6 +79,8 @@ export type ExperimentView = Readonly<{
     measure: ExperimentMeasure;
     /** With `problem` today has no number, and says why; nothing can be compared then. */
     before: Readonly<{ value: number | null; readings: readonly number[]; problem?: string }>;
+    /** A round on another computer measures there what the round before kept, and compares with that: `before` is that number, `value` too. Null with its `reason` when it couldn't be measured. */
+    moved?: Readonly<{ value: number | null; reason?: string; sameAsToday: boolean }>;
     tries: readonly ExperimentTry[];
     current: ExperimentCurrentTry | null;
     bestId: string | null;
