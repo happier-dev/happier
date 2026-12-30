@@ -42,6 +42,7 @@ import {
 } from '../collection/ItemGroup.js';
 import { happierFocusRingStyle, HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { forwardUnhandledHappierTextFieldEscape, HAPPIER_TEXT_FIELD_ESCAPE_DATA } from '../interaction/textEntryTarget.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import { settleHappierRaisedEdge } from '../layout/raisedEdge.js';
 import type {
@@ -711,7 +712,8 @@ export function HappierTextField(props: HappierTextFieldProps) {
     const key = event.key ?? event.nativeEvent?.key;
     const composing = event.isComposing ?? event.nativeEvent?.isComposing ?? composingRef.current;
     if (key !== 'Escape' || composing) return;
-    if (props.onEscape?.() !== true) return;
+    const handled = props.onEscape?.() === true;
+    if (!handled && !(Platform.OS === 'web' && forwardUnhandledHappierTextFieldEscape(event.nativeEvent ?? event))) return;
     event.preventDefault?.();
     event.stopPropagation?.();
   }, [props.onEscape]);
@@ -844,7 +846,11 @@ export function HappierTextField(props: HappierTextFieldProps) {
         onCompositionEnd: handleCompositionEnd,
         ...(Platform.OS === 'web' && props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : {}),
         ...HAPPIER_TEXT_INPUT_WEB_MARKER,
-        dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...textSurface.dataSet },
+        dataSet: {
+          ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet,
+          ...textSurface.dataSet,
+          ...(Platform.OS === 'web' && props.onEscape !== undefined ? HAPPIER_TEXT_FIELD_ESCAPE_DATA : undefined),
+        },
       } as Record<string, unknown>)}
       style={[props.appearance === 'search' ? {
           ...textStyle, flex: 1, minWidth: 0,

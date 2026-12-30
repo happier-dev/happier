@@ -25,3 +25,23 @@ export function readHappierTextEntryKind(target: unknown): HappierTextEntryKind 
 export function isHappierTextEntryTarget(target: unknown): boolean {
   return readHappierTextEntryKind(target) !== null;
 }
+
+export const HAPPIER_TEXT_FIELD_ESCAPE_DATA = { happierTextFieldEscape: 'true' } as const;
+
+const unhandledFieldEscapes = new WeakMap<object, () => boolean>();
+
+/** Let a field declaring its own Escape answer during its existing React Native Web key handler. */
+export function deferEscapeToHappierTextField(event: unknown, onUnhandled: () => boolean): boolean {
+  if (!event || typeof event !== 'object') return false;
+  const { eventPhase, target } = event as { eventPhase?: number; target?: { getAttribute?: (name: string) => string | null } };
+  if (eventPhase !== 1 || target?.getAttribute?.('data-happier-text-field-escape') !== 'true') return false;
+  unhandledFieldEscapes.set(event, onUnhandled);
+  return true;
+}
+
+/** React Native Web stops the keydown at the input, so it cannot bubble back to the layer stack. */
+export function forwardUnhandledHappierTextFieldEscape(event: object): boolean {
+  const onUnhandled = unhandledFieldEscapes.get(event);
+  unhandledFieldEscapes.delete(event);
+  return onUnhandled?.() ?? false;
+}

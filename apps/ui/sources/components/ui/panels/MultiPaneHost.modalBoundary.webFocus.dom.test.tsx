@@ -4,6 +4,9 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { Form } from '@happier-dev/plugin-ui';
+import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
@@ -110,9 +113,33 @@ describe('MultiPaneHost modal-pane boundary', () => {
 
         expect(surface.getCloseCount()).toBe(1);
     });
+    it('lets the focused field handle Escape before the narrow Details panel, then dismisses on refusal', async () => {
+        let editing = true;
+        const cancel = vi.fn(() => {
+            if (!editing) return false;
+            editing = false;
+            return true;
+        });
+        const surface = await mountSurface('details', false, (
+            <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture({ platform: 'web' }))}>
+                <Form.TextField label="Reason" value="" onChange={() => {}} onEscape={cancel} testID="reason-field" />
+            </HappierUiEnvironmentProvider>
+        ));
+        await surface.render(true);
+        const field = requireElement<HTMLInputElement>('reason-field');
+        field.focus();
+
+        dispatchEscape(field);
+        expect(surface.getCloseCount()).toBe(0);
+        expect(editing).toBe(false);
+
+        dispatchEscape(field);
+        expect(surface.getCloseCount()).toBe(1);
+        expect(cancel).toHaveBeenCalledTimes(2);
+    });
 });
 
-async function mountSurface(kind: PaneKind, open: boolean): Promise<MountedSurface> {
+async function mountSurface(kind: PaneKind, open: boolean, content?: React.ReactNode): Promise<MountedSurface> {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -136,7 +163,7 @@ async function mountSurface(kind: PaneKind, open: boolean): Promise<MountedSurfa
                     <MultiPaneHost
                         main={<button data-testid={`${kind}-modal-trigger`}>Open {kind}</button>}
                         rightPane={rightPane}
-                        detailsPane={detailsPane}
+                        detailsPane={detailsPane === null ? null : <>{detailsPane}{content}</>}
                         layout={kind === 'right'
                             ? { main: 'docked', kind: 'overlayStack', right: 'overlay', details: 'hidden' }
                             : { main: 'docked', kind: 'twoPane', right: 'hidden', details: 'overlay' }}

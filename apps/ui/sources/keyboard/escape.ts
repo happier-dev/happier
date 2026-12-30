@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readHappierTextEntryKind } from '@happier-dev/plugin-ui/presentation';
+import { deferEscapeToHappierTextField, readHappierTextEntryKind } from '@happier-dev/plugin-ui/presentation';
 
 import { restoreFocusToBestTarget, useFocusReturnFallbackRef, type FocusReturnRef, type FocusReturnTarget } from './focusReturn';
 
@@ -224,22 +224,34 @@ export function dispatchEscapeToLayerStack(event: unknown): boolean {
     const row = !editableTarget ? element?.closest?.('[role="row"], [role="option"]') : null;
     const selectionTarget = row?.closest('[data-happier-selection-mode="true"]') != null;
 
-    for (const layer of orderedEscapeLayers()) {
-        if (selectionTarget && layer.priority < ESCAPE_LAYER_PRIORITIES.inputEditing) {
+    const layers = orderedEscapeLayers();
+    function dispatchFrom(start: number, fieldDeclined: boolean): boolean {
+        for (let index = start; index < layers.length; index += 1) {
+            const layer = layers[index]!;
+            if (selectionTarget && layer.priority < ESCAPE_LAYER_PRIORITIES.inputEditing) {
+                markEscapeEventHandled(event);
+                return true;
+            }
+            if (editableTarget && !layer.allowEditableTarget) continue;
+            // Editing gets first refusal before the pane. If the field declines, resume
+            // here so earlier layers do not see the same key a second time.
+            if (!fieldDeclined && textEntry === 'field' && layer.priority < ESCAPE_LAYER_PRIORITIES.inputEditing
+                && deferEscapeToHappierTextField(event, () => dispatchFrom(index, true))) {
+                markEscapeEventHandled(event);
+                return true;
+            }
+            const handled = layer.onEscape(event);
+            if (handled === false) continue;
             markEscapeEventHandled(event);
+            // A native editor widget handles this same key at its target. Claim it against
+            // other app layers without preventing Monaco's own keybinding/focus behavior.
+            if (handled !== 'defer-to-target') stopEscapeEvent(event);
             return true;
         }
-        if (editableTarget && !layer.allowEditableTarget) continue;
-        const handled = layer.onEscape(event);
-        if (handled === false) continue;
-        markEscapeEventHandled(event);
-        // A native editor widget handles this same key at its target. Claim it against
-        // other app layers without preventing Monaco's own keybinding/focus behavior.
-        if (handled !== 'defer-to-target') stopEscapeEvent(event);
-        return true;
+        return false;
     }
 
-    return false;
+    return dispatchFrom(0, false);
 }
 
 export function useEscapeLayer(options: EscapeLayerOptions): EscapeLayerScope {
