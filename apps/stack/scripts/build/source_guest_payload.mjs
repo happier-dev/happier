@@ -149,9 +149,10 @@ async function buildGuestPayloadOnWorker({ checkoutDir, treeDir, commit: { revis
   }
   console.error('[guest-package] asking for a free worker; the build starts when one has room');
   // The targets are those of this computer, so the worker has to be of the same type.
+  // The launcher is the one of the commit: the checkout may still be at an earlier one, whose launcher waits by other rules.
   const answer = join(directory, 'worker.tar');
   await run('sh', ['-c', 'file=$0; "$@" >"$file" && tar -xf "$file" -C "${file%/*}"', answer,
-    join(checkoutDir, 'apps/stack/bin/hstack-exec'), '--worker', '--large', '--queue-first', `--arch=${process.arch}`,
+    join(treeDir, 'apps/stack/bin/hstack-exec'), '--worker', '--large', '--queue-first', `--arch=${process.arch}`,
     `--repo=${checkoutDir}`, '--cwd=.', `--base=${revision}`, ...(overlayPaths.length ? [`--patch=${patch}`] : []),
     '--', 'sh', '-c', WORKER_BUILD, 'source_guest_package', JSON.stringify(targets)],
   { env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true })
