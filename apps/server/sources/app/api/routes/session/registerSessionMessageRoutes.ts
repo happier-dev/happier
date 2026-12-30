@@ -600,6 +600,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 includeToolOutput: z.optional(z.literal("true")),
                 scope: z.optional(z.enum(["main", "sidechain", "all"])),
                 sidechainId: z.optional(z.string().check(z.minLength(1))),
+                targetExecutionRunId: z.optional(z.string().check(z.minLength(1))),
                 limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1))),
                 beforeSeq: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
                 afterSeq: z.optional(z.coerce.number().check(z.int(), z.minimum(0))),

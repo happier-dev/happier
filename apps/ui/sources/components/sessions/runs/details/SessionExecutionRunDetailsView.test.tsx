@@ -506,11 +506,13 @@ beforeEach(async ({ task }) => {
             }
             if (request.path.includes('/messages') || request.path.includes('/pending')) {
                 httpReads.push(request);
-                const byLocalId = '/v2/sessions/s1/messages/by-local-id/';
-                if (request.path.startsWith(byLocalId) && request.method === 'GET') {
-                    const row = sidechainHistory?.messages.find(message =>
-                        message.localId === decodeURIComponent(request.path.slice(byLocalId.length)));
-                    if (row) return Response.json({ message: { ...row, accountActor: null, updatedAt: row.createdAt } });
+                if (request.url.searchParams.get('targetExecutionRunId') === 'run_1'
+                    && request.url.searchParams.get('role') === 'user'
+                    && request.url.searchParams.get('scope') === 'all'
+                    && request.url.searchParams.get('afterSeq') === '0'
+                    && request.url.searchParams.get('limit') === '1') {
+                    const row = sidechainHistory?.messages[0];
+                    return Response.json({ messages: row ? [row] : [], hasMore: false, nextBeforeSeq: null });
                 }
                 if (request.path.includes('/messages/by-local-id/')) return Response.json({ error: 'message_not_found' }, { status: 404 });
                 if (request.url.searchParams.get('scope') === 'sidechain' && sidechainHistory) return Response.json(sidechainHistory);
@@ -3068,7 +3070,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                     { role: 'agent', text: 'QAC68_CONTINUE_OK' },
                 ].map(({ role, text }, index) => ({
                     id: `cold-row-${index}`, seq: index + 6, createdAt: index + 6,
-                    ...(index === 0 ? { localId: 'execution-run-initial:run_1' } : {}),
+                    ...(index === 0 ? { localId: reachability === 'unavailable'
+                        ? 'application-generated-initial-input' : 'execution-run-initial:run_1' } : {}),
                     sidechainId: runState.sidechainId, messageRole: role,
                     content: { t: 'plain', v: {
                         role,
@@ -3087,7 +3090,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 await loaded();
             } else {
                 await vi.waitFor(() => expect(httpReads.some(request =>
-                    request.path.endsWith('/by-local-id/execution-run-initial%3Arun_1'))).toBe(true));
+                    request.url.searchParams.get('targetExecutionRunId') === 'run_1')).toBe(true));
             }
             if (reachability === 'unavailable with another Run’s input') {
                 await vi.waitFor(() => expect(screen.findByTestId('session-run-details-load-error')).toBeTruthy());

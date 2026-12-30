@@ -165,7 +165,7 @@ export async function readSessionMessagePage(input: Readonly<{
     const externalShareableProjection = query?.projection === "externalShareableV1";
     const turnProjection = query?.projection === "turns";
     const activityProjection = query?.projection === "activity";
-    const { beforeSeq, afterSeq, messageSeq } = query ?? {};
+    const { beforeSeq, afterSeq, messageSeq, targetExecutionRunId } = query ?? {};
     const limit = messageSeq === undefined
         ? query?.limit ?? (externalShareableProjection
             ? EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1
@@ -197,6 +197,7 @@ export async function readSessionMessagePage(input: Readonly<{
         sessionId,
         ...(query?.messageId === undefined ? {} : { id: query.messageId }),
         ...(messageSeq === undefined ? {} : { seq: messageSeq }),
+        ...(targetExecutionRunId === undefined ? {} : { targetExecutionRunId }),
     };
     if (scope === "main")
         where.sidechainId = null;
@@ -245,6 +246,10 @@ export async function readSessionMessagePage(input: Readonly<{
         if (query?.messageId !== undefined) {
             params.push(query.messageId);
             filterClauses.push(`m."id" = $${params.length}`);
+        }
+        if (targetExecutionRunId !== undefined) {
+            params.push(targetExecutionRunId);
+            filterClauses.push(`m."targetExecutionRunId" = $${params.length}`);
         }
         if (scope === "main") {
             filterClauses.push('m."sidechainId" IS NULL');
@@ -494,6 +499,10 @@ export async function readSessionMessagePage(input: Readonly<{
                 if (query?.messageId !== undefined) {
                     params.push(query.messageId);
                     clauses.push(`"id" = $${params.length}`);
+                }
+                if (targetExecutionRunId !== undefined) {
+                    params.push(targetExecutionRunId);
+                    clauses.push(`"targetExecutionRunId" = $${params.length}`);
                 }
                 if (scope === "main") {
                     clauses.push('"sidechainId" IS NULL');

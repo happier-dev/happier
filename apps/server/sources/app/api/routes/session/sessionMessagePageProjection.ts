@@ -82,6 +82,7 @@ export type SessionListPreviewQuery = Readonly<{
     includeToolOutput?: "true";
     scope?: unknown;
     sidechainId?: unknown;
+    targetExecutionRunId?: string;
     limit?: number;
     beforeSeq?: number;
     afterSeq?: number;
@@ -113,6 +114,7 @@ export function isAdmittedSessionListPreviewRequest(input: Readonly<{
         && query.scope === "main"
         && query.roles === SESSION_LIST_PREVIEW_MESSAGE_ROLES.join(",")
         && query.sidechainId === undefined
+        && query.targetExecutionRunId === undefined
         && query.messageId === undefined
         && query.messageSeq === undefined
         && query.includeToolOutput === undefined

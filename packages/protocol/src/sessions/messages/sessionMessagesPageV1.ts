@@ -90,6 +90,7 @@ export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => 
 export type SessionMessagesPageScope = 'main' | 'sidechain' | 'all';
 export type BuildSessionMessagesPathParams = Readonly<{
   sessionId: string; scope: SessionMessagesPageScope; sidechainId?: string | null;
+  targetExecutionRunId?: string;
   limit?: number; beforeSeq?: number; afterSeq?: number; messageId?: string; messageSeq?: number; includeToolOutput?: true;
   role?: SessionMessageRole; roles?: readonly SessionMessageRole[]; projection?: 'turns' | 'externalShareableV1' | 'activity';
 }>;
@@ -111,6 +112,7 @@ export function buildSessionMessagesPath(params: BuildSessionMessagesPathParams)
   const query = new URLSearchParams({ scope: params.scope });
   if (params.includeToolOutput) query.set('includeToolOutput', 'true');
   if (params.role) query.set('role', params.role);
+  if (params.targetExecutionRunId !== undefined) query.set('targetExecutionRunId', params.targetExecutionRunId);
   if (params.roles?.length) query.set('roles', params.roles.join(','));
   if (params.projection) query.set('projection', params.projection);
   if (params.messageId !== undefined) query.set('messageId', params.messageId);

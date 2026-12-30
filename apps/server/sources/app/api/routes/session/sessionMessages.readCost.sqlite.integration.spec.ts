@@ -29,6 +29,52 @@ describe('Session message page read cost contract (SQLite integration)', () => {
         await harness?.close();
     });
 
+    it('returns the first user row addressed to a Run in the admitted Session', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const makeSession = () => db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', seq: 10 },
+        });
+        const [session, neighbor] = await Promise.all([makeSession(), makeSession()]);
+        const row = (seq: number, localId: string, targetExecutionRunId: string, messageRole: 'user' | 'agent' = 'user',
+            sessionId = session.id) => ({
+            sessionId, seq, localId, targetExecutionRunId, messageRole,
+            sidechainId: 'side-' + targetExecutionRunId, content: { t: 'plain' as const, v: { text: localId } },
+        });
+        await db.sessionMessage.createMany({ data: [
+            row(1, 'neighbor', 'run-custom', 'user', neighbor.id),
+            row(2, 'other-role', 'run-custom', 'agent'),
+            row(3, 'execution-run-initial:run-default', 'run-default'),
+            row(5, 'application-generated-initial-input', 'run-custom'),
+            row(8, 'later-turn', 'run-custom'),
+        ] });
+        const headers = async (accountId: string) => ({
+            authorization: 'Bearer ' + await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' }),
+            'x-happier-account-stored-content-protocol': '4',
+        });
+        const [ownerHeaders, outsiderHeaders] = await Promise.all([headers(owner.id), headers(outsider.id)]);
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const read = (runId: string, authHeaders = ownerHeaders) => app.inject({
+                method: 'GET', headers: authHeaders,
+                url: `/v1/sessions/${session.id}/messages?scope=all&role=user&afterSeq=0&limit=1&targetExecutionRunId=${runId}`,
+            });
+            for (const [runId, localId, seq, hasMore] of [
+                ['run-custom', 'application-generated-initial-input', 5, true],
+                ['run-default', 'execution-run-initial:run-default', 3, false],
+            ] as const) {
+                const response = await read(runId);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({
+                    messages: [{ localId, seq, sidechainId: 'side-' + runId }], hasMore,
+                });
+            }
+            const absent = await read('run-absent');
+            expect(absent.statusCode).toBe(200);
+            expect(absent.json()).toMatchObject({ messages: [], hasMore: false });
+            expect((await read('run-custom', outsiderHeaders)).statusCode).toBe(404);
+        }, { authentication: 'real' });
+    });
+
     it('reads Session once, batches reactions and authors, and avoids per-message Zod parses', async () => {
         const owner = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Reader', username: 'reader-cost' },
