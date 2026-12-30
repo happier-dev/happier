@@ -80,6 +80,7 @@ import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.j
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
+import { projectRecordedWorkflowTriggerEventValuesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { ReviewStartInputSchema, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
 import type { ReviewDocumentEditionRequestV1 } from '../../reviews/reviewKindsV1.js';
@@ -560,7 +561,7 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   const accepted = readStoredAcceptedContent(runId, snapshot, enc);
   if (accepted.machineId !== targetMachineId) return undefined;
   const key = enc.runCrypto.mode === 'e2ee' ? { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) } : undefined;
-  if (params.request?.source.kind === 'inline' && params.request.source.testStep?.seed !== undefined) return { key };
+  if (params.request?.source.kind === 'inline' && params.request.source.testStep !== undefined) return { key };
   const replay = params.request && readWorkflowFullReplayRequestV1(params.request.source);
   if (params.request?.source.kind === 'inline' && params.request.source.replay?.intent === 'from_occurrence') {
     return { key, roleOverrides: readWorkflowOccurrenceReplayRoleOverridesV1(params.request.roleOverrides, accepted.roleOverrides) };
@@ -1790,6 +1791,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const replayRequest = rawSource.kind === 'inline' ? rawSource.replay : undefined;
     const occurrenceReplay = replayRequest?.intent === 'from_occurrence' ? replayRequest : undefined;
     const testStep = rawSource.kind === 'inline' ? rawSource.testStep : undefined;
+    const eventSourceRunId = testStep?.eventSourceRunId;
     const fromOccurrencePath = occurrenceReplay?.fromOccurrencePath ?? testStep?.fromOccurrencePath;
     const seedAddress = occurrenceReplay && occurrenceReplay.sourceAttemptId
       ? { seededFromRunId: occurrenceReplay.runId, sourceAttemptId: occurrenceReplay.sourceAttemptId } : testStep?.seed;
@@ -1801,6 +1803,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       throw workflowError('invalid_input');
     }
     if (replayRequest && input.subject !== undefined || replayRequest?.runId === input.runId || seedAddress?.seededFromRunId === input.runId
+      || eventSourceRunId === input.runId
       || (occurrenceReplay && (!fromOccurrencePath || !seedAddress))
       || (executionAdmission && (input.origin || input.onComplete || input.subject))) throw workflowError('invalid_input');
     const inputSource = readWorkflowRunMaterializationSourceV1(rawSource);
@@ -1812,8 +1815,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const replaySource = fullReplay
       ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
-    const seededSource = seedAddress && fromOccurrencePath
-      ? await readAccepted(seedAddress.seededFromRunId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
+    const testSourceRunId = seedAddress && fromOccurrencePath ? seedAddress.seededFromRunId : eventSourceRunId;
+    const testSource = testSourceRunId
+      ? await readAccepted(testSourceRunId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
+    const seededSource = seedAddress ? testSource : undefined;
+    const recordedTriggerEventValues = eventSourceRunId === undefined ? undefined : testSource?.accepted.triggerEventValues;
     if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
       throw workflowError('invalid_input');
     }
@@ -1844,9 +1850,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
         || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
     }
-    if (seededSource) {
-      assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
-        project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+    if (testSource) {
+      assertRunResourceRestriction(args.context, { machineId: testSource.accepted.machineId,
+        project: testSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
     if (replaySource && replayRequest?.reviewerIds
       && !(await import('../../workflows/builtins/reviewAndConverge.js'))
@@ -2097,6 +2103,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         && existingSeed?.source?.seededFromRunId === seedAddress?.seededFromRunId
         && existingSeed?.source?.sourceAttemptId === seedAddress?.sourceAttemptId
         && sameStrictJsonValue(existingSeed?.kind === 'test_step' ? existingSeed.mockOutputs : undefined, testStep?.mockOutputs);
+      const sameTestEvent = executionAdmission?.kind !== 'test_step' || seedAddress !== undefined
+        || sameStrictJsonValue(existing.accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
+          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], recordedTriggerEventValues));
       const sameSource = replaySource
         ? replayAccepted !== undefined
           && sameStrictJsonValue(existing.accepted.source, replayAccepted.source)
@@ -2153,7 +2162,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && value && typeof value === 'object' && 'sessionId' in value
           && value.sessionId === existing.accepted.origin?.originSessionId) expectedInputs[field.name] = value;
       }
-      if (!sameSource || !sameSeed
+      if (!sameSource || !sameSeed || !sameTestEvent
         || existing.accepted.keepPassedTestFilms !== (input.keepPassedTestFilms ?? replayAccepted?.keepPassedTestFilms)
         || !sameStrictJsonValue(existing.accepted.testSelection?.request, replayAccepted?.testSelection?.request ?? input.testSelection)
         || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replayAccepted?.subject : input.subject?.entryRef)
@@ -2804,6 +2813,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides,
         ...(executionSeed?.kind === 'test_step' ? { testStepPath: executionSeed.fromOccurrencePath } : {}),
+        ...(recordedTriggerEventValues === undefined ? {} : { recordedTriggerEventValues }),
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
           anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),

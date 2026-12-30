@@ -146,6 +146,11 @@ shows the recorded output for the selected occurrence. If the step ran in a
 loop, select the item you want to inspect.
 
 In **Input → Values**, Event fields show values captured for the selected Run.
+In a repository Workflow, select an earlier Event Run and choose **Test step**
+to use its captured values with the current draft. A Code step can read the
+referenced fields in `trigger.values` and their Event in `trigger.event`.
+If the draft refers to a field the selected Run did not capture, the test
+reports the missing reference.
 
 In **Input**, search matches field and step names. In **Values**, it also
 matches the displayed contents of a value.

@@ -4,7 +4,8 @@ import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js'
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
 import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
   workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
-import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
+import { projectRecordedWorkflowTriggerEventValuesV1, sealWorkflowTriggerEventValuesV1,
+  type WorkflowTriggerEventOccurrenceV1, type WorkflowTriggerEventValueV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { capturePresetSecretBindingsV1, readLaunchValuesPresetIdV1, type AdmittedPresetSecretBindingsV1, type SecretReferenceOverlayV1 } from '../profiles/secretReferenceOverlayV1.js';
@@ -161,6 +162,8 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   /** Work settings already carried by an installed schedule claim. */
   keptQuietReportDefaults?: ManagedSessionDefaultsContext;
   testStepPath?: WorkflowRunExecutionSeedV1['fromOccurrencePath'];
+  /** Accepted Event values opened by the Test start owner. */
+  recordedTriggerEventValues?: readonly WorkflowTriggerEventValueV1[];
   /** Host-opened immutable source, never an authored/client-supplied snapshot. */
   replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1;
     reviewScope?: ReviewNewRoundScopeV1; anotherRound?: boolean; reviewedStart?: true }>;
@@ -2362,8 +2365,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const snapshot = WorkflowAcceptedSnapshotV1Schema.safeParse({
     ...sharedContext, ...(origin ? { origin } : input.context.source.kind === 'automation' ? {} : { origin: { kind: 'direct' } }),
     ...(resultDelivery ? { resultDelivery } : {}),
-    triggerEventValues: replay ? replay.snapshot.triggerEventValues
-      : sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.kind === 'trigger' ? input.admission.eventOccurrence : undefined),
+    triggerEventValues: replay ? replay.snapshot.triggerEventValues : input.admission.kind === 'trigger'
+      ? sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.eventOccurrence)
+      : projectRecordedWorkflowTriggerEventValuesV1(concrete.values(), input.recordedTriggerEventValues),
     definition: concrete.get('$root'), authoredDefinition: root, materializedLeaves, frozenChildren, workDepth,
     ...(workCapacityShareV1 === undefined ? {} : { workCapacityShareV1 }),
     ...(forest.childSavedBy.size > 0 ? { frozenChildrenSavedBy } : {}),

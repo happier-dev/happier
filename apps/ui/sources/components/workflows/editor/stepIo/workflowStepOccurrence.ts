@@ -27,6 +27,7 @@ export function projectWorkflowTestStepCut(request: WorkflowTestStepRequest) {
   return {
     fromOccurrencePath: request.fromOccurrencePath,
     ...(request.seed === undefined ? {} : { seed: request.seed }),
+    ...(request.eventSourceRunId === undefined ? {} : { eventSourceRunId: request.eventSourceRunId }),
     ...(request.mockOutputs.length === 0 ? {} : { mockOutputs: [...request.mockOutputs] }),
   };
 }

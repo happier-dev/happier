@@ -142,12 +142,27 @@ export function sealWorkflowTriggerEventValuesV1(
   definitions: Iterable<WorkflowDefinitionV1>, occurrence: WorkflowTriggerEventOccurrenceV1 | undefined,
 ): readonly WorkflowTriggerEventValueV1[] {
   if (!occurrence) return [];
+  return selectWorkflowTriggerEventValues(definitions, reference =>
+    sameStrictJsonValue(reference.event, occurrence.event) ? readWorkflowValuePathV1(occurrence.payload, reference.path) : undefined);
+}
+
+/** Reuse only exact fields already accepted for the selected Run. */
+export function projectRecordedWorkflowTriggerEventValuesV1(
+  definitions: Iterable<WorkflowDefinitionV1>, recorded: readonly WorkflowTriggerEventValueV1[] | undefined,
+): readonly WorkflowTriggerEventValueV1[] {
+  if (!recorded?.length) return [];
+  return selectWorkflowTriggerEventValues(definitions, reference => readWorkflowTriggerEventValueV1(recorded, reference));
+}
+
+function selectWorkflowTriggerEventValues(
+  definitions: Iterable<WorkflowDefinitionV1>,
+  readValue: (reference: WorkflowTriggerEventReferenceV1) => JsonValue | undefined,
+): readonly WorkflowTriggerEventValueV1[] {
   const values = new Map<string, WorkflowTriggerEventValueV1>();
   for (const definition of definitions) visitWorkflowTriggerEventReferencesV1(definition, (reference, allowStructured) => {
-    if (!sameStrictJsonValue(reference.event, occurrence.event)) return;
     const key = JSON.stringify([reference.event, reference.path]);
     if (values.has(key)) return;
-    const value = readWorkflowValuePathV1(occurrence.payload, reference.path);
+    const value = readValue(reference);
     if (value !== undefined && (allowStructured || value === null || typeof value !== 'object')) {
       values.set(key, { event: reference.event, path: reference.path, value: structuredClone(value) });
     }

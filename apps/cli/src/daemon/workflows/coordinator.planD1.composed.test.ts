@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol';
+import {
+  ActionsSettingsV1Schema, createActionExecutor, openWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -13,6 +17,8 @@ import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/ste
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { renameWorkflowResultField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -27,6 +33,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { buildCheckFirstSugar } from '../../../../ui/sources/components/workflows/editor/checkFirstSugar';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { bindAutomationWorkflowInputs, resolveAutomationWorkflowOccurrenceSeed } from './input';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
@@ -298,6 +305,74 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     const outcome = await coordinator.run({ ...accepted.snapshot, runId: 'd1-code-qualified-trigger' });
     expect(outcome).toMatchObject({ state: 'succeeded',
       finalOutput: { event, state: 'failed', head: 'head-2', leaked: null, original: { path: ['branch'], value: 'ordinary' } } });
+  });
+
+  it.each([
+    { field: 'state', expected: 'failed' },
+    { field: 'renamed', expected: undefined },
+  ])('runs a repository Code Test with the chosen Run’s Event field $field', async ({ field, expected }) => {
+    const event = { pluginId: 'happier.test.workflow-events', localId: 'checks-completed' };
+    const workspace = { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() };
+    const accountId = 'account-1';
+    const sourceRunId = 'c0fa0b0a-71e2-46cd-8489-b86d081a4773';
+    const runId = 'a0626160-172d-49b2-8b05-2a5489ab37f9';
+    const references = [['state'], ['obsolete']].map(path => ({ kind: 'trigger_event' as const, event, path }));
+    const code = { kind: 'code' as const, id: 'check', input: references, code: 'return { input, event: trigger.event, values: trigger.values };' };
+    const definition = { version: 1, defaults: {}, inputs: [], blocks: [code],
+      finalOutput: { kind: 'result', producer: { blockId: code.id, scope: { kind: 'current' } }, path: [] },
+    } satisfies WorkflowDefinitionV1;
+    const original = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      context: { source: { kind: 'repo', workflow: 'repo:.happier/workflows/test-with-event.yaml', digest: 'a'.repeat(64) },
+        inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'trigger', workDepth: 0, eventOccurrence: { event, payload: { state: 'failed', obsolete: 'omit' } },
+        admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+      effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!original.ok) throw new Error(JSON.stringify(original.error));
+    const binding = { v: 1, purpose: 'accepted_snapshot', accountId } as const;
+    const origin = { kind: 'direct' } as const;
+    const source = createWorkflowRunStorageTestkit({ runId: sourceRunId, machineId: workspace.machineId, accountId, origin,
+      state: 'succeeded', acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { ...binding, runId: sourceRunId }, acceptedSnapshot: original.snapshot,
+      })) });
+    const destination = createWorkflowRunStorageTestkit({ runId, machineId: workspace.machineId, accountId, origin });
+    const owner = createWorkflowAccountRunActionOwner({
+      resolveAccountId: async () => accountId,
+      storage: { execute: (operation, options) => (operation.runId === sourceRunId ? source : destination).execute(operation, options) },
+      definitions: { get: async () => { throw new Error('Expected an inline draft'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      normalizeAbsolutePath: path => path,
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: workspace } }),
+      randomBytes: () => { throw new Error('Plain Runs do not need a data key'); },
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const edited = { ...definition, blocks: [{ ...code, input: [{ kind: 'trigger_event' as const, event, path: [field] }] }] };
+    await expect(owner.execute({ actionId: 'workflow.run.start',
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace } },
+      input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: edited,
+        testStep: { fromOccurrencePath: { blockId: code.id, scope: [] }, eventSourceRunId: sourceRunId } } }),
+    })).resolves.toMatchObject({ admission: 'created' });
+    const envelope = destination.acceptedEnvelope();
+    if (!envelope) throw new Error('Expected the admitted Test');
+    const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { ...binding, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(envelope),
+    });
+    if (accepted.kind !== 'available') throw new Error('Expected to open the admitted Test');
+    const values = expected === undefined ? [] : [{ event, path: [field], value: expected }];
+    expect(accepted.content.triggerEventValues ?? []).toEqual(values);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('No Agent step expected'); } });
+    const outcome = await coordinator.run({ ...accepted.content, runId });
+    if (expected === undefined) {
+      expect(outcome).toMatchObject({ state: 'failed', reason: 'missing_reference' });
+    } else {
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(store.list().find(row => row.blockId === code.id)?.result).toEqual({ input: expected, event, values });
+    }
   });
 
   it('refuses kind: code on shared_server placement with a typed refusal', async () => {

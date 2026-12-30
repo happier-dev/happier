@@ -111,7 +111,7 @@ export type WorkflowTestStepSource = Readonly<{
   fromOccurrencePath: WorkflowInvocationPathV1;
   seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
   sourceInputs?: WorkflowRunGetResultV1['acceptedContext']['inputs'];
-  triggerEventValues?: WorkflowRunGetResultV1['triggerEventValues'];
+  eventSourceRunId?: string;
   sourceProject?: WorkflowProjectTargetV1;
   /** The earlier steps' last known results this test starts from, for a step no Run has reached yet. */
   lastResults?: readonly WorkflowPinnedOutput[];
@@ -547,8 +547,8 @@ export function WorkflowStepIoOverlay(
     const sourceInputs = retainedSource
       ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
       : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
-    const triggerEventValues = props.useRecordedEventForTest
-      ? retainedSource?.triggerEventValues ?? (invocationId ? selectedDetail?.triggerEventValues : undefined)
+    const eventSourceRunId = props.useRecordedEventForTest
+      ? retainedSource?.eventSourceRunId ?? (selectedDetail?.triggerEventValues?.length ? selectedDetail.run.id : undefined)
       : undefined;
     const acceptedProject = selectedSeed ? selectedDetail?.acceptedContext.workspaceTarget?.project : undefined;
     const sourceProject = retainedSource?.sourceProject
@@ -566,7 +566,7 @@ export function WorkflowStepIoOverlay(
       } : neededResults.length === 0 ? {} : { lastResults: lastResults.results }),
       ...(seed === undefined ? {} : { seed }),
       ...(sourceInputs === undefined ? {} : { sourceInputs }),
-      ...(triggerEventValues === undefined ? {} : { triggerEventValues }),
+      ...(eventSourceRunId === undefined ? {} : { eventSourceRunId }),
       ...(sourceProject === undefined ? {} : { sourceProject }),
     });
   };

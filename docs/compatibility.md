@@ -2891,7 +2891,12 @@ links Replayed to that source Run. For a private Test step, the same result
 instead carries `testStep` with its tested occurrence and, when seeded, the
 original source Run and attempt. The editor uses that address to repeat the test
 after reopening. Source facts and previous mock values stay in the accepted
-snapshot. Reused quiet stops carry any resolved explanation in their existing
+snapshot. A repository draft can send `testStep.eventSourceRunId` to use Event
+values from an earlier Run. The action owner opens the Run under the requester's
+ordinary access and selects the Event fields referenced by the draft for the
+existing `triggerEventValues` snapshot field. Earlier strict development action
+hosts require an update to accept this optional start request field.
+Reused quiet stops carry any resolved explanation in their existing
 seed reason. An edited replay or seeded Test Step also carries the judged Goal
 revision from each reused Agent input that recorded Session context. The seed
 carries only the revision or `null` when the captured context has no revision.

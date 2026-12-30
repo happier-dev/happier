@@ -1,6 +1,6 @@
 import { openRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartContentOmissionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartSourceRunIdV1, type WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
@@ -28,7 +28,7 @@ async function readOriginalRunChoices(account: LazyActionAccountContext, request
     signInChoices?: NonNullable<Awaited<ReturnType<typeof prepareAccountWorkflowReplaySource>>>['signInChoices'];
     secretNames?: readonly string[];
 }> | undefined> {
-    if (!readWorkflowStartSourceRunIdV1(request.source)) return undefined;
+    if (request.source.kind !== 'inline' || (!request.source.replay && !request.source.testStep?.seed)) return undefined;
     const contentRoot = await account.resolveAccountMode(signal) === 'e2ee' ? await readRunStartChoicesContentRoot(account, signal) : undefined;
     const original = await prepareAccountWorkflowReplaySource(account, request, machineId, contentRoot, signal);
     const replay = readWorkflowFullReplayRequestV1(request.source);

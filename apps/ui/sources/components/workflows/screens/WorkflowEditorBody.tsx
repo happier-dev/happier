@@ -1834,7 +1834,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             debugRerun={props.debugRerun ?? null}
             canSeedRun={props.currentWorkflowRef != null && (testRunSelected || props.debugRun?.runId === stepIoRunId
                 || inspectedRun.detail?.run.sourceArtifactId === props.currentWorkflowRef)}
-            useRecordedEventForTest={props.repositoryWorkflowRef != null && props.debugRun != null}
+            useRecordedEventForTest={props.repositoryWorkflowRef != null}
             testStepSource={testRunSelected ? props.testStepSource : undefined}
             pinScope={stepIoPinScope}
             {...(props.onTestStep === undefined ? {} : { onTestStep: props.onTestStep })}

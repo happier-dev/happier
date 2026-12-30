@@ -36,7 +36,7 @@ import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/w
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import type { WorkflowTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { findWorkflowBlock, removeWorkflowBlock, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -2064,17 +2064,13 @@ describe('editor workflow composer', () => {
                 expect(request.inputs).toEqual({ branch: 'reviewed-branch' });
                 expect(request.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath } });
                 if (request.source.kind !== 'inline') throw new Error('Expected a private inline Test');
-                const test = await materializeWorkflowAcceptedSnapshotV1({ definition: request.source.definition,
-                    context: { ...context, source: { kind: 'inline' }, inputs: request.inputs ?? {}, authorization: { principal: { kind: 'host' } } },
-                    effects: { resolveTargetAvailability: async () => true }, admission: { kind: 'user' } });
-                if (!test.ok) throw new Error(JSON.stringify(test.error));
-                const admittedCode = findWorkflowBlock(test.snapshot.definition, 'check');
-                if (admittedCode?.kind !== 'code') throw new Error('Expected the admitted Code step');
-                expect(admittedCode.input.map(reference => {
-                    if (reference.kind === 'literal') return reference.value;
-                    if (reference.kind === 'trigger_event') return readWorkflowTriggerEventValueV1(test.snapshot.triggerEventValues, reference);
-                    throw new Error('Expected a recorded event operand');
-                })).toEqual([nameWithOwner, checks]);
+                if (recorded === null) {
+                    expect(request.source.testStep).not.toHaveProperty('eventSourceRunId');
+                } else {
+                    expect(request.source.testStep).toHaveProperty('eventSourceRunId', recorded.run.id);
+                    expect(request.source.testStep).not.toHaveProperty('seed');
+                }
+                expect(findWorkflowBlock(request.source.definition, 'check')).toMatchObject({ kind: 'code', input: references });
             };
             const input = await openTest();
             await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'reviewed-branch'));

@@ -227,6 +227,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       reviewers: z.optional(z.record(z.string().check(z.minLength(1)), StrictJsonValueSchema)),
       agentOverride: zMini.optional(WorkflowReplayAgentOverrideV1Schema) })),
     testStep: z.optional(z.strictObject({ ...WorkflowRunTestStepCutV1Schema.shape,
+      eventSourceRunId: z.optional(WorkflowRunIdV1Schema),
       mockOutputs: z.optional(WorkflowRunMockOutputsV1Schema) })),
   })).check(zMini.superRefine((source, context) => {
     if (source.visibleTeamId !== undefined && source.sourceArtifactId === undefined) {
@@ -245,7 +246,10 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     }
     if (source.testStep && ((source.testStep.seed && !source.sourceArtifactId) || source.visibleTeamId !== undefined || replay
       || source.testStep.fromOccurrencePath.blockId === '$root')) {
-      context.addIssue({ code: 'custom', path: ['testStep'], message: 'Test Step needs a private draft and an exact occurrence; using a Run also requires the same Workflow' });
+      context.addIssue({ code: 'custom', path: ['testStep'], message: 'Test Step needs a private draft and an exact occurrence; reusing earlier results requires the same saved Workflow' });
+    }
+    if (source.testStep?.seed && source.testStep.eventSourceRunId !== undefined) {
+      context.addIssue({ code: 'custom', path: ['testStep', 'eventSourceRunId'], message: 'A seeded Test already uses its source Run’s Event' });
     }
     if ((source.replay?.reviewerIds ?? source.replay?.reviewers) !== undefined && source.replay?.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'reviewerIds'], message: 'Retrying reviewers starts another round' });
@@ -293,7 +297,9 @@ export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 /** The prior Run whose contents a start may need to open under the requester’s authority. */
 export function readWorkflowStartSourceRunIdV1(source: z.infer<typeof WorkflowRunSourceV1Schema>): string | undefined {
-  return source.kind === 'inline' ? source.testStep?.seed?.seededFromRunId ?? source.replay?.runId : undefined;
+  return source.kind === 'inline'
+    ? source.testStep?.seed?.seededFromRunId ?? source.testStep?.eventSourceRunId ?? source.replay?.runId
+    : undefined;
 }
 
 type WorkflowSourceIdentity = Readonly<{

@@ -133,7 +133,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             fromOccurrencePath: testStep.fromOccurrencePath,
             ...(testStep.seed === undefined ? {} : { seed: testStep.seed }),
             ...(testStep.sourceProject === undefined ? {} : { sourceProject: testStep.sourceProject }),
-            ...(testStep.triggerEventValues === undefined ? {} : { triggerEventValues: testStep.triggerEventValues }),
+            ...(testStep.eventSourceRunId === undefined ? {} : { eventSourceRunId: testStep.eventSourceRunId }),
             ...(testStep.lastResults === undefined ? {} : { lastResults: testStep.lastResults }),
             ...(testStep.sourceInputs === undefined ? {} : { sourceInputs: testStep.sourceInputs }), ...(inputs === undefined ? {} : { sourceInputs: { ...inputs } }),
         });
