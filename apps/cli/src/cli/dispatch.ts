@@ -25,7 +25,6 @@ import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { errorFrame } from '@happier-dev/cli-common/output';
 import { isTopLevelVersionRequest, printCliVersion } from '@/cli/version';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
-import { resolveCliApiToken } from '@/auth/cliApiToken';
 import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
@@ -465,7 +464,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   const daemonAgentCommand = !commandDescriptor && subcommand
     && process.stdin.isTTY && process.stdout.isTTY && !sessionStart && !scopedEnvironment
     && !params.explicitServerSelection && !invocationEnv.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE
-    && !resolveCliApiToken(invocationEnv)
+    && !(await import('@/auth/cliApiToken')).resolveCliApiToken(invocationEnv)
     && (args.length === 1 || (
       process.stderr.isTTY && isPlainTerminalCommand(args)
       && (await import('./providerSessionArgPartition')).areForegroundSessionOptions(args.slice(1))
