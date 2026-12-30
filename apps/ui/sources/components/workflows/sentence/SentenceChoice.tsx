@@ -29,6 +29,8 @@ export function SentenceChoice(props: Readonly<{
         selectedId={props.selectedId}
         closeOnSelect={several ? false : undefined}
         matchTriggerWidth={false}
+        // A name longer than the line ends in an ellipsis instead of pushing the sentence out of its window.
+        triggerWrapperStyle={props.size === 'title' ? { maxWidth: '100%' } : undefined}
         popoverPhonePresentation="sheet"
         popoverAccessibilityLabel={props.title}
         onSelect={(id) => {

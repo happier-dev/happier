@@ -76,9 +76,11 @@ beforeEach(async () => {
     serverId = await home.addHome({ name: 'Lead Home', serverUrl: `https://lead-screens-${++homeCount}.test`, accountId });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     decisions = { spelling: asked('Colour or color?', 'wording'), price: asked('What should it cost?', 'money') };
-    home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [
-        { id: shop, serverId, machineId: 'studio', rootPath: '/work/shop', createdAtMs: 1, label: 'Shop' } as never,
-    ], organizations: [{ key: { kind: 'project-organization', serverId, projectKey: shop }, revision: 0, value: { label: 'Shop', hidden: false } }] }) });
+    // The person named the Project; its checkout only has a folder.
+    const projectRows = { workspaceRefs: [
+        { id: shop, serverId, machineId: 'studio', rootPath: '/work/shop-2026', createdAtMs: 1 } as never,
+    ], organizations: [{ key: { kind: 'project-organization', serverId, projectKey: shop }, revision: 0, value: { label: 'Shop', hidden: false } }] };
+    home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture(projectRows as never) });
     home.answer(serverId, 'POST /v2/sessions/read-batch', { select: input => ({ body: {
         results: SessionReadBatchRequestV1Schema.parse(input).sessionIds.map(sessionId => ({ sessionId, detail: { status: 200, body: {
             session: createPlainSessionByIdResponseFixture(createSessionFixture({
@@ -90,7 +92,7 @@ beforeEach(async () => {
     serveAutomations('POST /v3/automations/query');
     const ids = Object.keys(decisions);
     storage.setState({
-        profileScope: { serverId, accountId }, sessions: {}, ordinarySessionListMembershipByServerId: { [serverId]: ids },
+        profileScope: { serverId, accountId }, projectAccountRows: { scope: { serverId, accountId }, status: 'ready', coverage: 'complete', relationships: [], revisionsByPhysicalKey: {}, ...projectRows } as never, sessions: {}, ordinarySessionListMembershipByServerId: { [serverId]: ids },
         sessionListRowsByServerId: { [serverId]: Object.fromEntries(ids.map(id => [id, createSessionListRenderableSessionFixture({ id, projectKey: shop } as never)])) },
     });
 });

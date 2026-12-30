@@ -104,7 +104,7 @@ export const LeadAnswerWindow = React.memo(function LeadAnswerWindow(props: Lead
     const theirs = previews.filter(preview => preview.goesTo === 'lead');
     const yours = previews.filter(preview => preview.goesTo === 'person');
     if (unavailable) return (
-        <View testID="lead-answers.unavailable" style={[styles.body, { paddingHorizontal: gutter }]}>
+        <View testID="lead-answers.unavailable" style={[styles.body, { paddingHorizontal: gutter, paddingBottom: gutter }]}>
             <SurfaceStateCard kind="unavailable" layout="inline" title={describeLeadAnswerFailure(lead.failure)}
                 action={{ label: t('common.retry'), onPress: onReadAgain }} />
         </View>

@@ -12,15 +12,18 @@ import { readAgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
-import { useStorage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { createWorkflowDefinition, getWorkflowDefinition, listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { executeUiApprovalProfileChange, readBoundApprovalProfile } from '@/sync/engine/settings/approvalProfileCatalog';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { t } from '@/text';
 
@@ -128,9 +131,10 @@ async function readLeadSource(account: LazyActionAccountContext, signal: AbortSi
     if (bound && !bound.profile) return refusal('not_found');
     if (!projectResult.ok) throw projectResult;
     const projects = new Map<string, LeadAnswerProject>();
+    const projectRows = readCurrentProjectAccountRows(storage.getState());
     for (const row of ProjectsListOutputV1Schema.parse(projectResult.result).items) {
         const id = row.project.projectKey;
-        if (!projects.has(id)) projects.set(id, { id, name: row.label || row.rootPath });
+        if (!projects.has(id)) projects.set(id, { id, name: readProjectTitle(projectRows, row.project) ?? row.label ?? resolveWorkspacePathBasenameV1(row.rootPath) ?? row.rootPath });
     }
     return {
         definitionId, definitionExists: definition !== undefined, triggerId, set,
