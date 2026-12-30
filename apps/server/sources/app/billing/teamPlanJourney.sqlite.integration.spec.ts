@@ -1542,7 +1542,10 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         const charges = polar.charges(teamId).slice();
         const refused = await approve(teamId, owner, request, {});
         expect(refused.statusCode, refused.body).toBe(409);
-        expect(refused.json()).toMatchObject({ error: "team_seat_request_conflict" });
+        expect(refused.json()).toMatchObject({
+            error: "team_seat_request_conflict",
+            details: { reason: "active_team_subscription_required" },
+        });
         expect(await readPlan(joining)).toBeNull();
         expect(polar.charges(teamId)).toEqual(charges);
         expect(await readSeats(teamId, owner)).toMatchObject(waiting);

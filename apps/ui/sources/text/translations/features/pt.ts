@@ -20762,6 +20762,7 @@ const portuguese: TeamsTranslationRoot = {
             asMember: 'como membro',
             failed: 'Não foi possível alterar o lugar. Tente novamente.',
             priceConfirmationRequired: "O preço do lugar mudou. Confirme o preço atual para continuar.",
+            activePlanNeeded: "Esta equipa não tem um plano ativo. Comece primeiro um plano Team e depois aprove este lugar. O pedido continua à espera e nada foi cobrado.",
             neededOnSeats: "Isto precisa de um lugar pago. Um proprietário da equipa aprova-o em Lugares, nas definições da equipa, onde aparece o preço. Até lá nada muda.",
             waitsOnSeats: "Isto aplica-se assim que o lugar for confirmado. O pedido aparece em Lugares, nas definições da equipa.",
             paymentFailed: "O pagamento não foi concluído, por isso nenhum lugar foi adicionado. Verifique o cartão no portal de faturação e tente novamente.",

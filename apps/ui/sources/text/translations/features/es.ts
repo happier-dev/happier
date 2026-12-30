@@ -20712,6 +20712,7 @@ const spanish: TeamsTranslationRoot = {
             asMember: 'como miembro',
             failed: 'No se pudo cambiar la plaza. Inténtalo de nuevo.',
             priceConfirmationRequired: "El precio de la plaza ha cambiado. Confirma el precio actual para continuar.",
+            activePlanNeeded: "Este equipo no tiene un plan activo. Contrata primero el plan Team y luego aprueba esta plaza. La solicitud sigue pendiente y no se ha cobrado nada.",
             neededOnSeats: "Esto necesita una plaza de pago. Un propietario del equipo la aprueba en Plazas, en los ajustes del equipo, donde se muestra el precio. Hasta entonces no cambia nada.",
             waitsOnSeats: "Esto se aplica en cuanto se confirme la plaza. La solicitud aparece en Plazas, en los ajustes del equipo.",
             paymentFailed: "El pago no se completó, así que no se añadió ninguna plaza. Revisa la tarjeta en el portal de facturación e inténtalo de nuevo.",

@@ -20850,6 +20850,7 @@ const french: TeamsTranslationRoot = {
             asMember: 'comme membre',
             failed: 'Le siège n’a pas pu être modifié. Réessayez.',
             priceConfirmationRequired: "Le prix du siège a changé. Confirmez le prix actuel pour continuer.",
+            activePlanNeeded: "Cette équipe n’a pas d’offre active. Commencez par souscrire l’offre Team, puis approuvez ce siège. La demande reste en attente et rien n’a été facturé.",
             neededOnSeats: "Cela nécessite un siège payant. Un propriétaire de l’équipe l’approuve sous Sièges, dans les réglages de l’équipe, où le prix est affiché. Rien ne change avant cela.",
             waitsOnSeats: "Cela prend effet dès que le siège est confirmé. La demande figure sous Sièges, dans les réglages de l’équipe.",
             paymentFailed: "Le paiement n’a pas abouti, aucun siège n’a donc été ajouté. Vérifiez la carte dans le portail de facturation, puis réessayez.",

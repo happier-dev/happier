@@ -20805,6 +20805,7 @@ const polish: TeamsTranslationRoot = {
             asMember: 'jako członek',
             failed: 'Nie udało się zmienić miejsca. Spróbuj ponownie.',
             priceConfirmationRequired: "Cena miejsca się zmieniła. Potwierdź aktualną cenę, aby kontynuować.",
+            activePlanNeeded: "Ten zespół nie ma aktywnego planu. Najpierw uruchom plan Team, a potem zatwierdź to miejsce. Prośba nadal czeka i nic nie zostało pobrane.",
             neededOnSeats: "To wymaga płatnego miejsca. Właściciel zespołu zatwierdza je w ustawieniach zespołu, w sekcji Miejsca, gdzie widać cenę. Do tego czasu nic się nie zmienia.",
             waitsOnSeats: "Zacznie obowiązywać, gdy tylko miejsce zostanie potwierdzone. Prośba jest widoczna w ustawieniach zespołu, w sekcji Miejsca.",
             paymentFailed: "Płatność się nie powiodła, więc nie dodano miejsca. Sprawdź kartę w portalu rozliczeń i spróbuj ponownie.",

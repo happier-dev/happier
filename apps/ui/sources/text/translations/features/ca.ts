@@ -20790,6 +20790,7 @@ const catalan: TeamsTranslationRoot = {
             asMember: 'com a membre',
             failed: 'No s’ha pogut canviar la plaça. Torna-ho a provar.',
             priceConfirmationRequired: "El preu de la plaça ha canviat. Confirma el preu actual per continuar.",
+            activePlanNeeded: "Aquest equip no té cap pla actiu. Contracta primer el pla Team i després aprova aquesta plaça. La sol·licitud continua pendent i no s’ha cobrat res.",
             neededOnSeats: "Això necessita una plaça de pagament. Un propietari de l’equip l’aprova a Places, a la configuració de l’equip, on es mostra el preu. Fins aleshores no canvia res.",
             waitsOnSeats: "Això s’aplica tan bon punt es confirma la plaça. La sol·licitud apareix a Places, a la configuració de l’equip.",
             paymentFailed: "El pagament no s’ha completat, així que no s’ha afegit cap plaça. Revisa la targeta al portal de facturació i torna-ho a provar.",

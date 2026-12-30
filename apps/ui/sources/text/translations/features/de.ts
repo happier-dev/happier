@@ -20574,6 +20574,7 @@ const german: TeamsTranslationRoot = {
             asMember: 'als Mitglied',
             failed: 'Der Platz konnte nicht geändert werden. Versuche es erneut.',
             priceConfirmationRequired: "Der Platzpreis hat sich geändert. Bestätige den aktuellen Preis, um fortzufahren.",
+            activePlanNeeded: "Dieses Team hat keinen aktiven Tarif. Starte zuerst einen Team-Tarif und genehmige dann diesen Platz. Die Anfrage wartet weiter, und es wurde nichts berechnet.",
             neededOnSeats: "Dafür ist ein bezahlter Platz nötig. Ein Eigentümer des Teams genehmigt ihn in den Team-Einstellungen unter Plätze, wo der Preis steht. Vorher ändert sich nichts.",
             waitsOnSeats: "Das gilt, sobald der Platz bestätigt ist. Die Anfrage steht in den Team-Einstellungen unter Plätze.",
             paymentFailed: "Die Zahlung hat nicht geklappt, deshalb wurde kein Platz hinzugefügt. Prüfe die Karte im Abrechnungsportal und versuche es erneut.",

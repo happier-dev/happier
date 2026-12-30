@@ -20674,6 +20674,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             asMember: '作為成員',
             failed: '無法變更席位。請再試一次。',
             priceConfirmationRequired: "席位價格已變更。請確認目前的價格後繼續。",
+            activePlanNeeded: "此團隊沒有有效的方案。請先開通 Team 方案，再核准此席位。請求仍在等待中，未產生任何費用。",
             neededOnSeats: "這需要一個付費席位。團隊擁有者在團隊設定的「席位」中核准，那裡會顯示價格。在此之前不會有任何變更。",
             waitsOnSeats: "席位確認後立即生效。該請求列在團隊設定的「席位」中。",
             paymentFailed: "付款未成功，因此沒有新增席位。請在帳單入口檢查付款卡，然後再試一次。",

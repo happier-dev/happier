@@ -929,12 +929,18 @@ describe('Team seat review sheet', () => {
   });
 
   it.each([
-    { status: 409, error: 'team_seat_request_conflict', cause: 'teams.errors.conflict' },
-    { status: 402, error: 'payment_failed', cause: 'teams.billing.paymentFailed' },
-  ])('keeps the sheet open on the Home’s typed refusal and says its cause, not a generic failure ($error)', async ({ status, error, cause }) => {
+    { status: 409, error: 'team_seat_request_conflict', causes: ['teams.errors.conflict'], details: undefined },
+    { status: 402, error: 'payment_failed', causes: ['teams.billing.paymentFailed'], details: undefined },
+    {
+      status: 409,
+      error: 'team_seat_request_conflict',
+      details: { reason: 'active_team_subscription_required' },
+      causes: ['teams.billing.activePlanNeeded'],
+    },
+  ])('keeps the sheet open on the Home’s typed refusal and says its cause ($error, $causes.0)', async ({ status, error, causes, details }) => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats() });
-    harness.answer(serverId, DECIDE_PATH, { status, body: { error } });
+    harness.answer(serverId, DECIDE_PATH, { status, body: { error, ...(details ? { details } : {}) } });
     const onDecided = vi.fn();
     const onClose = vi.fn();
     const setChrome = vi.fn();
@@ -963,7 +969,7 @@ describe('Team seat review sheet', () => {
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seat-review-message'));
     const message = JSON.stringify(screen.findByTestId('team-seat-review-message')?.props.children);
-    expect(message).toContain(cause);
+    for (const cause of causes) expect(message).toContain(cause);
     expect(message).not.toContain('teams.billing.failed');
     expect(onDecided).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();

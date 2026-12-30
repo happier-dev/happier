@@ -5,7 +5,7 @@ import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCu
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readTeamSeatSubscriptionRefusalMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /**
@@ -92,6 +92,8 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
     if (isTeamFreeLimitRefusalV1(failure.code, failure.details)) return t('teams.errors.freeTeamLimit');
     // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
     if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
+    const waitingForTeamPlan = readTeamSeatSubscriptionRefusalMessage(failure.code, failure.details);
+    if (waitingForTeamPlan) return waitingForTeamPlan;
     if (isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details)) return t('teams.billing.priceConfirmationRequired');
     if (context === 'seat' && failure.code === 'payment_failed') return t('teams.billing.paymentFailed');
     if (context === 'billing_portal' && failure.code === 'provider_unavailable') return t('teams.billing.portalFailed');

@@ -1,5 +1,5 @@
 import type { BillingCheckoutReceiptV1 } from "@happier-dev/protocol/plans/accountPlanV1";
-import { readTeamSeatPurchaseTermsV1, TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1, writeTeamSeatPurchaseTermsV1 } from "@happier-dev/protocol/teams";
+import { readTeamSeatPurchaseTermsV1, TEAM_ACTIVE_SUBSCRIPTION_REQUIRED_DETAILS_V1, TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1, writeTeamSeatPurchaseTermsV1 } from "@happier-dev/protocol/teams";
 import { markAccountChangedForPlanInTx, readTeamPlanStateInTx, writeTeamPlanStateInTx, type TeamPlanState } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readPlansConfig } from '@/app/plans/plansConfig';
@@ -87,7 +87,7 @@ function readLatestCancellation(reader: Pick<Tx, "teamBillingCancellation">, tea
 
 export type TeamSeatConfirmationResult =
     | Readonly<{ ok: true; outcome: "confirmed" | "already_confirmed" }>
-    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "billing_unavailable" | "provider_unavailable" | "subscription_lookup_unavailable" | "admission_unavailable" | "member_limit_reached" }>;
+    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "billing_unavailable" | "active_team_subscription_required" | "provider_unavailable" | "subscription_lookup_unavailable" | "admission_unavailable" | "member_limit_reached" }>;
 
 /** The refusal every route gives when an owner's yes did not add the seat; null while it is added or still being added. */
 export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResult) {
@@ -99,6 +99,8 @@ export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResu
         case "approved_for_earlier_plan":
         case "purchase_not_agreed":
             return { status: 409, error: "team_seat_request_conflict", details: TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1 } as const;
+        case "active_team_subscription_required":
+            return { status: 409, error: "team_seat_request_conflict", details: TEAM_ACTIVE_SUBSCRIPTION_REQUIRED_DETAILS_V1 } as const;
         case "billing_unavailable":
         case "renewal_not_agreed": return { status: 409, error: "team_seat_request_conflict" } as const;
         case "admission_unavailable": return { status: 409, error: "team_seat_admission_unavailable" } as const;
@@ -165,7 +167,7 @@ async function readChangedTeamSeatConfirmation(
 /** The person did not join, so the owner is asked again instead of the seat staying half added. */
 async function returnTeamSeatRequestToApproval(
     request: Readonly<{ id: string; teamId: string; updatedAt: Date; purchaseAgreed: boolean; purchaseShown: string | null }>,
-    reason: "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "billing_unavailable" | "member_limit_reached" | "admission_unavailable",
+    reason: "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "active_team_subscription_required" | "member_limit_reached" | "admission_unavailable",
     /** The Team was set to end before this seat, and ends again. */
     ending?: Readonly<{ paidSeats: number; env: NodeJS.ProcessEnv }>,
 ): Promise<TeamSeatConfirmationResult> {
@@ -180,7 +182,7 @@ async function returnTeamSeatRequestToApproval(
         await publishTeamChangedInTx(tx, { teamId: request.teamId, discussions: "unchanged" });
         // Nothing changed at Polar before these answers. When the Home had no place, Polar may already hold the seat.
         if (reason === "payment_failed" || reason === "purchase_not_agreed" || reason === "renewal_not_agreed"
-            || reason === "approved_for_earlier_plan" || reason === "billing_unavailable") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
+            || reason === "approved_for_earlier_plan" || reason === "active_team_subscription_required") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
         else if (!ending) await scheduleReleasedTeamSeatInTx(tx, request.teamId);
         return true;
     });
@@ -265,7 +267,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
         return { ok: false, reason: "subscription_lookup_unavailable" };
     }
     const monthlySubscriptions = readMonthlyTeamPlanSubscriptions(subscriptions, input.teamId, offer.polarProductId);
-    if (monthlySubscriptions.length === 0) return await returnTeamSeatRequestToApproval(request, "billing_unavailable");
+    if (monthlySubscriptions.length === 0) return await returnTeamSeatRequestToApproval(request, "active_team_subscription_required");
     const subscription = selectTeamPlanSubscription(monthlySubscriptions, team.planSubscriptionId);
     if (subscription && isPolarSubscriptionPastDue(subscription)) return await returnTeamSeatRequestToApproval(request, "payment_failed");
     if (!subscription || !["active", "trialing"].includes(subscription.status) || !subscription.units) {

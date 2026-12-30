@@ -42,7 +42,7 @@ import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStora
 import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
-import { isTeamSeatPriceConfirmationRequiredV1, readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
+import { isTeamActiveSubscriptionRequiredV1, isTeamSeatPriceConfirmationRequiredV1, readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
 
@@ -503,6 +503,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         ? { kind: 'administered', administratorNames: [] }
         : { kind: 'off' });
     if (code === 'home_policy_widening_unconfirmed') return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
+    const waitingForTeamPlan = readTeamSeatSubscriptionRefusalMessage(code, record.details);
+    if (waitingForTeamPlan) return waitingForTeamPlan;
     if (code === 'team_seats_required' || isTeamSeatPriceConfirmationRequiredV1(code, record.details)) return t('teams.billing.neededOnSeats');
     if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE && options?.transportTarget !== 'home') return t('errors.networkError');
     // Refused before anything ran, for a cause the Machine could not name: the same press can simply be given again.
@@ -947,6 +949,11 @@ export function readActionExecutionFailureRecord(value: unknown): Record<string,
     if (isFailedResult(inner)) return inner;
     const results = Array.isArray(inner?.results) ? inner.results : [];
     return asRecord(results.find(isFailedResult));
+}
+
+export function readTeamSeatSubscriptionRefusalMessage(code: unknown, details: unknown): string | undefined {
+    if (!isTeamActiveSubscriptionRequiredV1(code, details)) return undefined;
+    return t('teams.billing.activePlanNeeded');
 }
 
 export function resolveActionExecutionFailureMessage(

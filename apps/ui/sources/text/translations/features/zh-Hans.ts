@@ -20653,6 +20653,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             asMember: '作为成员',
             failed: '无法更改席位。请重试。',
             priceConfirmationRequired: "席位价格已变更。请确认当前价格后继续。",
+            activePlanNeeded: "此团队没有有效的套餐。请先开通 Team 套餐，然后再批准此席位。请求仍在等待中，未产生任何费用。",
             neededOnSeats: "这需要一个付费席位。团队所有者在团队设置的“席位”中批准，那里会显示价格。在此之前不会有任何更改。",
             waitsOnSeats: "席位确认后立即生效。该请求列在团队设置的“席位”中。",
             paymentFailed: "付款未成功，因此没有添加席位。请在账单门户中检查银行卡，然后重试。",

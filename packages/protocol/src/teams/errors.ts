@@ -143,16 +143,29 @@ export function isTeamFreeLimitRefusalV1(code: unknown, body: unknown): boolean 
   return TeamFreeLimitRefusalDetailsV1Schema.safeParse(body.details).success;
 }
 
-const TeamSeatPriceConfirmationDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  reason: z.literal('seat_price_confirmation_required'),
-}));
 export const TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1 = Object.freeze({ reason: 'seat_price_confirmation_required' as const });
+export const TEAM_ACTIVE_SUBSCRIPTION_REQUIRED_DETAILS_V1 = Object.freeze({ reason: 'active_team_subscription_required' as const });
+const TeamSeatRequestConflictDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.enum([
+    TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1.reason,
+    TEAM_ACTIVE_SUBSCRIPTION_REQUIRED_DETAILS_V1.reason,
+  ]),
+}));
+
+function readTeamSeatRequestConflictReasonV1(code: unknown, body: unknown) {
+  if (code !== 'team_seat_request_conflict' || !body || typeof body !== 'object'
+    || !('error' in body) || body.error !== code || !('details' in body)) return undefined;
+  return TeamSeatRequestConflictDetailsV1Schema.safeParse(body.details).data?.reason;
+}
 
 /** The Team owner can try again after reading and confirming the current price. */
 export function isTeamSeatPriceConfirmationRequiredV1(code: unknown, body: unknown): boolean {
-  if (code !== 'team_seat_request_conflict' || !body || typeof body !== 'object'
-    || !('error' in body) || body.error !== code || !('details' in body)) return false;
-  return TeamSeatPriceConfirmationDetailsV1Schema.safeParse(body.details).success;
+  return readTeamSeatRequestConflictReasonV1(code, body) === TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1.reason;
+}
+
+/** The seat request awaits approval because there is no active Team subscription to bill. */
+export function isTeamActiveSubscriptionRequiredV1(code: unknown, body: unknown): boolean {
+  return readTeamSeatRequestConflictReasonV1(code, body) === TEAM_ACTIVE_SUBSCRIPTION_REQUIRED_DETAILS_V1.reason;
 }
 
 /**
@@ -168,7 +181,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     TeamLegacyCredentialRefusalDetailsV1Schema,
     TeamFreeLimitRefusalDetailsV1Schema,
     TeamSeatsRequiredDetailsV1Schema,
-    TeamSeatPriceConfirmationDetailsV1Schema,
+    TeamSeatRequestConflictDetailsV1Schema,
     ArtifactKeyHandoffDetailsV1Schema,
   ])),
 }).check(z.superRefine((value, context) => {
@@ -177,7 +190,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     || (value.error === 'team_forbidden' && (TeamCreationPolicyRefusalDetailsV1Schema.safeParse(value.details).success
       || TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(value.details).success))
     || (value.error === 'team_conflict' && TeamFreeLimitRefusalDetailsV1Schema.safeParse(value.details).success)
-    || (value.error === 'team_seat_request_conflict' && TeamSeatPriceConfirmationDetailsV1Schema.safeParse(value.details).success)
+    || (value.error === 'team_seat_request_conflict' && TeamSeatRequestConflictDetailsV1Schema.safeParse(value.details).success)
     || (value.error === 'team_seats_required' && TeamSeatsRequiredDetailsV1Schema.safeParse(value.details).success)
     || (value.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 && ArtifactKeyHandoffDetailsV1Schema.safeParse(value.details).success)
   )) {
