@@ -51,6 +51,7 @@ async function deleteInvalidAccountPushTokens(deliveries: ReadonlyArray<AccountP
 export async function sendAccountExpoPushMessages(
     deliveries: ReadonlyArray<AccountPushDelivery>,
     logModule: string,
+    options?: Readonly<{ retryRateLimited?: boolean }>,
 ): Promise<AccountPushSendResult> {
     let acceptedCount = 0;
     let retiredCount = 0;
@@ -67,36 +68,52 @@ export async function sendAccountExpoPushMessages(
         chunks.push({ chunk, chunkDeliveries });
     }
 
+    async function sendChunk(
+        { chunk, chunkDeliveries }: (typeof chunks)[number],
+        rateLimited?: AccountPushDelivery[],
+    ): Promise<void> {
+        try {
+            const ticketChunk = await expo.sendPushNotificationsAsync(chunk);
+            ticketChunk.slice(0, chunk.length).forEach((ticket, index) => {
+                const delivery = chunkDeliveries[index];
+                if (!delivery) return;
+                if (ticket.status === 'ok') {
+                    acceptedCount += 1;
+                    accepted.add(delivery);
+                } else if (rateLimited && getExpoErrorCode(ticket) === 'MessageRateExceeded') {
+                    rateLimited.push(delivery);
+                }
+            });
+            invalidCredentials ||= ticketChunk.some(ticket => getExpoErrorCode(ticket) === 'InvalidCredentials');
+            const invalidTokens = new Set(
+                collectExpoPushTokensMarkedUnregistered({
+                    messages: chunk,
+                    tickets: ticketChunk,
+                }),
+            );
+            if (invalidTokens.size > 0) {
+                for (const delivery of chunkDeliveries) {
+                    if (!invalidTokens.has(delivery.token)) continue;
+                    invalidDeliveries.set(`${delivery.accountId}:${delivery.token}`, delivery);
+                    if (!accepted.has(delivery) && delivery.message.to === delivery.token) retiredCount += 1;
+                }
+            }
+        } catch (error) {
+            log({ module: logModule, level: "warn" }, "failed to send Expo push chunk", error);
+        }
+    }
+
     let nextChunkIndex = 0;
     const workerCount = Math.min(EXPO_PUSH_CHUNK_CONCURRENCY, chunks.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
         while (nextChunkIndex < chunks.length) {
-            const { chunk, chunkDeliveries } = chunks[nextChunkIndex]!;
+            const batch = chunks[nextChunkIndex]!;
             nextChunkIndex += 1;
-            try {
-                const ticketChunk = await expo.sendPushNotificationsAsync(chunk);
-                ticketChunk.slice(0, chunk.length).forEach((ticket, index) => {
-                    const delivery = chunkDeliveries[index];
-                    if (ticket.status !== 'ok' || !delivery) return;
-                    acceptedCount += 1;
-                    accepted.add(delivery);
-                });
-                invalidCredentials ||= ticketChunk.some(ticket => getExpoErrorCode(ticket) === 'InvalidCredentials');
-                const invalidTokens = new Set(
-                    collectExpoPushTokensMarkedUnregistered({
-                        messages: chunk,
-                        tickets: ticketChunk,
-                    }),
-                );
-                if (invalidTokens.size > 0) {
-                    for (const delivery of chunkDeliveries) {
-                        if (!invalidTokens.has(delivery.token)) continue;
-                        invalidDeliveries.set(`${delivery.accountId}:${delivery.token}`, delivery);
-                        if (!accepted.has(delivery) && delivery.message.to === delivery.token) retiredCount += 1;
-                    }
-                }
-            } catch (error) {
-                log({ module: logModule, level: "warn" }, "failed to send Expo push chunk", error);
+            const rateLimited: AccountPushDelivery[] | undefined = options?.retryRateLimited ? [] : undefined;
+            await sendChunk(batch, rateLimited);
+            // Retry only explicit refusals for these phones. A transport error may already have reached Expo.
+            if (rateLimited?.length) {
+                await sendChunk({ chunk: rateLimited.map(delivery => delivery.message), chunkDeliveries: rateLimited });
             }
         }
     }));

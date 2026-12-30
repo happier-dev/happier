@@ -49,7 +49,8 @@ import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-de
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries,
-  foldWorkflowMetricAlertObservations, formatWorkflowMetricNotice, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
+  foldWorkflowMetricAlertObservations, formatWorkflowMetricMissingUpdatesNotice, formatWorkflowMetricNotice,
+  observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
   type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -3156,7 +3157,8 @@ async function executeBlock(
 type WorkflowAlertNotice = Readonly<{
   copy?: Omit<Parameters<typeof formatWorkflowMetricNotice>[0], 'saved'>;
   comparison?: Readonly<{ producer: WorkflowAuthoredResultReference['producer']; value: number }>;
-  notice: WorkflowMetricNotice;
+  notice?: WorkflowMetricNotice;
+  missingUpdates?: true;
 }>;
 
 type WorkflowAlertRecovery = Readonly<{
@@ -3195,7 +3197,9 @@ function projectWorkflowCheckReading(
   evaluation: MetricAnomalyEvaluation | undefined,
   measured: Pick<CompleteMetricPeriod, 'period' | 'value'> | undefined,
   incompletePeriod?: CompleteMetricPeriod['period'],
+  missedUpdate?: true,
 ): WorkflowCheckReadingV1 {
+  if (missedUpdate) return { at, outcome: 'failed', reason: 'missing_updates' };
   const selected = evaluation?.kind === 'incomplete' || !measured ? incompletePeriod : measured.period;
   const period = selected ? { period: selected } : {};
   if (evaluation?.kind !== 'normal' && evaluation?.kind !== 'anomaly') {
@@ -3320,6 +3324,7 @@ async function executeBlockBody(
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
   if (!isSelectedTest && isWorkflowBlockUnstarted(current) && 'onlyWhen' in block && block.onlyWhen) {
     let matched: boolean;
+    let deliversMissingUpdates = false;
     const condition = block.onlyWhen;
     const cause = context.automationCause;
     const notifies = block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
@@ -3391,17 +3396,26 @@ async function executeBlockBody(
           }
         }
         matched = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
-        if (decision.kind === 'deliver') deliveredAlert = { observationKey, state: decision.state };
-        else if (decision.kind === 'deliverRecovery') {
+        const availability = cause.triggerKind === 'schedule' ? observeWorkflowMetricAvailability({
+          series, condition, prior, measured: decision.kind === 'skip' ? undefined : decision.state,
+          now: cause.evidence.scheduledFor, ...view,
+        }) : undefined;
+        deliversMissingUpdates = availability?.notice !== undefined;
+        let retained = availability?.stateBeforeDelivery;
+        if (decision.kind === 'deliver') {
+          deliveredAlert = { observationKey, state: availability?.state ?? decision.state };
+        } else if (decision.kind === 'deliverRecovery') {
           if (!noticeCopy) throw new WorkflowInputResolutionError('invalid_condition');
-          recovery = { observationKey, state: decision.state,
+          recovery = { observationKey, state: availability?.state ?? decision.state,
             destinations: prior?.reachedDestinations, partial: prior?.signal === 'recovered' };
+        } else {
+          retained = availability?.state ?? (decision.kind === 'skip' ? undefined : decision.state);
         }
-        const quietState = decision.kind === 'recovery' || decision.kind === 'cooldown' ? decision.state : undefined;
-        if (quietState || recordingRoot) {
+        if (retained || recordingRoot) {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-            ...(quietState ? { alertConditionStates: { [observationKey]: quietState } } : {}),
-            ...(recordingRoot && at !== undefined ? { checkReading: projectWorkflowCheckReading(at, evaluation, measured, incompletePeriod) } : {}) });
+            ...(retained ? { alertConditionStates: { [observationKey]: retained } } : {}),
+            ...(recordingRoot && at !== undefined ? { checkReading: projectWorkflowCheckReading(at, evaluation, measured, incompletePeriod,
+              matched ? undefined : availability?.missedUpdate) } : {}) });
         }
       }
       if (!notifies && recordingRoot && at !== undefined) {
@@ -3416,6 +3430,7 @@ async function executeBlockBody(
           ...(usesAddressedMetricReading(condition) && noticeValue !== undefined
             ? { comparison: { producer: condition.series.producer, value: noticeValue } } : {}) };
       }
+      if (deliversMissingUpdates) alertNotice = { ...alertNotice, missingUpdates: true };
     } else matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
     if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
       const message = block.input.message;
@@ -3432,7 +3447,7 @@ async function executeBlockBody(
         }
       }
     }
-    if (!matched) {
+    if (!matched && !deliversMissingUpdates) {
       await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
       return;
     }
@@ -4766,6 +4781,14 @@ async function executeActionBlock(
         input.message = notice.body;
       }
     }
+    if (alertNotice?.missingUpdates && !heldInput) {
+      const missing = formatWorkflowMetricMissingUpdatesNotice(typeof input.title === 'string' ? input.title : undefined);
+      if (alertNotice.notice || noticeCopy) input.message = [input.message, missing.body].filter(Boolean).join('\n\n');
+      else {
+        input.title = missing.title;
+        input.message = missing.body;
+      }
+    }
     const recoveryDestinations = recovery?.destinations;
     if (recovery && recoveryDestinations) {
       const chosen = NotificationsNotifyMeInputV1Schema.safeParse(input).data;
@@ -5020,7 +5043,7 @@ async function executeActionBlock(
     };
     let admittedCanvasDiscussion = false;
     // A partial recovery only retries the destinations that missed the first recovery.
-    const noticeActionContext = alertNotice && !recovery?.partial
+    const noticeActionContext = alertNotice?.notice && !recovery?.partial
       ? withWorkflowMetricNotice(approvalAwareContext, actionRequestId, alertNotice.notice)
       : approvalAwareContext;
     const actionContext: WorkflowActionApprovalContext = withWorkflowStepAdmissionWitness(noticeActionContext,

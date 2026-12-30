@@ -419,6 +419,7 @@ export function readCompleteWorkflowMetricWindowV1(
 
 type AlertCondition = Readonly<{
   cooldownMs: number;
+  notifyOnMissingUpdates?: boolean;
   consecutiveReadings?: number;
   minimumSampleCount?: number;
   severeThreshold?: number;
@@ -432,9 +433,72 @@ type AlertDecision =
   | Readonly<{ kind: 'recovery' | 'deliverRecovery' | 'cooldown' | 'deliver'; state: WorkflowAlertConditionStateV1 }>;
 
 function fingerprintAlertCondition(condition: AlertCondition, viewId?: string): string {
+  const { notifyOnMissingUpdates: _availabilityPreference, ...numericCondition } = condition;
   return computeSha256HexDigest(createCanonicalJsonSigningInput(
-    viewId === undefined ? condition : { condition, viewId },
+    viewId === undefined ? numericCondition : { condition: numericCondition, viewId },
   ));
+}
+
+/** Apply a lapse stamp to the last usable numeric observation, if it belongs to this condition. */
+export function projectWorkflowMetricAvailabilityState(
+  conditionFingerprint: string,
+  previous: WorkflowAlertConditionStateV1 | null,
+  missingUpdatesSince?: number,
+): WorkflowAlertConditionStateV1 {
+  const prior = previous?.conditionFingerprint === conditionFingerprint ? previous : null;
+  const { missingUpdatesSince: _previousLapse, ...numeric } = prior
+    ?? { conditionFingerprint, signal: 'recovered' as const, lastObservedPeriodTo: 0, lastDeliveredAt: null };
+  return missingUpdatesSince === undefined ? numeric : { ...numeric, missingUpdatesSince };
+}
+
+/** Keep source availability alongside the numeric observation without advancing its period or delivery. */
+export function observeWorkflowMetricAvailability(input: Readonly<{
+  series: WorkflowMetricSeriesV1;
+  condition: AlertCondition;
+  prior: WorkflowAlertConditionStateV1 | null;
+  measured: WorkflowAlertConditionStateV1 | undefined;
+  now: number;
+  viewId?: string;
+  approvedConditionIdentity?: string;
+}>): Readonly<{
+  state?: WorkflowAlertConditionStateV1;
+  missedUpdate?: true;
+  stateBeforeDelivery?: WorkflowAlertConditionStateV1;
+  notice?: { since: number };
+}> {
+  const { series, condition, measured, now, viewId, approvedConditionIdentity } = input;
+  const conditionFingerprint = approvedConditionIdentity ?? measured?.conditionFingerprint ?? fingerprintAlertCondition(condition, viewId);
+  const prior = input.prior?.conditionFingerprint === conditionFingerprint ? input.prior : null;
+  let missingUpdatesSince = prior?.missingUpdatesSince;
+  let noticeSince: number | undefined;
+  let missedUpdate: true | undefined;
+  if (series.provenance.completeness.complete && !series.truncatedTail) {
+    const latest = series.periods.at(-1)?.period.to ?? 0;
+    if (missingUpdatesSince !== undefined && latest > missingUpdatesSince && latest <= now) missingUpdatesSince = undefined;
+    const lastKnown = Math.max(latest, prior?.lastObservedPeriodTo ?? 0);
+    for (const period of series.missingPeriods ?? []) {
+      if (period.to <= lastKnown || period.to > now) continue;
+      missedUpdate = true;
+      if (condition.notifyOnMissingUpdates === true && missingUpdatesSince === undefined) {
+        noticeSince = Math.max(period.from, lastKnown);
+        missingUpdatesSince = noticeSince;
+      }
+      break;
+    }
+  }
+  const current = missedUpdate ? { missedUpdate } : {};
+  const changed = missingUpdatesSince !== prior?.missingUpdatesSince;
+  if (!measured && !changed) return current;
+  return {
+    ...current,
+    state: projectWorkflowMetricAvailabilityState(conditionFingerprint, measured ?? prior, missingUpdatesSince),
+    ...(changed ? { stateBeforeDelivery: projectWorkflowMetricAvailabilityState(conditionFingerprint, prior, missingUpdatesSince) } : {}),
+    ...(noticeSince !== undefined ? { notice: { since: noticeSince } } : {}),
+  };
+}
+
+export function formatWorkflowMetricMissingUpdatesNotice(savedTitle?: string): Readonly<{ title: string; body: string }> {
+  return { title: `${savedTitle ?? 'Check'} stopped updating`, body: 'A scheduled update did not arrive.' };
 }
 
 /** Decide an observation of one measured period. */
@@ -530,7 +594,7 @@ export function readWorkflowMetricAlertSeries(input: Readonly<{
   if (!latest || (!previewRange && !series.provenance.completeness.complete)) return [];
 
   // A fresh live rule starts at its first look. Earlier supplied periods are comparison history.
-  const range = previewRange ?? { from: prior ? 0 : latest.from, to: latest.to };
+  const range = previewRange ?? { from: prior?.lastObservedPeriodTo ? 0 : latest.from, to: latest.to };
   const observations: Array<Readonly<{
     period: CompleteMetricPeriod['period'];
     value: number;

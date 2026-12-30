@@ -37,6 +37,7 @@ function decide(policy: AccountRemoteAlertPolicyV1 | null, devicePolicy: unknown
  */
 export async function submitHomeAlert(alert: Readonly<{
     accountId: string; event: HomeAlertEvent; title?: string; body: string; logModule: string;
+    retryRateLimited?: boolean;
     /** Asked only when there is a device to tell. */
     keepsQuiet?: () => Promise<boolean>;
     readData: (device: Readonly<{ clientServerUrl: string | null }>) => Promise<Record<string, unknown>> | Record<string, unknown>;
@@ -62,7 +63,7 @@ export async function submitHomeAlert(alert: Readonly<{
             deliveries.push(buildRemoteAlertDelivery({ accountId, token, title, body, data: await alert.readData({ clientServerUrl }), decision }));
         }
         if (deliveries.length === 0) return 'skipped';
-        const { failedCount } = await sendAccountExpoPushMessages(deliveries, logModule);
+        const { failedCount } = await sendAccountExpoPushMessages(deliveries, logModule, { retryRateLimited: alert.retryRateLimited });
         return failedCount > 0 ? 'failed' : 'submitted';
     } catch (error) {
         log({ module: logModule, level: 'warn', errorName: error instanceof Error ? error.name : undefined }, 'Home alert submission failed');

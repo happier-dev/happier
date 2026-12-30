@@ -740,6 +740,110 @@ describe('workflow coordinator', () => {
     expect(failedResult).toMatchObject({ state: 'failed', reason: 'source_unavailable' });
     expect(runSource).toHaveBeenCalledTimes(2);
   });
+  it.each([true, false])('tracks a missing update lapse across scheduled Runs (notice enabled: %s)', async notifyOnMissingUpdates => {
+    const day = 86_400_000;
+    const viewRef = { artifactId: 'view-requester', revision: { headerVersion: 1, bodyVersion: 2 } };
+    const authorization = { admittedPermissionCeiling: 'default' as const, principal: {
+      kind: 'api' as const, accountId: 'requester-account', principalId: 'requester-principal', credentialId: 'requester-credential',
+    } };
+    const sourceActionId = 'happier.analytics-views/actions/read-series';
+    const workflow = definition([
+      { kind: 'action', id: 'series', actionId: sourceActionId, input: {
+        viewRef: { kind: 'literal', value: viewRef },
+        range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 },
+      } },
+      { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+        input: { title: { kind: 'literal', value: 'Orders' }, message: { kind: 'literal', value: 'Metric changed' } },
+        onlyWhen: { kind: 'threshold', series: { kind: 'result', producer: {
+          blockId: 'series', scope: { kind: 'current' } }, path: [] },
+          direction: 'below', threshold: 50, ...(notifyOnMissingUpdates ? { notifyOnMissingUpdates } : {}),
+          seasonality: 'none', consecutiveReadings: 1, cooldownMs: 0 },
+      },
+    ]);
+    const actionContract = { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
+    const sourceDefinition = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: sourceActionId,
+      title: 'Read metric series', description: null, safety: 'safe', sideEffectClass: 'read',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true },
+      inputHints: null, ...actionContract });
+    const listDefinitions = () => [sourceDefinition];
+    const materializedLeaves = workflow.blocks.map(block => ({
+      sourceKey: '$root', blockId: block.id, kind: 'action' as const,
+      selection: {}, authoredWorkspace: { kind: 'inherit' as const }, executionTarget,
+      actionId: block.kind === 'action' ? block.actionId : '', actionContract,
+    }));
+    const deliveries: string[] = [];
+    let previousState: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    const run = async (runId: string, scheduledDay: number, lastReadingDay: number, value: number, complete = true) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root',
+        path: { blockId: '$root', scope: [] }, memberOrdinal: '0', attempt: 0,
+        acceptedAtMs: scheduledDay * day, lifecycle: 'running',
+        ...(previousState ? { alertConditionStates: previousState } : {}) });
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1',
+        triggerRevision: 1, occurredAt: scheduledDay * day,
+        evidence: { scheduledFor: scheduledDay * day }, occurrenceKey: 'A'.repeat(43) });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        listContributedActionDefinitions: listDefinitions,
+        readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
+        invokeContributedAction: async request => {
+          expect(request.context.runtimeAccountId).toBe('requester-account');
+          return { ok: true, result: {
+            periods: [{ period: { from: (lastReadingDay - 1) * day, to: lastReadingDay * day }, value }],
+            ...(scheduledDay > lastReadingDay
+              ? { missingPeriods: [{ from: lastReadingDay * day, to: scheduledDay * day }] } : {}),
+            provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete } },
+          } };
+        },
+        notificationsNotifyMe: async input => { deliveries.push(input.title ?? ''); return { attemptedChannels: 1, deliveredChannels: 1 }; },
+      });
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async () => { throw new Error('No Session step expected'); },
+        action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation',
+          runtimeAccountId: 'requester-account', actionCaller: { kind: 'workflowRun', runId, authorization },
+          bypassApprovals: true }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } },
+      });
+      const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget,
+        authorization, automationCause: cause, materializedLeaves });
+      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      const current = store.records.get(rootKey);
+      previousState = current?.alertConditionStates;
+      return current?.checkReading;
+    };
+    await run('first-crossing', 80, 80, 40);
+    expect(deliveries).toEqual(['Orders']);
+    const breach = previousState?.notice;
+    expect(breach?.signal).toBe('active');
+
+    await run('partial-lookup', 81, 80, 40, false);
+    expect(deliveries).toEqual(['Orders']);
+    expect(previousState?.notice?.missingUpdatesSince).toBeUndefined();
+
+    const missing = await run('first-missed-day', 81, 80, 40);
+    expect(missing).toEqual({ at: 81 * day, outcome: 'failed', reason: 'missing_updates' });
+    const firstLapse = notifyOnMissingUpdates ? ['Orders', 'Orders stopped updating'] : ['Orders'];
+    expect(deliveries).toEqual(firstLapse);
+    expect(previousState?.notice).toMatchObject({
+      signal: 'active', lastDeliveredAt: breach?.lastDeliveredAt, lastObservedPeriodTo: 80 * day,
+    });
+    expect(previousState?.notice?.missingUpdatesSince).toBe(notifyOnMissingUpdates ? 80 * day : undefined);
+    await run('second-missed-day', 82, 80, 40);
+    expect(deliveries).toEqual(firstLapse);
+
+    const resumed = await run('new-outside-reading', 83, 83, 44);
+    expect(resumed).toMatchObject({ at: 83 * day, outcome: 'crossed', value: 44 });
+    expect(deliveries).toEqual(firstLapse);
+    expect(previousState?.notice?.missingUpdatesSince).toBeUndefined();
+    await run('another-missed-day', 84, 83, 44);
+    expect(deliveries).toEqual(notifyOnMissingUpdates ? [...firstLapse, 'Orders stopped updating'] : firstLapse);
+
+    previousState = undefined;
+    deliveries.length = 0;
+    const delayedCrossing = await run('delayed-crossing-with-missed-update', 81, 80, 40);
+    expect(delayedCrossing).toMatchObject({ at: 81 * day, outcome: 'crossed', value: 40 });
+    expect(deliveries).toEqual(['Orders']);
+  });
   it('keeps Notify me classification separate for physical results in successive loop iterations', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const runId = 'loop-condition-provenance';

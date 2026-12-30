@@ -49,10 +49,11 @@ export type ViewCheckValue = Readonly<{
     sendTo: readonly NotificationSendTo[];
     when: CheckSchedule;
     care: CheckCare;
+    notifyOnMissingUpdates?: boolean;
 }>;
 type SetTriggerId = WorkflowTriggerSetV1['triggers'][number]['id'];
 /** What a check of the Home is made of. It writes the message itself, to the Inbox and the phone. */
-export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care'>;
+export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care' | 'notifyOnMissingUpdates'>;
 export type ViewCheckRecord =
     | Readonly<{ kind: 'window'; looker: 'computer'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
     | Readonly<{ kind: 'window'; looker: 'home'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId; value: HomeCheckValue }>
@@ -72,10 +73,11 @@ const DAY_MS = 86_400_000;
 const seriesResult = (path: readonly (string | number)[]) => ({ kind: 'result' as const,
     producer: { blockId: SERIES_STEP_ID, scope: { kind: 'current' as const } }, path: [...path] });
 
-export function buildViewCheckCondition(side: CheckSide, limit: number, care = AT_ONCE, cooldownMs = ONCE_PER_BREACH_MS): Extract<WorkflowSeriesCondition, { kind: 'threshold' }> {
+export function buildViewCheckCondition(side: CheckSide, limit: number, care = AT_ONCE, cooldownMs = ONCE_PER_BREACH_MS, notifyOnMissingUpdates = false): Extract<WorkflowSeriesCondition, { kind: 'threshold' }> {
     return { kind: 'threshold', direction: side, threshold: limit, seasonality: 'none', cooldownMs, series: seriesResult([]),
         // Written for one reading too: without it the rule looks at the latest period only and can miss one between two looks.
-        consecutiveReadings: care.readings, ...(care.atLeast === null ? {} : { minimumSampleCount: care.atLeast }),
+        consecutiveReadings: care.readings, ...(notifyOnMissingUpdates ? { notifyOnMissingUpdates } : {}),
+        ...(care.atLeast === null ? {} : { minimumSampleCount: care.atLeast }),
         ...(care.secondLimit === null ? {} : { severeThreshold: care.secondLimit }) };
 }
 
@@ -117,8 +119,8 @@ export function homeCheckSchedule(when: CheckSchedule): CheckSchedule {
 }
 
 const HOME_SERIES = { kind: 'result' as const, producer: { blockId: 'data-view', scope: { kind: 'current' as const } }, path: [] };
-function buildHomeCheckCondition(side: CheckSide, limit: number, care: CheckCare, cooldownMs?: number) {
-    return { ...buildViewCheckCondition(side, limit, care, cooldownMs), series: HOME_SERIES };
+function buildHomeCheckCondition(side: CheckSide, limit: number, care: CheckCare, cooldownMs?: number, notifyOnMissingUpdates?: boolean) {
+    return { ...buildViewCheckCondition(side, limit, care, cooldownMs, notifyOnMissingUpdates), series: HOME_SERIES };
 }
 
 /** What the Home has to be asked for, or what it still needs. */
@@ -128,7 +130,9 @@ export function buildHomeCheckWrite(value: HomeCheckValue) {
     const trigger: AutomationTriggerDefinitionInput | null = buildTriggerDefinition({ when: homeCheckSchedule(value.when), enabled: true, sessionId: null });
     if (trigger?.kind !== 'schedule' || trigger.schedule.kind === 'once') return { ready: false, missing: 'schedule' } as const;
     if (trigger.schedule.kind === 'interval' && trigger.schedule.everyMs < HOSTED_DATA_VIEW_MIN_INTERVAL_MS) return { ready: false, missing: 'too_often' } as const;
-    const delivery = { kind: 'alert' as const, condition: buildHomeCheckCondition(value.side, value.limit, value.care) } satisfies HostedDataViewAutomationDelivery;
+    const delivery = { kind: 'alert' as const, condition: buildHomeCheckCondition(
+        value.side, value.limit, value.care, undefined, value.notifyOnMissingUpdates,
+    ) } satisfies HostedDataViewAutomationDelivery;
     return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule } } as const;
 }
 
@@ -138,10 +142,15 @@ export function openHomeCheck(set: WorkflowTriggerSetV1, delivery: HostedDataVie
     const when = trigger && readTriggerWhen(trigger);
     if (!trigger || when?.kind !== 'schedule' || when.once !== undefined || delivery.kind !== 'alert' || delivery.destination || delivery.condition.kind !== 'threshold') return null;
     const { condition } = delivery;
-    const { direction: side, threshold: limit } = condition;
+    const { direction: side, threshold: limit, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
-    return sameStrictJsonValue(buildHomeCheckCondition(side, limit, care, condition.cooldownMs), { ...condition, consecutiveReadings: care.readings })
-        ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care } } : null;
+    return sameStrictJsonValue(buildHomeCheckCondition(side, limit, care, condition.cooldownMs, notifyOnMissingUpdates), normalizeCheckCondition(condition, care))
+        ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care, notifyOnMissingUpdates } } : null;
+}
+
+function normalizeCheckCondition(condition: Extract<WorkflowSeriesCondition, { kind: 'threshold' }>, care: CheckCare) {
+    const { notifyOnMissingUpdates, ...rest } = condition;
+    return { ...rest, consecutiveReadings: care.readings, ...(notifyOnMissingUpdates ? { notifyOnMissingUpdates } : {}) };
 }
 
 export type ViewCheckMissing = 'limit' | 'second_limit' | 'machine' | 'schedule' | 'too_often';
@@ -165,7 +174,7 @@ function buildDefinition(source: ViewCheckSource, value: ViewCheckValue, limit: 
         { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
             title: { kind: 'literal', value: value.title }, message: value.message, open: buildCheckOpenBinding(source),
             ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
-        }, onlyWhen: buildViewCheckCondition(value.side, limit, value.care, cooldownMs) },
+        }, onlyWhen: buildViewCheckCondition(value.side, limit, value.care, cooldownMs, value.notifyOnMissingUpdates) },
     ] });
     return parsed.kind === 'parsed' ? parsed.definition : null;
 }
@@ -230,16 +239,18 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): E
     const when = readTriggerWhen(trigger);
     const { title, message } = notice.input;
     if (when?.kind !== 'schedule' || title?.kind !== 'literal' || typeof title.value !== 'string' || message?.kind !== 'text') return null;
-    const { direction, threshold, cooldownMs } = notice.onlyWhen;
-    const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care: readCare(notice.onlyWhen),
+    const condition = notice.onlyWhen;
+    const { direction, threshold, cooldownMs, notifyOnMissingUpdates = false } = condition;
+    const care = readCare(condition);
+    const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
         sendTo: readNotificationSendTo(Object.fromEntries(Object.entries(notice.input)
             .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))) };
     // Anything this window can't show would be lost by its Save, so only an exact round trip opens here.
     // One saved before it could wait has no count of readings; that means one, and its Save writes it.
     const rebuilt = buildViewCheckWrite(source, value, machineId, cooldownMs);
-    const target = notice.onlyWhen.consecutiveReadings === undefined && set.target?.kind === 'inline' ? { ...set.target,
+    const target = set.target?.kind === 'inline' ? { ...set.target,
         definition: { ...set.target.definition, blocks: set.target.definition.blocks.map(block => block === notice
-            ? { ...notice, onlyWhen: { ...notice.onlyWhen, consecutiveReadings: 1 } } : block) } } : set.target;
+            ? { ...notice, onlyWhen: normalizeCheckCondition(condition, care) } : block) } } : set.target;
     return rebuilt.ready && target && sameStrictJsonValue(rebuilt.write.target, target)
         ? { kind: 'window', looker: 'computer', set, triggerId: trigger.id, value, machineId } : null;
 }

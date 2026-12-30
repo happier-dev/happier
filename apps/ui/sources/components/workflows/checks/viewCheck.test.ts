@@ -65,6 +65,19 @@ describe('a check of a saved Data View', () => {
         expect(readViewChecks([set], 'view-2')).toEqual([]);
     });
 
+    it('keeps the missing-update choice off on older checks and reopens it after opt-in', () => {
+        const optedIn = { ...value, notifyOnMissingUpdates: true };
+        expect(readViewChecks([saved(value)], 'view-1')).toMatchObject([{ kind: 'window', value: { notifyOnMissingUpdates: false } }]);
+        expect(readViewChecks([saved(optedIn)], 'view-1')).toMatchObject([{ kind: 'window', value: { notifyOnMissingUpdates: true } }]);
+        const home = buildHomeCheckWrite(optedIn);
+        if (!home.ready) throw new Error(home.missing);
+        expect(home.delivery.condition).toMatchObject({ notifyOnMissingUpdates: true });
+        const set = { automationId: 'home-1', revision: 1, enabled: true, health: 'available', hostedDataViewArtifactId: 'view-1',
+            observationOnly: { kind: 'observationOnly', brokerDelivery: {}, brokerDeliveryReview: 'review' },
+            triggers: [{ ...home.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
+        expect(readViewChecks([set], 'view-1', () => home.delivery)).toMatchObject([{ kind: 'window', value: { notifyOnMissingUpdates: true } }]);
+    });
+
     it('asks the Home for no more than one look in fifteen minutes', () => {
         const every = (minutes: number) => buildHomeCheckWrite({ ...value, when: { kind: 'schedule', schedule: null, expression: '', timezone: null, everyMs: minutes * 60_000 } });
         expect(every(14)).toMatchObject({ missing: 'too_often' });

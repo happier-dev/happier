@@ -293,6 +293,7 @@ export type WorkflowCompareOperator = (typeof WORKFLOW_COMPARE_OPERATORS)[number
 const workflowMetricConditionShape = {
   series: WorkflowAuthoredResultReferenceSchema,
   cooldownMs: z.number().check(z.int(), z.nonnegative()),
+  notifyOnMissingUpdates: z.optional(z.boolean()),
 };
 const WorkflowMetricAnomalyConditionV1Schema = z.strictObject({
   ...workflowMetricConditionShape,

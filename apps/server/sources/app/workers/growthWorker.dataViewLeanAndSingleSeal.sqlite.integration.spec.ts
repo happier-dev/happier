@@ -5,6 +5,9 @@ import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/databas
 import { PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '@happier-dev/plugins-channels';
 import { TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegram/hosted';
 import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -19,6 +22,7 @@ import {
 
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { HOSTED_DATA_VIEW_LIMITS, hostedDataViewProjectionBytes } from '@/app/dataViews/hostedDataViewEffect';
 import { freezeHostedDataViewReport, readHostedDataViewReport } from '@/app/dataViews/hostedDataViewReport';
@@ -120,6 +124,7 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         currentAttempt = 0;
         recordedSql = [];
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
         vi.restoreAllMocks();
         harness?.resetEnv(BASE_ENV);
         await harness?.resetDbTables([
@@ -391,18 +396,22 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         });
     }
 
-    it('sends the pinned Broker input and retains the alert observation for its next occurrence', async () => {
+    it.each(['available', 'missing', 'both-refused'] as const)('settles a Broker look (availability: %s)', async availability => {
+        const missingUpdate = availability !== 'available';
+        const refused = availability === 'both-refused';
         const fixture = await seedPlainDigestFixture();
         const brokerDelivery = {
             brokerId: 'schedule-broker',
             permission: { permissionId: randomUUID(), permissionDigest: Buffer.alloc(32, 0xaa).toString('base64url') },
             input: { sealedOperand: { keyId: 'broker-key', ciphertext: 'YQ' } },
         };
+        const missingUpdatesSince = fixture.dueAt.getTime() - 86_400_000;
         const observation = {
             conditionFingerprint: 'alert-condition',
             signal: 'active',
-            lastDeliveredAt: fixture.dueAt.getTime(),
-            lastObservedPeriodTo: fixture.dueAt.getTime(),
+            lastDeliveredAt: refused ? null : missingUpdatesSince,
+            lastObservedPeriodTo: missingUpdatesSince,
+            ...(missingUpdate ? { missingUpdatesSince } : {}),
         };
         await db.dataView.update({
             where: { id: fixture.view.id },
@@ -413,18 +422,31 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
             data: { templateCiphertext: JSON.stringify({ kind: 'observationOnly', templateVersion: 1, brokerDelivery }) },
         });
 
+        const notices = () => db.artifact.findMany({
+            where: { accountId: fixture.accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+        });
         const sent: { pathname: string; body: unknown }[] = [];
         vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
             sent.push({ pathname: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) });
+            if (missingUpdate) {
+                return Response.json({ ok: true, result: {
+                    decision: refused ? 'deliver' : 'recordAvailability',
+                    observation,
+                    ...(refused || sent.length === 1 ? { missingUpdatesSince } : {}),
+                    reading: refused ? { at: fixture.dueAt.getTime(), outcome: 'crossed' }
+                        : { at: fixture.dueAt.getTime(), outcome: 'failed', reason: 'missing_updates' },
+                } });
+            }
             return sent.length === 1
                 ? Response.json({ ok: true, result: {
-                    rowCount: 1,
-                    projection: { sourceKind: 'database_query', projection: sampleProjection },
+                    decision: 'cooldown',
                     observation,
+                    runProjection: { rowCount: 1, projection: { sourceKind: 'database_query', projection: sampleProjection } },
                 } })
                 : Response.json({ ok: false, errorCode: 'broker_credential_withdrawn', error: 'broker_credential_withdrawn' }, { status: 403 });
         });
 
+        if (refused) vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', '1');
         worker = startGrowthWorker({ env: BASE_ENV });
         const first = await vi.waitFor(async () => {
             const row = await db.automationRun.findUniqueOrThrow({ where: { id: fixture.run.id } });
@@ -433,7 +455,34 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         });
         await worker.stop();
         worker = undefined;
-        expect(first).toMatchObject({ state: 'succeeded', dataViewResultRowCount: 1 });
+        if (refused) {
+            vi.unstubAllEnvs();
+            expect(first).toMatchObject({ state: 'failed', errorCode: 'hosted_data_view_alert_inbox_not_delivered' });
+            expect(await notices()).toHaveLength(0);
+        } else {
+            expect(first.state).toBe('succeeded');
+        }
+        if (availability === 'missing') {
+            const published = await notices();
+            expect(published).toHaveLength(1);
+            const [artifact] = published;
+            const header = openArtifactStoredContentBytes({
+                accountId: fixture.accountId, artifactId: artifact.id, field: 'header',
+                mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey,
+            })!;
+            expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header))).toMatchObject({
+                type: 'update', source: { kind: 'host', topic: 'notify_me',
+                    open: { kind: 'data_view', artifactId: fixture.view.viewArtifactId, revision: fixture.view.revision } },
+            });
+            expect(first.dataViewResultCiphertext).toBeNull();
+        } else if (availability === 'available') {
+            expect(await notices()).toHaveLength(0);
+            expect(first.dataViewResultRowCount).toBe(1);
+            expect(openHostedDataViewRunProjection(
+                { accountId: fixture.accountId, viewId: fixture.view.id },
+                new Uint8Array(first.dataViewResultCiphertext!),
+            )).toEqual({ sourceKind: 'database_query', projection: sampleProjection });
+        }
         expect(sent).toHaveLength(1);
         expect(sent[0]).toMatchObject({
             pathname: BROKER_JOBS_PATH_V1,
@@ -449,11 +498,6 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
             },
         });
         expect(sent[0]?.body).not.toHaveProperty('runtime');
-        expect(openHostedDataViewRunProjection(
-            { accountId: fixture.accountId, viewId: fixture.view.id },
-            new Uint8Array(first.dataViewResultCiphertext!),
-        )).toEqual({ sourceKind: 'database_query', projection: sampleProjection });
-
         const dueAt = new Date(fixture.dueAt.getTime() + 1);
         const secondRun = await db.automationRun.create({
             data: {
@@ -482,12 +526,18 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
             expect(row.finishedAt).not.toBeNull();
             return row;
         });
-        expect(second).toMatchObject({ state: 'failed', errorCode: 'broker_credential_withdrawn' });
+        if (missingUpdate) {
+            expect(second.state).toBe('succeeded');
+            expect(await notices()).toHaveLength(refused ? 2 : 1);
+        } else {
+            expect(second).toMatchObject({ state: 'failed', errorCode: 'broker_credential_withdrawn' });
+        }
         expect(sent).toHaveLength(2);
         expect(sent[1]).toMatchObject({
             pathname: BROKER_JOBS_PATH_V1,
-            body: { input: brokerDelivery.input, runtime: { previousObservation: observation } },
+            body: { input: brokerDelivery.input, ...(refused ? {} : { runtime: { previousObservation: observation } }) },
         });
+        if (refused) expect(sent[1]?.body).not.toHaveProperty('runtime');
     });
 
     it('delivers and reopens every point of an hourly chart after a retry', async () => {

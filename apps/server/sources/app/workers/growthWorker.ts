@@ -2,6 +2,7 @@ import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { projectWorkflowMetricAvailabilityState } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
@@ -336,15 +337,24 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             'Data View cleanup failed');
                     }
                     let outcome = result.outcome;
+                    const observed = outcome.alertObservation;
                     const noticeKind = result.privateAlertDecision;
-                    if ((noticeKind === 'deliver' || (noticeKind === 'deliverRecovery' && result.privateAlertChannelDelivered === undefined))
-                        && outcome.alertObservation) {
-                        const { publishHomeDataViewCrossing } = await import('./homeMonitorNotices');
-                        const notice = await publishHomeDataViewCrossing({
+                    const notices: { kind: 'deliver' | 'deliverRecovery' | 'missingUpdates'; time: number }[] = [];
+                    if (observed && (noticeKind === 'deliver' || noticeKind === 'deliverRecovery')) {
+                        notices.push({ kind: noticeKind, time: observed.lastObservedPeriodTo });
+                    }
+                    if (result.privateAlertMissingUpdatesSince !== undefined) {
+                        notices.push({ kind: 'missingUpdates', time: result.privateAlertMissingUpdatesSince });
+                    }
+                    for (const effect of notices) {
+                        const { publishHomeDataViewNotice } = await import('./homeMonitorNotices');
+                        const missing = effect.kind === 'missingUpdates';
+                        const notice = await publishHomeDataViewNotice({
                             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
-                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision,
-                            periodEnd: outcome.alertObservation.lastObservedPeriodTo, kind: noticeKind,
-                            plainName: delivery.plainName, facts: result.privateAlertFacts, metricCurve: result.privateAlertMetricCurve,
+                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision, ...effect,
+                            plainName: delivery.plainName,
+                            facts: missing ? undefined : result.privateAlertFacts,
+                            metricCurve: missing ? undefined : result.privateAlertMetricCurve,
                         });
                         const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
                         if (notice === 'inbox_retry') {
@@ -353,10 +363,23 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                                 'Data View Inbox notice will be retried');
                             return;
                         }
-                        if (notice === 'inbox_refused' && !result.privateAlertChannelDelivered) {
-                            outcome = { kind: 'failed', errorCode: inboxErrorCode };
+                        if (notice === 'inbox_refused' && (missing || !result.privateAlertChannelDelivered)) {
+                            const current = outcome.alertObservation;
+                            const alertObservation = !missing || !current ? undefined : noticeKind === 'recordAvailability'
+                                ? delivery.previousObservation ?? undefined
+                                : projectWorkflowMetricAvailabilityState(current.conditionFingerprint, current);
+                            outcome = !missing || outcome.kind === 'succeeded'
+                                ? { kind: 'failed', errorCode: inboxErrorCode, alertObservation }
+                                : { ...outcome, alertObservation };
                         } else {
-                            outcome = { ...outcome, alertObservation: { ...outcome.alertObservation, lastDeliveredAt: Date.now() } };
+                            if (missing && observed && !outcome.alertObservation) {
+                                // Keep what reached the Inbox without advancing the refused numeric crossing.
+                                outcome = { ...outcome, alertObservation: projectWorkflowMetricAvailabilityState(
+                                    observed.conditionFingerprint, delivery.previousObservation, effect.time,
+                                ) };
+                            } else if (!missing && outcome.alertObservation) {
+                                outcome = { ...outcome, alertObservation: { ...outcome.alertObservation, lastDeliveredAt: Date.now() } };
+                            }
                             if (outcome.kind === 'succeeded') {
                                 outcome = { ...outcome, deliveryOutcome: 'delivered',
                                     errorCode: notice === 'inbox_refused' ? inboxErrorCode : outcome.errorCode

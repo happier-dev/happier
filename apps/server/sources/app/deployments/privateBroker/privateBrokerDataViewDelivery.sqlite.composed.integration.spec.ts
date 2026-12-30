@@ -260,17 +260,22 @@ it.each([
             }
             return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
         });
-        let refusePhone = encryptionMode === 'plain' && !inboxOnly;
+        const pushToken = `ExponentPushToken[${randomUUID()}]`;
+        let refusePhone = false;
+        let noticeIdsAtFirstPhoneAttempt: string[] | undefined;
         let onPhoneAlert: (() => void) | undefined;
         const push = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
-            .mockImplementation(async batch => batch.map(message => {
+            .mockImplementation(async batch => Promise.all(batch.map(async message => {
                 if (readPushTapRouteV1(message.data)?.topic === 'notify_me') {
                     onPhoneAlert?.();
-                    if (refusePhone) return { status: 'error', message: 'Unavailable', details: { error: 'MessageRateExceeded' } };
+                    if (refusePhone && message.to === pushToken) {
+                        refusePhone = false;
+                        noticeIdsAtFirstPhoneAttempt = (await inbox()).map(notice => notice.id);
+                        return { status: 'error', message: 'Unavailable', details: { error: 'MessageRateExceeded' } } as const;
+                    }
                 }
-                return { status: 'ok', id: 'ticket' };
-            }));
-        const pushToken = `ExponentPushToken[${randomUUID()}]`;
+                return { status: 'ok', id: 'ticket' } as const;
+            })));
         if (fullInbox !== 'inboxOnly') {
             await db.accountPushToken.create({ data: { accountId, token: pushToken } });
         }
@@ -647,7 +652,17 @@ it.each([
                 expect(telegramCalls).toBe(0);
                 return;
             }
+            const otherPushToken = encryptionMode === 'plain' && !inboxOnly && fullInbox === undefined
+                ? `ExponentPushToken[${randomUUID()}]` : undefined;
+            if (otherPushToken) {
+                await db.accountPushToken.create({ data: { accountId, token: otherPushToken } });
+                refusePhone = true;
+            }
+            const sourceReadsBeforeCrossing = analyticsReads;
+            const jobsBeforeCrossing = relay.mock.calls.filter(([url]) => new URL(String(url)).pathname === BROKER_JOBS_PATH_V1).length;
             const analyticsRun = await runDue(analyticsAutomation, fellAt, 'succeeded');
+            expect(analyticsReads).toBe(sourceReadsBeforeCrossing + 1);
+            expect(relay.mock.calls.filter(([url]) => new URL(String(url)).pathname === BROKER_JOBS_PATH_V1)).toHaveLength(jobsBeforeCrossing + 1);
             const fall = retainedJobs.get(approval.ref.permissionId);
             expect(analyticsRun.dataViewResultCiphertext).toBeNull();
             expect((await readRunResult(analyticsRun.id)).statusCode).toBe(409);
@@ -741,12 +756,19 @@ it.each([
                 expect(telegramCalls).toBe(0);
                 return;
             }
-            expect(phoneAlerts()).toEqual([expect.objectContaining({ to: pushToken })]);
-            expect(readPushTapRouteV1(phoneAlerts()[0]?.data)).toEqual({
+            const crossingAttempts = phoneAlerts().filter(message => message.to === pushToken);
+            expect(crossingAttempts).toHaveLength(otherPushToken ? 2 : 1);
+            expect(crossingAttempts[0]).toMatchObject(crossingPush);
+            expect(readPushTapRouteV1(crossingAttempts[0]?.data)).toEqual({
                 topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView },
             });
-            expect(analyticsRun.errorCode).toBe(encryptionMode === 'plain' ? 'hosted_data_view_alert_phone_not_delivered' : null);
-            refusePhone = false;
+            if (otherPushToken) {
+                expect(noticeIdsAtFirstPhoneAttempt).toEqual([notices[0]!.id]);
+                expect(crossingAttempts[1]).toEqual(crossingAttempts[0]);
+                expect(phoneAlerts().filter(message => message.to === otherPushToken)).toHaveLength(1);
+                await db.accountPushToken.deleteMany({ where: { accountId, token: otherPushToken } });
+            }
+            expect(analyticsRun.errorCode).toBeNull();
             expect(fall).toMatchObject({ ok: true, result: { decision: 'deliver', observation: { lastDeliveredAt: null } } });
             if (encryptionMode === 'plain') {
                 expect(fall).toMatchObject({ result: { facts: [{ value: observedValue, limit, direction: 'below', periodEnd: fellAt }] } });
@@ -1153,6 +1175,7 @@ it.each([
                 expect(outgoingAlerts).toHaveLength(1);
                 return;
             }
+            const phoneBeforeTelegram = phoneAlerts().length;
             refuseChannel = encryptionMode === 'e2ee';
             const triggered = await alertOccurrence(startsAt, true);
             refuseChannel = false;
@@ -1161,21 +1184,39 @@ it.each([
             } });
             expect(outgoingAlerts).toHaveLength(1);
             expect(outgoingAlerts[0]).toBe("It's 13. You wanted to know above 10.");
-            expect(await inbox()).toHaveLength(5);
-            expect(phoneAlerts()).toHaveLength(5);
+            const noticesBeforeRecovery = await inbox();
+            expect(noticesBeforeRecovery).toHaveLength(5);
+            expect(phoneAlerts()).toHaveLength(phoneBeforeTelegram + 1);
             const cooled = await alertOccurrence(startsAt + hour);
             expect(cooled).toMatchObject({ decision: 'cooldown', observation: {
                 signal: 'active', lastObservedPeriodTo: startsAt + hour, lastDeliveredAt: expect.any(Number),
             } });
             expect(outgoingAlerts).toHaveLength(1);
+            refuseChannel = encryptionMode === 'e2ee';
             const recovered = await alertOccurrence(startsAt + 2 * hour);
+            expect(recovered.channel?.kind).toBe(refuseChannel ? 'failed' : 'delivered');
+            refuseChannel = false;
             expect(recovered).toMatchObject({ decision: 'deliverRecovery', observation: {
                 signal: 'recovered', lastObservedPeriodTo: startsAt + 2 * hour, lastDeliveredAt: cooled.observation?.lastDeliveredAt,
             } });
             expect(outgoingAlerts).toHaveLength(2);
             expect(outgoingAlerts[1]).toBe("It's 2.");
-            expect(await inbox()).toHaveLength(5);
-            expect(phoneAlerts()).toHaveLength(5);
+            const recoveryNotices = (await inbox()).filter(notice => !noticesBeforeRecovery.some(before => before.id === notice.id));
+            expect(recoveryNotices).toHaveLength(1);
+            const recoveredNotice = await openNotice(recoveryNotices[0]!);
+            const recoveryBody = readNoticeBody(recoveredNotice.body);
+            expect(recoveryBody).toMatchObject({ type: 'update' });
+            expect(phoneAlerts()).toHaveLength(phoneBeforeTelegram + 2);
+            if (encryptionMode === 'plain') {
+                expect(recoveryBody.body).toBe("It's 2.");
+                expect(recovered.metricCurve?.points[recovered.metricCurve.pointIndex]?.value).toBe(2);
+                expect(recoveryBody.metricCurve).toEqual(recovered.metricCurve);
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, body: "It's 2." });
+            } else {
+                expect(recovered).not.toHaveProperty('facts');
+                expect(recoveryBody).not.toHaveProperty('metricCurve');
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: 'Happier', body: 'Your alert is back to normal.' });
+            }
 
             vi.setSystemTime(baseTime);
             const privatePermissionId = randomUUID();
@@ -1270,10 +1311,14 @@ it.each([
             }
 
             const fellAgainAt = startsAt + 4 * hour;
+            const beforeFellAgain = (await inbox()).length;
             await runDue(privateAutomationId, fellAgainAt, 'succeeded');
-            const prior = BrokerDataViewDeliveryResultV1Schema.parse(
+            const crossing = BrokerDataViewDeliveryResultV1Schema.parse(
                 (retainedJobs.get(privatePermissionId) as { result: unknown }).result,
-            ).observation;
+            );
+            expect(crossing.decision).toBe('deliver');
+            expect((await inbox()).length).toBe(beforeFellAgain + 1);
+            const prior = crossing.observation;
             expect(prior).toMatchObject({ signal: 'active', lastObservedPeriodTo: fellAgainAt });
 
             const withdraw = async (permission: typeof privatePermission) => {
@@ -1321,7 +1366,11 @@ it.each([
 
             const stillLowAt = fellAgainAt + hour;
             const editedSchedule = { ...privateSchedule, everyMs: 2 * hour };
-            const renewed = await renew(privatePermission, armedPrivate, stillLowAt, privateOperand, editedSchedule);
+            const renewed = await renew(privatePermission, armedPrivate, stillLowAt, {
+                ...privateOperand,
+                delivery: { ...privateOperand.delivery,
+                    condition: { ...privateOperand.delivery.condition, notifyOnMissingUpdates: true } },
+            }, editedSchedule);
             const submitPrivate = (permission: typeof privatePermission.ref, input: typeof privateInput, scheduledFor: number,
                 ownerAccountId = accountId) => post(HOME_BROKER_JOBS_PATH_V1, {
                 occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId, permission, actionId, scheduledFor }, input,

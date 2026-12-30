@@ -11,7 +11,7 @@ import {
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -201,8 +201,9 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const comparisonSource = source.kind === 'database_query'
             ? { kind: source.kind, engine: source.engine, definition: source.definition }
             : source;
+        const { notifyOnMissingUpdates: _availabilityPreference, ...numericCondition } = condition;
         const comparison = createCanonicalJsonSigningInput({
-            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition,
+            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition: numericCondition,
         });
         const fingerprint = ({ privateKey }: BrokerEntryKeyring['key']) =>
             encodeBase64(deriveKey(privateKey, 'happier:broker:data-view-comparison:v1', [comparison]), 'base64url');
@@ -212,14 +213,22 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const prior = previous && (previous.conditionFingerprint === conditionIdentity
             || settings.previousKeys?.some(key => fingerprint(key) === previous.conditionFingerprint))
             ? { ...previous, conditionFingerprint: conditionIdentity } : null;
+        const observationInput = { series: series.data, condition, prior, now: scheduledFor,
+            approvedConditionIdentity: conditionIdentity };
         const observations = readWorkflowMetricAlertSeries({
-            series: series.data, condition, prior, now: scheduledFor,
-            approvedConditionIdentity: conditionIdentity, includeLimit: includeFacts === true || !!telegram,
+            ...observationInput, includeLimit: includeFacts === true || !!telegram,
         });
         const decision = foldWorkflowMetricAlertObservations(observations, prior);
+        const availability = observeWorkflowMetricAvailability({
+            ...observationInput, measured: decision.kind === 'skip' ? undefined : decision.state,
+        });
+        const missingUpdates = availability.notice ? { missingUpdatesSince: availability.notice.since } : {};
+        const delivers = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         const latest = observations.at(-1);
         const latestKind = latest?.evaluation.kind;
-        const reading = projectBrokerDataViewReadingV1(latest && (latestKind === 'anomaly' || latestKind === 'normal')
+        const reading = projectBrokerDataViewReadingV1(availability.missedUpdate && !delivers
+            ? { at: scheduledFor, outcome: 'failed', reason: 'missing_updates' }
+            : latest && (latestKind === 'anomaly' || latestKind === 'normal')
             ? { at: scheduledFor, period: latest.period, outcome: latestKind === 'anomaly' ? 'crossed' : 'good',
                 ...(latest.evaluation.comparedLimits === undefined
                     ? {} : { value: latest.value, limits: latest.evaluation.comparedLimits }) }
@@ -227,11 +236,13 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
                 reason: latestKind ?? 'incomplete' }, mode);
         const runProjection = retained && { projection: retained, rowCount };
         if (decision.kind === 'skip') {
-            return { ok: true, result: { decision: 'skip', reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
+            const result: BrokerDataViewPrivateAlertResultV1 = availability.state
+                ? { decision: 'recordAvailability', observation: availability.state, ...missingUpdates }
+                : { decision: 'skip' };
+            return { ok: true, result: { ...result, reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
         const { kind, state, readings, latestReading, earlierReadings } = decision;
-        const delivers = kind === 'deliver' || kind === 'deliverRecovery';
-        const includeHomeFacts = includeFacts === true && (kind === 'deliver' || !telegram);
+        const includeHomeFacts = includeFacts === true;
         type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
         function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof latestReading>): Fact | undefined {
             const reading = { value, periodEnd: periodTo, periodStart: periodFrom };
@@ -248,7 +259,8 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
-        const result: BrokerDataViewPrivateAlertResultV1 = { decision: kind, observation: state, reading, ...cleanup,
+        const result: BrokerDataViewPrivateAlertResultV1 = {
+            decision: kind, observation: availability.state ?? state, reading, ...missingUpdates, ...cleanup,
             ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
             if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, reading } };

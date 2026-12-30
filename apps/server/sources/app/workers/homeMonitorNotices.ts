@@ -1,7 +1,7 @@
 import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { PushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
-import { formatWorkflowRecoveryNoticeTitle } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { formatWorkflowMetricMissingUpdatesNotice, formatWorkflowRecoveryNoticeTitle } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { formatHostedDataViewAlertNotice } from '@/app/dataViews/hostedDataViewAlertNotice';
@@ -45,26 +45,27 @@ export async function publishHomeMonitorNotice(
     return tx ? await writeAccountNoticeInTx(tx, input) : await writeAccountNotice(input);
 }
 
-export async function publishHomeDataViewCrossing({
-    accountId, automationId, triggerId, runId, artifactId, revision, periodEnd, kind, plainName, facts, metricCurve,
+export async function publishHomeDataViewNotice({
+    accountId, automationId, triggerId, runId, artifactId, revision, time, kind, plainName, facts, metricCurve,
 }: Readonly<{
     accountId: string; automationId: string; triggerId: string; runId: string;
-    artifactId: string; revision: number; periodEnd: number; kind: 'deliver' | 'deliverRecovery';
+    artifactId: string; revision: number; time: number; kind: 'deliver' | 'deliverRecovery' | 'missingUpdates';
     plainName?: string; facts?: BrokerDataViewPrivateAlertResultV1['facts'];
     metricCurve?: BrokerDataViewPrivateAlertResultV1['metricCurve'];
 }>): Promise<'delivered' | 'inbox_retry' | 'inbox_refused' | 'phone_failed'> {
-    const recovered = kind === 'deliverRecovery';
-    const identity = [accountId, automationId, triggerId, String(periodEnd)];
-    // A rearmed check can revisit a period. Keep the existing crossing ID and give recovery its own.
-    if (recovered) identity.push(kind);
+    const identity = [accountId, automationId, triggerId, String(time)];
+    // Keep the existing crossing ID. Recovery and missing updates can share its time.
+    if (kind !== 'deliver') identity.push(kind);
     const hex = computeCanonicalDomainSeparatedHexDigest('happier.home.data-view-check-notice.v1', identity);
     const noticeId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
     const dataView = { artifactId, revision };
-    const title = recovered ? formatWorkflowRecoveryNoticeTitle() : 'Your alert was reached';
-    const plainPresentation = facts ? formatHostedDataViewAlertNotice(facts, plainName) : undefined;
+    const missing = kind === 'missingUpdates' ? formatWorkflowMetricMissingUpdatesNotice() : undefined;
+    const title = missing?.title ?? (kind === 'deliverRecovery' ? formatWorkflowRecoveryNoticeTitle() : 'Your alert was reached');
+    const plainPresentation = missing && plainName !== undefined ? formatWorkflowMetricMissingUpdatesNotice(plainName)
+        : facts ? formatHostedDataViewAlertNotice(facts, plainName) : undefined;
     const notice = await writeAccountNoticeOnce({ accountId, title, logModule: 'home-monitor', plainPresentation,
         plainMetricCurve: metricCurve,
-        body: { v: 1, type: recovered ? 'update' : 'blocked', resolved: false,
+        body: { v: 1, type: kind === 'deliver' ? 'blocked' : 'update', resolved: false,
             source: { kind: 'host', topic: 'notify_me', actionRequestId: noticeId, open: { kind: 'data_view', ...dataView } },
         },
     }, noticeId).catch(error => {
@@ -75,8 +76,8 @@ export async function publishHomeDataViewCrossing({
     if (notice === undefined) return 'inbox_retry';
     if (notice === null) return 'inbox_refused';
     if (notice.didWrite && await submitHomeAlert({
-        accountId, event: 'service_health', title: notice.plainPresentation?.title,
-        body: notice.plainPresentation?.body ?? `${title}.`, logModule: 'home-check-alerts',
+        accountId, event: 'service_health', title: notice.plainPresentation?.title, retryRateLimited: true,
+        body: notice.plainPresentation?.body ?? missing?.body ?? `${title}.`, logModule: 'home-check-alerts',
         readData: async () => ({
             topic: 'notify_me', homeServerIdentityId: await getOrCreateServerIdentityId(), accountId, dataView,
         } satisfies Extract<PushTapRouteV1, { topic: 'notify_me' }>['data']),
