@@ -11265,6 +11265,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       abortFailed: {
         title: 'Não foi possível parar este turno',
         unreachable: 'Não é possível contactar o agente neste momento.',
+        homeUnreachable: 'N\u00e3o \u00e9 poss\u00edvel contactar este Home, por isso nada foi parado. Prima Parar novamente quando voltar.',
+        unconfirmed: 'O Happier n\u00e3o conseguiu confirmar a paragem. Se o agente continuar a trabalhar, prima Parar novamente.',
         stopInstead: ({ reason }: { reason: string }) => `${reason} Pode parar a sessão inteira em alternativa.`,
       },
 

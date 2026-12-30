@@ -11224,6 +11224,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 	        abortFailed: {
 	            title: 'Dieser Durchlauf ließ sich nicht stoppen',
 	            unreachable: 'Der Agent ist gerade nicht erreichbar.',
+	            homeUnreachable: 'Dieses Home ist nicht erreichbar, deshalb wurde nichts gestoppt. Dr\u00fccke noch einmal auf Stopp, sobald es wieder da ist.',
+	            unconfirmed: 'Happier konnte das Stoppen nicht best\u00e4tigen. Arbeitet der Agent weiter, dr\u00fccke noch einmal auf Stopp.',
 	            stopInstead: ({ reason }: { reason: string }) => `${reason} Du kannst stattdessen die ganze Session stoppen.`,
 	        },
 

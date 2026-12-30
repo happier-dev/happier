@@ -64,6 +64,8 @@ type ActionFailureAlert = Readonly<{
     title?: string;
     /** `null` when the code alone says it: the alert keeps only the title and Technical details. */
     reason: string | null;
+    /** Operation-specific wording for a lost acknowledgement. */
+    outcomeUnknownReason?: string;
     code: string | null;
     requestId?: string | null;
     context?: ActionFailureContext;
@@ -99,8 +101,8 @@ export function alertActionFailures(failures: readonly (ActionFailureAlert & Rea
     if (!first) return;
     if (others.length === 0 || first.code === DEMO_UNAVAILABLE) return alertActionFailure(first);
     const titlesByReason = new Map<string, string[]>();
-    for (const { title, reason, code } of failures) {
-        const said = isActionOutcomeUnknownErrorCodeV1(code) ? t('toolView.pending.unknownDescription') : reason ?? t('common.requestFailed');
+    for (const { title, reason, outcomeUnknownReason, code } of failures) {
+        const said = isActionOutcomeUnknownErrorCodeV1(code) ? outcomeUnknownReason ?? t('toolView.pending.unknownDescription') : reason ?? t('common.requestFailed');
         titlesByReason.set(said, [...titlesByReason.get(said) ?? [], title]);
     }
     const details = failures.map(failure => `${failure.title}\n${formatActionFailureDetails({ ...failure, context: {
@@ -132,7 +134,7 @@ export function alertActionFailure(input: ActionFailureAlert, alert = Modal.aler
     const uncertain = isActionOutcomeUnknownErrorCodeV1(code);
     alert(
         failure.title ?? t(uncertain ? 'toolView.pending.unknownTitle' : 'common.error'),
-        uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? undefined,
+        uncertain ? failure.outcomeUnknownReason ?? t('toolView.pending.unknownDescription') : failure.reason ?? undefined,
         [
             ...(failure.recovery ? [{ text: failure.recovery.label, onPress: failure.recovery.onPress }] : []),
             { text: t('approvals.technicalDetails'), quiet: true, onPress: () => showActionFailureDetails({ code, failureCause: failure.failureCause, context: {

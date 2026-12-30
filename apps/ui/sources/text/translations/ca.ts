@@ -10550,6 +10550,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             abortFailed: {
                 title: 'No s’ha pogut aturar aquest torn',
                 unreachable: 'Ara mateix no es pot contactar amb l’agent.',
+                homeUnreachable: 'No es pot contactar amb aquest Home, aix\u00ed que no s\u2019ha aturat res. Torna a pr\u00e9mer Atura quan torni.',
+                unconfirmed: 'Happier no ha pogut confirmar l\u2019aturada. Si l\u2019agent continua treballant, torna a pr\u00e9mer Atura.',
                 stopInstead: ({ reason }: { reason: string }) => `${reason} En lloc d’això, pots aturar tota la sessió.`,
             },
 

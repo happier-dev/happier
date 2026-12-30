@@ -115,6 +115,7 @@ import {
     alertComposerRunnerRestartFailure,
     alertComposerRuntimeStatusUnavailable,
     alertComposerTurnStopFailure,
+    tryAlertComposerTurnStopTransportFailure,
     type ComposerSessionMachine,
 } from "./alertComposerFailure";
 import { readRpcErrorCode, RPC_ERROR_CODES } from "@happier-dev/protocol/rpcErrors";
@@ -7750,6 +7751,7 @@ export function useSessionComposerController({
             }));
         } catch (error) {
             if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
+            if (tryAlertComposerTurnStopTransportFailure(error)) return;
             if (error instanceof HappyError && (error.code === 'target_unavailable' || error.code === RPC_ERROR_CODES.FORBIDDEN)) {
                 const target = createSessionActionTarget({ session, serverId: lifetime.scope.serverId, isConnected: sessionStatus.isConnected });
                 const mayStop = listVisibleSessionActionIds({ target, surface: 'sessionInfo' }).includes(SESSION_ACTION_STOP_ID);

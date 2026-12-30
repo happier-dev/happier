@@ -11399,6 +11399,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         abortFailed: {
           title: 'Impossibile interrompere questo turno',
           unreachable: 'L’agente non è raggiungibile in questo momento.',
+          homeUnreachable: 'Questo Home non \u00e8 raggiungibile, quindi non \u00e8 stato fermato nulla. Premi di nuovo Interrompi quando torna disponibile.',
+          unconfirmed: 'Happier non ha potuto confermare l\u2019interruzione. Se l\u2019agente continua a lavorare, premi di nuovo Interrompi.',
           stopInstead: ({ reason }: { reason: string }) => `${reason} In alternativa puoi fermare l’intera sessione.`,
         },
 

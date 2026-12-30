@@ -1,4 +1,8 @@
 import 'fake-indexeddb/auto';
+import { createServer } from 'node:http';
+import { Server } from 'socket.io';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { allowRealServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import * as React from 'react';
 import renderer from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -121,8 +125,11 @@ vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({ Sessio
 
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({ AttachmentFilePicker: () => null }));
 vi.mock('@/components/ui/code/editor/CodeEditor', () => ({ CodeEditor: () => null }));
+type AgentInputComponent = typeof import('@/components/sessions/agentInput/AgentInput')['AgentInput'];
+let renderedAgentInput: AgentInputComponent | undefined;
 vi.mock('@/components/sessions/agentInput', () => ({
-  AgentInput: (props: Record<string, unknown>) => React.createElement('AgentInput', props),
+  AgentInput: (props: React.ComponentProps<AgentInputComponent>) => renderedAgentInput
+    ? React.createElement(renderedAgentInput, props) : React.createElement('AgentInput', props),
 }));
 
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
@@ -473,6 +480,134 @@ describe('SessionView composer typing', () => {
       expect(stoppedSessions).toEqual([]);
     }
   });
+
+  it.each([
+    { placement: 'cloud', accessLevel: 'owner' },
+    { placement: 'computer', accessLevel: 'edit' },
+  ] as const)('reports a lost Stop and requires a fresh press after the Home reconnects ($placement, $accessLevel)', async ({ placement, accessLevel }) => {
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    const { Modal } = await import('@/modal');
+    const alert = vi.mocked(Modal.alert);
+    const abortRequests: string[] = [];
+    let holdAbort: ReturnType<typeof createDeferred<void>> | null = null;
+    async function listen(port: number) {
+      const http = createServer();
+      const relay = new Server(http, { path: '/v1/updates/' });
+      relay.on('connection', socket => {
+        socket.on(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, (payload, ack) => {
+          const request = SessionHumanPresenceVisibleReplaceV1Schema.parse(payload);
+          ack(SessionHumanPresenceVisibleReplaceResultV1Schema.parse({
+            v: 1, ok: true, admittedSessionIds: request.sessionIds,
+            ...(request.locations ? { admittedLocations: request.locations } : {}),
+          }));
+        });
+        socket.on(SOCKET_RPC_EVENTS.CALL, (request: SocketRpcRequestPayload, ack: (result: unknown) => void) => {
+          if (request.method === 's1:abort') {
+            abortRequests.push(request.method);
+            if (holdAbort) { holdAbort.resolve(); return; }
+            ack({ ok: true, result: null });
+          } else {
+            ack({ ok: false, error: 'Method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+          }
+        });
+      });
+      await new Promise<void>((resolve, reject) => {
+        http.once('error', reject);
+        http.listen(port, '127.0.0.1', resolve);
+      });
+      const address = http.address();
+      if (!address || typeof address === 'string') throw new Error('Expected the Home relay port');
+      return { port: address.port, close: () => relay.close() };
+    }
+    const original = storage.getState().sessions.s1!;
+    let relay = await listen(0);
+    const realSocket = allowRealServerSocketBoundary(`http://127.0.0.1:${relay.port}`);
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    let status: string | undefined;
+    const unsubscribe = apiSocket.onStatusChange(next => { status = next; });
+    try {
+      await runtime.restoreRealm({ serverUrl: `http://127.0.0.1:${relay.port}`, serverIdentityId: `srv_stopaway_${placement}`, accountId: 'account-a' });
+      await vi.waitFor(() => expect(status).toBe('connected'));
+      const now = Date.now();
+      storage.getState().applySessions([{
+        ...original, serverId: runtime.serverId, access: createSessionAccessFixture(accessLevel),
+        activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
+        agentStateVersion: original.agentStateVersion + 1,
+        agentState: AgentStateSchema.parse({
+          controlledByUser: false, capabilities: { explicitTurnCancellationSupported: true },
+        }),
+      }]);
+      if (placement === 'cloud') {
+        publishSessionOwnerMetadata(metadata => ({
+          ...metadata,
+          runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+        }));
+      }
+      renderedAgentInput = (await import('@/components/sessions/agentInput/AgentInput')).AgentInput;
+      screen = await renderScreen();
+      const stop = () => screen!.findByTestId('agent-input-abort');
+      const pressStop = async () => {
+        expect(stop()?.props.disabled).toBe(false);
+        await screen!.pressByTestIdAsync('agent-input-abort');
+      };
+      const waitForStopReady = async () => {
+        await vi.waitFor(() => expect(stop()?.props.disabled).toBe(false));
+      };
+      const pressAndObserveStop = async () => {
+        await renderer.act(async () => {
+          await pressStop();
+          await vi.waitFor(() => expect(storage.getState().sessions.s1?.thinking).toBe(false));
+        });
+        expect(stop()).toBeNull();
+      };
+      alert.mockClear();
+      await pressAndObserveStop();
+      expect(abortRequests).toHaveLength(1);
+      expect(alert).not.toHaveBeenCalled();
+
+      await renderer.act(async () => {
+        const session = storage.getState().sessions.s1!;
+        storage.getState().applySessions([{ ...session, thinking: true, thinkingAt: Date.now() }]);
+      });
+      await waitForStopReady();
+      holdAbort = createDeferred<void>();
+      await renderer.act(async () => {
+        expect(status).toBe('connected');
+        await pressStop();
+        await holdAbort!.promise;
+        await relay.close();
+      });
+      await waitForStopReady();
+      expect(status).not.toBe('connected');
+      const interruptedFailure = alert.mock.calls.map(([title, reason]) => [title, reason]);
+      alert.mockClear();
+      await pressStop();
+      await waitForStopReady();
+      const disconnectedFailure = alert.mock.calls.map(([title, reason]) => [title, reason]);
+      expect(abortRequests).toHaveLength(2);
+
+      holdAbort = null;
+      alert.mockClear();
+      await renderer.act(async () => {
+        relay = await listen(relay.port);
+        await vi.waitFor(() => expect(status).toBe('connected'), { timeout: 5000 });
+      });
+      expect(abortRequests).toHaveLength(2);
+      await pressAndObserveStop();
+      expect(abortRequests).toHaveLength(3);
+      expect(alert).not.toHaveBeenCalled();
+      expect({ interruptedFailure, disconnectedFailure }).toEqual({
+        interruptedFailure: [['toolView.pending.unknownTitle', 'session.abortFailed.unconfirmed']],
+        disconnectedFailure: [['session.abortFailed.title', 'session.abortFailed.homeUnreachable']],
+      });
+    } finally {
+      await screen?.unmount();
+      renderedAgentInput = undefined;
+      unsubscribe();
+      await relay.close();
+      realSocket.dispose();
+    }
+  }, 15_000);
 
   describe('when Stop cannot reach the agent', () => {
     async function pressStopOnThinkingSession(access: ReturnType<typeof createSessionAccessFixture>) {

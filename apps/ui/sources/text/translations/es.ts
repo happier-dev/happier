@@ -11167,6 +11167,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         abortFailed: {
           title: 'No se pudo detener este turno',
           unreachable: 'No se puede contactar con el agente ahora mismo.',
+          homeUnreachable: 'No se puede contactar con este Home, as\u00ed que no se ha detenido nada. Vuelve a pulsar Detener cuando est\u00e9 disponible.',
+          unconfirmed: 'Happier no ha podido confirmar la detenci\u00f3n. Si el agente sigue trabajando, vuelve a pulsar Detener.',
           stopInstead: ({ reason }: { reason: string }) => `${reason} En su lugar, puedes detener toda la sesión.`,
         },
 

@@ -11950,6 +11950,8 @@ const enSession = {
   abortFailed: {
     title: 'Couldn’t stop this turn',
     unreachable: 'The agent can’t be reached right now.',
+    homeUnreachable: 'This Home can\u2019t be reached, so nothing was stopped. Press Stop again once it\u2019s back.',
+    unconfirmed: 'Happier couldn\u2019t confirm the stop. If the agent keeps working, press Stop again.',
     stopInstead: ({ reason }: { reason: string }) => `${reason} You can stop the whole session instead.`,
   },
 

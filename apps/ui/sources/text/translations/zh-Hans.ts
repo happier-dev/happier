@@ -10855,6 +10855,8 @@ export const zhHans: TranslationStructure = {
       abortFailed: {
         title: '无法停止此轮',
         unreachable: '当前无法联系到该智能体。',
+        homeUnreachable: '\u65e0\u6cd5\u8fde\u63a5\u5230\u6b64 Home\uff0c\u56e0\u6b64\u6ca1\u6709\u505c\u6b62\u4efb\u4f55\u5185\u5bb9\u3002\u6062\u590d\u8fde\u63a5\u540e\u8bf7\u518d\u6b21\u6309\u505c\u6b62\u3002',
+        unconfirmed: 'Happier \u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u505c\u6b62\u3002\u5982\u679c\u667a\u80fd\u4f53\u4ecd\u5728\u5de5\u4f5c\uff0c\u8bf7\u518d\u6b21\u6309\u505c\u6b62\u3002',
         stopInstead: ({ reason }: { reason: string }) => `${reason} 你可以改为停止整个会话。`,
       },
 

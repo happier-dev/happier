@@ -11005,6 +11005,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       abortFailed: {
         title: 'Nie udało się zatrzymać tej tury',
         unreachable: 'Agent jest teraz nieosiągalny.',
+        homeUnreachable: 'Ten Home jest nieosi\u0105galny, wi\u0119c nic nie zosta\u0142o zatrzymane. Naci\u015bnij Zatrzymaj ponownie, gdy wr\u00f3ci.',
+        unconfirmed: 'Happier nie m\u00f3g\u0142 potwierdzi\u0107 zatrzymania. Je\u015bli agent nadal pracuje, naci\u015bnij Zatrzymaj ponownie.',
         stopInstead: ({ reason }: { reason: string }) => `${reason} Możesz zamiast tego zatrzymać całą sesję.`,
       },
 

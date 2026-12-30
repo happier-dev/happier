@@ -2,7 +2,7 @@ import { ActionSessionFanoutResultV1Schema } from '@happier-dev/protocol/actions
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -182,16 +182,29 @@ export function alertComposerRuntimeStatusUnavailable(): void {
     alertActionFailure({ reason: t('session.staleRunner.banner.unavailableBody'), code: 'runner_status_unavailable' });
 }
 
-export function alertComposerTurnStopFailure(error: HappyError, stopSession: (() => void) | null, nativeReason?: string): void {
+export function tryAlertComposerTurnStopTransportFailure(error: unknown): boolean {
+    if (!(error instanceof HappyError)) return false;
+    if (isActionOutcomeUnknownErrorCodeV1(error.code)) {
+        alertComposerTurnStopFailure(error, null);
+        return true;
+    }
+    if (error.code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE && !isHomeUnreachableFailureCode(error.code)) return false;
+    alertComposerTurnStopFailure(error, null,
+        t('session.abortFailed.homeUnreachable'));
+    return true;
+}
+
+export function alertComposerTurnStopFailure(error: HappyError, stopSession: (() => void) | null, reasonOverride?: string): void {
     const unreachable = t('session.abortFailed.unreachable');
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
     const withdrawal = cause.success ? resolveMachineAccessWithdrawalCopy(cause.data.errorCode) : null;
-    const reason = withdrawal ?? nativeReason ?? resolveActionExecutionErrorMessage(error, t('common.requestFailed'), {
+    const reason = withdrawal ?? reasonOverride ?? resolveActionExecutionErrorMessage(error, t('common.requestFailed'), {
         closedCodesOnly: true,
         targetUnavailableMessage: unreachable,
     });
     alertActionFailure({
-        title: t('session.abortFailed.title'),
+        title: t(isActionOutcomeUnknownErrorCodeV1(error.code) ? 'toolView.pending.unknownTitle' : 'session.abortFailed.title'),
+        outcomeUnknownReason: t('session.abortFailed.unconfirmed'),
         reason: stopSession ? t('session.abortFailed.stopInstead', { reason }) : reason,
         code: error.code ?? null,
         requestId: error.requestId,

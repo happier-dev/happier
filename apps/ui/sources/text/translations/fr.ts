@@ -11010,6 +11010,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         abortFailed: {
           title: 'Impossible d’arrêter ce tour',
           unreachable: 'L’agent n’est pas joignable pour le moment.',
+          homeUnreachable: 'Ce Home n\u2019est pas joignable, donc rien n\u2019a \u00e9t\u00e9 arr\u00eat\u00e9. Appuie de nouveau sur Arr\u00eater quand il sera revenu.',
+          unconfirmed: 'Happier n\u2019a pas pu confirmer l\u2019arr\u00eat. Si l\u2019agent continue de travailler, appuie de nouveau sur Arr\u00eater.',
           stopInstead: ({ reason }: { reason: string }) => `${reason} Tu peux arrêter toute la session à la place.`,
         },
 
