@@ -92,18 +92,25 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   onVerifiedWorkflowDeploymentOwners?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwners'];
 }>) => Promise<boolean>;
 
+/** The mode a request was asked under. A Session without a chosen mode is admitted under default, up to its signed ceiling. */
+function readApprovedPermissionMode(origin: ApprovalExecutionOriginV1) {
+  return origin.caller.kind === 'session' && origin.causalPermissionAuthority && origin.callerPermissionMode === null
+    ? 'default' : origin.callerPermissionMode;
+}
+
 function doesCurrentPermissionModeAdmitApprovedMode(origin: ApprovalExecutionOriginV1, currentMode: string | null): boolean {
-  if (origin.causalPermissionAuthority && !origin.callerPermissionMode) return false;
-  if (origin.callerPermissionMode === undefined) return true;
-  if (!origin.callerPermissionMode || !currentMode) return false;
+  const approvedMode = readApprovedPermissionMode(origin);
+  if (origin.causalPermissionAuthority && !approvedMode) return false;
+  if (approvedMode === undefined) return true;
+  if (!approvedMode || !currentMode) return false;
   if (origin.causalPermissionAuthority) {
     const admittedPermissionCeiling = origin.causalPermissionAuthority.admittedPermissionCeiling;
-    const approved = resolveEffectivePermissionMode({ currentMode: origin.callerPermissionMode, admittedPermissionCeiling });
+    const approved = resolveEffectivePermissionMode({ currentMode: approvedMode, admittedPermissionCeiling });
     const current = resolveEffectivePermissionMode({ currentMode, admittedPermissionCeiling });
     return approved.ok && current.ok && assertNonEscalatingPermissionMode({
       requestedMode: approved.effectiveMode, callerMode: current.effectiveMode }).ok;
   }
-  return assertNonEscalatingPermissionMode({ requestedMode: origin.callerPermissionMode, callerMode: currentMode }).ok;
+  return assertNonEscalatingPermissionMode({ requestedMode: approvedMode, callerMode: currentMode }).ok;
 }
 
 /** Reviewed publication retains its original input, not a fresh Agent turn. */
@@ -728,7 +735,7 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       const transport = await readCurrentSession(origin, signal);
       if (!transport) return null;
       // The person who sets the mode has just allowed this exact request, so it stands as they asked for it.
-      if (transport === 'sealed') return answeredAsk && origin.callerPermissionMode || null;
+      if (transport === 'sealed') return answeredAsk && readApprovedPermissionMode(origin) || null;
       const metadata = tryDecryptSessionOwnerMetadataView({
         credentials: input.credentials,
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode,

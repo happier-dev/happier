@@ -667,6 +667,57 @@ describe('daemon approval execution-origin currentness', () => {
     callerIsCurrent = false;
     await expect(isCurrent({ origin: sessionOrigin })).resolves.toBe(false);
   });
+  it('replays a file publish Ask from a Session using the default permission mode', async () => {
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const actionId = 'artifact.publish_from_file';
+    const actionArgs = { path: 'window.png', title: 'Preview' };
+    const caller = { kind: 'session' as const, sessionId: 'asker', starterDepth: 0, turnDepth: 0 };
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(59));
+    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({
+      v: 1, caller, sourceTurnId: 'turn', requestId: 'file-ask', callerPermissionMode: null,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'home-file-proof', binding: {
+        accountId: 'account-1', custodianAccountId: 'account-1', serverIdentityId: 'home-1',
+        machineId: target.machineId, installationId: 'installation',
+        authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: sessionActionOrigin.requestId,
+        requestEnvelopeDigest: 'a'.repeat(43), target, sessionActionOrigin,
+        sessionActionSource: { machineId: target.machineId, installationId: 'installation' },
+      },
+    });
+    const executionOrigin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null, context: {
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, serverId: 'profile', serverIdentityId: 'home-1',
+      runtimeAccountId: 'account-1', actionRequestId: sessionActionOrigin.requestId, externalActionTarget: target,
+      externalActionExecutionAuthorization: authorization, callerPermissionMode: sessionActionOrigin.callerPermissionMode,
+      causalPermissionAuthority: sessionActionOrigin.causalPermissionAuthority,
+      sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: sessionActionOrigin.sourceTurnId, via: 'action' },
+      signExternalActionApprovalInput: ({ input, target: signedTarget }) => signExternalActionApprovalInputV1({
+        authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+    } });
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'agent', sessionId: caller.sessionId }, actionId, actionArgs, summary: 'Save a preview',
+      executionOriginV1: executionOrigin, approval: { flow: 'deferred', result: 'required' },
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', decidingAccountId: 'account-1' },
+    });
+    let mode: string | null = 'default';
+    const currentness = createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'account-1', machineId: target.machineId, serverId: 'profile', externalActionMachinePublicKey: keys.publicKey,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: 'home-1' }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'receiver-token', encryption: null } }),
+      verifyExternalExecutionAuthorization: async () => true,
+      resolveCurrentPermissionMode: async () => mode, isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+    });
+    const reportStale = vi.fn();
+    const check = () => currentness({ origin: request.executionOriginV1, request, reportStale });
+    await expect(check(), 'the signed null mode means the default mode used at admission').resolves.toBe(true);
+    for (mode of ['read-only', null]) {
+      await expect(check()).resolves.toBe(false);
+      expect(reportStale).toHaveBeenLastCalledWith('permission_changed');
+    }
+  });
+
   it('binds an unsigned origin to its current local Home profile without conflating it with the cryptographic Home id', async () => {
     const resolveCurrentMachineExecutionOriginContext = vi.fn(async () => ({
       serverIdentityId: 'srv-cryptographic-home', machineId: 'machine-1',

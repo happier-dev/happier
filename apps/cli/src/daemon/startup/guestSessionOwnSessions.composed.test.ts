@@ -17,8 +17,6 @@ import {
   type PluginAvailabilityCollectionWritersClaimActionInputV1,
 } from '@happier-dev/protocol/plugins/availability';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
-import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
-import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
@@ -70,7 +68,8 @@ import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineAct
 import { readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -564,11 +563,14 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
       return { ...executor, execute: (actionId, input, context) => { executed.push(actionId); return executor.execute(actionId, input, context); } };
     },
   });
-  const run = (actionId: ActionId, input: unknown, executionRun?: Readonly<{ runId: string; occurrenceId: string }>, inSessionId = sessionId, askedBy?: string) => runWithServerHttpBaseUrl(home.baseUrl, () => execute({
+  const run = (actionId: ActionId, input: unknown, executionRun?: Readonly<{ runId: string; occurrenceId: string }>, inSessionId = sessionId, askedBy?: string,
+    callerPermissionMode: 'default' | null = 'default') => runWithServerHttpBaseUrl(home.baseUrl, () => execute({
     kind: 'action.execute', actionId, input: StrictJsonValueSchema.parse(input), requestId: randomUUID(), surface: 'agent',
     ...(executionRun ? { executionRun } : {}),
     witness: projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: randomUUID(), inputId: randomUUID(), userMessageSeq: 1, userMessageSeqs: [1],
-      callerPermissionMode: 'default', agentStartCaller: { kind: 'session', sessionId: inSessionId, starterDepth: 0, turnDepth: 0 },
+      callerPermissionMode,
+      ...(callerPermissionMode === null ? { causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } } : {}),
+      agentStartCaller: { kind: 'session', sessionId: inSessionId, starterDepth: 0, turnDepth: 0 },
       ...(askedBy ? { actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: askedBy },
         persona: { serverId: home.serverId, sessionId: inSessionId }, origin: null } } : {}) }),
   }, { sessionId: inSessionId, isCurrent: async () => true }));
@@ -1728,7 +1730,7 @@ it.each(['plain', 'e2ee'] as const)("runs a command in the folder of the %s gues
   expect(fixture.signatures).toHaveLength(before + 1);
 }, 180_000);
 
-it.each(['plain', 'e2ee'] as const)('asks the %s guest before a command and runs it once after their answer', async encryptionMode => {
+it.each([['plain', 'default'], ['e2ee', 'default'], ['plain', null], ['e2ee', null]] as const)('asks the %s guest before a command (chosen mode: %s) and runs it once after their answer', async (encryptionMode, chosenMode) => {
   const { fixture, guest, run, bootstrap, createExecutor } = await openGuestJourney(encryptionMode, undefined, 'admin');
   const { home, serverId, features } = fixture;
   const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap);
@@ -1738,7 +1740,7 @@ it.each(['plain', 'e2ee'] as const)('asks the %s guest before a command and runs
   }
   const marker = join(home.baseDir, 'ran');
   const runs = async () => (await readFile(marker, 'utf8').catch(() => '')).length / 2;
-  const asked = await run('machines.command.run', { command: `echo x >> '${marker}'; echo the answer` });
+  const asked = await run('machines.command.run', { command: `echo x >> '${marker}'; echo the answer` }, undefined, undefined, undefined, chosenMode);
   expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
   expect(await runs()).toBe(0);
   const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
@@ -1756,6 +1758,38 @@ it.each(['plain', 'e2ee'] as const)('asks the %s guest before a command and runs
   expect(JSON.stringify(answers).includes('the answer')).toBe(encryptionMode === 'plain');
   await decide();
   expect(await runs()).toBe(1);
+}, 180_000);
+
+it('lets an encrypted guest without a chosen mode through only with the request they answered', async () => {
+  const { fixture, guest, bootstrap, sessionId } = await openGuestJourney('e2ee', undefined, 'admin');
+  const { home, serverId, features } = fixture;
+  if (!bootstrap) throw new Error('Missing guest Session bootstrap');
+  const isCurrent = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials: bootstrap.credentials, serverId,
+    serverApiUrl: home.baseUrl, machineId: home.machineId, isSessionCallerCurrent: async () => true, resolveServerFeaturesSnapshot: () => features,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }) });
+  const actionId = 'machines.command.run';
+  const actionArgs = { command: 'true' };
+  const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+  const ask = (causalPermissionAuthority: { kind: 'admittedSessionInputV1'; admittedPermissionCeiling: 'default' } | null) => {
+    const origin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null, context: {
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, serverId, serverIdentityId: home.serverId,
+      runtimeAccountId: guest.accountId, actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: home.machineId },
+      callerPermissionMode: null, causalPermissionAuthority } });
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
+      actionId, actionArgs, summary: 'Run a command', executionOriginV1: origin, approval: { flow: 'deferred', result: 'required' },
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', decidingAccountId: guest.accountId } });
+    return { origin, request };
+  };
+  const check = async (args: Parameters<NonNullable<typeof isCurrent>>[0]) => {
+    let refusal: string | null = null;
+    const current = await isCurrent!({ ...args, reportStale: reason => { refusal = reason; } });
+    return current ? 'current' : refusal;
+  };
+  const admitted = ask({ kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' });
+  expect(await check(admitted)).toBe('current');
+  expect(await check({ origin: admitted.origin, actionInput: actionArgs })).toBe('permission_changed');
+  // Without the ceiling signed at admission there is nothing the missing mode could stand for.
+  expect(await check(ask(null))).toBe('permission_changed');
 }, 180_000);
 
 it.each(['e2ee', 'plain'] as const)("returns a collaborator's answer to the %s Session on their computer", async mode => {
