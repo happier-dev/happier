@@ -167,6 +167,7 @@ export type DiscussionActionInputById = {
     readonly "discussion.participants.list": {
         discussionId: string;
         includeAudience?: true | undefined;
+        reviewedAudience?: string | undefined;
     };
     readonly "discussion.candidates.list": {
         source: 'models';
@@ -353,6 +354,7 @@ export type DiscussionActionResultById = {
             }[];
             hasUnnamedReaders: boolean;
             includesFutureTeamMembers: boolean;
+            matchesReviewedAudience?: boolean | undefined;
             publicReviewReplies?: 'author_and_owner' | 'everyone' | undefined;
         };
     };

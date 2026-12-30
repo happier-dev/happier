@@ -331,13 +331,6 @@ export type ActionDtoShape_0141cc2bc73f40cc = [
 export type ActionDtoShape_0149612b5ad87200 = [
     undefined | ActionDtoShape_7bc583a1414e438d
 ][0];
-export type ActionDtoShape_0165d83794a29991 = [
-    {
-        ok: true;
-        action: 'hot_applied' | 'metadata_updated' | 'restart_requested' | 'unchanged';
-        continuationV1?: ActionDtoShape_344eb091e40d74c9;
-    }
-][0];
 export type ActionDtoShape_016ea244a75d669e = [
     undefined | ActionDtoShape_d70bf9fcfeee5ffd | ActionDtoShape_3b0c3ec6c11f445e
 ][0];
@@ -17346,6 +17339,14 @@ export type ActionDtoShape_411568786d3c0f82 = [
         values: (ActionDtoShape_c8e45d0b384e1d3d)[];
         data: (ActionDtoShape_e15d1ea1a48d6df6)[];
         retainPreviousDeployments?: 'copy' | 'default' | undefined;
+    }
+][0];
+export type ActionDtoShape_412339d5979f5d0f = [
+    {
+        ok: true;
+        action: 'hot_applied' | 'metadata_updated' | 'restart_requested' | 'unchanged';
+        continuationV1?: ActionDtoShape_344eb091e40d74c9;
+        deferredGuestSelectionUpdatedAt?: number | undefined;
     }
 ][0];
 export type ActionDtoShape_412a04f0d9553636 = [
