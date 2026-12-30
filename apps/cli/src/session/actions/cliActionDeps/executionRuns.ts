@@ -360,12 +360,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
 
   /** An admitted Review is started with this computer's Account, from which the Home hides the guest's Session. */
-  const isHiddenGuestSession = (code: string) => code === 'encryption_material_unavailable' || code === 'session_not_found';
+  const isHiddenGuestSession = (code: string): code is 'encryption_material_unavailable' | 'session_not_found' => code === 'encryption_material_unavailable' || code === 'session_not_found';
 
   /** An encrypted guest's Session opens only in its own process here, so what the daemon admitted to start in it goes straight there. */
   const readOwnProcessContext = async (code: string, sessionId: string, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => {
     const review = readAdmittedAttachedReview(sessionId, method, request, opts);
-    if (review ? !isHiddenGuestSession(code) : code !== 'encryption_material_unavailable') return null;
+    if (!isHiddenGuestSession(code) || (!review && code !== 'encryption_material_unavailable')) return null;
     if (!review && !isAdmittedForSessionHere(sessionId, opts)) return null;
     const binding = opts?.externalActionExecutionAuthorization?.binding;
     const waitsForAdmittedStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
