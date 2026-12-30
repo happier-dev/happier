@@ -926,8 +926,11 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                 return;
             }
             if (scenario === 'terms-consented') {
-                expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
-                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
+                const run = await db.automationRun.findUniqueOrThrow({
+                    where: { id: admitted.run.id }, include: { assignments: true },
+                });
+                expect(run).toMatchObject({ state: 'failed', errorCode: 'broker_operation_unavailable', assignments: [] });
+                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
                 return;
             }
             if (scenario === 'account-erasure') {

@@ -226,7 +226,9 @@ export async function openHostedProvider(
         if (own === null) throw new HostedKeyMissingError('computer_key_unavailable');
         const grant = own ? { ok: true as const, value: own } : await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
         if (!grant.ok) {
-            if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
+            if (grant.error === 'automation_rearm_required'
+                || grant.error === 'automation_resource_consent_required'
+                || grant.error === 'broker_operation_unavailable') {
                 throw new HostedKeyMissingError(grant.error);
             }
             if (grant.error === 'hosted_worker_use_not_allowed') throw new HostedKeyMissingError('automation_resource_consent_required');
