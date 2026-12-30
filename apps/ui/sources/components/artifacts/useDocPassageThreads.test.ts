@@ -11,7 +11,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { setServerReachabilityNetworkAllowed } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -961,6 +961,16 @@ describe('Doc passage thread demand', () => {
             const messages = after !== null ? network.messages.filter(row => row.seq > Number(after)).slice(0, 2)
                 : network.messages.filter(row => before === null || row.seq < Number(before)).slice(rootOutsideTail ? -2 : 0);
             return { body: { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: network.messages.length } };
+        } });
+        homes.answer(serverId, `POST ${DISCUSSION_HTTP_PATHS_V1.exactMessages}`, { select: input => {
+            if (refused) return { status: 409, body: { error: 'discussion_content_unavailable' } };
+            const { messages: requested } = DiscussionExactMessagesRequestV1Schema.parse(input);
+            const { encryptionMode, keyReadiness, dataEncryptionKey, titleContent } = summary();
+            const messages = network.messages.filter(row => requested.some(ref =>
+                ref.discussionId === row.discussionId && ref.messageId === row.id));
+            return { body: DiscussionExactMessagesResponseV1Schema.parse({ discussions: messages.length > 0
+                ? [{ discussionId: 'committed-thread', titleContent, keyContext: { encryptionMode, keyReadiness, dataEncryptionKey }, messages }]
+                : [] }) };
         } });
         const hook = await renderHook(() => useDocPassageThreads({ serverId, artifactId: 'doc-a' }));
         if (delayInitial) {
