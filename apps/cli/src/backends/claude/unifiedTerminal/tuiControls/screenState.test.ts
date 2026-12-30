@@ -249,8 +249,15 @@ describe('parseClaudeScreenState — usage-limit chooser', () => {
     expect(historical.inputBoxInteractive).toBe(true);
   });
 
-  it('treats the sparse Rewind message selector as terminal input ownership, never a composer', () => {
+  it.each([
+    { history: 'empty', rows: [] },
+    { history: 'a quoted chooser', rows: [
+      '● An example menu:', '  Reset conversation cache?', '  ❯ Not now', '    Yes, reset it', '',
+      'Enter to confirm · Esc to cancel', '────────────────────',
+    ] },
+  ])('keeps Rewind as a terminal selection list with $history above it', ({ rows }) => {
     const state = parseClaudeScreenState([
+      ...rows,
       '   Rewind',
       '',
       '   Restore the code and/or conversation to the point before…',
@@ -266,6 +273,7 @@ describe('parseClaudeScreenState — usage-limit chooser', () => {
     ].join('\n'));
 
     expect(state.selectionListVisible).toBe(true);
+    expect(state.visibleDialogSelection).toBeNull();
     expect(state.composerContent).toBeNull();
     expect(state.userDraftPresent).toBe(false);
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
@@ -566,6 +574,19 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
     expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
     expect(state.composerContent).toBe(content);
     expect(state.userDraftPresent).toBe(content.length > 0);
+  });
+
+  it('does not reoffer a quoted unindexed menu over a cropped foreground chooser without cursor data', () => {
+    const state = parseClaudeScreenState([
+      '● An example menu:',
+      '  Reset conversation cache?', '  ❯ Not now', '    Yes, reset it', '',
+      'Enter to confirm · Esc to cancel', '────────────────────',
+      'Proceed with the next step?', '   ❯ Continue now',
+    ].join('\n'));
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.unrecognizedConfirmationDialog).toBeNull();
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(true);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
   });
 
   it.each([
