@@ -10,6 +10,7 @@ import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionId
 import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
+import { AccountProviderConnectionSessionModelRefV2Schema } from '../providers/selection/schemas.js';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
   API_TOKEN_FULL_GRANT_V1 as full, ApiTokenGrantV1Schema,
@@ -821,6 +822,15 @@ describe('API token grant admission', () => {
     expect(isModelRefGrantedV1(grant({ models: [native] }), team)).toBe(false);
     expect(isModelRefGrantedV1(full, team)).toBe(true);
     expect(isModelRefGrantedV1(grant({ models: [native] }), { source: 'native', agentTargetKey: native.agentTargetKey, modelId: native.modelId })).toBe(true);
+  });
+
+  it('grants a model only on its named Account Provider connection', () => {
+    const model = { ...modelA, providerConnectionId: 'provider-1' };
+    const scopedGrant = grant({ models: [model] });
+    const allowed = AccountProviderConnectionSessionModelRefV2Schema.parse({ source: 'account_provider_connection', ...model });
+    const other = AccountProviderConnectionSessionModelRefV2Schema.parse({ ...allowed, providerConnectionId: 'provider-2' });
+    expect(isModelRefGrantedV1(scopedGrant, allowed)).toBe(true);
+    expect(isModelRefGrantedV1(scopedGrant, other)).toBe(false);
   });
 
   it('fails closed on malformed/duplicate constraints and noncanonical browser origins', () => {
