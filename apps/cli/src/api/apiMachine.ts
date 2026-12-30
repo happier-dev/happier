@@ -3959,7 +3959,7 @@ export class ApiMachineClient {
             const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.(
                 context, context.sessionWorkspaceRequesterExecution);
             if (!placement) return harFailure('workspace_target_unavailable');
-            if (placement.kind === 'unavailable') return { ok: false, ...placement.failure };
+            if (placement.kind === 'unavailable') return { ok: false as const, ...placement.failure };
             if (placement.kind === 'native') {
                 const channel = await this.openNativeFilesystemChannel({
                     releaseRequester: placement.requester.dispose, identity: placement.identity, signal,
@@ -3976,7 +3976,7 @@ export class ApiMachineClient {
             }
         } else {
             const failure = await this.filesystemEffectAdmission.action(context, undefined, source);
-            if (failure) return { ok: false, ...failure };
+            if (failure) return { ok: false as const, ...failure };
         }
         return await runWithWorkspaceSourceDemand(source, () => writeReviewedHar({ ...input, rootPath, signal }));
     }

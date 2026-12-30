@@ -746,7 +746,7 @@ export function createBrowserSidecarCdpControlAdapter(
             }).then(reply => ({ reply }));
             // A beforeunload dialog can suspend the acknowledgement. Closure or a known
             // non-commit can also finish the wait before Chromium replies to the command.
-            const outcome = await (document ? Promise.race([acknowledgement, document.then(result =>
+            const outcome = await (document ? Promise.race([acknowledgement, document.then(async result =>
                 result === 'committed' || result === 'user_canceled' ? acknowledgement : { result })]) : acknowledgement);
             if (stopLoading && !(await stopLoading)) return cdpFailure(command, 'unknown');
             if (method === 'Page.navigate' && 'reply' in outcome) {
