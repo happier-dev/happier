@@ -11,7 +11,7 @@ import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachineIsolationGetResultV1Schema } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { ManagedListOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
@@ -105,7 +105,7 @@ it('L12 placed Session and Run use their own MCP registrations, readable native 
     await action('machines.isolation.set', { ...target, expectedPolicy: current.policy, expectedMetadataVersion: current.metadataVersion,
       policy: { ...current.policy, configuredSandboxes: { mcp: { provisioner: contribution, presetId: saved.preset.id } },
         workKinds: { ...current.policy.workKinds, sessions: { kind: 'sandbox', configuredSandboxId: 'mcp', lifecycle: 'fresh' } } } });
-    const created = SessionSpawnNewResultV1Schema.parse(await action('session.spawn_new', {
+    const created = SessionSpawnNewActionResultV1Schema.parse(await action('session.spawn_new', {
       executionTarget: target, directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       initialInput: { text: 'Use your own Happier MCP and report ready.' },
