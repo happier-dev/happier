@@ -688,9 +688,9 @@ describe('cursor execution-run backend factory', () => {
 
       await backend.dispose();
 
-      await expect(backend.startSession()).rejects.toThrow(/Cursor execution-run backend has been disposed/);
+      await expect(backend.startSession()).rejects.toThrow(/execution-run backend has been disposed/);
       await expect(backend.loadSession!('cursor-exec-session-1')).rejects.toThrow(
-        /Cursor execution-run backend has been disposed/,
+        /execution-run backend has been disposed/,
       );
       expect(resolveMcpServers).not.toHaveBeenCalled();
       expect(existsSync(tracePath)).toBe(false);
@@ -1025,7 +1025,7 @@ describe('cursor execution-run backend factory', () => {
             work,
             new Promise<never>((_, reject) => {
               timerId = setTimeout(
-                () => reject(new Error(`${label} exceeded ${STARTUP_BEFORE_DISCOVERY_DEADLINE_MS}ms deadline (blocked on model discovery)`)),
+                () => reject(new Error(`${label} did not complete within ${STARTUP_BEFORE_DISCOVERY_DEADLINE_MS}ms`)),
                 STARTUP_BEFORE_DISCOVERY_DEADLINE_MS,
               );
             }),
@@ -1060,8 +1060,7 @@ describe('cursor execution-run backend factory', () => {
           await backend.dispose();
         }
 
-        // Direct CursorAcpBackend (default awaitAvailableModelsOnSessionOpen: true) must also
-        // resolve startSession(initialPrompt) without waiting on cursor/list_available_models.
+        // The interactive runner opens the backend before it sends its first prompt.
         const directTracePath = join(dir, 'direct-prompt-before-discovery-trace.json');
         const directBin = writeFakeCursorAcpShim({
           dir,
@@ -1079,20 +1078,24 @@ describe('cursor execution-run backend factory', () => {
         try {
           await withDeadline(
             (async () => {
-              const started = await directBackend.startSession('Direct initial prompt without waiting for discovery.');
+              const started = await directBackend.startSession();
               expect(started.sessionId).toBe('cursor-exec-session-1');
+              await directBackend.sendPrompt(started.sessionId, 'Direct prompt without waiting for discovery.');
 
               await vi.waitFor(() => {
                 expect(existsSync(directTracePath)).toBe(true);
                 const trace = JSON.parse(readFileSync(directTracePath, 'utf8')) as RecordedCursorAgentTrace;
                 expect(trace.promptCalls).toHaveLength(1);
+                expect(trace.setConfigOptionCalls).toContainEqual({
+                  sessionId: started.sessionId, configId: 'mode', value: 'ask',
+                });
                 const modeIdx = trace.methods.indexOf('session/set_config_option');
                 const promptIdx = trace.methods.indexOf('session/prompt');
                 expect(modeIdx).toBeGreaterThan(-1);
                 expect(promptIdx).toBeGreaterThan(modeIdx);
               }, { timeout: STARTUP_BEFORE_DISCOVERY_DEADLINE_MS });
             })(),
-            'direct CursorAcpBackend startSession(initialPrompt)',
+            'direct Cursor ACP open and first prompt',
           );
         } finally {
           await directBackend.dispose();

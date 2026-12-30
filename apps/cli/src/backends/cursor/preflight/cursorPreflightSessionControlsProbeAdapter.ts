@@ -22,11 +22,12 @@ type CursorSessionControlsBackend = AgentBackend & Partial<{
   getCursorAvailableModelsContribution: CursorAcpBackend['getCursorAvailableModelsContribution'];
 }>;
 
-function createCursorProbeBackend(params: PreflightSessionControlsProbeParams): CursorSessionControlsBackend {
+function createCursorProbeBackend(params: PreflightSessionControlsProbeParams, awaitAvailableModelsOnSessionOpen: boolean): CursorSessionControlsBackend {
   return createCursorBackend({
     cwd: params.cwd,
     env: params.processEnv ?? process.env,
     accountSettings: params.accountSettings,
+    awaitAvailableModelsOnSessionOpen,
     mcpServers: {},
     permissionMode: 'default',
     permissionHandler: {
@@ -35,8 +36,8 @@ function createCursorProbeBackend(params: PreflightSessionControlsProbeParams): 
   }) as CursorSessionControlsBackend;
 }
 
-async function startCursorProbeBackend(params: PreflightSessionControlsProbeParams): Promise<CursorSessionControlsBackend> {
-  const backend = createCursorProbeBackend(params);
+async function startCursorProbeBackend(params: PreflightSessionControlsProbeParams, awaitAvailableModelsOnSessionOpen = false): Promise<CursorSessionControlsBackend> {
+  const backend = createCursorProbeBackend(params, awaitAvailableModelsOnSessionOpen);
   const timeoutMs = Math.max(250, params.timeoutMs);
   let timerId: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -55,7 +56,7 @@ async function startCursorProbeBackend(params: PreflightSessionControlsProbePara
 }
 
 async function probeCursorModelsRaw(params: PreflightSessionControlsProbeParams): Promise<ReadonlyArray<ProbedAgentModel> | null> {
-  const backend = await startCursorProbeBackend(params).catch(() => {
+  const backend = await startCursorProbeBackend(params, true).catch(() => {
     logger.infoFile('[cursor] ACP model discovery failed; using the CLI catalog');
     return null;
   });

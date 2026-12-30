@@ -20,7 +20,7 @@ import {
   type CursorAvailableModel,
 } from '@/backends/cursor/acp/models';
 import { buildCursorSessionModelsFromConfigOptions } from '@/backends/cursor/acp/cursorModelConfig';
-import { findCursorModelConfigOption } from '@/backends/cursor/acp/cursorModelConfigLookup';
+import { findCursorModelConfigOption, isCursorModeConfigOption } from '@/backends/cursor/acp/cursorModelConfigLookup';
 import { cursorTransport } from '@/backends/cursor/acp/transport';
 import { buildCursorAccountSettingsEnv } from '@/backends/cursor/utils/cursorRuntimeEnv';
 import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
@@ -28,7 +28,6 @@ import {
   requireProviderCliLaunchSpec,
   type ProviderCliLaunchSpec,
 } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
-import { logger } from '@/ui/logger';
 
 const CURSOR_READ_ONLY_ACP_MODE_ID = 'ask';
 const CURSOR_PLAN_ACP_MODE_ID = 'plan';
@@ -50,12 +49,9 @@ export interface CursorBackendOptions extends AgentFactoryOptions {
    * `plan` -> `'plan'`) are enforced post-start via ACP `session/set_config_option` (`configId: 'mode'`).
    */
   trustWorkspace?: boolean;
-  /**
-   * Whether `startSession` / `loadSession` awaits optional `cursor/list_available_models`
-   * discovery before resolving. Defaults to `true` for interactive sessions and preflight probes,
-   * and is disabled (`false`) by headless execution runs so optional discovery never holds the
-   * first turn.
-   */
+  /** Keep the run's initial Cursor mode when applying saved session controls. */
+  lockInitialMode?: boolean;
+  /** Preflight model probes need the optional catalog before reading their result. */
   awaitAvailableModelsOnSessionOpen?: boolean;
 }
 
@@ -95,8 +91,7 @@ export class CursorAcpBackend extends AcpBackend {
   private readonly permissionMode: PermissionMode | undefined;
   private readonly initialAcpModeId: CursorInitialAcpModeId | null;
   private readonly awaitAvailableModelsOnSessionOpen: boolean;
-  private suppressIdleDuringInitialModeApply = false;
-  private heldInitialIdleMessage: AgentMessage | null = null;
+  private readonly lockInitialMode: boolean;
   private readonly availableModelsContribution = new CursorAvailableModelsContribution({
     onChange: () => this.emitProjectedModels('options_ack'),
   });
@@ -108,7 +103,8 @@ export class CursorAcpBackend extends AcpBackend {
     super(buildCursorAcpBackendOptions(options, extensionMessageRelay));
     this.permissionMode = options.permissionMode;
     this.initialAcpModeId = resolveCursorInitialAcpModeId(options.permissionMode);
-    this.awaitAvailableModelsOnSessionOpen = options.awaitAvailableModelsOnSessionOpen ?? true;
+    this.awaitAvailableModelsOnSessionOpen = options.awaitAvailableModelsOnSessionOpen ?? false;
+    this.lockInitialMode = options.lockInitialMode ?? false;
     extensionMessageRelay.emit = (message) => this.emitCursorMessage(message);
     super.onMessage(this.forwardBaseMessage);
   }
@@ -122,88 +118,44 @@ export class CursorAcpBackend extends AcpBackend {
     if (index >= 0) this.cursorListeners.splice(index, 1);
   }
 
-  override async startSession(initialPrompt?: string): Promise<StartSessionResult> {
+  override async startSession(
+    initialPrompt?: string,
+    openOptions?: Parameters<AgentBackend['startSession']>[1],
+  ): Promise<StartSessionResult> {
     const generation = this.availableModelsContribution.beginGeneration();
-    const shouldEnforceInitialMode = this.initialAcpModeId !== null;
-    let result: StartSessionResult;
-    if (shouldEnforceInitialMode) {
-      this.suppressIdleDuringInitialModeApply = true;
-      this.heldInitialIdleMessage = null;
-    }
-    try {
-      // Defer initialPrompt until after restrictive ACP session/set_config_option (`configId: 'mode'`)
-      // enforcement settles so a read-only or plan prompt can never execute in Cursor's default `'agent'` mode.
-      result = await super.startSession(undefined);
-    } catch (error) {
-      if (shouldEnforceInitialMode) {
-        this.suppressIdleDuringInitialModeApply = false;
-        this.heldInitialIdleMessage = null;
-      }
-      throw error;
-    }
-    if (shouldEnforceInitialMode) {
-      let heldInitialIdleMessage: AgentMessage | null = null;
-      try {
-        await this.applyInitialSessionMode(result.sessionId);
-        heldInitialIdleMessage = this.heldInitialIdleMessage;
-      } catch (error) {
-        this.emitCursorMessage({
-          type: 'status',
-          status: 'error',
-          detail: error instanceof Error ? error.message : String(error),
-          error,
-        });
-        await this.dispose().catch(() => undefined);
-        throw error;
-      } finally {
-        this.suppressIdleDuringInitialModeApply = false;
-        this.heldInitialIdleMessage = null;
-      }
-      this.emitCursorMessage(heldInitialIdleMessage ?? { type: 'status', status: 'idle' });
-    }
-    if (initialPrompt) {
-      let emittedErrorDuringDispatch = false;
-      const errorObserver: AgentMessageHandler = (message) => {
-        if (message.type === 'status' && message.status === 'error') {
-          emittedErrorDuringDispatch = true;
-        }
-      };
-      this.onMessage(errorObserver);
-      this.sendPrompt(result.sessionId, initialPrompt).then(
-        () => {
-          this.offMessage(errorObserver);
-        },
-        (error) => {
-          this.offMessage(errorObserver);
-          logger.debug('[CursorAcpBackend] Error sending initial prompt:', error);
-          if (!emittedErrorDuringDispatch) {
-            this.emitCursorMessage({ type: 'status', status: 'error', detail: String(error), error });
-          }
-        },
-      );
-      this.startAvailableModelsDiscovery(generation);
-      return result;
-    }
-    if (this.awaitAvailableModelsOnSessionOpen) {
-      await this.discoverAvailableModels(generation);
-    } else {
-      this.startAvailableModelsDiscovery(generation);
-    }
+    const result = await super.startSession(initialPrompt, openOptions);
+    const discovery = this.discoverAvailableModels(generation);
+    if (this.awaitAvailableModelsOnSessionOpen) await discovery;
     return result;
   }
 
-  // ACP's loadSessionWithReplayCapture path calls this same loadSession override.
   override async loadSession(sessionId: SessionId): Promise<StartSessionResult> {
     const generation = this.availableModelsContribution.beginGeneration();
-    const result = await this.loadAcpSession(sessionId, async (loadedSessionId) => {
-      await this.applyInitialSessionMode(loadedSessionId);
-    });
-    if (this.awaitAvailableModelsOnSessionOpen) {
-      await this.discoverAvailableModels(generation);
-    } else {
-      this.startAvailableModelsDiscovery(generation);
-    }
+    const result = await super.loadSession(sessionId);
+    const discovery = this.discoverAvailableModels(generation);
+    if (this.awaitAvailableModelsOnSessionOpen) await discovery;
     return result;
+  }
+
+  override async setSessionMode(sessionId: SessionId, modeId: string): Promise<void> {
+    await this.setSessionConfigOption(sessionId, CURSOR_ACP_MODE_CONFIG_OPTION_ID, modeId);
+  }
+
+  override async setSessionConfigOption(
+    sessionId: SessionId,
+    configId: string,
+    value: string | number | boolean | null,
+  ): Promise<void> {
+    if (this.lockInitialMode && this.initialAcpModeId && this.isModeConfigOption(configId)) return;
+    await super.setSessionConfigOption(sessionId, configId, value);
+  }
+
+  private isModeConfigOption(configId: string): boolean {
+    const normalized = configId.trim().toLowerCase();
+    return normalized === CURSOR_ACP_MODE_CONFIG_OPTION_ID.toLowerCase()
+      || (this.getSessionConfigOptionsState()?.some(
+        (option) => option.id.trim().toLowerCase() === normalized && isCursorModeConfigOption(option),
+      ) ?? false);
   }
 
   override async dispose(options?: Readonly<{ preserveProviderSession: boolean }>): Promise<void> {
@@ -216,7 +168,8 @@ export class CursorAcpBackend extends AcpBackend {
     return this.availableModelsContribution.current();
   }
 
-  private async applyInitialSessionMode(sessionId: SessionId): Promise<void> {
+  protected override async initializeSessionControls(sessionId: SessionId, response: unknown): Promise<void> {
+    await super.initializeSessionControls(sessionId, response);
     if (!this.initialAcpModeId) return;
     try {
       await super.setSessionConfigOption(sessionId, CURSOR_ACP_MODE_CONFIG_OPTION_ID, this.initialAcpModeId);
@@ -233,10 +186,6 @@ export class CursorAcpBackend extends AcpBackend {
   }
 
   private readonly forwardBaseMessage = (message: AgentMessage): void => {
-    if (this.suppressIdleDuringInitialModeApply && message.type === 'status' && message.status === 'idle') {
-      this.heldInitialIdleMessage = message;
-      return;
-    }
     this.emitCursorMessage(message);
     if (message.type === 'event'
       && (message.name === 'config_options_state' || message.name === 'config_options_update')) {
@@ -244,12 +193,6 @@ export class CursorAcpBackend extends AcpBackend {
       this.emitProjectedModels(readAcpConfigModelEvidence(message.payload, findCursorModelConfigOption(options)?.id));
     }
   };
-
-  private startAvailableModelsDiscovery(generation: number): void {
-    void this.discoverAvailableModels(generation).catch((error) => {
-      logger.debug('[CursorAcpBackend] Optional available-models discovery failed:', error);
-    });
-  }
 
   private async discoverAvailableModels(generation: number): Promise<void> {
     await this.availableModelsContribution.discover(

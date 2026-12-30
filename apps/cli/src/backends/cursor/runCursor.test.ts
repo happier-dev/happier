@@ -50,11 +50,11 @@ describe('runCursor', () => {
     createCursorAcpRuntimeMock.mockReturnValue({ dispose: vi.fn() });
   });
 
-  it('passes Cursor CLI path settings to the ACP runtime backend environment', async () => {
+  it.each([true, false])('applies Cursor CLI settings with fallback %s to the runtime environment', async (enabled) => {
     await runCursor({
       credentials,
       cursorBinaryPath: '/opt/cursor/cursor-agent',
-      cursorAgentFallbackEnabled: false,
+      cursorAgentFallbackEnabled: enabled,
       cursorApiEndpoint: 'https://cursor.example.test',
     });
 
@@ -77,12 +77,13 @@ describe('runCursor', () => {
       turnAssistantPreviewTracker: {} as never,
       providerInputConsumer: {} as never,
       requestRunnerTermination: vi.fn(),
+      processEnv: { HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: '0' },
     });
 
     expect(createCursorAcpRuntimeMock).toHaveBeenCalledWith(expect.objectContaining({
       env: expect.objectContaining({
         HAPPIER_CURSOR_PATH: '/opt/cursor/cursor-agent',
-        HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: '0',
+        HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: enabled ? '1' : '0',
         HAPPIER_CURSOR_API_ENDPOINT: 'https://cursor.example.test',
       }),
     }));
