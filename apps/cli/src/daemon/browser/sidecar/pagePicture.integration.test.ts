@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { BrowserPagePictureResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { deploymentPageFileBase } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
@@ -18,10 +18,14 @@ import { registerDaemonBrowserPagePictureHandler } from '@/rpc/handlers/daemonBr
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOwner';
-import { hasPreparedRequestsChromium, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
+import { hasPreparedRequestsChromium, managedBrowserToolsRoot, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
 
 it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the Chromium view after success, failure and cancellation', async () => {
+    if (managedBrowserToolsRoot) {
+        vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
+        onTestFinished(() => { vi.unstubAllEnvs(); });
+    }
     const installed = await build({
         entryPoints: [fileURLToPath(new URL('../../../../../../packages/visitor-script/src/auto.ts', import.meta.url))],
         conditions: ['happier-source'], bundle: true, write: false, format: 'iife',
