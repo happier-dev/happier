@@ -1,20 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
-    RPC_METHODS,
     SessionAgentTransitionResultV1Schema,
     SessionSpawnNewActionResultV1Schema,
+    type SessionAgentTransitionRequestV1,
     buildSessionAgentTransitionDividerLocalId,
     isSessionAgentTransitionDividerLocalId,
     readSessionAgentTransitionDividerFromStoredRecordV1,
 } from '@happier-dev/protocol';
+import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 
+import { decodeStoredCredentials, type StoredCredentials } from '../../../../apps/cli/src/persistence';
+import {
+    openSessionForRead,
+    openSessionMessageContent,
+    type SessionEncryptionContext,
+} from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startTestDaemon, stopDaemonFromHomeDir, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import {
@@ -26,8 +34,6 @@ import {
     readFakeCodexAppServerRequestLog,
     writeFakeCodexAppServerScript,
 } from '../../src/testkit/codexAppServerRemoteHarness';
-import { callEncryptedMachineRpc } from '../../src/testkit/memoryRpc';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -43,9 +49,8 @@ import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { fetchAllMessages, fetchSessionV2, type SessionMessageRow } from '../../src/testkit/sessions';
+import { fetchAllMessages, fetchSessionV2, type SessionMessageRow, type SessionV2ById } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
-import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 
 /**
  * QA-E-01 / QA-E-02 / QA-E-04 — the same-Session cross-Agent transition proven
@@ -112,6 +117,7 @@ function createClaudeCodexProviderEnv(params: Readonly<{
         // after a bounded replay seed.
         HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_E2E_FAKE_CLAUDE_LOG: params.fakeClaudeLogPath,
+        HAPPIER_CODEX_PATH: params.fakeCodexAppServerPath,
         HAPPIER_CODEX_APP_SERVER_BIN: params.fakeCodexAppServerPath,
         HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000',
         HAPPIER_CODEX_EXECUTION_RUN_TRANSPORT: 'appServer',
@@ -239,14 +245,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
 }
 
-function decodeRow(row: SessionMessageRow, secret: Uint8Array): unknown {
-    const ciphertext = (row as unknown as { content?: { c?: unknown } }).content?.c;
-    if (typeof ciphertext !== 'string') return null;
-    try {
-        return decryptLegacyBase64(ciphertext, secret);
-    } catch {
-        return null;
-    }
+function readTransitionSession(credentials: StoredCredentials, rawSession: SessionV2ById) {
+    return openSessionForRead({ credentials, rawSession, accountEncryptionMode: 'e2ee' });
+}
+
+function decodeRow(row: SessionMessageRow, ctx: SessionEncryptionContext): unknown {
+    return openSessionMessageContent({ mode: 'e2ee', ctx, content: row.content });
 }
 
 async function readJsonlEvents(path: string): Promise<Array<Record<string, unknown>>> {
@@ -294,6 +298,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
     let server: StartedServer | null = null;
     let daemon: StartedDaemon | null = null;
     let daemonHomeDir: string | null = null;
+    let detachedWorkspaceDir: string | null = null;
     let ui: ReturnType<typeof createUserScopedSocketCollector> | null = null;
 
     afterEach(async () => {
@@ -305,6 +310,10 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         }
         await daemon?.stop().catch(() => {});
         daemon = null;
+        if (detachedWorkspaceDir) {
+            await rm(detachedWorkspaceDir, { recursive: true, force: true });
+            detachedWorkspaceDir = null;
+        }
         await server?.stop().catch(() => {});
         server = null;
     });
@@ -316,20 +325,25 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const testDir = run.testDir(`agent-transition-${randomUUID()}`);
         server = await startServerLight({ testDir, dbProvider: 'sqlite' });
         const auth = await createTestAuth(server.baseUrl);
-        const secret = auth.accountSigningSeed;
 
         daemonHomeDir = resolve(join(testDir, 'daemon-home'));
-        const workspaceDir = resolve(join(testDir, 'workspace'));
+        // An empty workspace must stay outside the worker checkout's Git repository.
+        const workspaceDir = await mkdtemp(join(tmpdir(), 'happier-transition-'));
+        detachedWorkspaceDir = workspaceDir;
         const fakeBinDir = resolve(join(testDir, 'fake-bin'));
         await mkdir(daemonHomeDir, { recursive: true });
-        await mkdir(workspaceDir, { recursive: true });
         await mkdir(fakeBinDir, { recursive: true });
-        await seedCliAuthForTestAccount({
+        const seeded = await seedCliAuthForTestAccount({
             cliHome: daemonHomeDir,
             serverUrl: server.baseUrl,
             auth,
             mode: 'legacy',
         });
+        const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+            auth: { ...auth, token: seeded.token },
+            mode: 'legacy',
+        }));
+        if (!credentials) throw new Error('Expected the daemon fixture credentials');
 
         const fakeClaudePath = fakeClaudeFixturePath();
         const fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -387,6 +401,9 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
             throw new Error('Missing sessionId from daemon spawn-session');
         }
+        const { crypto } = await readTransitionSession(credentials, await fetchSessionV2(server.baseUrl, auth.token, sessionId));
+        if (crypto?.mode !== 'e2ee') throw new Error('Could not open the Session content key');
+        const sessionCipher = { secret: crypto.ctx.encryptionKey, encryptionVariant: crypto.ctx.encryptionVariant };
 
         // Drive one real source turn so the transition starts from a Session with
         // history and a live provider runtime, not an empty shell.
@@ -395,7 +412,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             text: sourceText,
         });
         await waitForFakeClaudeInvocation(fakeClaudeLogPath, (invocation) => invocation.mode === 'sdk', {
@@ -405,7 +422,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             requiredSubstring: 'FAKE_CLAUDE_OK_1',
             timeoutMs: 180_000,
         });
@@ -435,7 +452,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             testDir, cliHomeDir: daemonHomeDir, serverUrl: server.baseUrl, webappUrl: server.baseUrl,
             env: { ...process.env, ...providerEnv }, label: 'transition',
             launchOptions: { preferSourceEntrypoint: true },
-            args: ['actions', 'invoke', 'session.agent.transition', '--machine-id', machineId, '--yes', '--json',
+            args: ['actions', 'invoke', SESSION_AGENT_TRANSITION_ACTION_ID_V1, '--machine-id', machineId, '--yes', '--json',
                 '--input-json', JSON.stringify({
                 sessionId,
                 expectedCurrentAgentId: 'claude',
@@ -463,10 +480,10 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         // landed the descriptor but not the declared identity therefore satisfies it
         // while the Session still declares `claude` — checked against the real
         // projector, which is why this asserts the key the transition owns.
-        const metadataAfter = decryptLegacyBase64(afterTransition.metadata, secret) as Record<string, unknown>;
-        expect(metadataAfter.flavor).toBe(target.runtimeAgentId);
+        const { ownerMetadata: metadataAfter } = await readTransitionSession(credentials, afterTransition);
+        expect(metadataAfter?.flavor).toBe(target.runtimeAgentId);
         if (target.runtimeAgentId === 'pi') {
-            expect(metadataAfter.modelSelectionIntentV1).toMatchObject({
+            expect(metadataAfter?.modelSelectionIntentV1).toMatchObject({
                 selection: { agentTargetKey: 'agent:happier.agent.pi/pi', modelId: 'openai/fake-model' },
             });
         }
@@ -484,7 +501,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         // wrapper checks here, where the copy could silently drift from the real one.
         const dividerSidecar = readSessionAgentTransitionDividerFromStoredRecordV1({
           localId: divider.localId,
-          record: decodeRow(divider, secret),
+          record: decodeRow(divider, crypto.ctx),
         });
         expect(dividerSidecar).toEqual({
             v: 1,
@@ -521,7 +538,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             requiredSubstring: target.reply,
             afterSeqStart: divider.seq,
             timeoutMs: 180_000,
@@ -583,7 +600,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         // divider precedes the target's first output.
         const messagesFinal = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
         const targetReplyRow = messagesFinal.find(
-            (row) => JSON.stringify(decodeRow(row, secret) ?? '').includes(target.reply),
+            (row) => JSON.stringify(decodeRow(row, crypto.ctx) ?? '').includes(target.reply),
         );
         expect(targetReplyRow).toBeDefined();
         expect(targetReplyRow!.seq).toBeGreaterThan(divider.seq);
@@ -738,18 +755,22 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const testDir = run.testDir(`agent-transition-codex-claude-codex-${randomUUID()}`);
         server = await startServerLight({ testDir, dbProvider: 'sqlite' });
         const auth = await createTestAuth(server.baseUrl);
-        const secret = auth.accountSigningSeed;
 
         daemonHomeDir = resolve(join(testDir, 'daemon-home'));
-        const workspaceDir = resolve(join(testDir, 'workspace'));
+        const workspaceDir = await mkdtemp(join(tmpdir(), 'happier-transition-'));
+        detachedWorkspaceDir = workspaceDir;
         await mkdir(daemonHomeDir, { recursive: true });
-        await mkdir(workspaceDir, { recursive: true });
         const seeded = await seedCliAuthForTestAccount({
             cliHome: daemonHomeDir,
             serverUrl: server.baseUrl,
             auth,
             mode: 'legacy',
         });
+        const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+            auth: { ...auth, token: seeded.token },
+            mode: 'legacy',
+        }));
+        if (!credentials) throw new Error('Expected the daemon fixture credentials');
 
         const fakeClaudePath = fakeClaudeFixturePath();
         const fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -799,6 +820,9 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
             throw new Error('Missing sessionId from daemon spawn-session');
         }
+        const { crypto } = await readTransitionSession(credentials, await fetchSessionV2(server.baseUrl, auth.token, sessionId));
+        if (crypto?.mode !== 'e2ee') throw new Error('Could not open the Session content key');
+        const sessionCipher = { secret: crypto.ctx.encryptionKey, encryptionVariant: crypto.ctx.encryptionVariant };
 
         // Start with a real Codex turn. Its native identity must be persisted
         // before the first cutover can capture it for the later native return.
@@ -807,7 +831,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             text: codexSourceText,
         });
         await waitFor(async () => {
@@ -825,9 +849,9 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         let initialCodexThreadId: string | null = null;
         await waitFor(async () => {
             const snapshot = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-            const metadata = decryptLegacyBase64(snapshot.metadata, secret) as Record<string, unknown>;
-            const threadId = typeof metadata.codexSessionId === 'string' ? metadata.codexSessionId : null;
-            if (metadata.flavor !== 'codex' || !threadId) return false;
+            const { ownerMetadata: metadata } = await readTransitionSession(credentials, snapshot);
+            const threadId = typeof metadata?.codexSessionId === 'string' ? metadata.codexSessionId : null;
+            if (metadata?.flavor !== 'codex' || !threadId) return false;
             initialCodexThreadId = threadId;
             return true;
         }, { timeoutMs: 60_000, context: 'initial Codex native thread identity is published' });
@@ -843,32 +867,39 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         });
         expect(machineIds.length).toBeGreaterThan(0);
         const machineId = machineIds[0]!;
-        const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl, mode: 'legacy' });
+        async function invokeTransition(label: string, input: Omit<SessionAgentTransitionRequestV1, 'v'>) {
+            const outcome = await runCliJson({
+                testDir, cliHomeDir: daemonHomeDir!, serverUrl: server!.baseUrl, webappUrl: server!.baseUrl,
+                env: { ...process.env, ...providerEnv }, label,
+                launchOptions: { preferSourceEntrypoint: true },
+                args: ['actions', 'invoke', SESSION_AGENT_TRANSITION_ACTION_ID_V1, '--machine-id', machineId, '--yes', '--json',
+                    '--input-json', JSON.stringify(input)],
+                timeoutMs: 300_000,
+                acceptedExitCodes: [1, 2],
+            });
+            const failure = outcome.error;
+            const code = failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
+                ? failure.code
+                : 'no_error_code';
+            expect(outcome.ok, `${label}: ${code}`).toBe(true);
+            return SessionAgentTransitionResultV1Schema.parse(outcome.data);
+        }
 
         const toClaudeLocalId = `transition-to-claude-${randomUUID()}`;
         const toClaudeText = `AGENT_TRANSITION_TO_CLAUDE_${randomUUID()}`;
-        const toClaude = await callEncryptedMachineRpc({
-            rpc,
-            machineId,
+        const toClaude = await invokeTransition('codex-to-claude', {
             sessionId,
-            method: RPC_METHODS.SESSION_AGENT_TRANSITION,
-            req: {
-                v: 1,
-                sessionId,
-                expectedCurrentAgentId: 'codex',
-                selection: { v: 1, agentId: 'claude' },
-                input: { text: toClaudeText, localId: toClaudeLocalId, meta: {} },
-            },
-            schema: SessionAgentTransitionResultV1Schema,
-            timeoutMs: 300_000,
+            expectedCurrentAgentId: 'codex',
+            selection: { v: 1, agentId: 'claude' },
+            input: { text: toClaudeText, localId: toClaudeLocalId, meta: {} },
         });
         expect(toClaude).toEqual({ type: 'accepted', localId: toClaudeLocalId });
 
         const afterClaudeCutover = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
         expect(afterClaudeCutover.id).toBe(sessionId);
         expect(afterClaudeCutover.createdAt).toBe(beforeFirstCutover.createdAt);
-        const claudeMetadata = decryptLegacyBase64(afterClaudeCutover.metadata, secret) as Record<string, unknown>;
-        expect(claudeMetadata.flavor).toBe('claude');
+        const { ownerMetadata: claudeMetadata } = await readTransitionSession(credentials, afterClaudeCutover);
+        expect(claudeMetadata?.flavor).toBe('claude');
 
         const messagesAfterClaudeCutover = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
         const toClaudeDividerLocalId = buildSessionAgentTransitionDividerLocalId(toClaudeLocalId);
@@ -876,7 +907,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         expect(toClaudeDivider).toBeDefined();
         expect(readSessionAgentTransitionDividerFromStoredRecordV1({
             localId: toClaudeDivider!.localId,
-            record: decodeRow(toClaudeDivider!, secret),
+            record: decodeRow(toClaudeDivider!, crypto.ctx),
         })).toEqual({
             v: 1,
             fromAgentId: 'codex',
@@ -902,7 +933,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             requiredSubstring: 'FAKE_CLAUDE_OK_1',
             afterSeqStart: toClaudeDivider!.seq,
             timeoutMs: 180_000,
@@ -911,43 +942,40 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const toCodexLocalId = `transition-to-codex-${randomUUID()}`;
         const toCodexText = `AGENT_TRANSITION_TO_CODEX_${randomUUID()}`;
         const toCodexRequest = {
-            v: 1 as const,
             sessionId,
             expectedCurrentAgentId: 'claude' as const,
             selection: { v: 1 as const, agentId: 'codex' as const },
             input: { text: toCodexText, localId: toCodexLocalId, meta: {} },
         };
-        const toCodex = await callEncryptedMachineRpc({
-            rpc,
-            machineId,
-            sessionId,
-            method: RPC_METHODS.SESSION_AGENT_TRANSITION,
-            req: toCodexRequest,
-            schema: SessionAgentTransitionResultV1Schema,
-            timeoutMs: 300_000,
-        });
+        const toCodex = await invokeTransition('claude-to-codex', toCodexRequest);
         expect(toCodex).toEqual({ type: 'accepted', localId: toCodexLocalId });
 
         const afterCodexReturn = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
         expect(afterCodexReturn.id).toBe(sessionId);
         expect(afterCodexReturn.createdAt).toBe(beforeFirstCutover.createdAt);
-        const codexMetadata = decryptLegacyBase64(afterCodexReturn.metadata, secret) as Record<string, unknown>;
-        expect(codexMetadata.flavor).toBe('codex');
-        expect(codexMetadata.codexSessionId).toBe(initialCodexThreadId);
+        const { ownerMetadata: codexMetadata } = await readTransitionSession(credentials, afterCodexReturn);
+        expect(codexMetadata?.flavor).toBe('codex');
+        expect(codexMetadata?.codexSessionId).toBe(initialCodexThreadId);
 
         const messagesAfterCodexReturn = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
         const toCodexDividerLocalId = buildSessionAgentTransitionDividerLocalId(toCodexLocalId);
         const toCodexDivider = messagesAfterCodexReturn.find((row) => row.localId === toCodexDividerLocalId);
         expect(toCodexDivider).toBeDefined();
-        expect(readSessionAgentTransitionDividerFromStoredRecordV1({
+        const toCodexDividerPayload = readSessionAgentTransitionDividerFromStoredRecordV1({
             localId: toCodexDivider!.localId,
-            record: decodeRow(toCodexDivider!, secret),
-        })).toEqual({
+            record: decodeRow(toCodexDivider!, crypto.ctx),
+        });
+        expect(toCodexDividerPayload).toEqual({
             v: 1,
             fromAgentId: 'claude',
             toAgentId: 'codex',
             sourceCutoffSeqInclusive: expect.any(Number),
+            returningAgentLastSeenSeqInclusive: expect.any(Number),
         });
+        // The native return starts after Codex's departure, before Claude's divider and turn.
+        expect(toCodexDividerPayload?.returningAgentLastSeenSeqInclusive)
+            .toBeGreaterThanOrEqual(Math.max(...messagesBeforeFirstCutover.map((row) => row.seq)));
+        expect(toCodexDividerPayload?.returningAgentLastSeenSeqInclusive).toBeLessThan(toClaudeDivider!.seq);
 
         let codexRequests = await readFakeCodexAppServerRequestLog(requestLogPath);
         await waitFor(async () => {
@@ -977,7 +1005,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            secret,
+            ...sessionCipher,
             requiredSubstring: 'reply:',
             afterSeqStart: toCodexDivider!.seq,
             timeoutMs: 180_000,
@@ -987,7 +1015,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         expect(messagesAfterReturnedTurn.filter((row) => row.localId === toCodexDividerLocalId)).toHaveLength(1);
         expect(messagesAfterReturnedTurn.filter((row) => row.localId === toCodexLocalId)).toHaveLength(1);
         const returnedReply = messagesAfterReturnedTurn.find((row) => row.seq > toCodexDivider!.seq
-            && JSON.stringify(decodeRow(row, secret) ?? '').includes('reply:'));
+            && JSON.stringify(decodeRow(row, crypto.ctx) ?? '').includes('reply:'));
         expect(returnedReply).toBeDefined();
 
         // Retry the exact same request after its first response. This is the
@@ -996,15 +1024,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const targetTurnCountBeforeRetry = codexRequests.filter((request) => request.method === 'turn/start'
             && readCodexThreadId(request.params) === initialCodexThreadId
             && readCodexTurnInputText(request.params).includes(toCodexText)).length;
-        const retry = await callEncryptedMachineRpc({
-            rpc,
-            machineId,
-            sessionId,
-            method: RPC_METHODS.SESSION_AGENT_TRANSITION,
-            req: toCodexRequest,
-            schema: SessionAgentTransitionResultV1Schema,
-            timeoutMs: 300_000,
-        });
+        const retry = await invokeTransition('retry-claude-to-codex', toCodexRequest);
         expect(retry).toEqual({ type: 'accepted', localId: toCodexLocalId });
 
         let stableRetryReads = 0;
