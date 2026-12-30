@@ -1,4 +1,5 @@
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_DETAIL_KINDS, SessionCreationTerminalSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { SessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
@@ -15,6 +16,13 @@ import { AccountEncryptionCurrentnessUnavailableError } from '../client/accountE
 import { classifyServerEndpointError } from '../client/classifyServerEndpointError';
 import { HttpStatusError } from '../client/httpStatusError';
 
+const accountRecipientRefusalMessages: Record<AccountRecipientKeyUnavailableError['reason'], string> = {
+  encryption_setup_required: 'Finish setting up Account encryption before starting a Session.',
+  encryption_inconsistent: 'This sign-in could not verify the current Account encryption key.',
+  plain_account: 'This Account uses plaintext storage and has no encryption recipient key.',
+  update_required: 'Update Happier to use the current Account encryption key.',
+};
+
 /**
  * The exact no-effect refusal a Session create-or-load failure carries to a
  * daemon spawn waiter, or null for a failure without a recognized refusal.
@@ -22,6 +30,14 @@ import { HttpStatusError } from '../client/httpStatusError';
 export function readSessionCreationTerminalSpawnErrorDetail(
   error: unknown,
 ): SessionCreationTerminalSpawnErrorDetail | null {
+  if (error instanceof AccountRecipientKeyUnavailableError) {
+    return {
+      kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR,
+      code: error.code,
+      message: accountRecipientRefusalMessages[error.reason],
+      accountRecipientRefusal: { reason: error.reason },
+    };
+  }
   if (error instanceof AccountEncryptionCurrentnessUnavailableError) {
     const failure = classifyServerEndpointError(error);
     return {

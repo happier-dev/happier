@@ -35,6 +35,7 @@ export function createForegroundAdmissionError(
     const message = error.code === 'account_encryption_mode_unavailable' ? error.message : `${error.code}: ${error.message}`;
     return Object.assign(new Error(message), {
       code: error.code, ...(error.policyPath === undefined ? {} : { policyPath: error.policyPath }),
+      ...(error.accountRecipientRefusal ? { details: error.accountRecipientRefusal } : {}),
     });
   }
   if (error.code === 'project_agent_launch_refused') {

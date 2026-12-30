@@ -4,6 +4,7 @@ import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spa
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import fastify from 'fastify';
 import { serializerCompiler } from 'fastify-type-provider-zod';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
@@ -252,6 +253,28 @@ describe('Session launch cause transport', () => {
         errorMessage: `${code}: private upstream detail` })).not.toMatchObject({ launchError: { code } });
     },
   );
+  it('carries the Account recipient refusal through the serialized daemon response', async () => {
+    const detail = readSessionCreationTerminalSpawnErrorDetail(
+      new AccountRecipientKeyUnavailableError('encryption_setup_required'),
+    );
+    if (!detail) throw new Error('Expected Account recipient refusal');
+    const failure = buildSessionCreationTerminalSpawnErrorResult(detail);
+    const app = fastify().setSerializerCompiler(serializerCompiler);
+    app.post('/spawn-session', { schema: { response: { 500: SpawnSessionControlErrorResponseSchema } } },
+      (_request, reply) => reply.code(500).send(projectSpawnSessionControlErrorResponse(failure)));
+    try {
+      const serialized = await app.inject({ method: 'POST', url: '/spawn-session' });
+      const response = SpawnSessionControlErrorResponseSchema.parse(serialized.json());
+      expect(serialized.statusCode).toBe(500);
+      expect(response.errorDetail).toMatchObject({ kind: 'launch_error', code: 'recipient_key_unavailable',
+        accountRecipientRefusal: { reason: 'encryption_setup_required' } });
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+        errorCode: response.errorCode!, errorMessage: response.error, errorDetail: response.errorDetail,
+      }))).toMatchObject({ type: 'error', launchError: { code: 'recipient_key_unavailable',
+        accountRecipientRefusal: { reason: 'encryption_setup_required' } } });
+    } finally { await app.close(); }
+  });
+
   it('carries the currentness timeout through the serialized daemon refusal and strict Action result', async () => {
     const detail = readSessionCreationTerminalSpawnErrorDetail(new AccountEncryptionCurrentnessUnavailableError(
       undefined, undefined, { cause: Object.assign(new Error('Request timed out'), { code: 'ECONNABORTED' }) },

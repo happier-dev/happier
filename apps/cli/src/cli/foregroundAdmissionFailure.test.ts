@@ -21,6 +21,19 @@ describe('a CLI Session start refused by Home', () => {
   });
 });
 
+it('keeps the typed Account recipient refusal at the terminal', () => {
+  const accountRecipientRefusal = { reason: 'encryption_setup_required' } as const;
+  const refusal = {
+    kind: 'launch_error' as const,
+    code: 'recipient_key_unavailable',
+    message: 'Finish setting up Account encryption before starting a Session.',
+    accountRecipientRefusal,
+  };
+  expect(foregroundAdmissionFailure.createForegroundAdmissionError(refusal)).toMatchObject({
+    code: refusal.code, details: accountRecipientRefusal, message: expect.stringContaining(refusal.message),
+  });
+});
+
 it('presents the unavailable Account mode with the sentence admission supplied', () => {
   const refusal = {
     kind: 'launch_error' as const,

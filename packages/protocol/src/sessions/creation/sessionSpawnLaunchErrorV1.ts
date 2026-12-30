@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, SCOPED_RPC_SOCKET_CONNECTION_PHASES } from '../../rpc/errors.js';
 import { utf8ByteLength } from '../../bugs/reports/utf8.js';
@@ -62,6 +63,9 @@ export const SessionSpawnLaunchErrorV1Schema = lazyZodSchema(() => z.strictObjec
   rpcErrorCode: z.optional(z.enum([MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES.OUTCOME_UNKNOWN, RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE])),
   connectionPhase: z.optional(z.enum(SCOPED_RPC_SOCKET_CONNECTION_PHASES)),
   currentnessFailure: z.optional(SessionCreationCurrentnessFailureV1Schema),
+  accountRecipientRefusal: z.optional(z.strictObject({
+    reason: z.union([AccountRecipientEnvelopeUnavailableReasonSchema, z.literal('update_required')]),
+  })),
   childExit: z.optional(SessionSpawnChildExitV1Schema),
   spawnFailure: z.optional(SpawnFailureV1Schema),
   failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
