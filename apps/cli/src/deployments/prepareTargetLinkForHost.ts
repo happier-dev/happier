@@ -13,6 +13,8 @@ import { findExistingDeploymentTargetLinkV1 } from '@happier-dev/deployments';
 import type { createCredentialedAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
+import { resolveDeploymentTeamPublisher } from './teamPublisherForHost';
+import type { StoredCredentials } from '@/persistence';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import { readDeploymentEnvironmentContentForHost } from './readEnvironmentForHost';
 import { readDeploymentManagedPreviewRuntimeV1, vercelDeploymentPreviewBranchScopeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
@@ -102,6 +104,8 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
     host: Readonly<{
         serverHttpBaseUrl: string;
         artifacts: ReturnType<typeof createCredentialedAccountArtifactStore>;
+        /** The sign-in of this computer's owner, for a Team's Link that somebody else saves here. */
+        installedCredentials?: StoredCredentials;
         readMetadata(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>):
             Promise<Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
@@ -191,13 +195,14 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             : binding?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 && admission
                 ? createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission })
                 : undefined;
+        const team = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => resolveDeploymentTeamPublisher(context, owner, host.installedCredentials));
         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-            artifacts: host.artifacts, owner: current.environment.owner, projectSourceId: current.environment.projectSourceId, environmentId: input.environmentId, ...(secretMark ? { secretMark } : {}), assertCurrent: () => host.assertCurrent(context), publication: 'create',
+            artifacts: team?.artifacts ?? host.artifacts, owner: current.environment.owner, projectSourceId: current.environment.projectSourceId, environmentId: input.environmentId, ...(secretMark ? { secretMark } : {}), assertCurrent: () => host.assertCurrent(context), publication: 'create',
             content: { ...(artifactId ? { artifactId } : {}),
                 header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title },
                 body: JSON.stringify(content), signal: context.signal,
                 beforeWrite: () => host.assertCurrent(context),
-                authorizationHeaders: host.artifactAuthorization(context, sourceDataLinkId ? DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 : undefined) },
+                ...(team?.content ?? { authorizationHeaders: host.artifactAuthorization(context, sourceDataLinkId ? DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 : undefined) }) },
         }));
         await carryShares(created.artifactId);
         step = 'prepared_input';

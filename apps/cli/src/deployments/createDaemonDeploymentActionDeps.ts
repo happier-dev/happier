@@ -222,6 +222,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { createContributedDeploymentTargetForHost, deploymentTeardownDetachPreview } from './targets/contributedDeploymentTargetForHost';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { findExistingTargetLinkForHost, prepareTargetLinkForHost, TargetLinkPreparationError } from './prepareTargetLinkForHost';
+import { readDeploymentTeamCustodian } from './teamPublisherForHost';
 import { prepareRuntimeTargetCreateForHost, resolveRuntimeTargetCreateInputForHost, createRuntimeTargetForHost, RuntimeTargetCreationCheckpointError } from './runtimeTargetCreateForHost';
 import { DeploymentTargetLinkProvisionedResultV1Schema, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentInvalidV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -1514,11 +1515,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     ...(authored.retainPreviousDeployments === undefined ? {} : { retainPreviousDeployments: authored.retainPreviousDeployments }) },
                 target: { kind: 'ownServer', machines: authored.firstTargetLink?.machines.map(machine => machine.machineId) ?? [] },
             }, defaultsHost));
-            const foreignTeamCreate = foreignCreate && defaults.projectOwner.kind === 'team';
-            const teamCustodian = foreignTeamCreate ? host.installedCredentials : undefined;
-            if (foreignTeamCreate && (!teamCustodian || readAccountIdFromToken(teamCustodian.token) !== binding.custodianAccountId)) {
-                return { ...failure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };
-            }
+            const teamCustodian = foreignCreate ? readDeploymentTeamCustodian(context, defaults.projectOwner, host.installedCredentials) : undefined;
+            const foreignTeamCreate = teamCustodian !== undefined;
             if (nativeOrigin) {
                 const existing = await findExistingNativeComposeTargetLinkV1({ machineId: host.machineId, origin: nativeOrigin }, {
                     async list(selection, cursor) {
@@ -3523,7 +3521,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         acknowledgedCreate = true;
                     }
                     const prepared = await prepareTargetLinkForHost({ input: intent, context, acknowledgedCreate }, {
-                        serverHttpBaseUrl: host.serverHttpBaseUrl, artifacts,
+                        serverHttpBaseUrl: host.serverHttpBaseUrl, artifacts, installedCredentials: host.installedCredentials,
                         readMetadata: readLinkMetadata, assertCurrent, artifactAuthorization,
                     });
                     if ('contentArtifactId' in prepared) {

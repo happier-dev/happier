@@ -2321,6 +2321,11 @@ export function createAccountArtifactStore(params: Readonly<{
       return { stored, codec, artifact };
     });
   };
+  /** Home says why this Account may not create for the Team; nothing is written yet. */
+  const refuseTeamCreation = (response: Readonly<{ data?: { error?: unknown } }>) => {
+    const refused = ArtifactAccessErrorCodeV1Schema.safeParse(response.data?.error);
+    if (refused.success) throw createActionExecuteFailureError({ ok: false, errorCode: refused.data, error: refused.data, effectAttempted: false });
+  };
   /** One creation body; writeNotice passes the notice id it already derived, so creation never derives it twice. */
   const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; versionEnvironmentId?: string; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string, admittedMode?: ConnectedServiceAccountEncryptionMode): Promise<AccountArtifactCreateResult> => {
     input.signal?.throwIfAborted();
@@ -2412,9 +2417,11 @@ export function createAccountArtifactStore(params: Readonly<{
     if (sealedTeam && codec.mode === 'e2ee') {
       // The Team's current members get their keys with the item, so none of them starts with a locked one.
       const url = `${resolveServerHttpBaseUrl()}${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?${new URLSearchParams({ teamId: sealedTeam.teamId })}`;
-      const census = await requestWithoutFileBytes(async signal =>
-        TeamArtifactCreateRecipientsResponseV1Schema.parse(requireAccessResponse(await axios.get(url,
-          await authorizedArtifactRequestConfig(url, 'GET', signal, input.authorizationHeaders)))));
+      const census = await requestWithoutFileBytes(async signal => {
+        const response = await axios.get(url, await authorizedArtifactRequestConfig(url, 'GET', signal, input.authorizationHeaders));
+        refuseTeamCreation(response);
+        return TeamArtifactCreateRecipientsResponseV1Schema.parse(requireAccessResponse(response));
+      });
       if (census.teamId !== sealedTeam.teamId) throw new ArtifactEncryptionMaterialUnavailableError();
       recipientKeyEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({
         // The person creates the item for this Team; the Home owns who is in it.
@@ -2464,9 +2471,7 @@ export function createAccountArtifactStore(params: Readonly<{
         const failure = projectUnsignedHomeAuthorizationHttpFailure(response.status);
         throw Object.assign(createHttpStatusError(response.status, failure.error, failure.errorCode), { cause: failure });
       }
-      // Home says why this Account may not create for the Team.
-      const refused = input.owner ? ArtifactAccessErrorCodeV1Schema.safeParse(response.data?.error) : null;
-      if (refused?.success) throw createActionExecuteFailureError({ ok: false, errorCode: refused.data, error: refused.data, effectAttempted: false });
+      if (input.owner) refuseTeamCreation(response);
       // Only published storage codes may cross this boundary. Retain status
       // without carrying Axios request headers or arbitrary server content.
       const storageError = response.status === 503 ? readArtifactStorageFailureCode(response.data?.error) : null;

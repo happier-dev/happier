@@ -25,6 +25,7 @@ import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup
 import type { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
 import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { createDeploymentArtifactForHost, prepareDeploymentEnvironmentId } from './createArtifactForHost';
+import { createDeploymentTeamPublisher } from './teamPublisherForHost';
 import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 import type { EnvironmentCreateCopyResolution } from './resolveEnvironmentCreateCopyForHost';
 import { deriveDeploymentEnvironmentCreateCommitmentV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -266,9 +267,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
                 authorizationHeaders: authorizationHeaders ?? undefined, signal: context.signal, usage: 'identity', predecessor: 'read' });
             const { mode, material } = storage;
-            if (teamCustodian && (mode === 'e2ee' ? !material : binding?.accountEncryptionMode !== 'plain')) {
-                return { ...projectDeploymentFailure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };
-            }
+            const team = teamCustodian && createDeploymentTeamPublisher(context, projectOwner, teamCustodian, mode);
             if (material?.type === 'contentRoot') {
                 if (teamCustodian) return { ...projectDeploymentFailure('deployment_create_requires_machine_owner_fresh_create'), effectAttempted: false };
                 return { ok: false, errorCode: 'rotation_requires_fresh_create', effectAttempted: false,
@@ -288,10 +287,6 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 return { ...projectDeploymentFailure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };
             }
             // This store only publishes the new Team items. Existing items still use the requester's scoped reader.
-            const publicationArtifacts = teamCustodian
-                ? createCredentialedAccountArtifactStore(teamCustodian, {
-                    serverIdentityId: binding?.serverIdentityId, getAccountEncryptionMode: async () => mode,
-                }) : artifacts;
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
                 try {
                     const createContent = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
@@ -301,7 +296,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         const artifactId = binding && deploymentPreparationOperationForActionV1(binding.actionId) === 'create'
                             ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
                         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-                            artifacts: publicationArtifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
+                            artifacts: team?.artifacts ?? artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
                             projectSourceId: input.projectSourceId ?? newProjectSourceIdV1(preparedEnvironmentId),
                             ...(secretAnchor && kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
                                 ? { secretMark: environmentSecretMarkV1(secretAnchor, 'target') } : {}),
@@ -309,7 +304,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                                 ...(artifactId === undefined ? {} : { artifactId }),
                                 header: { kind, title: input.name }, body: JSON.stringify(body), signal: context.signal,
                                 beforeWrite: () => host.assertCurrent(context),
-                                ...(teamCustodian ? { owner: projectOwner, savedBy: null } : { authorizationHeaders: async (transport) => {
+                                ...(team?.content ?? { authorizationHeaders: async (transport) => {
                                     const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);
                                     if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
                                     return headers;
