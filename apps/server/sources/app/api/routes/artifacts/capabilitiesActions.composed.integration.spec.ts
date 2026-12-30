@@ -124,11 +124,13 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 describe('capability Actions through the production CLI host, HTTP, SQLite and Socket.IO', () => {
     let harness: LightSqliteHarness;
     let app: AppFastify;
+    const serverId = 'capabilities-test-home';
     let origin: string;
     let accountId: string;
     let token: string;
     let socket: Socket;
-    let executor: ReturnType<typeof createActionExecutor>;
+    let executor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>;
+    const inHome = <T>(run: () => T): T => runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, run);
     const updates: unknown[] = [];
     const forbiddenResponses: { path: string; body: unknown }[] = [];
     const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
@@ -180,15 +182,16 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(policyWrite.json()).toMatchObject({ success: true });
         // Daemon construction follows Account bootstrap; the full CLI factory also
         // prepares its own Account before executing a compiled command.
-        const settings = await runWithServerHttpBaseUrl(origin, () => bootstrapAccountSettingsContext({
+        const settings = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => bootstrapAccountSettingsContext({
             credentials: { token, encryption: null }, mode: 'blocking',
         }));
         expect(settings.source).toBe('network');
-        executor = runWithServerHttpBaseUrl(origin, () => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
-            serverId: origin, serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
+        const accountExecutor = inHome(() => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+            serverId, serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
         })));
+        executor = { execute: (...args) => inHome(() => accountExecutor.execute(...args)) };
         socket = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false,
             reconnection: false, auth: { token, clientType: 'user-scoped', clientPurpose: 'sync',
                 ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
@@ -243,18 +246,18 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(refused.statusCode, refused.body).toBe(413);
         expect(ArtifactQuotaExceededV1Schema.parse(refused.json())).toMatchObject({ budget: 'account', limitBytes: usedBytes });
 
-        const home = { serverId: origin, serverIdentityId: await getOrCreateServerIdentityId(),
+        const home = { serverId, serverIdentityId: await getOrCreateServerIdentityId(),
             runtimeAccountId: accountId, actionCaller: { kind: 'host' } } as const;
         const credentials = { token, encryption: null };
         const resolveServerFeaturesSnapshot = () => fetchServerFeaturesSnapshot({ serverUrl: origin, token });
-        const approvalExecutor = runWithServerHttpBaseUrl(origin, () => createActionExecutor({
-            ...createCliActionDeps({ token, credentials, serverId: origin, serverHttpBaseUrl: origin,
+        const approvalExecutor = runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => createActionExecutor({
+            ...createCliActionDeps({ token, credentials, serverId, serverHttpBaseUrl: origin,
                 sessionId: '', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot }),
             isApprovalExecutionOriginCurrent: createHostApprovalOriginCurrentness({
-                credentials, serverId: origin, serverApiUrl: origin, resolveServerFeaturesSnapshot,
+                credentials, serverId, serverApiUrl: origin, resolveServerFeaturesSnapshot,
             }),
         }));
-        const requested = await runWithServerHttpBaseUrl(origin, () => approvalExecutor.execute('artifact.delete', { artifactId, expectedRevision: revision }, {
+        const requested = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => approvalExecutor.execute('artifact.delete', { artifactId, expectedRevision: revision }, {
             ...home, surface: 'agent', authority: 'account_automation', actionRequestId: 'artifact-delete-at-limit',
         }));
         if (!requested.ok) throw new Error(JSON.stringify(requested));
@@ -266,7 +269,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(inventory.totalBytes).toBeGreaterThan(usedBytes);
         expect(inventory).toMatchObject({ artifactBilledBytes: usedBytes, artifactLimitBytes: usedBytes });
 
-        const settled = await runWithServerHttpBaseUrl(origin, () => approvalExecutor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' }, {
+        const settled = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => approvalExecutor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' }, {
             ...home, surface: 'cli', authority: 'present_user',
         }));
         expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
@@ -381,7 +384,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         if (read.status !== 'ready' || read.record.key !== 'skill-rules') throw new Error('Missing migrated rules');
         expect(read.record.value).toMatchObject({ consumedLegacyEntryIds: ['migrated-stack:account:skill-entry'],
             rules: expect.arrayContaining([expect.objectContaining({ skillId: 'session-control-skill' })]) });
-        expect(await removeSkillRulesV1({ serverId: origin, assertCurrent: () => {},
+        expect(await removeSkillRulesV1({ serverId, assertCurrent: () => {},
             readCatalog: async () => ({ catalog: await load() }), writeRecord,
         }, 'session-control-skill')).toBe(true);
         // Only the consumed skill is unavailable. Generic neighbors still classify.
@@ -401,7 +404,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
     it('keeps personal secrets and registry token bindings in the private resource and reference-census owners', async () => {
         vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', 'false');
         const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
-        const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId: origin, serverApiUrl: origin,
+        const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: origin,
             readCredentials: async () => credentials, pluginActionExecutionOwner: 'current_process',
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
@@ -539,18 +542,18 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             const beforeMiswiring = await readCatalogRow();
             // Construct the same production MCP host without its Registry binding.
             // Only the unused Machine transport is guarded; the real store remains.
-            const misboundMcpHost = createCliMcpServerActionExecuteV1({ credentials: { token, encryption: null },
-                serverId: origin, serverHttpBaseUrl: origin, callMachineAction: async () => {
+            const misboundMcpHost = inHome(() => createCliMcpServerActionExecuteV1({ credentials: { token, encryption: null },
+                serverId, serverHttpBaseUrl: origin, callMachineAction: async () => {
                     throw new Error('Registry catalog authoring does not call a Machine');
-                } });
-            const misbound = runWithServerHttpBaseUrl(origin, () => createActionExecutor({
-                ...createCliActionDeps({ token, credentials: { token, encryption: null }, serverId: origin,
+                } }));
+            const misbound = runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => createActionExecutor({
+                ...createCliActionDeps({ token, credentials: { token, encryption: null }, serverId,
                     serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
                     resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                         features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
                 }), mcpServerAction: misboundMcpHost,
             }));
-            expect(await misbound.execute('mcp.servers.create', createInput, context))
+            expect(await inHome(() => misbound.execute('mcp.servers.create', createInput, context)))
                 .toMatchObject({ ok: false, errorCode: 'registry_unavailable' });
             expect(await readCatalogRow()).toEqual(beforeMiswiring);
             const created = await executor.execute('mcp.servers.create', createInput, context);
@@ -677,7 +680,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             // The released add spelling must reach the compiled Action, its real
             // credential factory and the same Account CAS used by registry adds.
             const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
-            const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId: origin, serverApiUrl: origin,
+            const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: origin,
                 readCredentials: async () => credentials, pluginActionExecutionOwner: 'current_process',
                 resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                     features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
@@ -690,7 +693,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             const argvSecret = secretOutputs['secrets.create'].parse(createdSecret.result);
             const cliDeps: Partial<ActionCliExecutionDeps> = {
                 readCredentialsFn: async () => credentials,
-                readCredentialsForServerIdFn: async id => id === origin ? credentials : null,
+                readCredentialsForServerIdFn: async id => id === serverId ? credentials : null,
                 getServerProfileFn: async id => ({ id, name: 'Test Home', serverUrl: origin, webappUrl: origin,
                     createdAt: 0, updatedAt: 0, lastUsedAt: 0 }),
                 createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params, pluginActionExecutionOwner: 'current_process' }),
@@ -709,7 +712,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                     '--transport', 'stdio', '--command', 'mcp-fixture', '--arg', 'literal argument', '--arg=--read-only',
                     '--arg', '--server-id=not-a-selected-home', '--arg', '--',
                     '--env', `TOKEN=secret:${argvSecret.secretId}`, '--env', 'LITERAL=text:secret:not-a-reference',
-                    '--server-id', origin, '--json'], actionExecutionDeps: cliDeps })).toBe(true);
+                    '--server-id', serverId, '--json'], actionExecutionDeps: cliDeps })).toBe(true);
                 expect(process.exitCode ?? 0).toBe(0);
                 const envelope: unknown = JSON.parse(output.trim());
                 expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true });
@@ -735,7 +738,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 if (!listCommand) throw new Error('Expected compiled MCP list');
                 output = '';
                 await runCompiledActionCliCommand({ command: listCommand,
-                    argv: ['mcp', 'servers', 'list', '--server-id', origin, '--json'], deps: cliDeps });
+                    argv: ['mcp', 'servers', 'list', '--server-id', serverId, '--json'], deps: cliDeps });
                 expect(process.exitCode ?? 0).toBe(0);
                 const listed: unknown = JSON.parse(output.trim());
                 expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true });
@@ -805,7 +808,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         process.env.HAPPIER_HOME_DIR = root;
         const serverIdentityId = await getOrCreateServerIdentityId();
         await createPluginRegistryStateStore({ happyHomeDir: root }).initialize();
-        runtimeLease = await runWithServerHttpBaseUrl(origin, () => reloadController.acquireRuntimeRegistry());
+        runtimeLease = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => reloadController.acquireRuntimeRegistry());
         const runtimeRegistry = runtimeLease.registry;
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -872,12 +875,12 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         });
         daemonSocket = machineSocket;
         machineSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => {
-            void runWithServerHttpBaseUrl(origin, () => rpcManager.handleRequest(request)).then(acknowledge);
+            void runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => rpcManager.handleRequest(request)).then(acknowledge);
         });
         machineSocket.on('connect', () => rpcManager.onSocketConnect(machineSocket));
         machineSocket.on('disconnect', () => rpcManager.onSocketDisconnect());
         const registryExecutor = createCliActionExecutorFromCredentials({
-            credentials, serverId: origin, serverApiUrl: origin, serverIdentityId,
+            credentials, serverId, serverApiUrl: origin, serverIdentityId,
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
         });
@@ -1226,7 +1229,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
         // argv, binding, Session resolution, Action policy and every HTTP/storage owner stay real.
         const deps: Partial<ActionCliExecutionDeps> = {
             readCredentialsFn: async () => credentials,
-            readCredentialsForServerIdFn: async id => id === origin ? credentials : null,
+            readCredentialsForServerIdFn: async id => id === serverId ? credentials : null,
             getServerProfileFn: async id => ({ id, name: 'Test Home', serverUrl: origin, webappUrl: origin, createdAt: 0, updatedAt: 0, lastUsedAt: 0 }),
             createExecutorFn: createCliActionExecutorFromCredentials,
         };
@@ -1242,7 +1245,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
         const createArgv = async (name: string, extra: readonly string[]) => {
             output = '';
             const argv = ['skills', 'create', name, '--from', directory];
-            expect(await tryHandleSkillsCliCommand({ argv: [...argv, '--server-id', origin, '--json', ...extra], actionExecutionDeps: deps })).toBe(true);
+            expect(await tryHandleSkillsCliCommand({ argv: [...argv, '--server-id', serverId, '--json', ...extra], actionExecutionDeps: deps })).toBe(true);
             const envelope: unknown = JSON.parse(output.trim());
             expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true });
             if (!envelope || typeof envelope !== 'object' || !('data' in envelope)) throw new Error('Expected a CLI success envelope');
@@ -1257,7 +1260,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             // A Session bridge must obtain its authority and Home from Session MCP.
             // An Account credential plus CLI resource selectors cannot create that admission.
             expect(await tryHandleSkillsCliCommand({ argv: ['skills', 'create', '--input-json', JSON.stringify({ name: 'argv-raw-session', files }),
-                '--server-id', origin, '--json', '--agent-bridge', '--session-id', sessionId], actionExecutionDeps: deps })).toBe(true);
+                '--server-id', serverId, '--json', '--agent-bridge', '--session-id', sessionId], actionExecutionDeps: deps })).toBe(true);
             const refused: unknown = JSON.parse(output.trim());
             expect(refused).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
             const off = await createArgv('argv-off', ['--off']);
@@ -1340,7 +1343,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                         privateKey: installation.secretKey, daemonToken: machineToken, serverHttpBaseUrl: origin }),
                 }),
             });
-            registerExternalActionRpcHandler(rpcManager, { receivingCustody: testAccountActionCustody, machineId, currentServerId: origin, currentServerHttpBaseUrl: origin,
+            registerExternalActionRpcHandler(rpcManager, { receivingCustody: testAccountActionCustody, machineId, currentServerId: serverId, currentServerHttpBaseUrl: origin,
                 resolveAccountId: async () => accountId, resolveInstallationId: () => installationId,
                 externalActionMachineRequestPrivateKey: installation.secretKey,
                 verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
@@ -1356,7 +1359,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             });
             const daemonSocket = machineSocket;
             daemonSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => {
-                void runWithServerHttpBaseUrl(origin, () => rpcManager.handleRequest(request)).then(acknowledge);
+                void runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => rpcManager.handleRequest(request)).then(acknowledge);
             });
             daemonSocket.on('connect', () => rpcManager.onSocketConnect(daemonSocket));
             daemonSocket.on('disconnect', () => rpcManager.onSocketDisconnect());
