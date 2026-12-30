@@ -88,7 +88,8 @@ it('keeps the tapped day when a wider period moves it and clears it when that da
         updateBuckets = setBuckets;
         return <SeriesPlotLens accentColor="#123456" testID="daily" plot={{ width: 120, height: 100, buckets,
             centers: buckets.map((_, index) => 20 + index * 40), seriesColors: ['#123456'],
-            selectedBucketId: null, format: String }} />;
+            selectedBucketId: null, format: String,
+            scale: { min: 0, max: 5360076, yAt: value => 100 - (value / 5360076) * 100 } }} />;
     }
     const screen = await renderMountedCurrentUiContext(<DailyChart />);
     const tap = screen.findByType(GestureDetector).props.gesture.gestures[1].gestures[1].__handlers.onEnd;
