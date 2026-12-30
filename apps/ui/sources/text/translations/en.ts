@@ -20141,7 +20141,7 @@ const enSettingsAccount = {
   encryptionCloudDeleteTitle: "Delete your cloud computers?",
   encryptionCloudDeleteMessage: "Turning on encryption deletes these cloud computers with all their files and installed tools, and ends work running on them. Push or download what you need first.",
   encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Downloads are ZIP files without ${folders} or symbolic links. Push commits you want to keep.`,
-  encryptionCloudNoWorkspace: "No workspaces found on it.",
+  encryptionCloudNoWorkspace: "Happier doesn’t know of a workspace on it. Any files there will be deleted.",
   encryptionCloudFilesOff: "Can’t be reached now",
   encryptionCloudFilesOffHint: "You can download its files once it runs. That uses cloud hours.",
   encryptionCloudDownloadPreparing: "Preparing the download…",

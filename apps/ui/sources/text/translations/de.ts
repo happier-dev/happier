@@ -18059,7 +18059,7 @@ settingsSession: {
         encryptionCloudDeleteTitle: "Deine Cloud-Computer löschen?",
         encryptionCloudDeleteMessage: "Wenn du die Verschlüsselung aktivierst, werden diese Cloud-Computer mit allen Dateien und installierten Tools gelöscht, und laufende Arbeit darauf endet. Pushe zuerst, was du brauchst, oder lade es herunter.",
         encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Downloads sind ZIP-Dateien ohne ${folders} und symbolische Links. Pushe Commits, die du behalten willst.`,
-        encryptionCloudNoWorkspace: "Keine Workspaces darauf gefunden.",
+        encryptionCloudNoWorkspace: "Happier kennt keinen Workspace darauf. Alle Dateien darauf werden gelöscht.",
         encryptionCloudFilesOff: "Gerade nicht erreichbar",
         encryptionCloudFilesOffHint: "Du kannst die Dateien herunterladen, sobald er läuft. Das verbraucht Cloud-Stunden.",
         encryptionCloudDownloadPreparing: "Download wird vorbereitet…",

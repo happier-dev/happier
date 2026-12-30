@@ -17490,7 +17490,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "删除你的云电脑？",
     encryptionCloudDeleteMessage: "开启加密会删除这些云电脑及其中的所有文件和已安装的工具，并结束正在上面运行的工作。请先推送或下载你需要保留的内容。",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `下载内容为 ZIP 文件，不包含 ${folders} 和符号链接。请推送你想保留的提交。`,
-    encryptionCloudNoWorkspace: "未在其中找到工作区。",
+    encryptionCloudNoWorkspace: "Happier 未记录其中的工作区。其中的所有文件都会被删除。",
     encryptionCloudFilesOff: "目前无法连接",
     encryptionCloudFilesOffHint: "启动后即可下载其中的文件。这会消耗云端时数。",
     encryptionCloudDownloadPreparing: "正在准备下载…",

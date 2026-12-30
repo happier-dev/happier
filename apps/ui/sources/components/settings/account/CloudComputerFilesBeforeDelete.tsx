@@ -95,7 +95,7 @@ function CloudComputerFiles(props: Readonly<{ serverId: string | null; computer:
     return (
         <CloudComputerFilesGroup computer={computer}>
             {workspaces.length === 0 || !serverId || !computer.machineId
-                ? <Item mode="info" title={t('settingsAccount.encryptionCloudNoWorkspace')} quietTitle showChevron={false} />
+                ? <Item mode="info" title={t('settingsAccount.encryptionCloudNoWorkspace')} titleLines={0} quietTitle showChevron={false} />
                 : off ? <CloudComputerOffRow title={off.tone === 'neutral' && off.action === undefined ? off.title : undefined} reason={off.reason}
                     {...(off.action && !off.opensPage ? { action: off.action } : {})} />
                     : workspaces.map(workspace => (

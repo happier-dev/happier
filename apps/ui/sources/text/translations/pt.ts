@@ -18074,7 +18074,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "Excluir seus computadores na nuvem?",
     encryptionCloudDeleteMessage: "Ativar a criptografia exclui estes computadores na nuvem com todos os arquivos e ferramentas instaladas, e encerra o trabalho em andamento neles. Antes, faça push ou baixe o que precisar.",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Os downloads são arquivos ZIP sem ${folders} nem links simbólicos. Faça push dos commits que quiser manter.`,
-    encryptionCloudNoWorkspace: "Nenhum espaço de trabalho encontrado nele.",
+    encryptionCloudNoWorkspace: "O Happier não conhece nenhum espaço de trabalho nele. Os arquivos que houver serão excluídos.",
     encryptionCloudFilesOff: "Inacessível no momento",
     encryptionCloudFilesOffHint: "Você poderá baixar os arquivos quando ele estiver ligado. Isso consome horas de nuvem.",
     encryptionCloudDownloadPreparing: "Preparando o download…",

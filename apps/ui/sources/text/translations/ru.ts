@@ -17813,7 +17813,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "Удалить ваши облачные компьютеры?",
     encryptionCloudDeleteMessage: "При включении шифрования эти облачные компьютеры удаляются со всеми файлами и установленными инструментами, а работа на них прекращается. Сначала сделайте push или скачайте то, что вам нужно.",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Скачиваются ZIP-файлы без ${folders} и символических ссылок. Сделайте push коммитов, которые хотите сохранить.`,
-    encryptionCloudNoWorkspace: "Рабочих пространств на нём не найдено.",
+    encryptionCloudNoWorkspace: "Happier не знает рабочих пространств на нём. Все файлы на нём будут удалены.",
     encryptionCloudFilesOff: "Сейчас недоступен",
     encryptionCloudFilesOffHint: "Файлы можно скачать, когда он работает. На это расходуются облачные часы.",
     encryptionCloudDownloadPreparing: "Подготовка к скачиванию…",

@@ -17970,7 +17970,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "¿Eliminar tus ordenadores en la nube?",
     encryptionCloudDeleteMessage: "Al activar el cifrado se eliminan estos ordenadores en la nube con todos sus archivos y herramientas instaladas, y termina el trabajo en curso en ellos. Antes, haz push o descarga lo que necesites.",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Las descargas son archivos ZIP sin ${folders} ni enlaces simbólicos. Haz push de los commits que quieras conservar.`,
-    encryptionCloudNoWorkspace: "No se encontró ningún espacio de trabajo en él.",
+    encryptionCloudNoWorkspace: "Happier no conoce ningún espacio de trabajo en él. Los archivos que contenga se eliminarán.",
     encryptionCloudFilesOff: "Ahora no se puede acceder",
     encryptionCloudFilesOffHint: "Podrás descargar sus archivos cuando esté en marcha. Eso consume horas de nube.",
     encryptionCloudDownloadPreparing: "Preparando la descarga…",

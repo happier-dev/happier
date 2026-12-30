@@ -18257,7 +18257,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "クラウドコンピューターを削除しますか？",
     encryptionCloudDeleteMessage: "暗号化を有効にすると、これらのクラウドコンピューターは、すべてのファイルとインストール済みツールとともに削除され、実行中の作業も終了します。必要なものは先にプッシュするか、ダウンロードしてください。",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `ダウンロードは ZIP ファイルで、${folders} とシンボリックリンクは含まれません。残したいコミットはプッシュしてください。`,
-    encryptionCloudNoWorkspace: "ワークスペースは見つかりませんでした。",
+    encryptionCloudNoWorkspace: "Happier が把握しているワークスペースはありません。残っているファイルはすべて削除されます。",
     encryptionCloudFilesOff: "現在接続できません",
     encryptionCloudFilesOffHint: "起動するとファイルをダウンロードできます。クラウド時間を消費します。",
     encryptionCloudDownloadPreparing: "ダウンロードを準備しています…",

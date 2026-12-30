@@ -15050,7 +15050,7 @@ settingsSession: {
         encryptionCloudDeleteTitle: "刪除你的雲端電腦？",
         encryptionCloudDeleteMessage: "開啟加密會刪除這些雲端電腦及其中的所有檔案和已安裝的工具，並結束正在上面執行的工作。請先推送或下載你要保留的內容。",
         encryptionCloudFilesHint: ({ folders }: { folders: string }) => `下載內容為 ZIP 檔案，不包含 ${folders} 和符號連結。請推送你想保留的提交。`,
-        encryptionCloudNoWorkspace: "未在其中找到工作區。",
+        encryptionCloudNoWorkspace: "Happier 未記錄其中的工作區。其中的所有檔案都會被刪除。",
         encryptionCloudFilesOff: "目前無法連線",
         encryptionCloudFilesOffHint: "啟動後即可下載其中的檔案。這會消耗雲端時數。",
         encryptionCloudDownloadPreparing: "正在準備下載…",

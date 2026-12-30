@@ -17825,7 +17825,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "Supprimer vos ordinateurs cloud ?",
     encryptionCloudDeleteMessage: "Activer le chiffrement supprime ces ordinateurs cloud avec tous leurs fichiers et outils installés, et arrête le travail en cours. Fais d’abord un push ou télécharge ce dont tu as besoin.",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Les téléchargements sont des fichiers ZIP sans ${folders} ni liens symboliques. Fais un push des commits à conserver.`,
-    encryptionCloudNoWorkspace: "Aucun espace de travail trouvé dessus.",
+    encryptionCloudNoWorkspace: "Happier n’y connaît aucun espace de travail. Les fichiers qui s’y trouvent seront supprimés.",
     encryptionCloudFilesOff: "Injoignable pour le moment",
     encryptionCloudFilesOffHint: "Tu pourras télécharger ses fichiers une fois qu’il aura démarré. Cela consomme des heures cloud.",
     encryptionCloudDownloadPreparing: "Préparation du téléchargement…",

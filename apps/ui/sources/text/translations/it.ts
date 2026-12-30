@@ -18194,7 +18194,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "Eliminare i tuoi computer cloud?",
     encryptionCloudDeleteMessage: "Attivando la crittografia vengono eliminati questi computer cloud con tutti i loro file e gli strumenti installati, e si interrompe il lavoro in corso. Prima fai il push o scarica quello che ti serve.",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `I download sono file ZIP senza ${folders} né link simbolici. Fai il push dei commit che vuoi conservare.`,
-    encryptionCloudNoWorkspace: "Nessuno spazio di lavoro trovato.",
+    encryptionCloudNoWorkspace: "Happier non conosce spazi di lavoro al suo interno. Gli eventuali file presenti verranno eliminati.",
     encryptionCloudFilesOff: "Ora non è raggiungibile",
     encryptionCloudFilesOffHint: "Potrai scaricare i suoi file quando sarà in funzione. Questo consuma ore cloud.",
     encryptionCloudDownloadPreparing: "Preparazione del download…",

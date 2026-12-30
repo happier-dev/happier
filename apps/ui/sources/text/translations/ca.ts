@@ -17056,7 +17056,7 @@ settingsSession: {
         encryptionCloudDeleteTitle: "Vols eliminar els teus ordinadors al núvol?",
         encryptionCloudDeleteMessage: "Activar el xifratge elimina aquests ordinadors al núvol amb tots els fitxers i les eines instal·lades, i atura la feina que hi està en marxa. Primer, fes push o baixa el que necessitis.",
         encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Les baixades són fitxers ZIP sense ${folders} ni enllaços simbòlics. Fes push dels commits que vulguis conservar.`,
-        encryptionCloudNoWorkspace: "No s’hi ha trobat cap espai de treball.",
+        encryptionCloudNoWorkspace: "Happier no hi coneix cap espai de treball. Els fitxers que hi hagi se suprimiran.",
         encryptionCloudFilesOff: "Ara no s’hi pot accedir",
         encryptionCloudFilesOffHint: "Podràs baixar-ne els fitxers quan estigui en marxa. Això consumeix hores de núvol.",
         encryptionCloudDownloadPreparing: "S’està preparant la baixada…",

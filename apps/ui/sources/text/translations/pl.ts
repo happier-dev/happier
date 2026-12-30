@@ -17797,7 +17797,7 @@ settingsSession: {
     encryptionCloudDeleteTitle: "Usunąć twoje komputery w chmurze?",
     encryptionCloudDeleteMessage: "Włączenie szyfrowania usuwa te komputery w chmurze ze wszystkimi plikami i zainstalowanymi narzędziami oraz kończy trwającą na nich pracę. Najpierw wypchnij (push) lub pobierz to, czego potrzebujesz.",
     encryptionCloudFilesHint: ({ folders }: { folders: string }) => `Pobierane są pliki ZIP bez ${folders} i dowiązań symbolicznych. Wypchnij (push) commity, które chcesz zachować.`,
-    encryptionCloudNoWorkspace: "Nie znaleziono na nim obszarów roboczych.",
+    encryptionCloudNoWorkspace: "Happier nie zna na nim żadnego obszaru roboczego. Wszystkie pliki na nim zostaną usunięte.",
     encryptionCloudFilesOff: "Teraz nieosiągalny",
     encryptionCloudFilesOffHint: "Pliki pobierzesz, gdy komputer będzie działać. To zużywa godziny w chmurze.",
     encryptionCloudDownloadPreparing: "Przygotowywanie pobierania…",
