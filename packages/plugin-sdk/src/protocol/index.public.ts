@@ -130,6 +130,7 @@ export {
     deriveTodoClaimReleaseV1,
     readTodoClaimedSessionIdV1,
     selectTodoStatusSessionsV1,
+    hasCompleteTodoMembershipV1,
     hasTodoEarlierWorkV1,
     readTodoOutsideTakeWorkBlockV1,
     selectTodoOutsideTakeV1,

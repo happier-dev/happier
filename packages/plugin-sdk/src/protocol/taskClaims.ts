@@ -20,6 +20,7 @@ export {
     TodoReadinessV1ProtocolSchema,
     WorkerKeptArtifactAddressV1ProtocolSchema,
     deriveTodoClaimReleaseV1,
+    hasCompleteTodoMembershipV1,
     hasTodoEarlierWorkV1,
     readTodoClaimedSessionIdV1,
     selectTodoStatusSessionsV1,

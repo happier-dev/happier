@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
-import { InternalTaskCreateOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { getUsageQueryKey, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
@@ -27,6 +29,12 @@ import { seedCountedUsageFacts } from '@/testkit/countedUsageFacts';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { registerAccountUsageRoutes } from '../account/registerAccountUsageRoutes';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../../../packages/plugins/triage/src/internalTasks/configuration.js';
+import type { getInternalTask, scanInternalTasks } from '../../../../../../../packages/plugins/triage/src/internalTasks/source.js';
+import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../../../../../../../packages/plugins/triage/src/manifest.js';
+import { qualifySourceObservation } from '../../../../../../../packages/plugins/triage/src/corpus/fold/qualify.js';
+import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../../../../../../packages/plugins/triage/src/projection/listWindow.js';
+import { planTriageListItemsV1 } from '../../../../../../../packages/plugins/triage/src/ui/list/sections.js';
 import { kvRoutes } from '../kv/kvRoutes';
 import { taskRoutes } from './taskRoutes';
 
@@ -302,6 +310,84 @@ describe('Saved plan through the Home', () => {
             expect(ready).toMatchObject({ status: 'ok', todos: [] });
             expect(await author.run('tasks.internal.read', { taskId: saved.jobTaskId })).toMatchObject({ status: 'applied',
                 todo: { hold: { at: expect.any(Number) }, workSpendingLimitReachedAt: expect.any(Number) } });
+        }, { authentication: 'real' });
+    });
+
+    it.each(['group', 'ordinary'] as const)('shows no full count or Done for a partly shared %s phase', async (kind) => {
+        const owner = await signedInAccount('plain');
+        const reader = await signedInAccount('plain');
+        await makeShareEligibleForTest(owner.id, reader.id);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, owner);
+            const viewer = device(baseUrl, reader);
+            const phase = { id: 'phase', title: 'Build phase' };
+            const group = kind === 'group';
+            const saved = await author.save({ ...proposal('first'), ...(group ? { milestones: [phase] } : {}), tasks: [
+                ...(group ? [] : [phase]),
+                { id: 'visible', title: 'Visible Task', ...(group ? { milestoneId: phase.id } : {}) },
+                { id: 'private', title: 'Private Task', ...(group ? { milestoneId: phase.id } : {}) },
+            ] });
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const phaseId = saved.phases?.[0]?.taskId ?? saved.tasks.find(task => task.planTaskId === phase.id)!.taskId;
+            const visible = saved.tasks.find(task => task.planTaskId === 'visible')!.taskId;
+            const privateTask = saved.tasks.find(task => task.planTaskId === 'private')!.taskId;
+            if (!group) {
+                for (const taskId of [visible, privateTask]) {
+                    expect(await author.run('tasks.internal.edit', { taskId, fields: { parentId: phaseId } }))
+                        .toMatchObject({ status: 'applied' });
+                }
+            }
+            expect(await author.run('tasks.internal.transition', { taskId: visible, state: 'completed' }))
+                .toMatchObject({ status: 'applied' });
+            for (const taskId of [phaseId, visible]) {
+                const grant = await app.inject({ method: 'PUT', url: `/v1/tasks/${owner.id}/${taskId}/grants`, headers: owner.headers,
+                    payload: { principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view' } });
+                expect(grant.statusCode, grant.body).toBe(200);
+            }
+
+            const actions = { execute: async (id: string, input: unknown) => {
+                if (id === 'tasks.internal.list') return InternalTaskListOutputSchema.parse(await viewer.run(id, input));
+                if (id === 'tasks.internal.read') return InternalTaskReadOutputSchema.parse(await viewer.run(id, input));
+                throw new Error(`Unexpected Task Action ${id}`);
+            } } as PluginServices['actions'];
+            const native = InternalTaskListOutputSchema.parse(await viewer.run('tasks.internal.list', {}));
+            const finished = InternalTaskListOutputSchema.parse(await viewer.run('tasks.internal.list', { state: 'completed' }));
+            if (native.status !== 'ok' || finished.status !== 'ok') throw new Error('Expected Task inventories');
+            expect(native.unavailableTasks).toBeUndefined();
+            expect(native.todos.map(todo => todo.id).sort()).toEqual([phaseId, visible].sort());
+            expect(finished.todos.map(todo => todo.id)).toEqual([visible]);
+            expect(await viewer.run('tasks.internal.read', { taskId: phaseId, ownerAccountId: owner.id }))
+                .toMatchObject({ status: 'applied', todo: { id: phaseId, done: false } });
+
+            const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+            const localRef = internalTaskLocalRefV1(phaseId, owner.id);
+            const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
+            try {
+                const scan = await kit.invokeAction('internal/tasks/scan-v1', { v: 1, instance, page: { kind: 'initial', limit: 10 } }) as Awaited<ReturnType<typeof scanInternalTasks>>;
+                const exact = await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }) as Awaited<ReturnType<typeof getInternalTask>>;
+                if (scan.kind !== 'complete' || exact.kind !== 'present') throw new Error(JSON.stringify({ scan, exact }));
+                const sharedChildren = { total: 1, entries: [{ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(visible, owner.id) }] };
+                const listed = scan.observations.find(row => row.localRef.entryId === phaseId);
+                expect.soft(listed?.snapshot.relations?.children).toEqual(sharedChildren);
+                expect.soft(exact.snapshot.relations?.children).toEqual(sharedChildren);
+                const observations = scan.observations.map(observation => {
+                    const qualified = qualifySourceObservation({ source: instance.instance.source, declaredKindIds: ['task'],
+                        sourceInstanceId: instance.instance.sourceInstanceId, observedAtMs: 100, observation });
+                    if (qualified.status !== 'qualified') throw new Error('Expected a qualified Task');
+                    return qualified.observation;
+                });
+                const window = foldTriageListWindow({
+                    observations, lanes: [{ ...instance.instance, health: { kind: 'walkFinished' }, exhausted: true }],
+                    configuredSourcesStatus: 'complete', activeSourceInstanceIds: [instance.instance.sourceInstanceId],
+                    lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 100,
+                });
+                const items = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => null,
+                    tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+                const boardPhase = items.find(item => item.row.entryRef.entryId === phaseId);
+                expect.soft(boardPhase).toBeDefined();
+                expect.soft(boardPhase?.statusGroup).not.toBe('completed');
+            } finally { await kit.dispose(); }
         }, { authentication: 'real' });
     });
 

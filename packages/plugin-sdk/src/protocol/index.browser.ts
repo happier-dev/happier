@@ -348,6 +348,7 @@ export { growthGscWindowV1Schema } from './growth.js';
 export { growthPlacementHasCloudHistory } from './growth.js';
 export { growthRowKindSchema } from './growth.js';
 export { growthRowSchema } from './growth.js';
+export { hasCompleteTodoMembershipV1 } from './taskClaims.js';
 export { hasTodoEarlierWorkV1 } from './taskClaims.js';
 export { internalTaskLocalRefV1 } from './triageEntryRef.js';
 export { internalTaskOwnerAccountIdV1 } from './triageEntryRef.js';

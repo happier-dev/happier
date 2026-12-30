@@ -1,7 +1,7 @@
 import { isPluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
 import { isHostCancellation } from '../hostCancellation.js';
 import {
-  hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
+  hasCompleteTodoMembershipV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
   sameTriageEntryReference, selectTodoOutsideTakeV1,
 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
@@ -247,8 +247,7 @@ function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<st
   const unavailableOwners = new Set(list.unavailableTasks?.map(task => task.ownerAccountId));
   const childrenByParent = new Map<string, { tasks: Task[]; complete: boolean }>(parents.map(task => {
     const owner = ownerOf(task, list);
-    // Match the coverage shown on the job page for shared groups.
-    const complete = !unavailableOwners.has(owner) && (!task.group || owner === list.scope.accountId);
+    const complete = hasCompleteTodoMembershipV1(owner, list.scope.accountId, unavailableOwners);
     return [taskKey(task.id, owner), { tasks: [], complete }];
   }));
   if (parents.length > 0) for (const task of list.todos) {
