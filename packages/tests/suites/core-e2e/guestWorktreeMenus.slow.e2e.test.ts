@@ -47,7 +47,7 @@ it('removes worktrees from the App for the custodian and an encrypted Full guest
 
         const [
             { GitBranchButton }, { WorkspaceSourceControlBranchMenu }, { Modal },
-            { createSessionFixture }, { createMachineFixture }, { installNativeRuntimeFetchBoundary },
+            { createSessionFixture }, { createMachineFixture }, { installNativeRuntimeFetchBoundary }, { repoScmWorktreeService },
         ] = await Promise.all([
             import('../../../../apps/ui/sources/components/sessions/panes/git/branches/GitBranchButton'),
             import('../../../../apps/ui/sources/components/projects/scm/WorkspaceSourceControlBranchMenu'),
@@ -55,6 +55,7 @@ it('removes worktrees from the App for the custodian and an encrypted Full guest
             import('../../../../apps/ui/sources/dev/testkit/fixtures/sessionFixtures'),
             import('../../../../apps/ui/sources/dev/testkit/fixtures/machineFixtures'),
             import('../../../../apps/ui/sources/dev/testkit/harness/nativeRuntimeFetch'),
+            import('../../../../apps/ui/sources/scm/repository/repoScmWorktreeService'),
         ]);
         const show = vi.spyOn(Modal, 'show');
         const alert = vi.spyOn(Modal, 'alert');
@@ -108,6 +109,7 @@ it('removes worktrees from the App for the custodian and an encrypted Full guest
                                 ? React.createElement(GitBranchButton, { sessionId, serverId, snapshot })
                                 : React.createElement(WorkspaceSourceControlBranchMenu, { serverId, machineId,
                                     rootPath: repository, currentBranch: 'main', snapshot, onRefreshSnapshot: async () => {} })));
+                            const removal = vi.spyOn(repoScmWorktreeService, 'removeWorktreeForMachinePath');
                             try {
                                 show.mockClear();
                                 alert.mockClear();
@@ -151,12 +153,15 @@ it('removes worktrees from the App for the custodian and an encrypted Full guest
                                     await screen.pressByTestIdAsync(`${reviewTestId}.scope:untilChanged`);
                                     await screen.pressByTestIdAsync(`${reviewTestId}-approve`);
                                 }
-                                await waitFor(async () => {
+                                await waitFor(() => {
                                     checkFailure();
-                                    return await access(path).then(() => false, () => true);
-                                }, { timeoutMs: 30_000, failFast: true, context: `${label} ${branch} worktree removed` });
+                                    return removal.mock.settledResults.some(result => result.type === 'fulfilled' && result.value.success);
+                                }, { timeoutMs: 30_000, failFast: true, context: `${label} ${branch} App removal settled` });
+                                checkFailure();
+                                await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
                                 expect(show).toHaveBeenCalledTimes(expectReview || uncommitted ? 2 : 1);
                             } finally {
+                                removal.mockRestore();
                                 await screen.unmount();
                             }
                         };
