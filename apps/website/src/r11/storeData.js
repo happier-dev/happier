@@ -174,7 +174,9 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
     },
     async search(kind, signal, { refreshCommunity = true } = {}) {
       const [staticSearch, liveItems] = await Promise.all([
-        read(`search/${encodeURIComponent(kind)}`).catch(() => ({ items: [], staticUnavailable: true })),
+        read('index')
+          .then(index => index.kinds[kind]?.count > 0 ? read(`search/${encodeURIComponent(kind)}`) : { items: [] })
+          .catch(() => ({ items: [], staticUnavailable: true })),
         refreshCommunity ? readCommunityCatalog(signal) : communityItems,
       ]);
       const matchingLive = liveItems.filter(item => item.kind === kind);

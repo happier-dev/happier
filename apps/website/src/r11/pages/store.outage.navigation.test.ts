@@ -9,7 +9,7 @@ afterEach(() => {
     document.body.replaceChildren();
 });
 
-it('keeps the loaded Community listings through an outage, says so and asks again', async () => {
+it('recovers Community-only search in All and in its kind without a static shard', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
@@ -28,18 +28,22 @@ it('keeps the loaded Community listings through an outage, says so and asks agai
     });
     let answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [listed('quick', 'Quick Review'), listed('long', 'Long Review')] });
     let searchRequests = 0;
+    let communityRequests = 0;
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/search/role.json') {
             searchRequests++;
-            return Response.json({ items: [] });
+            return new Response('', { status: 404 });
         }
         if (url === '/r11/data/store/index.json') {
-            return Response.json({ kinds: {}, items: [], total: 0, sources: {
+            return Response.json({ kinds: { role: { count: 0, pages: 0, sources: [] } }, items: [], total: 0, sources: {
                 'happier-catalog': { title: 'Happier catalog', format: 'happier-catalog', kinds: { role: { count: 0 } } },
                 'community-npm': { title: 'Community npm', format: 'npm', kinds: { role: { count: 0 } } },
             }, pageSize: 1, featured: [], jobs: [], discoveryCopy: {} });
         }
-        if (url === import.meta.env.HAPPIER_COMMUNITY_CATALOG_URL) return answer();
+        if (url === import.meta.env.HAPPIER_COMMUNITY_CATALOG_URL) {
+            communityRequests++;
+            return answer();
+        }
         throw new Error(`Unexpected Store request ${url}`);
     });
     const titles = () => Array.from(document.querySelectorAll('.row b'), title => title.textContent);
@@ -73,21 +77,29 @@ it('keeps the loaded Community listings through an outage, says so and asks agai
     await vi.waitFor(() => expect(titles()).toEqual(['Fresh Review']));
     expect(retry()).toBeNull();
 
+    document.querySelector<HTMLButtonElement>('[data-kinds] [data-kind="all"]')!.click();
+    const communityRequestsBeforeSearch = communityRequests;
     answer = () => new Response('', { status: 503 });
     const query = document.querySelector<HTMLInputElement>('#q')!;
     query.value = 'Fresh';
     query.dispatchEvent(new Event('input', { bubbles: true }));
-    await vi.waitFor(() => expect(searchRequests).toBe(1));
     await vi.waitFor(() => {
         expect(titles()).toEqual(['Fresh Review']);
-        expect(retry()).not.toBeNull();
+        expect(retry()?.hasAttribute('data-retry-static')).toBe(false);
+        expect(communityRequests - communityRequestsBeforeSearch).toBe(1);
     });
 
     answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [listed('freshest', 'Fresh Release')] });
     retry()!.click();
     await vi.waitFor(() => {
-        expect(searchRequests).toBe(1);
         expect(titles()).toEqual(['Fresh Release']);
+        expect(searchRequests).toBe(0);
         expect(retry()).toBeNull();
+        expect(communityRequests - communityRequestsBeforeSearch).toBe(2);
     });
+
+    document.querySelector<HTMLButtonElement>('[data-kinds] [data-kind="role"]')!.click();
+    expect(titles()).toEqual(['Fresh Release']);
+    expect(retry()).toBeNull();
+    expect(searchRequests).toBe(0);
 });

@@ -179,11 +179,11 @@ async function loadMore(kind, source) {
 const OWN_TAB = 2000;
 const searchedInAll = (kind) => countOf(kind) && countOf(kind) <= OWN_TAB;
 const searchKinds = (kind) => kind === 'all' ? KINDS.map(k => k.id).filter(searchedInAll) : [kind];
-async function loadSearch(kind, { retryStatic = false } = {}) {
+async function loadSearch(kind, { retryStatic = false, refreshCommunity = !retryStatic } = {}) {
   await Promise.all(searchKinds(kind).map(async id => {
     const cached = searchResults.get(id);
     if (!countOf(id) || (retryStatic ? !cached?.staticUnavailable : cached)) return;
-    const result = await storeData.search(id, undefined, { refreshCommunity: !retryStatic });
+    const result = await storeData.search(id, undefined, { refreshCommunity });
     searchResults.set(id, { ...result, items: result.items.map(prepareRow) });
   }));
 }
@@ -503,11 +503,11 @@ function setQuery(q) {
   }
 }
 
-function refreshRows({ retryStatic = false } = {}) {
+function refreshRows(searchOptions) {
   if (!DATA) return;
   const { kind, q, source } = state;
   const request = q.trim()
-    ? loadSearch(kind, { retryStatic })
+    ? loadSearch(kind, searchOptions)
     : kind !== 'all' && countOf(kind) && !viewOf(kind, source).n ? showMore() : null;
   return request?.then(() => {
     if (state.kind === kind && state.q === q && state.source === source) render();
@@ -1036,7 +1036,7 @@ async function refreshCommunityBrowse(hash, { retryStatic = false } = {}) {
   }
   input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;
   render();
-  await refreshRows({ retryStatic: retryStatic && data.communityUnavailable });
+  await refreshRows({ retryStatic: retryStatic && data.communityUnavailable, refreshCommunity: false });
 }
 
 view.addEventListener('click', async (e) => {

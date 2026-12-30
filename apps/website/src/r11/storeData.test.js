@@ -171,7 +171,8 @@ describe('Store listing navigation', () => {
     const store = createStoreData(async (url, init) => {
       calls.push({ url, cache: init?.cache });
       if (url === CATALOG_URL) return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: liveSummary }] });
-      return Response.json({ items: [] });
+      if (url === '/r11/data/store/index.json') return Response.json({ kinds: {} });
+      throw new Error(`Unexpected Store request ${url}`);
     });
 
     const [workflows, themes] = await Promise.all([store.search('workflow'), store.search('theme')]);
