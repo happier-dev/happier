@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import type { EmailPasswordLoginTarget } from '@/auth/password/loginEmailPassword';
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -428,7 +429,6 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere', 'inv
     const switchInvitationAccount = surface === 'invitation-switch-account';
     const reopenNotice = "If you don't come back here, open the invitation again.";
     const invitationToken = 'I'.repeat(43);
-    const materialCompletion = vi.spyOn(await import('@/sync/ops/accountDirectory/completeAccountServicePostAuth'), 'supplyAccountServiceHomeMaterial');
     const fixture = createDirectoryHttpFixture();
     if (surface !== 'wizard') {
         fixture.state.homes = [];
@@ -606,12 +606,13 @@ it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere', 'inv
         return;
     }
     if (surface === 'wizard') {
-        await act(async () => screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(encodeBase64(fixture.homeRecoverySecret, 'base64url')));
+        await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(fixture.homeRecoverySecret)); });
+        expect(screen.findHostByTestId('restore-manual-submit')?.props.disabled === true).toBe(false);
         await screen.pressByTestIdAsync('restore-manual-submit');
-        expect(materialCompletion).toHaveBeenCalledOnce();
-        const completion = materialCompletion.mock.results[0];
-        if (completion?.type !== 'return') throw new Error('Expected material completion to return its real operation');
-        await act(async () => { await completion.value; });
+        await vi.waitFor(() => {
+            expect(screen?.findByTestId('restore-manual-secret-error')?.props.children ?? null).toBeNull();
+            expect(onPostAuth.mock.calls.map(([result]) => result.kind)).toContain('home_entered');
+        });
     } else {
         await submitKey();
     }
