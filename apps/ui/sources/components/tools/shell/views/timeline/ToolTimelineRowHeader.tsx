@@ -95,6 +95,8 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     terminalStatus?: React.ReactNode | null;
     /** The status is a failure with its reason: on a phone every failed row gives it its own line. */
     terminalStatusFails?: boolean;
+    /** `terminalStatus` keeps its place on the title's line at every width; the title gives way. */
+    terminalStatusOnLine?: boolean;
     /**
      * Hover-revealed row action (the pin). It owns its own reveal slot so a
      * pinned row can keep the pin visible without dragging the open-details
@@ -147,7 +149,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
         <View
             testID={TOOL_TIMELINE_ROW_HOVER_HOST_TEST_ID}
             {...{ dataSet: themeSurfaceDataSet('tool-row', 'root', 'default') }}
-            style={[styles.container, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
+            style={[styles.container, props.terminalStatusOnLine ? null : styles.containerWraps, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
             onPointerEnter={trackHoverState ? hoverProps.onPointerEnter : undefined}
             onPointerMove={trackHoverState ? hoverProps.onPointerMove : undefined}
             onPointerLeave={trackHoverState ? hoverProps.onPointerLeave : undefined}
@@ -269,7 +271,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                     testID="tool-timeline-row-status-slot"
                     onPress={props.onPress ?? undefined}
                     disabled={!props.onPress}
-                    style={[styles.terminalStatusSlot, props.terminalStatusFails ? styles.terminalFailureSlot : null]}
+                    style={[styles.terminalStatusSlot, props.terminalStatusFails ? styles.terminalFailureSlot : null, props.terminalStatusOnLine ? styles.terminalStatusSlotOneLine : null]}
                 >
                     {props.terminalStatus}
                 </Pressable>
@@ -285,13 +287,15 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
 const styles = StyleSheet.create((theme, rt) => ({
     container: {
         flexDirection: 'row',
+        alignItems: 'center',
+        columnGap: theme.space.s6,
+        rowGap: theme.space.s2,
+    },
+    containerWraps: {
         // Phones recompose: when the title and how the call ended do not share one line, the outcome moves
         // beneath (still at the trailing edge) so the tool title stays whole instead of ending in an ellipsis (C10b).
         // Wider, the outcome always stands on the row, so a group's rows show it in one place.
         flexWrap: resolveTranscriptRhythmLayout(rt.breakpoint) === 'phone' ? 'wrap' : 'nowrap',
-        alignItems: 'center',
-        columnGap: theme.space.s6,
-        rowGap: theme.space.s2,
     },
     titleLine: {
         flexGrow: 1,
@@ -313,6 +317,9 @@ const styles = StyleSheet.create((theme, rt) => ({
         // letting it spill over the row's actions.
         alignItems: 'stretch',
         justifyContent: 'center',
+    },
+    terminalStatusSlotOneLine: {
+        flexShrink: 0,
     },
     terminalFailureSlot: resolveTranscriptRhythmLayout(rt.breakpoint) === 'phone'
         // Under the title, like the cause line: short and long reasons start at one edge.

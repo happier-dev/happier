@@ -424,9 +424,8 @@ describe('an answer the Home keeps until the computer is back', () => {
             await goInactive();
             const page = await renderPage();
             await settle();
-            for (const id of ['permission', 'question']) {
-                expect(readText(page.findByTestId(`page-row:${id}`)), id).toContain(t('tools.askUserQuestion.answeringBelow'));
-            }
+            expect(readText(page.findByTestId('page-row:permission'))).toContain(t('session.transcriptNavigation.waitingForYou'));
+            expect(readText(page.findByTestId('page-row:question'))).toContain(t('tools.askUserQuestion.answeringBelow'));
             const composer = readText(page.findByTestId('page-composer'));
             // One at a time: the question first, the permission after it.
             for (const text of ['Internal track', waits()]) expect(composer).toContain(text);

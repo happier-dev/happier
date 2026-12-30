@@ -178,11 +178,11 @@ describe('Script in the transcript shells', () => {
       );
       const screen = await renderWithSessionTranscriptSource(render([request]), source);
       try {
-        const pointers = () => screen.findAllByType(PendingPromptPointer).map(node => node.props.requestId);
-        expect(pointers()).toEqual(['script-child-approval']);
+        const pointers = () => screen.findAllByType(PendingPromptPointer).map(node => node.props.testID);
+        expect(pointers()).toEqual(['approval-pending-pointer']);
         expect(screen.findAllByType(ApprovalPromptCard)).toHaveLength(0);
         await screen.update(render([]));
-        expect(pointers()).toEqual(['script-child-permission']);
+        expect(pointers()).toEqual(['permission-pending-pointer']);
         expect(screen.findAllByType(PermissionPromptCard)).toHaveLength(0);
       } finally {
         await screen.unmount();

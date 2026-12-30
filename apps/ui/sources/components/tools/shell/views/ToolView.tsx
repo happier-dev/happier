@@ -596,8 +596,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             ) : null}
             {matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? (
                 // While it waits, the one full card lives in the composer; the call's card only points to it.
-                <PendingPromptPointer key={request.artifact.id} testID="approval-pending-pointer" inset="card"
-                sessionId={sessionId} requestId={request.artifact.id} />
+                <PendingPromptPointer key={request.artifact.id} testID="approval-pending-pointer" inset="card" />
             ) : (
                 <ApprovalPromptCard
                     key={request.artifact.id}

@@ -56,9 +56,9 @@ it.each(surfaces)('keeps a command that waits for permission open while its comp
     expect(asleep.text).not.toContain('sessionWork.workerFollow.offline');
     expect(asleep.text).not.toContain('approvals.status.canceled');
     // It can be answered while the computer is away, but no longer once its Session was archived.
-    if (surface !== 'group') expect(asleep.text).toContain('status.waitingForYourResponse');
+    if (surface !== 'group') expect(asleep.text).toContain('session.transcriptNavigation.waitingForYou');
     const archived = await renderInactiveSession(surface, 'unreachable', 'Asleep', waitingMessage, 5);
-    expect(archived.text).not.toContain('status.waitingForYourResponse');
+    expect(archived.text).not.toContain('session.transcriptNavigation.waitingForYou');
     expect(asleep.spinners).toBe(0);
 
     const offline = await renderInactiveSession(surface, 'unreachable', undefined, waitingMessage);

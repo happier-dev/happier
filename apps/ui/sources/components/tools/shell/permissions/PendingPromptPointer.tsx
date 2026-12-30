@@ -1,39 +1,58 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { Icon } from '@/components/ui/icons/Icon';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { Text } from '@/components/ui/text/Text';
+import { workStatusGlyphColor } from '@/components/work/status/workStatusTreatment';
 import { t } from '@/text';
-import { useComposerTrayHolds } from './composerTrayHolds';
+
+/** The amber mark of a call that waits for the person; on a transcript row it takes the tool icon's place. */
+export function PendingPromptDot() {
+    const { theme } = useUnistyles();
+    return <View testID="pending-prompt-dot"><StatusDot color={workStatusGlyphColor(theme.colors, 'attention')} size={7} /></View>;
+}
 
 /**
- * A call whose permission or approval is answered elsewhere folds to this one quiet line. While the composer
- * tray right below holds that exact request it reads "Answering below" (lab session-orchestration A1), and the
- * tray has the one set of buttons; otherwise it reads "Waiting for your response". Someone who can't answer it
- * reads "Waiting for approval": nothing waits for them, and nothing below is theirs to answer.
- * `inset` follows the row it sits in: the activity-feed row or the tool card.
+ * A call whose permission or approval is answered elsewhere says so in one amber line, "Waiting for you" (lab
+ * t3-composer-approvals-links-1201 `ca-needrow`); the composer has the one set of buttons. Someone who can't answer
+ * it reads "Waiting for approval": nothing waits for them.
+ * `line` stands at the end of a transcript row, whose icon is the dot; `timeline` and `card` are a line of their own.
  */
 export const PendingPromptPointer = React.memo(function PendingPromptPointer(props: Readonly<{
     testID: string;
-    inset: 'timeline' | 'card';
-    sessionId: string | null | undefined;
-    requestId: string;
+    inset: 'line' | 'timeline' | 'card';
     /** Whether this person can answer it; left out, they can. */
     canAnswer?: boolean;
 }>) {
-    const canAnswer = props.canAnswer !== false;
-    const answersBelow = useComposerTrayHolds(props.sessionId, props.requestId) && canAnswer;
-    return (
-        <View style={props.inset === 'timeline' ? styles.timeline : styles.card}>
-            <ToolOutcomeStatus testID={props.testID}
-                label={answersBelow ? t('tools.askUserQuestion.answeringBelow')
-                    : canAnswer ? t('status.waitingForYourResponse') : t('session.sharing.permissionApprovalsDisabledTitle')}
-                glyph={answersBelow ? 'arrow-down' : 'clock'} tone="quiet" />
+    const { theme } = useUnistyles();
+    const label = t('session.transcriptNavigation.waitingForYou');
+    const content = props.canAnswer === false ? (
+        <ToolOutcomeStatus testID={props.testID} label={t('session.sharing.permissionApprovalsDisabledTitle')} glyph="clock" tone="quiet" />
+    ) : (
+        <View testID={props.testID} accessible accessibilityLabel={label} style={styles.waiting}>
+            {props.inset === 'line' ? null : <PendingPromptDot />}
+            <Text variant="meta" emphasis="medium" style={styles.waitingText} numberOfLines={1}>{label}</Text>
+            {props.inset === 'line' ? <Icon name="caret-right" size={12} color={theme.colors.text.secondary} /> : null}
         </View>
     );
+    return props.inset === 'line' ? content : <View style={props.inset === 'timeline' ? styles.timeline : styles.card}>{content}</View>;
 });
 
 const styles = StyleSheet.create((theme) => ({
+    waiting: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        gap: theme.space.s8,
+        minWidth: 0,
+    },
+    waitingText: {
+        color: theme.colors.state.attention.textForeground,
+        flexShrink: 1,
+    },
     timeline: {
         paddingLeft: theme.space.s24,
         paddingRight: theme.space.s10,

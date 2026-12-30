@@ -281,7 +281,7 @@ describe('ToolTimelineRow (tap action)', () => {
 
         expect(screen.findByTestId('tool-timeline-body')).not.toBeNull();
         expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
-        expect(screen.getTextContent()).not.toContain('status.waitingForYourResponse');
+        expect(screen.getTextContent()).not.toContain('session.transcriptNavigation.waitingForYou');
         expect(screen.getTextContent()).not.toContain('status.actionRequired');
     });
 
@@ -302,7 +302,7 @@ describe('ToolTimelineRow (tap action)', () => {
         });
 
         expect(screen.getTextContent()).toContain('status.actionRequired');
-        expect(screen.getTextContent()).not.toContain('status.waitingForYourResponse');
+        expect(screen.getTextContent()).not.toContain('session.transcriptNavigation.waitingForYou');
     });
 
     it.each(['approved', 'denied', 'canceled'] as const)('leaves an answered or ended plan (%s) to its own card, without a row above it', async status => {

@@ -44,7 +44,7 @@ import {
 import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
+import { PendingPromptDot, PendingPromptPointer } from '../permissions/PendingPromptPointer';
 import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
 import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
@@ -399,8 +399,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const nativeAnswerPermission = statusKind !== 'error' && statusKind !== 'stopped' && !catalogSettledLineShown
         && resolveNativePermissionAnswer(toolForRendering.permission)
         ? toolForRendering.permission : undefined;
-    const headerTerminalStatus = isMachineOffline ? (
-        <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
+    const machineOfflineWord = isMachineOffline ? interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline') : null;
+    const headerTerminalStatus = machineOfflineWord !== null ? (
+        <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={machineOfflineWord} glyph="minus-circle" tone="quiet" />
     ) : nativeAnswerPermission ? (
         <PermissionAnswerOutcomeStatus permission={nativeAnswerPermission} serverId={props.serverId}
             planAnswer={planAnswer} />
@@ -472,18 +473,21 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         canApprovePermissions,
         disabledReason: interaction.permissionDisabledReason,
         showPrompt: asksPermissionHere || answerWaits,
-        composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
     });
+    // While it waits, the one full card lives in the composer; the call's own line only says that it waits.
+    const permissionWaitsElsewhere = !showPermissionPromptsInTranscript && isWaitingForPermission && !answerWaits
+        && shouldShowGenericPermissionPromptForRequest({ toolName: toolForRendering.name, requestKind: toolForRendering.permission?.kind });
+    const approvalWaitsElsewhere = !showPermissionPromptsInTranscript && matchingApprovalRequests.some(request => request.approval.status === 'open');
+    const waitingPointer = !permissionWaitsElsewhere && !approvalWaitsElsewhere ? null
+        : <PendingPromptPointer testID={permissionWaitsElsewhere ? 'permission-pending-pointer' : 'approval-pending-pointer'} inset="line"
+            canAnswer={permissionWaitsElsewhere ? canApprovePermissions : undefined} />;
+    const waitsForPerson = waitingPointer !== null && !(permissionWaitsElsewhere && !canApprovePermissions);
 
     const approvalCards = React.useMemo(() => {
         if (matchingApprovalRequests.length === 0) return null;
         const location = buildApprovalToolCallLocation({ messageId: props.messageId });
         const toolOutput = declinedApprovalShown ? readToolOutputText(toolForRendering) : null;
-        return matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? (
-            // While it waits, the one full card lives in the composer; the call's row only points to it.
-            <PendingPromptPointer key={request.artifact.id} testID="approval-pending-pointer" inset="timeline"
-                sessionId={props.sessionId} requestId={request.artifact.id} />
-        ) : (
+        return matchingApprovalRequests.map((request) => request.approval.status === 'open' && !showPermissionPromptsInTranscript ? null : (
             <ApprovalPromptCard
                 key={request.artifact.id}
                 chrome="inline"
@@ -522,18 +526,21 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         testID: "tool-timeline-row",
         openActionTestID: "tool-timeline-row-open",
         density: density,
-        icon: icon,
+        icon: waitsForPerson ? <PendingPromptDot /> : icon,
         ...resolveToolTimelineHeaderText(headerModel, headerDetailLevel, isBodyVisible && !shouldHideBodyPermanently),
         findRanges: find?.ranges,
         findRevealBlockId: find?.reveal?.blockId,
         subtitleWraps: asksPermissionHere ? 'whole' : readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,
-        statusText: headerStatusText,
+        // The end of the line says it waits for the person; an away computer is then said beside the title.
+        statusText: waitingPointer && machineOfflineWord !== null ? machineOfflineWord : headerStatusText,
         causeText: actionFailure?.summary ?? null,
         onPress: onPress,
-        canOpen: canOpen,
+        // A call that waits for the person ends in its own words; the card that answers it opens the details.
+        canOpen: canOpen && !waitsForPerson,
         onOpen: handleOpen,
         rightElement: headerRightElement,
-        terminalStatus: headerTerminalStatus,
+        terminalStatus: waitingPointer ?? headerTerminalStatus,
+        terminalStatusOnLine: waitingPointer !== null,
         terminalStatusFails: statusKind === 'error',
         revealAction: props.headerAction?.node ?? null,
         revealActionSticky: props.headerAction?.pinned === true,
