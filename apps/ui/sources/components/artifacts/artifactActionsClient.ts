@@ -49,7 +49,7 @@ type SurfaceActionResult<Id extends SurfaceActionId> = z.infer<(typeof SURFACE_O
 type RestoreRevisionInput = ArtifactActionInputV1<'artifact.revisions.restore'>;
 type ArtifactActionOperation = Pick<UiActionOperation, 'confirmed' | 'defaultSessionId' | 'signal' | 'deliverArtifactRevisionHead'>;
 type ArtifactRevisionHead = Parameters<NonNullable<UiActionOperation['deliverArtifactRevisionHead']>>[1];
-type ArtifactHistoryRead = SurfaceActionResult<'artifact.revisions.list'> & Readonly<{ currentRevision?: ArtifactRevisionHead }>;
+export type ArtifactHistoryRead = SurfaceActionResult<'artifact.revisions.list'> & Readonly<{ currentRevision?: ArtifactRevisionHead }>;
 
 function readRecord(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

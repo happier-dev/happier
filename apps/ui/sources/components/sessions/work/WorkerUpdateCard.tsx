@@ -20,7 +20,7 @@ import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
 import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
@@ -140,7 +140,8 @@ const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: Work
 });
 
 /** Opening is a press: the destination owns its read, its access and its failures. False: there was nothing to open. */
-async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId: string, navigate: ((href: string) => void) | null): Promise<boolean> {
+async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId: string, navigate: ((href: string) => void) | null,
+    openArtifact: ReturnType<typeof useArtifactOpener>): Promise<boolean> {
     switch (reference.kind) {
         case 'pull_request':
         case 'preview_url': {
@@ -153,20 +154,20 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
         case 'artifact':
         case 'screenshot':
             // The version that came back, also after somebody has changed the entry.
-            navigate?.(artifactViewRoute(reference.artifactId, { serverId, bodyVersion: reference.bodyVersion }));
-            return navigate !== null;
+            return openArtifact({ artifactId: reference.artifactId, bodyVersion: reference.bodyVersion }, 'title' in reference ? reference.title : undefined);
         case 'check_outcome': return false;
     }
 }
 
 function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean }>) {
-    const { navigate } = useSessionTranscriptSource();
+    const { navigate, sessionId } = useSessionTranscriptSource();
     const { deliverables, serverId, enabled } = props;
+    const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
     const items = React.useMemo(() => deliverables.map((reference, index): WhatCameBackItem => {
         const opens = enabled && Boolean(serverId) && ('url' in reference || navigate !== null);
         return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference,
-            ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate) } : {}) };
-    }), [deliverables, enabled, navigate, serverId]);
+            ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
+    }), [deliverables, enabled, navigate, openArtifact, serverId]);
     return <WhatCameBack testID="worker-deliverables" items={items} serverId={serverId} />;
 }
 

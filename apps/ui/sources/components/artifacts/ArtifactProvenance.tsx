@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { isSafeWorkspaceFilePath } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readReturnedSessionIdV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -34,8 +34,8 @@ export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: str
 }
 
 /** The session and machine names a provenance names, from the store's narrow display projections. */
-function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
-    const sessionId = provenance === null ? returned?.by.sessionId ?? null : 'sessionId' in provenance ? provenance.sessionId : null;
+function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined): Readonly<{ sessionId: string | null; session: string; machine: string | null; named: boolean }> {
+    const sessionId = (provenance && 'sessionId' in provenance ? provenance.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) ?? null : null);
     const source = useSessionDisplayNameSource(sessionId ?? '');
     const homeId = serverId ?? source?.serverId;
     useSessionContentDemand(sessionId && homeId ? [{ sessionId, serverId: homeId }] : [],
@@ -47,6 +47,8 @@ function useProvenanceNames(provenance: Provenance | null, returned: ArtifactRet
     const machines = useMachineDisplayNamesById(machineIds);
     return {
         sessionId,
+        // An agent's work whose conversation isn't known: a list has nothing to say about it.
+        named: !identityVisible || source !== null || !returned || returned.by.kind === 'account',
         session: !identityVisible || (provenance === null && !source) ? t('message.provenanceSession') : source ? getSessionName(source)
             // What an agent gave back came from its work, not from the file it wrote.
             : returned ? t(returned.by.kind === 'workflow_run' ? 'artifacts.browser.provenance.workflowWork' : 'artifacts.browser.provenance.agentWork')
@@ -78,6 +80,7 @@ function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; retu
     const names = useProvenanceNames(props.provenance, props.returned, props.serverId);
     const sessionId = names.sessionId;
     const router = useRouter();
+    if (props.presentation === 'line' && !names.named) return null;
     return <ProvenanceText icon="chat-circle" session={names.session} machine={names.machine}
         presentation={props.presentation} chevron={props.presentation === 'chip' && sessionId !== null} testID={props.testID}
         {...(props.presentation === 'chip' && sessionId ? {

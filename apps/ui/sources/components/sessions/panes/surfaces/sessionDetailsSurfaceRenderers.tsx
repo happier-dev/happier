@@ -5,6 +5,8 @@ import { t } from '@/text';
 
 import { readFileTabChanges, readSessionScmReviewTarget } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { createWorkspaceGalleryDetailsTab, readGalleryDetailsResource } from '@/components/appShell/panes/details/galleryDetailsTab';
+import { createArtifactDetailsTab, readArtifactDetailsResource } from '@/components/artifacts/artifactDetailsTab';
+import { ArtifactDetailsTabView } from '@/components/artifacts/ArtifactDetailsTabView';
 import { SessionGalleryDetailsView } from '@/components/sessions/panes/details/SessionGalleryDetailsView';
 
 import type {
@@ -387,6 +389,28 @@ export function createSessionDetailsSurfaceRenderers(
                             createWorkspaceGalleryDetailsTab({ kind: 'gallery', path }, path.split('/').at(-1) || t('files.projectRoot')),
                             { intent: input.tab.isPreview ? 'preview' : 'pinned' })}
                         onOpenFile={(path) => options.openFileTab(path, 'default')}
+                    />
+                );
+            },
+        },
+        {
+            // What an Agent gave back, beside the conversation it came back to.
+            id: 'session-artifact',
+            owner: 'session',
+            order: 10,
+            canRender: (input) => readArtifactDetailsResource(input.tab.resource) !== null,
+            render: (input) => {
+                const resource = readArtifactDetailsResource(input.tab.resource);
+                if (!resource) return null;
+                return (
+                    <ArtifactDetailsTabView
+                        resource={resource}
+                        title={input.tab.title}
+                        serverId={options.serverId ?? null}
+                        onChooseVersion={(bodyVersion, title) => input.callbacks.replaceTab?.(input.tab.key,
+                            createArtifactDetailsTab({ artifactId: resource.artifactId, bodyVersion }, title),
+                            { intent: input.tab.isPreview ? 'preview' : 'pinned' })}
+                        onClose={() => input.callbacks.closeTab?.(input.tab.key)}
                     />
                 );
             },

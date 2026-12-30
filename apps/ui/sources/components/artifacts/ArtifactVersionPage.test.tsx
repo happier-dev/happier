@@ -30,7 +30,7 @@ import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigation
 
 import { artifactViewRoute } from './artifactViewRoute';
 
-const navigation = vi.hoisted(() => ({ push: vi.fn(), params: {} as Record<string, string> }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), params: {} as Record<string, string>, resetParams: () => {} }));
 // The device's save dialog is an OS boundary.
 const saved = vi.hoisted(() => [] as Array<{ bytes: Uint8Array; fileName: string }>);
 vi.mock('@/sync/runtime/files/saveFileBytes', () => ({
@@ -38,7 +38,9 @@ vi.mock('@/sync/runtime/files/saveFileBytes', () => ({
 }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: navigation, params: () => navigation.params }).module;
+    const mock = createExpoRouterMock({ router: navigation, params: () => navigation.params });
+    navigation.resetParams = mock.resetParams;
+    return mock.module;
 });
 // The native recycler needs a measured viewport to render the chooser's rows.
 vi.mock('@legendapp/list/react-native', async () => {
@@ -63,6 +65,7 @@ afterEach(async () => {
     });
     Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
     navigation.params = {};
+    navigation.resetParams();
     navigation.push.mockReset();
     saved.length = 0;
 });
@@ -73,6 +76,7 @@ const reference = (blobId: string, bytes: Uint8Array) => ({ blobId, mime: 'appli
 /** A Home holding version 3, with version 2 kept unless `keeps` says it was removed. */
 async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof reference>; v3: string | ReturnType<typeof reference>;
     blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean;
+    /** The page draws its own title row, without a navigation bar above it. */ ownTitle?: boolean;
     returns?: Readonly<{ earlier: string; later: string }>;
     render?: (serverId: string) => React.ReactElement;
 }>) {
@@ -99,6 +103,8 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
             paths.push(`${request.method} ${request.path}`);
             if (connection.lost && request.path.startsWith('/v1/artifacts/')) throw new TypeError('Failed to fetch');
             if (request.path === '/v1/artifacts/report') return Response.json(head);
+            if (request.path === '/v1/artifacts/report/revisions') return Response.json({ retentionCount: 10, revisions: [[2, input.v2]].map(([bodyVersion, body]) => (
+                { bodyVersion, body: encodePlainArtifactStoredContent({ body }), createdAt: 2_000, sizeBytes: 10 })) });
             if (request.path === '/v1/artifacts/report/revisions/2' && input.keeps !== false) return Response.json({
                 bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: input.v2 }),
                 ...(retainedSource ? { provenance: retainedSource } : {}), createdAt: 2_000, sizeBytes: 10 });
@@ -123,7 +129,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     const titles: (string | null | undefined)[] = [];
     const publisher = { setTitle: (value: string | null | undefined) => { titles.push(value); }, setPageTitle: () => {} };
     const screen = input.render ? await renderScreenWithHappierUi(input.render(serverId))
-        : await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider>);
+        : await renderScreen(<NavigationTitleChromeProvider showsTitle={input.ownTitle !== true} publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider>);
     return { screen, paths, serverId, connection, titles };
 }
 
@@ -141,6 +147,19 @@ describe('An Artifact opened at the version its link names', () => {
 
         await screen.pressByTestIdAsync('artifact:viewLatest');
         expect(navigation.push).toHaveBeenCalledWith(artifactViewRoute('report', { serverId }));
+        await screen.unmount();
+    });
+
+    it('shows the version chosen in its head in the same place', async () => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
+        await screen.pressByTestIdAsync('artifact:version');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:version:3')).not.toBeNull());
+        expect(screen.findByTestId('artifact:version:2')).not.toBeNull();
+        await screen.pressByTestIdAsync('artifact:version:3');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.getTextContent()).not.toContain('Two customers replied.');
+        expect(navigation.push).not.toHaveBeenCalled();
         await screen.unmount();
     });
 

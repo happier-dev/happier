@@ -10,11 +10,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { PageHeaderCountAction, PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
@@ -52,6 +54,7 @@ import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody }
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
 import { useArtifactVersion, type ArtifactVersionRead } from './useArtifactVersion';
+import { ArtifactVersionChoice } from './ArtifactVersionChoice';
 import { useArtifactDownload } from './useArtifactDownload';
 import { useArtifactBinaryActions } from './ArtifactBinaryBody';
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
@@ -65,6 +68,7 @@ import { ArtifactPassageThreadCardPlaceholder } from './ArtifactPassageThreadCar
 import { clearDocReturn, peekDocReturn, trackDocScroll } from './docThreadReturn';
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/components/ui/popover';
 import type { ScrollView, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 
@@ -85,6 +89,10 @@ export function ArtifactView(props: Readonly<{
     pluginPageSelection?: PluginReviewPageSelection | null;
     /** Opened at exactly this version (`artifactViewRoute(…, { bodyVersion })`); without it, the newest. */
     bodyVersion?: number;
+    /** Shows another version of an opened one in the same place. A pane's own head carries the choice (`ArtifactVersionChoice`). */
+    onChooseVersion?: (bodyVersion: number) => void;
+    /** Told the entry as it stands now once it is read, for a head outside the view. */
+    onOpened?: (latest: DecryptedArtifact) => void;
 }>): React.ReactElement {
     const directReview = Boolean(props.artifact?.isDecrypted && isReviewArtifact(props.artifact));
     // Once an unknown Artifact enters through ArtifactKindView, keep it mounted for this id so
@@ -171,8 +179,16 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
     const read = useArtifactVersion(props.artifactId, props.bodyVersion, props.lifetime);
     const router = useRouter();
     const latestHref = artifactViewRoute(props.artifactId, { serverId: read.lifetime?.scope.serverId });
-    // A pane belongs to the page beside it: that page stays as it is for Back.
-    const viewLatest = () => (props.presentation === 'pane' ? router.pushRetainingCurrent : router.push)(latestHref as never);
+    // A pane shows it in the same place; a page keeps the earlier version for Back.
+    const latestVersion = read.latest?.bodyVersion;
+    const { onOpened } = props;
+    const latest = read.latest;
+    React.useEffect(() => { if (latest) onOpened?.(latest); }, [latest, onOpened]);
+    const viewLatest = () => {
+        if (props.presentation === 'page') router.push(latestHref as never);
+        else if (props.onChooseVersion && latestVersion !== undefined) props.onChooseVersion(latestVersion);
+        else router.pushRetainingCurrent(latestHref as never);
+    };
     const opened = read.latest?.isDecrypted ? read.latest : null;
     // A kind the document reader refuses, and a Review, open where they live.
     const refused = readArtifactKindRefusalHeader(read);
@@ -190,7 +206,7 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
         return props.presentation === 'page'
             ? <><NavigationChromeTitle title={props.artifact?.title || t('artifacts.kind')} />{card}</> : card;
     }
-    return <ArtifactDocumentView {...props} artifact={null} pressed={props.artifact} body={read}
+    return <ArtifactDocumentView {...props} artifact={null} pressed={props.artifact} body={read} latestVersion={latestVersion}
         earlier={read.latest?.bodyVersion !== undefined && read.latest.bodyVersion > props.bodyVersion
             ? { latest: read.latest, bodyVersion: props.bodyVersion, onViewLatest: viewLatest } : null} />;
 }
@@ -213,10 +229,14 @@ function EarlierVersionLine(props: Readonly<{ earlier: EarlierVersion; onCompare
 function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> & Readonly<{
     body: ReturnType<typeof useArtifactBody> | ArtifactVersionRead;
     earlier?: EarlierVersion | null;
+    latestVersion?: number;
     /** The row the app holds for it, which names what was pressed while the read itself has nothing to show. */
     pressed?: DecryptedArtifact | null;
 }>): React.ReactElement {
     const { body } = props;
+    // A result opens at one version; an ordinary document reads as its newest.
+    const openedVersion = props.bodyVersion;
+    const phone = useDeviceType() === 'phone';
     const earlier = props.earlier ?? null;
     const artifact = isArtifactKindRefused(body) ? null : body.result?.artifact ?? props.artifact;
     const [bodyActions, publishBodyActions] = useArtifactBodyActionsHost();
@@ -362,14 +382,30 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         <DocHomeUnreachable serverId={addressedScope?.serverId} />
         {earlier ? <EarlierVersionLine earlier={earlier} onCompare={() => operations.history(undefined, earlier.bodyVersion)} /> : null}
     </>;
+    const actions = { artifact, earlier, operations, collaboration, threadMenuOpen, onThreadMenuOpenChange, addressedScope, bodyActions };
+    // An opened result reads as one: what it is, then who made it, with what can be done pinned under it.
+    const bar = openedVersion !== undefined && (props.presentation === 'pane' || phone)
+        ? <ArtifactActions {...actions} presentation="bar" page={props.presentation === 'page'} /> : null;
+    const madeBy = openedVersion === undefined ? null
+        : <ArtifactMadeBy artifact={artifact} collaboration={collaboration} provenanceAddress={provenanceAddress} />;
     if (props.presentation === 'pane') {
+        if (bar) return (
+            <View style={styles.result}>
+                <ItemList testID="artifact:pane">
+                    <View style={styles.paneColumn}>
+                        <ArtifactFacts artifact={artifact} result collaboration={collaboration} provenanceAddress={provenanceAddress} />
+                        <View style={styles.resultBody}><DocHomeUnreachable serverId={addressedScope?.serverId} />{content}</View>
+                        {madeBy}
+                    </View>
+                </ItemList>
+                {bar}
+            </View>
+        );
         return (
             <ItemList testID="artifact:pane">
                 <View style={styles.paneColumn}>
-                    <ArtifactFacts artifact={artifact} versioned={props.bodyVersion !== undefined} collaboration={collaboration} provenanceAddress={provenanceAddress} />
-                    <ArtifactActions artifact={artifact} earlier={earlier !== null} presentation="pane" operations={operations} collaboration={collaboration}
-                        threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange}
-                        addressedScope={addressedScope} bodyActions={bodyActions} />
+                    <ArtifactFacts artifact={artifact} collaboration={collaboration} provenanceAddress={provenanceAddress} />
+                    <ArtifactActions {...actions} presentation="pane" />
                     <View style={styles.paneRule} />
                     {unreachable}
                     {content}
@@ -377,34 +413,37 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
             </ItemList>
         );
     }
-    return (
+    const page = (
         <ItemList testID="artifact:page" ref={scroller} pageColumn={docColumn ? 'wide' : 'reading'}
             onScroll={onScroll} scrollEventThrottle={64} onContentSizeChange={onContentSizeChange}>
-            <ArtifactPageHeader artifact={artifact} versioned={props.bodyVersion !== undefined} collaboration={collaboration} openThreadList={openThreadList} provenanceAddress={provenanceAddress} />
+            <ArtifactPageHeader artifact={artifact} result={openedVersion !== undefined} collaboration={collaboration} openThreadList={openThreadList} provenanceAddress={provenanceAddress}
+                versionChoice={openedVersion !== undefined && props.onChooseVersion ? <ArtifactVersionChoice artifactId={artifact.id} bodyVersion={openedVersion}
+                    latestVersion={props.latestVersion} home={addressedScope} onChoose={props.onChooseVersion} /> : null} />
             <ItemGroup surface="none">
                 {/* The title keeps the whole column; the artifact's operations sit under its facts, as in the pane. */}
-                <ArtifactActions artifact={artifact} earlier={earlier !== null} presentation="page" operations={operations} collaboration={collaboration}
-                    threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange}
-                        addressedScope={addressedScope} bodyActions={bodyActions} />
-                <View style={styles.paneRule} />
-                {unreachable}
+                {bar ? <DocHomeUnreachable serverId={addressedScope?.serverId} /> : <>
+                    <ArtifactActions {...actions} presentation="page" />
+                    <View style={styles.paneRule} />
+                    {unreachable}
+                </>}
                 <BareSectionContent>{content}</BareSectionContent>
+                {madeBy ? <BareSectionContent>{madeBy}</BareSectionContent> : null}
             </ItemGroup>
         </ItemList>
     );
+    return bar ? <View style={styles.result}>{page}{bar}</View> : page;
 }
 
-function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, versioned: boolean,
+function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, result: boolean,
     openThreadList?: () => void): readonly PageHeaderMetaFact[] {
     const kind = artifactKindFact(classifyArtifactViewKind(artifact), readArtifactCodeLanguage(artifact));
     const audience = collaboration?.audience ?? null;
     // A Doc with collaboration leads with the version being read and ends with who it reaches (K1-R);
     // a fact that is not known yet is left out rather than guessed.
-    const lead: PageHeaderMetaFact = collaboration && collaboration.version !== null
+    // An opened result's version stands in its head.
+    const lead: PageHeaderMetaFact = !result && collaboration && collaboration.version !== null
         ? { key: 'version', text: t('artifacts.browser.facts.version', { n: collaboration.version }), icon: kind.icon }
-        : versioned && artifact.bodyVersion !== undefined
-            ? { key: 'version', text: t('artifacts.browser.facts.version', { n: artifact.bodyVersion }), icon: kind.icon }
-            : { key: 'kind', text: kind.label, icon: kind.icon };
+        : { key: 'kind', text: kind.label, icon: kind.icon };
     // A page snapshot is dated by what it shows, not by when it was filed.
     const header = artifact.rawHeader ?? artifact.header;
     const returned = header == null ? null : readArtifactReturnedV1(header);
@@ -439,8 +478,8 @@ type ArtifactFactsProps = Readonly<{
     artifact: DecryptedArtifact;
     collaboration: DocCollaboration | null;
     provenanceAddress: ArtifactFileProvenanceAddress;
-    /** Opened at a version its link names: the facts lead with it. */
-    versioned: boolean;
+    /** Opened as a result, at one version: its head carries the version, and who made it closes it. */
+    result?: boolean;
 }>;
 
 function ArtifactProvenanceChip(props: ArtifactFactsProps) {
@@ -469,23 +508,38 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps) {
 /** The pane's identity line: where it came from, then its kind and age (the pane band holds the title). */
 function ArtifactFacts(props: ArtifactFactsProps) {
     const styles = stylesheet;
-    const facts = readFacts(props.artifact, props.collaboration, props.versioned);
+    const facts = readFacts(props.artifact, props.collaboration, props.result === true);
     return (
         <View style={styles.facts}>
-            <ArtifactProvenanceChip {...props} />
+            {props.result ? null : <ArtifactProvenanceChip {...props} />}
             <Text style={styles.factLine}>{facts.map((fact) => fact.text).join(' · ')}</Text>
         </View>
     );
 }
 
-function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadList: () => void }>) {
+/** Who made an opened result, and when: the last thing on it (lab agents-at-work, story 2 "Look at one"). */
+function ArtifactMadeBy(props: ArtifactFactsProps) {
+    if (!showsProvenanceChip(props.artifact, props.collaboration)) return null;
+    const header = props.artifact.rawHeader ?? props.artifact.header;
+    const returned = header == null ? null : readArtifactReturnedV1(header);
+    // A file that was copied says from where and when by itself.
+    const made = returned !== null && returned.by.kind !== 'account';
+    return <View style={stylesheet.madeBy} testID="artifact:madeBy">
+        {made ? <Text variant="meta" style={stylesheet.madeByWords}>{t('sessionWork.allResults.madeBy')}</Text> : null}
+        <ArtifactProvenanceChip {...props} />
+        {made ? <Text variant="meta" style={stylesheet.madeByWords}>{formatRelativeTimeShort(returned.at, Date.now())}</Text> : null}
+    </View>;
+}
+
+function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadList: () => void; versionChoice: React.ReactNode }>) {
     return (
         <PageHeader
             testID="artifact:header"
             title={props.artifact.title || t('artifacts.untitled')}
             alwaysShowTitle
-            meta={readFacts(props.artifact, props.collaboration, props.versioned, props.openThreadList)}
-            details={!showsProvenanceChip(props.artifact, props.collaboration) ? undefined : (
+            meta={readFacts(props.artifact, props.collaboration, props.result === true, props.openThreadList)}
+            navigationTrailing={props.versionChoice ?? undefined}
+            details={props.result || !showsProvenanceChip(props.artifact, props.collaboration) ? undefined : (
                 <View style={stylesheet.headerDetails}>
                     <ArtifactProvenanceChip {...props} />
                 </View>
@@ -494,10 +548,15 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
     );
 }
 
-/** Edit and History quiet, Share bordered, rare operations (Delete) behind ⋯ — in the pane and on the page. */
+/**
+ * Edit and History quiet, Share bordered, rare operations (Delete) behind ⋯ — in the pane and on the page. Under an
+ * opened result the same operations stand in a pinned `bar`: the quiet ones as icons, History behind ⋯, Share primary.
+ */
 function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     /** An earlier version is read, compared, downloaded and shared; changing the document starts from the newest one. */
-    earlier: boolean; presentation: 'pane' | 'page'; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
+    earlier: EarlierVersion | null; presentation: 'pane' | 'page' | 'bar';
+    /** The bar of a phone's page is its bottom chrome; a pane's stands inside the pane. */
+    page?: boolean; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
     threadMenuOpen: boolean; onThreadMenuOpenChange: (open: boolean) => void;
     /** A file body's View full screen and Download, quiet beside History. */
     bodyActions: ArtifactBodyActions | null; addressedScope?: ServerAccountScope }>) {
@@ -537,10 +596,53 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         ...(canManage ? [{ id: 'delete', title: t('artifacts.delete'), destructive: true, loading: deleting, testID: 'artifact:delete',
             onSelect: async () => { await remove(); } }] : []),
     ];
+    const bar = props.presentation === 'bar';
+    // Only a text document opens the text editor; a Design, a saved widget or a dashboard is edited where it lives.
+    const edits = opensStudio || canEdit && (!props.addressedScope || opensInArtifactView(artifact)) && classifyArtifactBrowserKind(artifact) !== 'widget'
+        && isArtifactTextDocument(artifact) && (artifact.body === undefined || artifact.body === null || typeof artifact.body === 'string');
+    const edit = () => opensStudio ? openStudio() : router.push(artifactEditRoute(artifact.id, props.addressedScope?.serverId) as never);
+    const openHistory = () => history(props.collaboration?.acceptedVersions);
+    if (bar) {
+        const { earlier } = props;
+        const fullScreen = props.bodyActions?.openFullScreen;
+        const viewer = [
+            ...(fullScreen ? [{ id: 'fullScreen', title: t('files.viewer.viewFullScreen'), testID: 'artifact:fullScreen', icon: 'arrows-out' as const, busy: false, run: fullScreen }] : []),
+            ...(downloads ? [{ id: 'saveCopy', title: t('files.repositoryTree.actions.download'), testID: 'artifact:download', icon: 'download' as const,
+                busy: downloads.downloading, run: downloads.download }] : []),
+        ];
+        const more: PageHeaderMenuAction[] = [
+            // Under an earlier version the bar only says so and leads to the latest; what it can do waits here.
+            ...(earlier && canShare ? [{ id: 'share', title: t('artifacts.browser.actions.share'), testID: 'artifact:share',
+                onSelect: () => share({ kind: 'view', ref: anchorRef }, artifact) }] : []),
+            ...(earlier ? viewer.map(action => ({ id: action.id, title: action.title, testID: action.testID, loading: action.busy, onSelect: () => { void action.run(); } })) : []),
+            ...(earlier ? [{ id: 'compare', title: t('artifacts.browser.history.compareLatest'), testID: 'artifact:compareLatest',
+                onSelect: () => { history(undefined, earlier.bodyVersion); } }] : []),
+            { id: 'history', title: t('artifacts.browser.actions.history'), testID: 'artifact:history', onSelect: () => { openHistory(); } },
+            ...menu,
+        ];
+        return <PagePinnedBar testID="artifact:bar" appearance={props.page ? 'page' : 'embedded'} style={props.page ? undefined : styles.paneBar}>
+            <View ref={anchorRef} collapsable={false} style={styles.bar} testID="artifact:actions">
+                <View style={styles.barStart}>
+                    {earlier ? <Text variant="meta" testID="artifact:earlierVersion" style={styles.madeByWords}>{t('artifacts.browser.history.earlier')}</Text> : null}
+                    {edits ? <IconButton testID="artifact:edit" variant="plain" iconName="pencil-simple" accessibilityLabel={t('artifacts.browser.actions.edit')}
+                        tooltip={t('artifacts.browser.actions.edit')} tooltipPlacement="top" onPress={edit} /> : null}
+                    {earlier ? null : viewer.map(action => <IconButton key={action.id} variant="plain" testID={action.testID} iconName={action.icon} accessibilityLabel={action.title}
+                        tooltip={action.title} tooltipPlacement="top" busy={action.busy} onPress={action.run} />)}
+                    {props.collaboration ? <ArtifactThreadsMenu collaboration={props.collaboration} open={props.threadMenuOpen} onOpenChange={props.onThreadMenuOpenChange} /> : null}
+                </View>
+                <PageHeaderMenu testID="artifact:more" actions={more} />
+                {earlier ? <RoundButton testID="artifact:viewLatest" size={props.page ? 'normal' : 'small'}
+                    title={earlier.latest.bodyVersion === undefined ? t('artifacts.browser.history.viewLatest')
+                        : t('sessionWork.allResults.goToVersion', { n: earlier.latest.bodyVersion })} onPress={earlier.onViewLatest} />
+                    : canShare ? <RoundButton testID="artifact:share" size={props.page ? 'normal' : 'small'} title={t('artifacts.browser.actions.share')}
+                        onPress={(event) => share(resolvePressTriggerAnchor(event), artifact)} /> : null}
+                {network.panel}
+            </View>
+        </PagePinnedBar>;
+    }
     return (
         <View ref={anchorRef} collapsable={false} style={[styles.actions, props.presentation === 'pane' ? styles.paneActions : null]} testID="artifact:actions">
-            {/* Only a text document opens the text editor; a Design, a saved widget or a dashboard is edited where it lives. */}
-            {opensStudio || canEdit && (!props.addressedScope || opensInArtifactView(artifact)) && classifyArtifactBrowserKind(artifact) !== 'widget' && isArtifactTextDocument(artifact) && (artifact.body === undefined || artifact.body === null || typeof artifact.body === 'string') ? (
+            {edits ? (
                 <RoundButton
                     testID="artifact:edit"
                     size="small"
@@ -548,7 +650,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
                     title={t('artifacts.browser.actions.edit')}
                     leading={<Icon name="pencil-simple" size={14} color={theme.colors.text.secondary} />}
                     textStyle={{ color: theme.colors.text.secondary }}
-                    onPress={() => opensStudio ? openStudio() : router.push(artifactEditRoute(artifact.id, props.addressedScope?.serverId) as never)}
+                    onPress={edit}
                 />
             ) : null}
             {props.collaboration ? <ArtifactThreadsMenu collaboration={props.collaboration} open={props.threadMenuOpen} onOpenChange={props.onThreadMenuOpenChange} /> : null}
@@ -559,7 +661,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
                 title={t('artifacts.browser.actions.history')}
                 leading={<Icon name="clock-counter-clockwise" size={14} color={theme.colors.text.secondary} />}
                 textStyle={{ color: theme.colors.text.secondary }}
-                onPress={() => history(props.collaboration?.acceptedVersions)}
+                onPress={openHistory}
             />
             {props.bodyActions?.openFullScreen ? (
                 <RoundButton
@@ -782,6 +884,28 @@ const stylesheet = StyleSheet.create((theme) => ({
     paneActions: {
         marginTop: 14,
     },
+    result: { flex: 1, minHeight: 0, minWidth: 0 },
+    resultBody: { marginTop: theme.space.s12 },
+    // The lab's closing line: a hairline, then the maker on one row.
+    madeBy: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: theme.space.s6,
+        marginTop: theme.space.s20,
+        paddingTop: theme.space.s12,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.subtle,
+    },
+    madeByWords: { color: theme.colors.text.secondary },
+    paneBar: {
+        paddingHorizontal: PANE_TEXT_INSET_PX,
+        paddingVertical: theme.space.s10,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.subtle,
+    },
+    bar: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    barStart: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s4 },
     paneRule: {
         height: 1,
         backgroundColor: theme.colors.border.subtle,

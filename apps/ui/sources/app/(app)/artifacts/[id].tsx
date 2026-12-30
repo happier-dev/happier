@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Redirect, useLocalSearchParams, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
 import { opensInArtifactView, resolveArtifactOpenRoute } from '@/components/artifacts/artifactBrowserModel';
@@ -48,7 +48,8 @@ export default function RouteEntry() { return <WorkspaceRouteEntry Body={Artifac
 /** A kind with its own destination (a board, a workflow, a prompt…) opens there; a document opens here. */
 export function ArtifactDetailContent(props: Readonly<{ id: string; artifact: DecryptedArtifact | null; bodyVersion?: number; focusThreadId?: string; pluginPageSelection?: PluginReviewPageSelection | null;
     lifetime?: ServerAccountScopeLifetime }>): React.ReactElement {
+    const router = useRouter();
     if (props.bodyVersion === undefined && props.artifact && !opensInArtifactView(props.artifact)) return <Redirect href={resolveArtifactOpenRoute(props.artifact) as Href} />;
     return <ArtifactView artifactId={props.id} artifact={props.artifact} presentation="page" bodyVersion={props.bodyVersion} focusThreadId={props.focusThreadId} pluginPageSelection={props.pluginPageSelection}
-        lifetime={props.lifetime} />;
+        onChooseVersion={bodyVersion => router.setParams({ bodyVersion: String(bodyVersion) })} lifetime={props.lifetime} />;
 }

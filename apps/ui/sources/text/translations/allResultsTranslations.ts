@@ -10,6 +10,8 @@ type AllResultsCopy = Readonly<{
     version: string;
     /** Beside the returned version, once a newer one was saved. */
     latest: (params: Readonly<{ n: number }>) => string;
+    /** From an earlier version of an opened result to the newest one. */
+    goToVersion: (params: Readonly<{ n: number }>) => string;
     madeBy: string;
     changed: string;
     emptyTitle: string;
@@ -32,6 +34,7 @@ export const allResultsTranslations = {
         snapshot: 'Snapshot',
         version: 'Version',
         latest: ({ n }) => `Latest: ${n}`,
+        goToVersion: ({ n }) => `Go to version ${n}`,
         madeBy: 'Made by',
         changed: 'Changed',
         emptyTitle: 'No results yet',
@@ -52,6 +55,7 @@ export const allResultsTranslations = {
         snapshot: 'Momentaufnahme',
         version: 'Version',
         latest: ({ n }) => `Neueste: ${n}`,
+        goToVersion: ({ n }) => `Zu Version ${n}`,
         madeBy: 'Erstellt von',
         changed: 'Geändert',
         emptyTitle: 'Noch keine Ergebnisse',
@@ -72,6 +76,7 @@ export const allResultsTranslations = {
         snapshot: 'Instantánea',
         version: 'Versión',
         latest: ({ n }) => `Última: ${n}`,
+        goToVersion: ({ n }) => `Ir a la versión ${n}`,
         madeBy: 'Hecho por',
         changed: 'Cambiado',
         emptyTitle: 'Aún no hay resultados',
@@ -92,6 +97,7 @@ export const allResultsTranslations = {
         snapshot: 'Instantané',
         version: 'Version',
         latest: ({ n }) => `Dernière : ${n}`,
+        goToVersion: ({ n }) => `Aller à la version ${n}`,
         madeBy: 'Fait par',
         changed: 'Modifié',
         emptyTitle: 'Aucun résultat pour l’instant',
@@ -112,6 +118,7 @@ export const allResultsTranslations = {
         snapshot: 'Istantanea',
         version: 'Versione',
         latest: ({ n }) => `Ultima: ${n}`,
+        goToVersion: ({ n }) => `Vai alla versione ${n}`,
         madeBy: 'Creato da',
         changed: 'Modificato',
         emptyTitle: 'Ancora nessun risultato',
@@ -132,6 +139,7 @@ export const allResultsTranslations = {
         snapshot: 'Instantâneo',
         version: 'Versão',
         latest: ({ n }) => `Mais recente: ${n}`,
+        goToVersion: ({ n }) => `Ir para a versão ${n}`,
         madeBy: 'Feito por',
         changed: 'Alterado',
         emptyTitle: 'Ainda não há resultados',
@@ -152,6 +160,7 @@ export const allResultsTranslations = {
         snapshot: 'Instantània',
         version: 'Versió',
         latest: ({ n }) => `Darrera: ${n}`,
+        goToVersion: ({ n }) => `Ves a la versió ${n}`,
         madeBy: 'Fet per',
         changed: 'Canviat',
         emptyTitle: 'Encara no hi ha resultats',
@@ -172,6 +181,7 @@ export const allResultsTranslations = {
         snapshot: 'Migawka',
         version: 'Wersja',
         latest: ({ n }) => `Najnowsza: ${n}`,
+        goToVersion: ({ n }) => `Przejdź do wersji ${n}`,
         madeBy: 'Autor',
         changed: 'Zmieniono',
         emptyTitle: 'Nie ma jeszcze wyników',
@@ -192,6 +202,7 @@ export const allResultsTranslations = {
         snapshot: 'Снимок',
         version: 'Версия',
         latest: ({ n }) => `Последняя: ${n}`,
+        goToVersion: ({ n }) => `К версии ${n}`,
         madeBy: 'Автор',
         changed: 'Изменено',
         emptyTitle: 'Результатов пока нет',
@@ -212,6 +223,7 @@ export const allResultsTranslations = {
         snapshot: 'スナップショット',
         version: 'バージョン',
         latest: ({ n }) => `最新: ${n}`,
+        goToVersion: ({ n }) => `バージョン ${n} を開く`,
         madeBy: '作成者',
         changed: '変更',
         emptyTitle: 'まだ成果はありません',
@@ -232,6 +244,7 @@ export const allResultsTranslations = {
         snapshot: '快照',
         version: '版本',
         latest: ({ n }) => `最新：${n}`,
+        goToVersion: ({ n }) => `前往版本 ${n}`,
         madeBy: '制作者',
         changed: '更改时间',
         emptyTitle: '还没有成果',
@@ -252,6 +265,7 @@ export const allResultsTranslations = {
         snapshot: '快照',
         version: '版本',
         latest: ({ n }) => `最新：${n}`,
+        goToVersion: ({ n }) => `前往版本 ${n}`,
         madeBy: '製作者',
         changed: '變更時間',
         emptyTitle: '還沒有成果',

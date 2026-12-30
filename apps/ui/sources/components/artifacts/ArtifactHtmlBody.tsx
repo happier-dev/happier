@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowDimensions, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { projectArtifactVisualSnapshotWordsV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -55,7 +56,7 @@ export function ArtifactHtmlBody(props: Readonly<{
     // A device that can't draw a page snapshot reads the same facts as words and links.
     const words = React.useMemo(() => preview.phase === 'failed' && preview.snapshot
         ? projectArtifactVisualSnapshotWordsV1(preview.snapshot) : null, [preview]);
-    return <HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name} height={height}
+    return <View style={current?.phase === 'ready' ? styles.page : null}><HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name} height={height}
         state={current?.phase === 'ready' ? current : { phase: current?.phase ?? 'loading' }}
         onError={fail}
         failure={words ? <VisualSnapshotWords words={words} testID="artifact:htmlSnapshotWords" /> : <SurfaceStateCard
@@ -69,5 +70,10 @@ export function ArtifactHtmlBody(props: Readonly<{
         />}
         loading={<SurfaceStateCard
             testID="artifact:htmlPreviewLoading" kind="loading" title={t('common.loading')}
-        />} />;
+        />} /></View>;
 }
+
+const styles = StyleSheet.create(theme => ({
+    // A page is a picture of a screen: it ends where its own edge says, not in the reader around it.
+    page: { borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.subtle, borderRadius: theme.borderRadius.lg, overflow: 'hidden' },
+}));

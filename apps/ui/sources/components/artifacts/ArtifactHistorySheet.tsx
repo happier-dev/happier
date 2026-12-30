@@ -42,6 +42,7 @@ import { opensInArtifactView } from './artifactBrowserModel';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { presentArtifactActionFailure } from './artifactActionFailure';
+import { artifactRevisionFacts } from './artifactRevisionFacts';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 type Revision = Readonly<{ bodyVersion: number; body: ArtifactBodyV1 | null; createdAt: number; sizeBytes: number; provenance?: ArtifactRevisionProvenanceV1; bodySavedBy?: ArtifactBodySavedByV1 }>;
@@ -76,22 +77,6 @@ const RetainedMemoryChanges = React.memo(function RetainedMemoryChanges({ receip
         })}
     </ScrollView>;
 });
-
-function revisionSubtitle(createdAt: number, author: ReturnType<typeof readArtifactHistoryAuthorV1>,
-    restoredFromBodyVersion: number | undefined, acceptedSuggestion: boolean): string {
-    const labels = [formatRelativeTimeShort(createdAt, Date.now())];
-    if (acceptedSuggestion) labels.push(t('artifacts.browser.history.acceptedSuggestion'));
-    switch (author.kind) {
-        case 'agent': labels.push(author.name ? t('artifacts.browser.history.savedByAgentSessionFor', { name: author.name })
-            : t('artifacts.browser.history.savedByAgentSession')); break;
-        case 'you': labels.push(t('artifacts.browser.provenance.savedByYou')); break;
-        case 'member': labels.push(t('artifacts.browser.history.savedByMember', { name: author.name })); break;
-        case 'user': labels.push(t('artifacts.browser.history.savedByUser')); break;
-    }
-    if (restoredFromBodyVersion !== undefined)
-        labels.push(t('artifacts.browser.history.restoredVersion', { n: restoredFromBodyVersion }));
-    return labels.join(' · ');
-}
 
 type HistoryData = Readonly<{
     revisions: readonly Revision[];
@@ -249,7 +234,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const listedRevisions = React.useMemo(() => derivedHistory.earlier.map(revision => ({
         bodyVersion: revision.bodyVersion,
         title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
-        subtitle: revisionSubtitle(revision.createdAt, readArtifactHistoryAuthorV1(writersByVersion.get(revision.bodyVersion), revision),
+        subtitle: artifactRevisionFacts(revision.createdAt, readArtifactHistoryAuthorV1(writersByVersion.get(revision.bodyVersion), revision),
             revision.provenance?.restoredFromBodyVersion, props.acceptedVersions?.has(revision.bodyVersion) === true),
         // A file's row holds only a reference to it; the reference states the file's own size.
         detail: formatAppDataBytes(revision.body && typeof revision.body === 'object' ? revision.body.sizeBytes : revision.sizeBytes, { kind: 'storage' }),
@@ -369,7 +354,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             sideBySide={sideBySide}
             title={t('artifacts.browser.history.versionsLabel')}
             currentTitle={t('artifacts.browser.history.current')}
-            currentSubtitle={artifact ? revisionSubtitle(artifact.updatedAt, currentAuthor, currentProvenance?.restoredFromBodyVersion, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
+            currentSubtitle={artifact ? artifactRevisionFacts(artifact.updatedAt, currentAuthor, currentProvenance?.restoredFromBodyVersion, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
             currentLabel={t('artifacts.browser.history.now')}
             retentionLabel={earlier.length === 0 ? t('artifacts.browser.history.empty') : t('artifacts.browser.history.keeps', { count: history.data.retentionCount })}
             revisions={listedRevisions}

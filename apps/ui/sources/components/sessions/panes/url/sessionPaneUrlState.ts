@@ -42,10 +42,13 @@ import type { WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/works
 import { serializeScmReviewTarget } from '@/utils/url/scmReviewTargetUrl';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 
+import { createArtifactDetailsTab, readArtifactDetailsResource, type ArtifactDetailsResource } from '@/components/artifacts/artifactDetailsTab';
+import { readArtifactBodyVersionRouteParam } from '@/components/artifacts/artifactViewRoute';
 import { createWorkspaceGalleryDetailsTab, readGalleryDetailsResource, type GalleryDetailsResource } from '@/components/appShell/panes/details/galleryDetailsTab';
 
 export type SessionPaneUrlDetailsTarget =
     | GalleryDetailsResource
+    | ArtifactDetailsResource
     | Readonly<{ kind: 'file'; path: string; anchor?: FileTargetAnchor; anchorSource?: ReviewCommentSource; changes?: SessionScmReviewComparison } & WorkspaceFileLinkView>
     | Readonly<{ kind: 'commit'; sha: string }>
     | (Readonly<{ kind: 'scmReview' }> & SessionScmReviewTarget)
@@ -63,7 +66,7 @@ export type SessionPaneUrlDetailsTarget =
 export const SESSION_PANE_URL_PARAM_KEYS = [
     'right', 'bottom', 'details', 'path', 'sha', 'terminalInstanceId', 'terminalPaneInstanceKey', 'discussionId', 'machineId', 'boardItemId',
     'comparison', 'area', 'comparisonId', 'scmResultId', 'scmResultCwd', 'turnId', 'checkpointReceiptId', 'evidence', 'head', 'base', 'baseOid', 'headOid', 'commit', 'parent', 'view', 'explain', 'pullRequest', 'evidenceSessionId',
-    'fileView', 'fileViewer', 'filePosition', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope',
+    'fileView', 'fileViewer', 'filePosition', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope', 'artifactId', 'bodyVersion',
     ...FILE_TARGET_ANCHOR_PARAM_KEYS,
 ] as const;
 export type SessionPaneUrlParamKey = (typeof SESSION_PANE_URL_PARAM_KEYS)[number];
@@ -202,6 +205,10 @@ export function parseSessionPaneUrlState(params: Readonly<Record<string, unknown
         details = readGalleryDetailsResource({ kind: 'gallery', scope: readSingleStringParam(params, 'galleryScope'),
             path: readSingleStringParam(params, 'path'), rootPath: readSingleStringParam(params, 'rootPath') });
     }
+    if (detailsRaw === 'artifact') {
+        details = readArtifactDetailsResource({ kind: 'artifact', artifactId: readSingleStringParam(params, 'artifactId'),
+            bodyVersion: readArtifactBodyVersionRouteParam(readSingleStringParam(params, 'bodyVersion')) });
+    }
     if (detailsRaw === 'commit' && shaRaw) {
         details = { kind: 'commit', sha: shaRaw };
     }
@@ -259,6 +266,11 @@ export function serializeSessionPaneUrlState(state: SessionPaneUrlState): Record
         if (state.details.blame !== undefined) out.blame = state.details.blame ? '1' : '0';
         if (state.details.openAs) out.fileOpenAs = state.details.openAs;
         if (state.details.changes) Object.assign(out, serializeScmReviewTarget({ comparison: state.details.changes }));
+    }
+    if (state.details?.kind === 'artifact') {
+        out.details = 'artifact';
+        out.artifactId = state.details.artifactId;
+        if (state.details.bodyVersion !== undefined) out.bodyVersion = String(state.details.bodyVersion);
     }
     if (state.details?.kind === 'gallery') {
         out.details = 'gallery';
@@ -319,6 +331,7 @@ function readActiveDetailsUrlTarget(
         : null;
 
     if (activeTab.kind === 'gallery') return readGalleryDetailsResource(activeTab.resource);
+    if (activeTab.kind === 'artifact') return readArtifactDetailsResource(activeTab.resource);
 
     if (activeTab.kind === 'file') {
         const path = typeof resource?.path === 'string' ? resource.path : '';
@@ -436,6 +449,9 @@ export function createSessionPaneDetailsTab(
     switch (target.kind) {
         case 'gallery':
             tab = createWorkspaceGalleryDetailsTab(target);
+            break;
+        case 'artifact':
+            tab = createArtifactDetailsTab({ artifactId: target.artifactId, ...(target.bodyVersion === undefined ? {} : { bodyVersion: target.bodyVersion }) });
             break;
         case 'file': {
             const path = target.path;

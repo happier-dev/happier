@@ -145,7 +145,7 @@ export function ResultRow(props: Readonly<{
         <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} livePage={props.livePage}
             size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} problem={problem} />
         <View style={styles.words}>
-            <Text variant="label" style={styles.title}>{title}</Text>
+            <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
             {fact ? <Text testID={problem ? `${testID}:problem` : `${testID}:fact`} variant="body" style={styles.fact}>{fact}</Text> : null}
             {phone ? versionWords : null}
             {props.below}

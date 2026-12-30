@@ -7,6 +7,7 @@ import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifac
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -163,19 +164,18 @@ describe('/projects/results', () => {
         }
     });
 
-    it.each([
-        ['session', 'artifacts.browser.provenance.agentWork'],
-        ['execution_run', 'artifacts.browser.provenance.agentWork'],
-        ['workflow_run', 'artifacts.browser.provenance.workflowWork'],
-    ] as const)('says whose work a result is, not its file name, while the Session of a %s is not known', async (kind, words) => {
-        const header = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', sessionId } } };
+    it.each(['session', 'execution_run', 'workflow_run'] as const)('names the Session a %s worked in, and leaves the place empty while its name is not known', async kind => {
+        const header = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', ...(kind === 'session' ? {} : { sessionId }) } } };
         fixture.inventory = [{ ...document(1, 'Spring sale page', header),
             provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
                 provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
         const page = await openPage({ serverId: serverId(), sessionId });
-        await vi.waitFor(() => expect(page.findHostByTestId(`${row(1)}:by`)).not.toBeNull());
-        expect(textOf(page.findHostByTestId(row(1))!)).toContain(t(words));
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        expect(page.findHostByTestId(`${row(1)}:by`)).toBeNull();
         expect(textOf(page.findHostByTestId(row(1))!)).not.toContain('index.html');
+        await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
+            metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Sale page', updatedAt: 1 } } as never })]); });
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).toContain('Sale page'));
     });
 
     it.each([1440, 390])('keeps the title and the search in place while the rows scroll, at width %i', async width => {
@@ -234,7 +234,11 @@ describe('/projects/results', () => {
         expect(page.getTextContent()).not.toContain(newerBody);
         await vi.waitFor(() => expect(page.findHostByTestId('artifact:viewLatest')).not.toBeNull());
         await page.pressByTestIdAsync('artifact:viewLatest');
-        expect(navigation.pushRetainingCurrent).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(id(1), { serverId: serverId() }));
+        // In the same place: the table, its search and the open pane stay.
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId('results:detail')!)).toContain(newerBody));
+        expect(textOf(page.findHostByTestId('artifact:version')!)).toContain(t('artifacts.browser.history.version', { n: 3 }));
+        expect(page.findHostByTestId('artifact:viewLatest')).toBeNull();
+        expect(navigation.pushRetainingCurrent).not.toHaveBeenCalled();
         expect(navigation.push).not.toHaveBeenCalled();
         await page.pressByTestIdAsync('results:detail.header.close');
         expect(page.findHostByTestId('results:detail')).toBeNull();

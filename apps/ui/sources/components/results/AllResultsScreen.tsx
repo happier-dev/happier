@@ -10,6 +10,7 @@ import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPane
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useIsFocused, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from '@/components/artifacts/ArtifactProvenance';
+import { ArtifactVersionChoice } from '@/components/artifacts/ArtifactVersionChoice';
 import { ArtifactView } from '@/components/artifacts/ArtifactView';
 import { opensInArtifactView, readArtifactProvenance, resolveArtifactOpenRoute } from '@/components/artifacts/artifactBrowserModel';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -91,7 +92,7 @@ export function AllResults(props: Readonly<{
     const phoneBack = usePhonePushedPageBack('results:back');
     const besidePage = useDetailsPaneAvailable();
     const [query, setQuery] = React.useState('');
-    const [openKey, setOpenKey] = React.useState<string | null>(null);
+    const [openedAt, setOpenedAt] = React.useState<Readonly<{ key: string; bodyVersion: number }> | null>(null);
     const listed = React.useMemo(() => {
         const search = query.trim().toLocaleLowerCase();
         return rows.filter(row => !search || present(row).title.toLocaleLowerCase().includes(search))
@@ -100,14 +101,17 @@ export function AllResults(props: Readonly<{
     const rowByKey = React.useMemo(() => new Map(rows.map(row => [row.key, row])), [rows]);
     const open = React.useCallback((key: string | null) => {
         const row = key === null ? undefined : rowByKey.get(key);
-        if (!row) { setOpenKey(null); return; }
+        if (!row) { setOpenedAt(null); return; }
         // The page stays behind whatever opens over it, so Back finds the search, the open result and the scroll.
         if (!opensInArtifactView(row.artifact)) router.pushRetainingCurrent(resolveArtifactOpenRoute(row.artifact, row.serverId) as never);
-        else if (besidePage) setOpenKey(row.key);
+        else if (besidePage) setOpenedAt({ key: row.key, bodyVersion: row.returnedVersion });
         else router.pushRetainingCurrent(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
     }, [besidePage, router, rowByKey]);
-    const close = React.useCallback(() => setOpenKey(null), []);
-    const opened = openKey === null ? null : rowByKey.get(openKey) ?? null;
+    const close = React.useCallback(() => setOpenedAt(null), []);
+    const opened = openedAt === null ? null : rowByKey.get(openedAt.key) ?? null;
+    // The version that came back, until another one is chosen in the head.
+    const shownVersion = openedAt?.bodyVersion ?? opened?.returnedVersion ?? 1;
+    const showVersion = (bodyVersion: number) => { if (opened) setOpenedAt({ key: opened.key, bodyVersion }); };
     const model = useHappierCollection<ReturnedResultRow>({ items: listed, keyOf, openKey: opened?.key ?? null, onOpenChange: open });
     const anatomy = useAllResultsAnatomy(rows);
     const search = React.useMemo(() => rows.length === 0 ? null
@@ -160,13 +164,15 @@ export function AllResults(props: Readonly<{
                 details={opened ? {
                     header: {
                         title: present(opened).title,
-                        actions: <CorePluginUiPresentationScope><DetailsPaneOpenAsPageButton testID="results:detail:openAsPage"
+                        actions: <CorePluginUiPresentationScope>
+                            <ArtifactVersionChoice artifactId={opened.key} bodyVersion={shownVersion} latestVersion={opened.latestVersion} onChoose={showVersion} />
+                            <DetailsPaneOpenAsPageButton testID="results:detail:openAsPage"
                             accessibilityLabel={t('artifacts.browser.openAsPage')}
-                            onPress={() => router.pushRetainingCurrent(artifactViewRoute(opened.key, { serverId: opened.serverId, bodyVersion: opened.returnedVersion }) as never)} />
+                            onPress={() => router.pushRetainingCurrent(artifactViewRoute(opened.key, { serverId: opened.serverId, bodyVersion: shownVersion }) as never)} />
                         </CorePluginUiPresentationScope>,
                     },
                     content: <ArtifactView key={opened.key} artifactId={opened.key} artifact={opened.artifact}
-                        bodyVersion={opened.returnedVersion} presentation="pane" onDeleted={close} />,
+                        bodyVersion={shownVersion} onChooseVersion={showVersion} presentation="pane" onDeleted={close} />,
                 } : null} />
         </View>
     </NavigationBackChromeProvider>;
