@@ -807,6 +807,50 @@ const CLAUDE_2_1_174_FRESH_PLACEHOLDER = [
   '  ← for agents',
 ].join('\n');
 
+describe('Claude menu ownership', () => {
+  it.each([undefined, { x: 1, y: 8 }])('retains the recorded Claude 2.1.170 switch menu without a focused option (cursor %j)', (cursor) => {
+    const state = parseClaudeScreenState([
+      'Claude Code v2.1.170', '',
+      'Reading cached conversation to re-evaluate context window…', '',
+      'Switch model?', '  1. Yes, switch', '  2. No, go back', '', '>',
+    ].join('\n'), cursor ? { cursor } : undefined);
+    expect(state.switchModelDialogVisible).toBe(true);
+    expect(state.visibleDialogSelection).toEqual({
+      kind: 'indexed',
+      options: [
+        { label: 'Yes, switch', shortcut: '1', focused: false },
+        { label: 'No, go back', shortcut: '2', focused: false },
+      ],
+    });
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
+  it.each([undefined, { x: 2, y: 7 }, { x: 9, y: 8 }])('ignores a full transcript quote above the active composer (cursor %j)', (cursor) => {
+    const rows = [
+      '● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back',
+      '', '  ? for shortcuts', '────────────────────', '❯ The draft', '  continues', '────────────────────',
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), cursor ? { cursor } : undefined);
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(state.composerContent).toBe('The draft\ncontinues');
+  });
+
+  it('uses the active chooser heading when a previous menu is still visible', () => {
+    const rows = [
+      '● Claude showed this menu:', '  This session is 18h old.', '  ❯ 1. Resume from summary', '    2. Resume full session',
+      '', '▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔', 'Reset the cache?', '❯ 1. Yes, reset it', '  2. No, go back',
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 2, y: 7 } });
+    expect(state.resumeChoiceDialogVisible).toBe(false);
+    expect(state.unrecognizedConfirmationDialog?.options.map(({ label }) => label)).toEqual([
+      'Yes, reset it', 'No, go back',
+    ]);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+});
+
 describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, footer-less chooser)', () => {
   // Live capture (0.2 session cmu5bmmtf01lxtmqa2v77al95): Claude's startup "Use <model> at <to>
   // effort by default?" nudge renders an unindexed ❯ chooser with NO "Enter to confirm · Esc to
@@ -830,6 +874,20 @@ describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, 
     expect(state.inputBoxInteractive).toBe(false);
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
     expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('effort_change_dialog');
+  });
+
+  it('selects the active effort nudge below a numbered transcript quote', () => {
+    const quote = ['● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back'];
+    const rows = nudge.split('\n');
+    rows.splice(12, 0, ...quote);
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 3, y: 21 + quote.length } });
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.effortChangeDialogTarget).toBe('high');
+    expect(state.visibleDialogSelection?.options.map(({ label }) => label)).toEqual([
+      'Keep xhigh', 'Switch Fable 5.1 to high effort',
+    ]);
+    expect(state.userDraftPresent).toBe(false);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
   });
 
   it('captures a footer-less unindexed chooser with unknown wording as a generic dialog', () => {
@@ -1160,8 +1218,8 @@ describe('parseClaudeScreenState — unrecognized confirmation dialogs (P-B fail
     expect(cursorElsewhere.unrecognizedConfirmationDialogVisible).toBe(true);
 
     const cursorUnavailable = parseClaudeScreenState(screen);
-    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(true);
-    expect(resolveClaudeScreenInFlightSteerVeto(cursorUnavailable)).toBe('unrecognized_confirmation_dialog');
+    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(resolveClaudeScreenInFlightSteerVeto(cursorUnavailable)).toBeNull();
   });
 
   it.each([
@@ -1192,18 +1250,19 @@ describe('parseClaudeScreenState — unrecognized confirmation dialogs (P-B fail
     expect(isSafeWindowForModeCycle(composerOwned)).toBe(!draft);
     expect(resolveClaudeScreenInFlightSteerVeto(composerOwned)).toBe(draft ? 'user_draft' : null);
 
-    for (const state of [
-      parseClaudeScreenState(screen, { cursor: { x: 2, y: 2 } }),
-      parseClaudeScreenState(screen),
-    ]) {
-      expect(state.unrecognizedConfirmationDialogVisible).toBe(true);
-      expect(state.unrecognizedConfirmationDialog?.options).toEqual([
-        { choice: 'option_1', label: 'No, disable external imports' },
-        { choice: 'option_2', label: 'Yes, allow external imports' },
-      ]);
-      expect(isClaudeScreenReadyForInput(state)).toBe(false);
-      expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('unrecognized_confirmation_dialog');
-    }
+    const chooserOwned = parseClaudeScreenState(screen, { cursor: { x: 2, y: 2 } });
+    expect(chooserOwned.unrecognizedConfirmationDialogVisible).toBe(true);
+    expect(chooserOwned.unrecognizedConfirmationDialog?.options).toEqual([
+      { choice: 'option_1', label: 'No, disable external imports' },
+      { choice: 'option_2', label: 'Yes, allow external imports' },
+    ]);
+    expect(resolveClaudeScreenInFlightSteerVeto(chooserOwned)).toBe('unrecognized_confirmation_dialog');
+
+    const cursorUnavailable = parseClaudeScreenState(screen);
+    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(Boolean(draft));
+    expect(cursorUnavailable.visibleDialogSelection).toBeNull();
+    expect(cursorUnavailable.unrecognizedConfirmationDialog).toBeNull();
+    expect(isClaudeScreenReadyForInput(cursorUnavailable)).toBe(!draft);
   });
 
   it('does not let stale incomplete selection-shaped output override a cursor-proven idle DIM suggestion', () => {

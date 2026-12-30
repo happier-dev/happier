@@ -146,14 +146,8 @@ const SWITCH_MODEL_DIALOG = /^[^\S\n]*switch model\?[^\S\n]*$/im;
 const SELECTION_FOCUS_GLYPH_SOURCE = '[>›❯]';
 const OPTIONAL_SELECTION_FOCUS_PREFIX_SOURCE = `(?:${SELECTION_FOCUS_GLYPH_SOURCE}[^\\S\\n]*)?`;
 const RESUME_CHOICE_DIALOG_HEADING = /this session is\b[\s\S]{0,220}\b(?:tokens?|old)\b/i;
-const RESUME_CHOICE_FROM_SUMMARY_OPTION = new RegExp(
-  `(?:^|\\n)[^\\S\\n]*${OPTIONAL_SELECTION_FOCUS_PREFIX_SOURCE}1\\.[^\\n]*\\bResume from summary\\b`,
-  'iu',
-);
-const RESUME_CHOICE_FULL_SESSION_OPTION = new RegExp(
-  `(?:^|\\n)[^\\S\\n]*${OPTIONAL_SELECTION_FOCUS_PREFIX_SOURCE}2\\.[^\\n]*\\bResume full session\\b`,
-  'iu',
-);
+export const RESUME_CHOICE_FROM_SUMMARY_OPTION = /^resume from summary\b/iu;
+export const RESUME_CHOICE_FULL_SESSION_OPTION = /^resume full session\b/iu;
 const SAFEGUARD_PAUSE_DIALOG_HEAD = /\bsession paused\b/i;
 const SAFEGUARD_PAUSE_DIALOG_BODY = /\bsafeguards flagged this message\b/i;
 const SAFEGUARD_PAUSE_SWITCH_OPTION = /\bswitch to\s+(.+?)\s*$/i;
@@ -638,50 +632,22 @@ function resolveVisibleEffort(text: string, confirmation: RegExpExecArray | null
 }
 
 function resolveResumeChoiceDialogOptions(
-  text: string,
-  presentation: ClaudeUnifiedDialogSelectionPresentation | null,
+  heading: string,
+  options: ClaudeUnifiedDialogSelectionPresentation['options'],
 ): readonly ClaudeUnifiedResumeChoiceAnswer[] {
-  const tail = tailLines(text, 30);
-  if (!RESUME_CHOICE_DIALOG_HEADING.test(tail)) return [];
-  const options: ClaudeUnifiedResumeChoiceAnswer[] = [];
-  const labels = presentation?.options.map((option) => option.label) ?? [];
-  if (RESUME_CHOICE_FROM_SUMMARY_OPTION.test(tail) || labels.some((label) => /^resume from summary\b/iu.test(label))) {
-    options.push('resume_from_summary');
-  }
-  if (RESUME_CHOICE_FULL_SESSION_OPTION.test(tail) || labels.some((label) => /^resume full session\b/iu.test(label))) {
-    options.push('resume_full_session');
-  }
-  return options.length === 2 ? options : [];
-}
-
-function readNumberedSelectionLabel(text: string, number: 1 | 2): string | null {
-  const linePattern = new RegExp(
-    `(?:^|\\n)[^\\S\\n]*${OPTIONAL_SELECTION_FOCUS_PREFIX_SOURCE}${number}\\.[^\\n]*`,
-    'u',
-  );
-  const line = linePattern.exec(text)?.[0] ?? null;
-  if (!line) return null;
-  const label = line
-    .replace(/^\n/u, '')
-    .replace(new RegExp(
-      `^[^\\S\\n]*${OPTIONAL_SELECTION_FOCUS_PREFIX_SOURCE}\\d+\\.[^\\S\\n]*`,
-      'u',
-    ), '')
-    .trim();
-  return label.length > 0 ? label : null;
+  if (!RESUME_CHOICE_DIALOG_HEADING.test(heading)) return [];
+  if (!options.some(({ label }) => RESUME_CHOICE_FROM_SUMMARY_OPTION.test(label))
+    || !options.some(({ label }) => RESUME_CHOICE_FULL_SESSION_OPTION.test(label))) return [];
+  return ['resume_from_summary', 'resume_full_session'];
 }
 
 function resolveSafeguardPauseDialogOptions(
-  text: string,
-  presentation: ClaudeUnifiedDialogSelectionPresentation | null,
+  heading: string,
+  options: ClaudeUnifiedDialogSelectionPresentation['options'],
 ): readonly ClaudeUnifiedSafeguardPauseDialogOption[] {
-  const tail = tailLines(text, 30);
-  if (!SAFEGUARD_PAUSE_DIALOG_HEAD.test(tail) || !SAFEGUARD_PAUSE_DIALOG_BODY.test(tail)) return [];
-  const labels = presentation?.options.map((option) => option.label) ?? [];
-  const switchLabel = labels.find((label) => SAFEGUARD_PAUSE_SWITCH_OPTION.test(label))
-    ?? readNumberedSelectionLabel(tail, 1);
-  const retryLabel = labels.find((label) => SAFEGUARD_PAUSE_RETRY_OPTION.test(label))
-    ?? readNumberedSelectionLabel(tail, 2);
+  if (!SAFEGUARD_PAUSE_DIALOG_HEAD.test(heading) || !SAFEGUARD_PAUSE_DIALOG_BODY.test(heading)) return [];
+  const switchLabel = options.find(({ label }) => SAFEGUARD_PAUSE_SWITCH_OPTION.test(label))?.label;
+  const retryLabel = options.find(({ label }) => SAFEGUARD_PAUSE_RETRY_OPTION.test(label))?.label;
   const switchModel = switchLabel ? SAFEGUARD_PAUSE_SWITCH_OPTION.exec(switchLabel)?.[1]?.trim() : null;
   const retryModel = retryLabel ? SAFEGUARD_PAUSE_RETRY_OPTION.exec(retryLabel)?.[1]?.trim() : null;
   if (!switchLabel || !retryLabel || !switchModel || !SAFEGUARD_PAUSE_RETRY_OPTION.test(retryLabel)) return [];
@@ -699,18 +665,24 @@ function isWorkspaceTrustSelection(options: readonly Readonly<{ label: string }>
     && options.some(({ label }) => CLAUDE_WORKSPACE_TRUST_LABELS.reject.test(label));
 }
 
-function resolveGenericNumberedDialog(
-  text: string,
-  minimumOptionCount = 2,
-): Readonly<{
-  dialog: ClaudeUnifiedGenericNumberedDialog;
+type SelectionBlock = Readonly<{
+  end: number;
+  focusedIndex: number | null;
+  heading: readonly string[];
   presentation: ClaudeUnifiedDialogSelectionPresentation;
-}> | null {
-  const lines = text.split('\n');
-  const blocks: Array<Array<{ index: number; number: number; label: string; focused: boolean }>> = [];
-  let current: Array<{ index: number; number: number; label: string; focused: boolean }> = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? '';
+}>;
+
+export const CLAUDE_SWITCH_MODEL_LABELS = {
+  confirm: /^yes\b.*\bswitch\b/iu,
+  cancel: /^(?:no|keep|cancel)\b/iu,
+} as const;
+
+type NumberedOptionRow = Readonly<{ index: number; number: number; label: string; focused: boolean }>;
+
+function readNumberedSelectionBlocks(lines: readonly string[]): SelectionBlock[] {
+  const blocks: NumberedOptionRow[][] = [];
+  let current: NumberedOptionRow[] = [];
+  for (const [index, line] of lines.entries()) {
     const match = NUMBERED_DIALOG_OPTION_LINE.exec(line);
     if (!match?.[1] || !match[2]) {
       if (current.length > 0) blocks.push(current);
@@ -725,130 +697,115 @@ function resolveGenericNumberedDialog(
     });
   }
   if (current.length > 0) blocks.push(current);
-  // Ignore ordinary transcript lists, while keeping competing focused menus ambiguous.
-  // The selected block owns both the options and the cursor.
-  const focusedBlocks = blocks.filter((candidate) => candidate.some((option) => option.focused));
-  if (focusedBlocks.length !== 1) return null;
-  const block = focusedBlocks[0];
-  if (!block || block.length < minimumOptionCount || block.length > 9) return null;
-  if (block.filter((candidate) => candidate.focused).length !== 1) return null;
-  if (block.some((candidate, index) => candidate.number !== index + 1)) return null;
-  if (block.some((candidate) => candidate.label.length < 1 || candidate.label.length > 120)) return null;
-  const normalizedLabels = block.map((candidate) => candidate.label.toLocaleLowerCase());
-  if (new Set(normalizedLabels).size !== normalizedLabels.length) return null;
-  const firstIndex = block[0]?.index ?? -1;
-  const context = lines
-    .slice(Math.max(0, firstIndex - 4), firstIndex)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(-3);
-  if ((context.length === 0 && !isWorkspaceTrustSelection(block)) || context.some((line) => line.length > 160)) return null;
+
+  const candidates: SelectionBlock[] = [];
+  for (const block of blocks) {
+    if (block.length > 9 || block.some((option, index) => option.number !== index + 1)) continue;
+    const focused = block.filter((option) => option.focused);
+    if (focused.length > 1 || !hasValidSelectionLabels(block)) continue;
+    const start = block[0]!.index;
+    const end = block.at(-1)!.index;
+    const heading = readMenuHeading(lines, start);
+    // The recorded 2.1.170 switch used an unfocused indexed menu between the cache status
+    // and a bare prompt glyph. Retain that known layout without promoting other unfocused lists.
+    const followingRows = lines.slice(end + 1);
+    const legacyPrompt = focused.length === 0
+      && block.length === 2
+      && heading.at(-2) === 'Reading cached conversation to re-evaluate context window…'
+      && SWITCH_MODEL_DIALOG.test(heading.at(-1) ?? '')
+      && CLAUDE_SWITCH_MODEL_LABELS.confirm.test(block[0]!.label)
+      && CLAUDE_SWITCH_MODEL_LABELS.cancel.test(block[1]!.label)
+      && followingRows.filter((line) => line.trim()).join('\n').trim() === '>';
+    if (focused.length === 0 && !legacyPrompt) continue;
+    candidates.push({
+      end: legacyPrompt ? end + 1 + followingRows.findIndex((line) => line.trim() === '>') : end,
+      heading,
+      focusedIndex: focused[0]?.index ?? null,
+      presentation: {
+        kind: 'indexed',
+        options: block.map(({ label, number, focused }) => ({ label, shortcut: String(number), focused })),
+      },
+    });
+  }
+  return candidates;
+}
+
+function hasValidSelectionLabels(options: readonly Readonly<{ label: string }>[]): boolean {
+  return options.every(({ label }) => label.length > 0 && label.length <= 120)
+    && new Set(options.map(({ label }) => label.toLocaleLowerCase())).size === options.length;
+}
+
+const UPPER_BLOCK_RULE = /^\s*▔+\s*$/u;
+
+/**
+ * Rows that can title the menu starting at `menuStart`. Claude draws a dialog under a rule, so rows above
+ * the nearest rule or earlier menu are transcript, which can quote another dialog's title.
+ */
+function readMenuHeading(lines: readonly string[], menuStart: number): string[] {
+  let headingStart = menuStart;
+  while (headingStart > 0) {
+    const line = lines[headingStart - 1]!;
+    if (isSelectionBoundary(line) || FOCUSED_UNINDEXED_SELECTION_LINE.test(line)) break;
+    headingStart -= 1;
+  }
+  return lines.slice(headingStart, menuStart).map((line) => line.trim()).filter(Boolean);
+}
+
+function isSelectionBoundary(line: string): boolean {
+  return COMPOSER_BORDER_LINE.test(line) || UPPER_BLOCK_RULE.test(line)
+    || NUMBERED_DIALOG_OPTION_LINE.test(line) || SELECTION_CONFIRM_HINT.test(line);
+}
+
+function readFocusedSelectionBlocks(lines: readonly string[]): SelectionBlock[] {
+  const candidates: SelectionBlock[] = [];
+  for (const [focusedIndex, line] of lines.entries()) {
+    const label = FOCUSED_UNINDEXED_SELECTION_LINE.exec(line)?.[1];
+    if (!label || NUMBERED_DIALOG_OPTION_LINE.test(line)) continue;
+    const glyphColumn = line.search(new RegExp(SELECTION_FOCUS_GLYPH_SOURCE, 'u'));
+    const isSiblingOption = (row: string) => row.search(/\S/u) > glyphColumn && !isSelectionBoundary(row);
+    let start = focusedIndex;
+    let end = focusedIndex;
+    while (start > 0 && isSiblingOption(lines[start - 1]!)) start -= 1;
+    while (end + 1 < lines.length && isSiblingOption(lines[end + 1]!)) end += 1;
+    const block = lines.slice(start, end + 1);
+    if (block.length < 2 || block.length > 9) continue;
+    if (block.some((row, index) => start + index !== focusedIndex && FOCUSED_UNINDEXED_SELECTION_LINE.test(row))) continue;
+    const options = block.map((row, index) => {
+      const focused = start + index === focusedIndex;
+      return { label: (focused ? label : row).trim(), focused };
+    });
+    if (!hasValidSelectionLabels(options)) continue;
+    const below = lines.slice(end + 1);
+    // Claude 2.1.274's effort nudge has no footer. Its indented options hide the composer.
+    // A clipped trust chooser can also lose its footer, with focus at any column.
+    const newerPrompt = below.some((row) => FOCUSED_SELECTION_LINE.test(row) || COMPOSER_LINE.test(row));
+    const footerless = !newerPrompt && (
+      isWorkspaceTrustSelection(options) || (glyphColumn > 0 && !block.some((row) => /[│|]/u.test(row)))
+    );
+    if (!SELECTION_CONFIRM_HINT.test(below.find((row) => row.trim()) ?? '') && !footerless) continue;
+    candidates.push({
+      end, focusedIndex,
+      heading: readMenuHeading(lines, start),
+      presentation: { kind: 'focused', options },
+    });
+  }
+  return candidates;
+}
+
+function describeSelectionBlock(block: SelectionBlock): ClaudeUnifiedGenericNumberedDialog | null {
+  const context = block.heading.slice(-3);
+  const indexed = block.presentation.kind === 'indexed';
+  if ((context.length === 0 && (!indexed || !isWorkspaceTrustSelection(block.presentation.options)))
+    || context.some((line) => line.length > 160)) return null;
+  const options = block.presentation.options.map(({ label, shortcut }, index) => ({
+    choice: shortcut ?? `option_${index + 1}`,
+    label,
+  }));
   const signature = JSON.stringify({
     context,
-    options: block.map((candidate) => ({ number: candidate.number, label: candidate.label })),
+    options: indexed ? options.map(({ choice, label }) => ({ number: Number(choice), label })) : options,
   });
-  if (signature.length > 1_024) return null;
-  return {
-    dialog: {
-      context,
-      options: block.map((candidate) => ({ choice: String(candidate.number), label: candidate.label })),
-      signature,
-    },
-    presentation: {
-      kind: 'indexed',
-      options: block.map((candidate) => ({
-        label: candidate.label, shortcut: String(candidate.number), focused: candidate.focused,
-      })),
-    },
-  };
-}
-
-type FocusedSelectionBlock = Readonly<{
-  start: number;
-  options: ClaudeUnifiedDialogSelectionPresentation['options'];
-}>;
-
-// A chooser Claude renders without the "Enter to confirm · Esc to cancel" footer (2.1.274 effort
-// nudge) is still distinguishable from the composer by shape: the composer is rule-boxed
-// (`────` directly above and below its `❯`) and is the last prompt glyph on screen, while a chooser
-// indents its focused row, lists its adjacent sibling options and hides the composer.
-function isFooterlessChooserBlock(lines: readonly string[], start: number, end: number, focusedIndex: number): boolean {
-  const glyphColumn = (lines[focusedIndex] ?? '').search(new RegExp(SELECTION_FOCUS_GLYPH_SOURCE, 'u'));
-  if (glyphColumn < 1) return false;
-  for (let index = start; index <= end; index += 1) {
-    const line = lines[index] ?? '';
-    if (COMPOSER_BORDER_LINE.test(line) || /[\u2502|]/u.test(line)) return false;
-    if (index !== focusedIndex && line.search(/\S/u) <= glyphColumn) return false;
-  }
-  return !lines.slice(end + 1).some((line) => FOCUSED_SELECTION_LINE.test(line) || COMPOSER_LINE.test(line));
-}
-
-function resolveFocusedSelectionBlock(text: string): FocusedSelectionBlock | null {
-  const lines = text.split('\n');
-  const focusedIndexes = lines.flatMap((line, index) => (
-    FOCUSED_UNINDEXED_SELECTION_LINE.test(line) ? [index] : []
-  ));
-  if (focusedIndexes.length !== 1) return null;
-  const focusedIndex = focusedIndexes[0]!;
-  let start = focusedIndex;
-  let end = focusedIndex;
-  while (start > 0 && (lines[start - 1] ?? '').trim().length > 0) start -= 1;
-  while (end + 1 < lines.length && (lines[end + 1] ?? '').trim().length > 0) end += 1;
-  const block = lines.slice(start, end + 1);
-  if (block.length < 2 || block.length > 9) return null;
-  const options = block.map((line, index) => {
-    const focused = start + index === focusedIndex;
-    return {
-      label: focused
-        ? (FOCUSED_UNINDEXED_SELECTION_LINE.exec(line)?.[1] ?? '').trim()
-        : line.trim(),
-      focused,
-    };
-  });
-  if (options.some((option) => option.label.length < 1 || option.label.length > 120)) return null;
-  const normalizedLabels = options.map((option) => option.label.toLocaleLowerCase());
-  if (new Set(normalizedLabels).size !== normalizedLabels.length) return null;
-  // A cropped trust chooser can lose its heading and footer. Only its exact pair of choices
-  // can identify that chooser when focus is on either row and no newer prompt is visible.
-  const croppedTrust = isWorkspaceTrustSelection(options)
-    && !lines.slice(end + 1).some((line) => FOCUSED_SELECTION_LINE.test(line) || COMPOSER_LINE.test(line));
-  if (!SELECTION_CONFIRM_HINT.test(text) && !croppedTrust && !isFooterlessChooserBlock(lines, start, end, focusedIndex)) return null;
-  return { start, options };
-}
-
-function resolveGenericSelectionDialog(
-  text: string,
-  numbered: ClaudeUnifiedGenericNumberedDialog | null,
-  presentation: ClaudeUnifiedDialogSelectionPresentation | null,
-): ClaudeUnifiedGenericNumberedDialog | null {
-  if (numbered) return numbered;
-  if (presentation?.kind !== 'focused') return null;
-  const focused = resolveFocusedSelectionBlock(text);
-  if (!focused) return null;
-  const lines = text.split('\n');
-  const context = lines
-    .slice(Math.max(0, focused.start - 4), focused.start)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(-3);
-  if (context.length === 0 || context.some((line) => line.length > 160)) return null;
-  const options = focused.options.map((candidate, index) => ({
-    choice: `option_${index + 1}`,
-    label: candidate.label,
-  }));
-  const signature = JSON.stringify({ context, options });
-  if (signature.length > 1_024) return null;
-  return { context, options, signature };
-}
-
-function resolveDialogSelectionPresentation(
-  text: string,
-  numbered: ReturnType<typeof resolveGenericNumberedDialog>,
-): ClaudeUnifiedDialogSelectionPresentation | null {
-  if (numbered) return numbered.presentation;
-
-  const focused = resolveFocusedSelectionBlock(text);
-  return focused ? { kind: 'focused', options: focused.options } : null;
+  return signature.length <= 1_024 ? { context, options, signature } : null;
 }
 
 function resolveSecurityNotesContinuation(text: string): ClaudeUnifiedGenericNumberedDialog | null {
@@ -882,28 +839,63 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     : null;
   // Keep earlier draft rows out of chooser parsing too, while preserving screen line positions.
   const selectionText = blankDraftRows(text, draftRanges);
-  const selectionTail = selectionText === text ? visibleTail : tailLines(selectionText, 30);
-  const clippedWorkspaceTrustExit = CLIPPED_WORKSPACE_TRUST_EXIT_CONFIRMATION.test(selectionTail);
-  const numberedDialogCandidate = resolveGenericNumberedDialog(selectionTail, 1);
-  const selectionCandidate = resolveDialogSelectionPresentation(selectionTail, numberedDialogCandidate);
-  const usageLimitSemanticMatch = USAGE_LIMIT_DIALOG_HEADING.test(visibleTail)
-    && selectionCandidate !== null
+  const selectionLines = selectionText.split('\n').slice(-30);
+  const selectionTail = selectionLines.join('\n');
+  const selectionTailStart = lineIndexAt(selectionText, selectionText.length) + 1 - selectionLines.length;
+  const cursorLine = context?.cursor ? context.cursor.y - selectionTailStart : null;
+  const rewindSelectionVisible = REWIND_SELECTION.test(visibleTail);
+  const parsedComposer = activeScrolledMatch
+    ? readScrolledComposerState(text, activeScrolledMatch, context)
+    : readComposerState(text, rawText, composer, context);
+  const composerStart = activeScrolledMatch?.index ?? lastComposerMatch?.index ?? null;
+  const composerEnd = activeScrolledMatch
+    ? activeScrolledMatch.index + activeScrolledMatch[0].length
+    : composer?.framedContinuation?.closingRuleIndex ?? null;
+  const composerStartLine = composerStart === null ? null : lineIndexAt(text, composerStart) - selectionTailStart;
+  const composerEndLine = composerEnd === null ? null : lineIndexAt(text, composerEnd) - selectionTailStart;
+  const composerOwnsInput = parsedComposer.cursorRelation !== null
+    || (composerStartLine !== null && composerEndLine !== null
+      && (cursorLine === null || (cursorLine > composerStartLine && cursorLine < composerEndLine)));
+  const ambiguousComposerEndLine = cursorLine === null && isPlainComposerCaptureAmbiguous({
+    rawText,
+    screen: { composerContent: parsedComposer.content, composerCursorRelation: parsedComposer.cursorRelation },
+  }) ? composerEndLine : null;
+  // The cursor or complete frame can prove a composer. A bare prompt glyph can also be a focused
+  // option, so only a verified frame excludes a block on that same row.
+  const selectionStart = composerOwnsInput && ambiguousComposerEndLine === null ? (composerEndLine ?? composerStartLine) : null;
+  const choices = [
+    ...readNumberedSelectionBlocks(selectionLines),
+    ...readFocusedSelectionBlocks(selectionLines),
+  ].filter((block) => (selectionStart === null || block.end >= selectionStart)
+    && !(focusedSlashSuggestion && block.presentation.options.some(({ label, focused }) => (
+      focused && FOCUSED_SLASH_SUGGESTION.test(label)
+    ))));
+  const isUsageLimit = (block: SelectionBlock) => USAGE_LIMIT_DIALOG_HEADING.test(block.heading.join('\n'))
     && (
-      selectionCandidate.options.some((option) => USAGE_LIMIT_WAIT_OPTION.test(option.label))
+      block.presentation.options.some((option) => USAGE_LIMIT_WAIT_OPTION.test(option.label))
       || (
-        selectionCandidate.options.some((option) => /^stop$/i.test(option.label))
-        && selectionCandidate.options.some((option) => USAGE_LIMIT_AUTOMATIC_OPTION.test(option.label))
+        block.presentation.options.some((option) => /^stop$/i.test(option.label))
+        && block.presentation.options.some((option) => USAGE_LIMIT_AUTOMATIC_OPTION.test(option.label))
       )
     );
-  const numberedDialog = numberedDialogCandidate
-    && (usageLimitSemanticMatch || numberedDialogCandidate.dialog.options.length >= 2)
-    ? numberedDialogCandidate
-    : null;
-  const visibleNumberedDialog = numberedDialog?.dialog ?? null;
-  const visibleDialogSelection = numberedDialogCandidate && !numberedDialog
-    ? resolveDialogSelectionPresentation(selectionTail, null)
-    : selectionCandidate;
-  const rewindSelectionVisible = REWIND_SELECTION.test(visibleTail);
+  const eligible = choices.filter((block) => {
+    const heading = block.heading.join('\n');
+    return block.presentation.kind === 'focused' || block.presentation.options.length >= 2
+      || isUsageLimit(block) || SWITCH_MODEL_DIALOG.test(heading) || PERMISSION_PROMPT.test(heading);
+  });
+  // Both encodings share the same ownership decision. A cursor can disambiguate competing blocks,
+  // but a focus glyph alone is not proof that one of several visible menus owns the keyboard.
+  const selection = (cursorLine === null ? undefined : eligible.find((block) => block.focusedIndex === cursorLine))
+    ?? (eligible.length === 1 ? eligible[0] : undefined);
+  // An unstyled, populated frame without a cursor can leave the foreground uncertain.
+  // Keep the input veto without presenting the older menu as answerable.
+  const activeSelection = ambiguousComposerEndLine !== null && selection && selection.end < ambiguousComposerEndLine
+    ? undefined
+    : selection;
+  const visibleDialogSelection = activeSelection?.presentation ?? null;
+  const selectionDialog = activeSelection ? describeSelectionBlock(activeSelection) : null;
+  const visibleNumberedDialog = visibleDialogSelection?.kind === 'indexed' ? selectionDialog : null;
+  const clippedWorkspaceTrustExit = CLIPPED_WORKSPACE_TRUST_EXIT_CONFIRMATION.test(selectionTail);
   // A notice above the current composer belongs to transcript history, not the active footer.
   const currentFooter = activeScrolledMatch
     ? text.slice(activeScrolledMatch.index + activeScrolledMatch[0].length)
@@ -912,60 +904,47 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     : visibleTail;
   const usageLimitWaitVisible = USAGE_LIMIT_WAIT_FOOTER.test(currentFooter);
 
-  // Dialog titles only classify a visible chooser. A quoted title in the transcript is ordinary text.
-  const switchModelDialogVisible = selectionCandidate !== null && SWITCH_MODEL_DIALOG.test(selectionTail);
-  const usageLimitDialogVisible = usageLimitSemanticMatch && visibleDialogSelection !== null;
-  const resumeChoiceDialogOptions = resolveResumeChoiceDialogOptions(text, visibleDialogSelection);
-  const resumeChoiceDialogVisible = resumeChoiceDialogOptions.length === 2;
-  const safeguardPauseDialogOptions = resolveSafeguardPauseDialogOptions(text, visibleDialogSelection);
+  const titleText = activeSelection?.heading.join('\n') ?? '';
+  const options = visibleDialogSelection?.options ?? [];
+  const usageLimitDialogVisible = activeSelection !== undefined && isUsageLimit(activeSelection);
+  const resumeChoiceDialogOptions = resolveResumeChoiceDialogOptions(titleText, options);
+  const resumeChoiceDialogVisible = resumeChoiceDialogOptions.length > 0;
+  const safeguardPauseDialogOptions = resolveSafeguardPauseDialogOptions(titleText, options);
   const safeguardPauseDialogVisible = safeguardPauseDialogOptions.length > 0;
-  const effortChangeDialogVisible = selectionCandidate !== null
-    && (EFFORT_CHANGE_DIALOG.test(selectionTail) || EFFORT_DEFAULT_NUDGE_DIALOG.test(selectionTail));
+  const switchModelDialogVisible = SWITCH_MODEL_DIALOG.test(titleText);
+  const effortChangeDialogVisible = EFFORT_CHANGE_DIALOG.test(titleText) || EFFORT_DEFAULT_NUDGE_DIALOG.test(titleText);
   const effortChangeDialogTarget = effortChangeDialogVisible
-    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(selectionTail)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(selectionTail)?.[1])?.toLowerCase() ?? null)
+    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(titleText)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(titleText)?.[1])?.toLowerCase() ?? null)
     : null;
   const trustFolderPromptVisible = !clippedWorkspaceTrustExit
     && (TRUST_FOLDER_PROMPT.test(selectionTail) || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? []));
   const permissionPromptVisible = !trustFolderPromptVisible
-    && ((selectionCandidate !== null && PERMISSION_PROMPT.test(selectionTail)) || parseClaudeNativePermissionScreen(text) !== null);
+    && ((activeSelection !== undefined && PERMISSION_PROMPT.test(titleText)) || parseClaudeNativePermissionScreen(text) !== null);
   const permissionEditorOpen = PERMISSION_EDITOR_HEADER.test(selectionTail);
   const queuedMessageBannerVisible = QUEUED_MESSAGE_BANNER.test(text);
   const generating = ESC_TO_INTERRUPT.test(currentFooter) || GENERATING_SPINNER_LINE.test(selectionText) || queuedMessageBannerVisible;
 
-  const composerState = rewindSelectionVisible
+  const composerState = rewindSelectionVisible || visibleDialogSelection?.kind === 'focused'
     ? { content: null, shellContent: null, cursorRelation: null }
-    : activeScrolledMatch
-      ? readScrolledComposerState(text, activeScrolledMatch, context)
-      : readComposerState(text, rawText, composer, context);
+    : parsedComposer;
   const composerContent = composerState.content;
   const hasComposer = composerContent !== null;
-  // A host cursor on the parsed composer is direct evidence that the composer, not an older
-  // selection-shaped transcript row elsewhere in the pane, owns keyboard input. A focused
-  // unindexed chooser uses the same glyph and may put the terminal cursor on that option
-  // (Claude 2.1.296 onboarding). A border immediately above the cursor-proven composer
-  // distinguishes it from that chooser row, including when stale chooser output is visible.
-  const composerHasLeadingBorder = activeScrolledMatch !== null || (lastComposerMatch !== null
-    && hasComposerLeadingBorder(text, lastComposerMatch));
-  const activeComposerOwnsInput = hasComposer && composerState.cursorRelation !== null
-    && (visibleDialogSelection?.kind !== 'focused' || composerHasLeadingBorder);
+  const activeComposerOwnsInput = selectionStart !== null && activeSelection === undefined;
   const modelPickerVisible = !activeComposerOwnsInput && MODEL_PICKER.test(selectionTail);
   const composerHasSlash = hasComposer && composerContent.startsWith('/');
   const slashPickerOpen = composerHasSlash
     && (SLASH_SUGGESTION_LINE.test(text) || focusedSlashSuggestion);
   const userDraftPresent = hasComposer
     && composerContent.length > 0
-    && !composerHasSlash
-    && (activeComposerOwnsInput || visibleDialogSelection?.kind !== 'focused');
+    && !composerHasSlash;
 
-  // Known matchers already establish the dialog class, so bind their mutable visible context/options
-  // from the active tail instead of unrelated numbered scrollback. Unknown dialogs remain stricter:
-  // their generic answer path requires exactly one bounded, unambiguous selection block.
   const nativeQuestionPresentation = parseClaudeNativeQuestionScreen(text);
   const autoModeSafetyDialogVisible = /^\s*Auto mode can't check actions in this session\s*$/imu.test(selectionText)
     && /enter to stay in auto mode \u00b7 shift\+tab to leave for accept edits mode and stop \u00b7 esc to cancel/iu.test(selectionTail);
   const unrecognizedConfirmationDialogVisible = autoModeSafetyDialogVisible || clippedWorkspaceTrustExit || securityNotesContinuation !== null || (
-    (NUMBERED_SELECTION_OPTION.test(selectionText) || visibleDialogSelection?.kind === 'focused')
-    && !activeComposerOwnsInput
+    (choices.length > 0 || NUMBERED_SELECTION_OPTION.test(
+      selectionStart === null ? selectionText : selectionLines.slice(Math.max(0, selectionStart)).join('\n'),
+    ))
     && !switchModelDialogVisible
     && !usageLimitDialogVisible
     && !resumeChoiceDialogVisible
@@ -976,7 +955,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     && !permissionEditorOpen
     && nativeQuestionPresentation === null);
   const unrecognizedConfirmationDialog = unrecognizedConfirmationDialogVisible && !clippedWorkspaceTrustExit && !autoModeSafetyDialogVisible
-    ? securityNotesContinuation ?? resolveGenericSelectionDialog(selectionTail, visibleNumberedDialog, visibleDialogSelection)
+    ? securityNotesContinuation ?? selectionDialog
     : null;
 
   const anyDialog =
