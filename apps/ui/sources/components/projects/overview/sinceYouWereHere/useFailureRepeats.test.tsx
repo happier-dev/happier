@@ -37,7 +37,7 @@ const requests: [string, Record<string, unknown>][] = [];
 let activeRuns: ReturnType<typeof createWorkflowRunSummaryFixture>[] = [];
 let attentionRuns: typeof activeRuns = [];
 let sessionRows: V2SessionRecord[] = [];
-let workspaceRefs: Parameters<typeof applyProjectAccountRowsFixture>[1]['workspaceRefs'];
+let workspaceRefs: NonNullable<Parameters<typeof applyProjectAccountRowsFixture>[1]>['workspaceRefs'];
 
 await initializeRealAppRuntimeForTests();
 
@@ -141,14 +141,13 @@ describe('Do it now on what didn’t work', () => {
         sessionRows = [{ ...createPlainSessionByIdResponseFixture(step).session, origin: step.origin }];
         storage.setState({
             isDataReady: true,
-            personalSessionListMembershipByServerId: { [serverId]: [step.id] },
             sessionListRowsByServerId: { [serverId]: { [step.id]: buildSessionListRenderableFromSession(step) } },
             ordinarySessionListMembershipByServerId: { [serverId]: [step.id] },
         });
         const hook = await renderHook(() => {
             const project = useProjectSinceYouWereHere({ workspaceRef, enabled: true });
             return { project, repeat: useFailureRepeats(project.didntWork, () => {}, true) };
-        }, { wrapper: InboxWorkProjectionBoundary });
+        }, { wrapper: ({ children }) => <InboxWorkProjectionBoundary>{children}</InboxWorkProjectionBoundary> });
         try {
             await vi.waitFor(() => expect(hook.getCurrent().project.didntWork).toMatchObject([
                 { kind: 'session', entry: { candidate: { sessionId: step.id } } },

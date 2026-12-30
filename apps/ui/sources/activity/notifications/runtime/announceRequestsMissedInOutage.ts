@@ -1,4 +1,3 @@
-import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readPendingNavigationDetailsBySessionId } from '@/sync/ops/sessionPendingNavigationDetails';
@@ -34,7 +33,9 @@ export async function announceRequestsMissedInOutage(input: Readonly<{
             if (!nothingWaited && (request.createdAt ?? 0) < input.sinceMs) continue;
             notifyActivityAgentRequest({
                 address: { serverId: scope.serverId, sessionId }, requestId: request.id, requestKind: request.kind,
-                toolName: request.tool, toolArgs: request.arguments, ...pendingRequestOccurrenceFacts(request),
+                toolName: request.tool, toolArgs: request.arguments,
+                ...(request.turnId ? { turnId: request.turnId } : {}),
+                ...(request.createdAt == null ? {} : { requestCreatedAt: request.createdAt }),
             });
         }
     }
