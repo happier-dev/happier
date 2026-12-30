@@ -9,7 +9,8 @@ import { REQUESTER_MACHINE_NOTICE_PREFIX, requesterMachineNoticeKey } from '@hap
 import { dispatchKvBatchUpdate, dispatchKvFeedChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { observeRequesterMachineNotices } from './requesterMachineNotice';
 
-vi.mock('@/components/machines/managed/requesterDisclosureNotice', () => ({
+vi.mock('@/components/machines/managed/requesterDisclosureNotice', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/machines/managed/requesterDisclosureNotice')>(),
     presentRequesterMachineNotice: vi.fn(),
 }));
 

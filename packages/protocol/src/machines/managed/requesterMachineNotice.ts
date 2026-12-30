@@ -49,7 +49,8 @@ export async function recordRequesterMachineNotice(
 export async function claimPendingRequesterMachineNotice(
     compareAndSet: CompareAndSet,
     row: Readonly<{ value: unknown; version: number }>,
+    sendsSignIn = true,
 ): Promise<boolean> {
     if (!PendingNoticeSchema.safeParse(row.value).success) return false;
-    return (await compareAndSet(true, row.version)).success;
+    return (await compareAndSet(sendsSignIn ? true : TOLD_WITHOUT_SIGN_IN, row.version)).success;
 }

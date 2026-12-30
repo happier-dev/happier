@@ -1,5 +1,5 @@
-import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { publishPresentationNotice, readPresentationNotices, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 import { keepHyphenatedNameTogether, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
@@ -98,17 +98,43 @@ export function holdRequesterMachineNotice(machine: RequesterMachineKey): () => 
   };
 }
 
-/** Present the Account's claimed first-use notice. */
-export function presentRequesterMachineNotice(
-  params: Readonly<{
-    serverId: string;
-    serverIdentityId: string;
-    machineId: string;
-    sendsSignIn?: boolean;
-  }>,
-): void {
+type RequesterMachineNotice = RequesterMachineKey & Readonly<{ serverId: string; sendsSignIn?: boolean }>;
+
+/** Whether the notice tells of a stored sign-in: only while the person has Full access there. Restricting it ends the sign-in. */
+export function requesterMachineNoticeTellsSignIn(params: Readonly<{ serverId: string; machineId: string; sendsSignIn?: boolean }>): boolean {
+  return params.sendsSignIn !== false && readRequesterSignIn(
+    resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId)?.accessClass, 'session') === 'full';
+}
+
+let stopFollowingAccess: (() => void) | undefined;
+
+/** Present the Account's claimed first-use notice, and keep it true while it is up: the access they have, the Machine's name. */
+export function presentRequesterMachineNotice(params: RequesterMachineNotice): void {
   const key = requesterMachineNoticeId(params);
   if (disclosedOnPage.has(key)) return;
+  stopFollowingAccess?.();
+  let said = readRequesterMachineNoticeText(params);
+  const publish = () => publishPresentationNotice({ key, severity: 'info', sticky: true, ...said });
+  publish();
+  const readMachine = () => resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
+  let known = readMachine() !== null;
+  const stopAccess = subscribeServerScopedMachineTargets(() => storage.getState(), [params], () => {
+    const shared = readMachine() !== null;
+    // No longer shared with them: there is nothing left to tell.
+    if (known && !shared) { retirePresentationNotice(key); return; }
+    known = shared;
+    const says = readRequesterMachineNoticeText(params);
+    if (says.message === said.message) return;
+    said = says;
+    publish();
+  });
+  const stopNotices = subscribePresentationNotices(() => {
+    if (!readPresentationNotices().some(notice => notice.key === key)) stopFollowingAccess?.();
+  });
+  stopFollowingAccess = () => { stopFollowingAccess = undefined; stopAccess(); stopNotices(); };
+}
+
+function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonly<{ emphasis: string; message: string }> {
   // A host name like "NLDW3-5-36-33" wraps around the name, never inside it.
   const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
   const machine = readMachineNameBesideOwner(record) ?? keepHyphenatedNameTogether(params.machineId);
@@ -117,14 +143,11 @@ export function presentRequesterMachineNotice(
   const visibility = owner
     ? t('machineRequester.osVisibility', { owner, machine })
     : t('machineRequester.osVisibilityUnnamed', { machine });
-  publishPresentationNotice({
-    key,
-    severity: 'info',
-    sticky: true,
+  return {
     emphasis: title,
     // No action beside it: the text keeps the notice's full width; the Runs-on badge links the help page.
-    message: `${title}\n${params.sendsSignIn === false
-      ? `${visibility} ${t('machines.sharing.accessClass.scopedStartNoSignIn')}`
-      : t('machineRequester.toldOnce')}`,
-  });
+    message: `${title}\n${requesterMachineNoticeTellsSignIn(params)
+      ? t('machineRequester.toldOnce')
+      : `${visibility} ${t('machines.sharing.accessClass.scopedStartNoSignIn')}`}`,
+  };
 }

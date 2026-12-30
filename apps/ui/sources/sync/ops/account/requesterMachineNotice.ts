@@ -12,7 +12,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
-import { presentRequesterMachineNotice } from '@/components/machines/managed/requesterDisclosureNotice';
+import { presentRequesterMachineNotice, requesterMachineNoticeTellsSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { kvList } from '@/sync/api/account/apiKv';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -95,12 +95,13 @@ export function observeRequesterMachineNotices(account: NoticeAccount): () => vo
             claimedKeys.add(key);
             return;
         }
-        const claimed = await claimPendingRequesterMachineNotice(transport(key).compareAndSet, row);
+        const machineId = key.slice(REQUESTER_MACHINE_NOTICE_PREFIX.length);
+        // Restricted since that use: the person is told that no sign-in is there, and a later use with one is news again.
+        const sendsSignIn = requesterMachineNoticeTellsSignIn({ serverId, machineId });
+        const claimed = await claimPendingRequesterMachineNotice(transport(key).compareAndSet, row, sendsSignIn);
         if (claimed) {
-            claimedKeys.add(key);
-            if (shouldContinue()) presentRequesterMachineNotice({
-                serverId, serverIdentityId, machineId: key.slice(REQUESTER_MACHINE_NOTICE_PREFIX.length),
-            });
+            if (sendsSignIn) claimedKeys.add(key);
+            if (shouldContinue()) presentRequesterMachineNotice({ serverId, serverIdentityId, machineId });
         }
     };
     const catchUp = async () => {
