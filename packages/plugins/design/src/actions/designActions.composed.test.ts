@@ -15,7 +15,7 @@ import { prepareCanvasEditCandidate } from './designProposalActions.js';
 describe('inline Design scene', () => {
     it.each([
         DESIGN_ACTION_IDS.restore, DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish, DESIGN_ACTION_IDS.mixApply,
-        DESIGN_ACTION_IDS.mixHandoff,
+        DESIGN_ACTION_IDS.mixHandoff, DESIGN_ACTION_IDS.builtPrepareRepo,
     ])(
         'asks before an agent runs %s, respects the Account waiver, and takes the person\'s own press as their answer', async (id) => {
             const action = manifest.contributes.actions.find(candidate => candidate.id === id);

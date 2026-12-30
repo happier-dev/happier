@@ -878,8 +878,9 @@ export const designActions = {
         return { ref: target, ...result };
     }, { checkoutDestination: 'target', changesAccount: false }),
     [ids.builtPrepareRepo]: action(ids.builtPrepareRepo,
-        { key: 'plugins.design.built.buildThis', fallback: 'Build this' }, prepareRepoBuildInput, true, prepareRepoBuild,
-        { invokingUi: true, settings: true, changesAccount: true, surfaces: ['ui'] }),
+        'Save a design to compare with what is built', prepareRepoBuildInput, true, prepareRepoBuild,
+        { invokingUi: true, settings: true, changesAccount: true,
+            description: 'Call before building a repository Design. Saves the design as it is now, so built/save can keep the pictures beside it. Pass the ref and repoSaveBasis that work/read returned.' }),
     [ids.copyToAccount]: action(ids.copyToAccount, { key: 'plugins.design.actions.work.copy-to-account', fallback: 'Save Design copy to Happier Home' }, z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
