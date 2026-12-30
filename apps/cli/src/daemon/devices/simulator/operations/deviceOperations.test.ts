@@ -46,9 +46,30 @@ describe('simulator device operations', () => {
         expect(await operations.execute({ platform: 'android', deviceId: 'avd:Pixel_9', operation: 'boot' })).toMatchObject({ ok: true, device: { deviceId: 'emulator-5680', runtimeId: 'emulator-5680', avdName: 'Pixel_9', state: 'running' } });
     });
 
+    it('reports a shut down iPhone before simctl waits for a screen surface', async () => {
+        const run = vi.fn<SimulatorOperationRunner>(async ({ args }) => {
+            if (args[1] === 'list') return result(JSON.stringify({ devices: {
+                'com.apple.CoreSimulator.SimRuntime.iOS-18-6': [
+                    { udid: 'ABC-123', name: 'Stopped iPhone', state: 'Shutdown', isAvailable: true },
+                    { udid: 'other', name: 'Running iPhone', state: 'Booted', isAvailable: true },
+                ],
+            } }));
+            return { ...result('', 60), stderr: 'Timeout waiting for screen surfaces' };
+        });
+        const operations = createSimulatorDeviceOperations({ platform: 'darwin', run });
+        expect(await operations.execute({ platform: 'ios', deviceId: 'abc-123', operation: 'screenshot', sessionId: 'session' }))
+            .toEqual({ ok: false, errorCode: 'simulator_not_booted', step: 'screenshot' });
+        expect(run.mock.calls.map(([input]) => input.args)).toEqual([['simctl', 'list', 'devices', '--json']]);
+    });
+
     it('takes a real binary screenshot and preserves a native app failure cause', async () => {
         const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 255]);
         const run = vi.fn<SimulatorOperationRunner>(async ({ args }) => {
+            if (args[1] === 'list') return result(JSON.stringify({ devices: {
+                'com.apple.CoreSimulator.SimRuntime.iOS-18-6': [
+                    { udid: 'udid', name: 'Running iPhone', state: 'Booted', isAvailable: true },
+                ],
+            } }));
             if (args.includes('screenshot')) {
                 await writeFile(args[args.length - 1]!, png);
                 return result();
@@ -89,6 +110,7 @@ describe('simulator device operations', () => {
 
     it('does not treat empty or text output as a successful image', async () => {
         const operations = createSimulatorDeviceOperations({ platform: 'darwin', run: async ({ args }) => {
+            if (args[1] === 'list') return result('{"devices":{}}');
             await writeFile(args[args.length - 1]!, 'not an image');
             return result();
         } });

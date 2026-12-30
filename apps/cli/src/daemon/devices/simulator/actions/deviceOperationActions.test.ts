@@ -76,6 +76,12 @@ describe('simulator device Action integration', () => {
             platform: platform === 'ios' ? 'darwin' : 'linux',
             resolveAdb: async () => ({ ok: true, command: '/sdk/adb', source: 'path' }),
             run: async ({ args }) => {
+                if (platform === 'ios' && args[1] === 'list') {
+                    const devices = { 'com.apple.CoreSimulator.SimRuntime.iOS-18-6': [
+                        { udid: 'owned-device', name: 'iPhone', state: 'Booted', isAvailable: true },
+                    ] };
+                    return { exitCode: 0, stdout: Buffer.from(JSON.stringify({ devices })), stderr: '' };
+                }
                 nativeCaptures += 1;
                 if (platform === 'ios') {
                     const screenshotPath = args[5];

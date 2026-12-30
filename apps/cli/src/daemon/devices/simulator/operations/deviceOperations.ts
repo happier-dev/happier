@@ -77,6 +77,8 @@ export function createSimulatorDeviceOperations(options: CreateSimulatorDeviceOp
     const run = options.run ?? createSimulatorOperationRunner({ env });
     const resolveAdb = options.resolveAdb ?? (() => resolveAndroidAdbTooling({ env }));
     const resolveEmulator = options.resolveEmulator ?? ((adbCommand) => resolveAndroidEmulatorCommand({ adbCommand, env }));
+    const readIosDeviceInventory = (signal?: AbortSignal) =>
+        run({ command: 'xcrun', args: ['simctl', 'list', 'devices', '--json'], signal });
     const execute = async (input: SimulatorDeviceOperationV1, signal?: AbortSignal): Promise<SimulatorDeviceOperationResult> => {
         const unavailable = (): SimulatorDeviceOperationResult => ({ ok: false, errorCode: 'simulator_operation_unavailable', step: input.operation });
         if (signal?.aborted) return { ok: false, errorCode: 'operation_cancelled', step: input.operation };
@@ -92,6 +94,16 @@ export function createSimulatorDeviceOperations(options: CreateSimulatorDeviceOp
             let stdin: string | undefined;
             if (input.platform === 'ios') {
                 if (input.operation === 'screenshot') {
+                    const inventory = await readIosDeviceInventory(signal);
+                    if (inventory.aborted || signal?.aborted) {
+                        return { ok: false, errorCode: 'operation_cancelled', step: 'screenshot' };
+                    }
+                    if (inventory.exitCode === 0) {
+                        const parsed = parseIosSimulatorDevices(inventory.stdout.toString('utf8'));
+                        const device = parsed.ok ? parsed.devices.find(({ udid }) => udid.toLowerCase() === input.deviceId.toLowerCase()) : undefined;
+                        // simctl io waits for a screen surface even after a device shuts down.
+                        if (device?.state === 'shutdown') return { ok: false, errorCode: 'simulator_not_booted', step: 'screenshot' };
+                    }
                     // simctl versions can accept '-' yet write a literal filename instead of stdout.
                     // An owned temporary file follows the native screenshot contract on every version.
                     const directory = await mkdtemp(join(tmpdir(), 'happier-simulator-screenshot-'));
@@ -203,7 +215,7 @@ export function createSimulatorDeviceOperations(options: CreateSimulatorDeviceOp
         list: async (signal) => {
             const resources: SimulatorDeviceResourceV1[] = [];
             if (platform === 'darwin') {
-                const result = await run({ command: 'xcrun', args: ['simctl', 'list', 'devices', '--json'], signal });
+                const result = await readIosDeviceInventory(signal);
                 if (result.exitCode === 0) {
                     const parsed = parseIosSimulatorDevices(result.stdout.toString('utf8'));
                     const accessibilityAvailable = parsed.ok && parsed.devices.some((device) => device.state === 'booted')
