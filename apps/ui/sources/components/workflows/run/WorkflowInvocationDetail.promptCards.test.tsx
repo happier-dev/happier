@@ -449,6 +449,19 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.getTextContent()).not.toContain('chromiumSidecar');
         expect(screen.findByTestId('workflow-run-invocation-technical')).not.toBeNull();
     });
+    it('leads with the number a step reports, and says why there is none', async () => {
+        const reported = (reading: NonNullable<WorkflowProgressEnvelopeV1['reading']>['reading']) => renderDetail({ lifecycle: 'completed', progress: {
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: 'measure', scope: [] }, attempt: '0', logicalInvocationRecordId: 'measure',
+            timing: { startedAt: '2026-10-12T10:00:00.000Z', finishedAt: '2026-10-12T10:01:00.000Z' }, result: { exitCode: 0, stdout: '', stderr: '' },
+            reading: { reading, source: { revision: '2c6a5cb', environment: 'local', runner: 'computer',
+                invocation: { runId: 'run', invocationRecordId: 'measure', invocationAttempt: '0' } } },
+        } });
+        const measured = await reported({ kind: 'value', measure: 'Ready after', subject: 'Sign-up page', unit: 's', value: 3.8, coverage: 'complete', period: { from: 1, to: 2 } });
+        expect(measured.findByTestId('workflow-run-invocation-reading')).not.toBeNull();
+        expect(measured.getTextContent()).toMatch(/3[.]8 s.*Ready after · Sign-up page/);
+        const none = await reported({ kind: 'unavailable', reason: 'missing_report' });
+        expect(none.getTextContent()).toContain('experiments.readingProblems.missing');
+    });
     it('puts a structured result\'s Copy in the Result region\'s header, never as a row inside the value (FIN-DESIGN-ACCEPT-2 F6)', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'structured',

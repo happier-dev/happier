@@ -17,7 +17,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -47,7 +47,7 @@ import { formatWorkflowLoopSentence } from '../../presentation/workflowContainer
 import { formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
-import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockKindLabel, workflowBlockReferenceLabel, workflowBlockShownKind, type WorkflowBlockShownKind } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
@@ -129,7 +129,7 @@ function readBlockFacts(
   return block === null
     ? null
     : JSON.stringify([
-        block.kind,
+        workflowBlockShownKind(block),
         block.name ?? '',
         workflowBlockReferenceLabel(block),
         block.kind === 'loop' ? formatWorkflowLoopSentence(draft, block)
@@ -298,7 +298,7 @@ export function WorkflowStepIoOverlay(
     !optional && !lastResults.results.some(result => sameStrictJsonValue(result.occurrencePath, occurrencePath)));
   const [missingResultsAsked, setMissingResultsAsked] = React.useState(false);
   const [kind, name, label, runs, agentId] =
-    facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [string, string, string, string, string | null]);
+    facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [WorkflowBlockShownKind, string, string, string, string | null]);
   const renderStepTab = props.renderStepTab;
 
   if (facts === null) return null;
@@ -373,7 +373,7 @@ export function WorkflowStepIoOverlay(
           if (selected) props.onSelectDebugOccurrence?.({ fromOccurrencePath: selected.path, sourceAttemptId: selectedId });
         }}
         label={invocation => occurrences.find(candidate => candidate.fact.id === invocation.id)?.label ?? t('workflows.run.selectOccurrence')}
-        blockKind={kind}
+        blockKind={kind === 'waitDate' ? 'wait' : kind}
         testIDPrefix={id}
       /> : null}
     </View>
@@ -401,10 +401,10 @@ export function WorkflowStepIoOverlay(
     />
   );
   // Lab wc `io-*` head: the step's mark, its name over its kind, then its place among the numbered steps.
-  const kindLabel = kind === null ? null : workflowBlockKindLabel(kind as WorkflowBlock['kind']);
+  const kindLabel = kind === null ? null : workflowBlockKindLabel(kind);
   const kindLine = kindLabel === null || (kind !== 'loop' && name.trim() === '' && label === kindLabel) ? null
     : runs === kindLabel || runs === label ? kindLabel : `${kindLabel} \u00b7 ${runs}`;
-  const glyph = kind === null ? null : WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']];
+  const glyph = kind === null ? null : WORKFLOW_BLOCK_KIND_GLYPH[kind];
   // The step's number leads its name (lab `io-*` "2 Extract cards"), from the one ordinal owner.
   const stepNumber = position === null ? null : (JSON.parse(position) as [number])[0];
   const [stepPosition, stepTotal, previousId, nextId] = position === null || props.onOpenBlock === undefined

@@ -81,6 +81,18 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         expect(saved.blocks[0]).toEqual(wait);
     });
 
+    it('says that a step reports a reading where it says what it returns', async () => {
+        const command = { kind: 'action', id: 'measure', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'true' } } } satisfies Extract<WorkflowBlock, { kind: 'action' }>;
+        const returns = async (block: WorkflowBlock) => {
+            const draft = createWorkflowEditorDraft({ draftId: 'reading', name: 'Release', blocks: [block] });
+            const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={draft.blocks[0]!}
+                subject={{ kind: 'block', blockId: 'measure' }} presentation="pane" onChange={() => {}} testIDPrefix="opts" />);
+            return screen.getTextContent();
+        };
+        expect(await returns({ ...command, report: { kind: 'reading' } })).toContain(' · Reading');
+        expect(await returns(command)).not.toContain('Reading');
+    });
+
     it('changes the date of a Wait only its date ends, and never offers it without one', async () => {
         const wait = { kind: 'wait', id: 'pause', dateOnly: true, waitEndsAt: new Date(2035, 1, 4, 9).toISOString(),
             document: { text: 'Read again', references: [], attachments: [] } } satisfies Extract<WorkflowBlock, { kind: 'wait' }>;

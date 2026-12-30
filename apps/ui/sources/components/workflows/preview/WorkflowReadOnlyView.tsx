@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import type { ArtifactReadOnlyPageV1 } from '@happier-dev/plugin-sdk/ui';
 import { projectPortableWorkflowDefinitionV1 } from '@happier-dev/protocol/registries/registryWorkflowPublicationV1';
 import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import { useIconSvgCssUrlReader } from '@/components/ui/icons/iconSvgMarkup';
@@ -13,7 +13,7 @@ import { t } from '@/text';
 
 import { ReadOnlyWorkflowMap } from '../flow/readOnlyWorkflowMapBrowser';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
+import { WORKFLOW_BLOCK_KIND_GLYPH, workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import { formatWorkflowSummaryStepName } from '../presentation/workflowSummaryLine';
 import { projectWorkflowSentenceEndLines, projectWorkflowSentenceLines, type WorkflowSentencePart } from '../sentence/workflowSentenceLines';
 import {
@@ -33,10 +33,6 @@ function Glyph(props: Readonly<{ name: IconName }>) {
     const readIconSvgCssUrl = useIconSvgCssUrlReader([props.name]);
     const url = readIconSvgCssUrl(props.name);
     return url === null ? null : <span className="wfv-glyph" aria-hidden="true" style={{ WebkitMaskImage: url, maskImage: url }} />;
-}
-
-function blockGlyph(kind: string): IconName | null {
-    return Object.hasOwn(WORKFLOW_BLOCK_KIND_GLYPH, kind) ? WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']] : null;
 }
 
 function useCopy(text: () => string) {
@@ -90,11 +86,10 @@ function StepInspector(props: Readonly<{
     inline?: boolean;
 }>) {
     const { details } = props;
-    const glyph = blockGlyph(details.kind);
     return <div className="wfv-inspector" data-inline={props.inline ? '' : undefined}>
         <header className="wfv-inspector-head">
             <div>
-                <p className="wfv-eyebrow">{glyph === null ? null : <Glyph name={glyph} />}{details.kindLabel}
+                <p className="wfv-eyebrow"><Glyph name={WORKFLOW_BLOCK_KIND_GLYPH[details.kind]} />{details.kindLabel}
                     {details.ordinal === null ? null : <> · {t('workflows.sentence.stepOf', { index: details.ordinal, count: details.count })}</>}</p>
                 {props.inline ? null : <h2>{details.title}</h2>}
             </div>
@@ -121,7 +116,7 @@ function Sentence(props: Readonly<{ definition: WorkflowDefinitionV1; selected: 
             {entry.word === null ? null : <span className="wfv-word">{entry.word}</span>}
             <button type="button" className="wfv-chip" data-step={entry.block.id} aria-pressed={props.selected === entry.block.id}
                 onClick={() => props.onSelect(entry.block.id)}>
-                <Glyph name={WORKFLOW_BLOCK_KIND_GLYPH[entry.block.kind]} />
+                <Glyph name={workflowBlockGlyph(entry.block)} />
                 <span>{entry.kind === 'condition' ? entry.sentence : formatWorkflowSummaryStepName(entry.block)}</span>
             </button>
         </span>;
@@ -207,7 +202,7 @@ export function WorkflowReadOnlyView(props: Readonly<{ definition: WorkflowDefin
                         onOpen={node => select(node.editTarget?.blockId ?? node.blockId)}
                         renderLeading={node => {
                             const step = numbered(node);
-                            return step === null ? null : <span className="wfv-lead"><i>{step.ordinal}</i><Glyph name={blockGlyph(step.kind)!} /></span>;
+                            return step === null ? null : <span className="wfv-lead"><i>{step.ordinal}</i><Glyph name={WORKFLOW_BLOCK_KIND_GLYPH[step.kind]} /></span>;
                         }}
                         renderSubtitle={node => {
                             const step = numbered(node);

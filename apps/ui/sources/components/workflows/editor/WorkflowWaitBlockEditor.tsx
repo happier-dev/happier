@@ -19,7 +19,7 @@ import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sy
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
+import { workflowBlockGlyph } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { WorkflowStepIoPromptBox } from './stepIo/WorkflowStepIoPromptBox';
@@ -113,7 +113,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
             document={block.document}
             onChangeDocument={editable ? handleChangeDocument : undefined}
             attachmentsEnabled
-            placeholder={t('workflows.page.blocks.waitPlaceholder')}
+            placeholder={t(block.dateOnly === true ? 'workflows.page.blocks.waitDatePlaceholder' : 'workflows.page.blocks.waitPlaceholder')}
             editable={editable}
             // A workflow step's prompt is written, not spoken to: dictation without the Voice
             // planet, as every step composer (07 S-o).
@@ -128,7 +128,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
         <View testID={rowPrefix} style={workflowEditorStyles.blockBody}>
             {props.heading === false ? null : <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
-                kindMark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH.wait} size={ICON_SIZE.sm} />}
+                kindMark={<Icon name={workflowBlockGlyph(block)} size={ICON_SIZE.sm} />}
                 ordinal={props.ordinal}
                 selected={props.selected}
                 unnamed={resolveWorkflowUnnamedHeading(block)}

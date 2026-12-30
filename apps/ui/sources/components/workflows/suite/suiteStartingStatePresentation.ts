@@ -9,7 +9,7 @@ import {
 } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
+import { workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 
 export const momentLabel = (moment: SuiteMoment): string => t(`workflowSuites.start.moment.${moment}`);
 
@@ -49,7 +49,7 @@ export function momentStepGlyph(block: WorkflowBlock): IconName {
     if (block.kind === 'workflow') return 'check-square';
     if (block.kind === 'action' && block.actionId === 'projects.script.run') return 'terminal';
     if (block.kind === 'action' && block.actionId === 'localServices.launcher.start') return 'hard-drives';
-    return WORKFLOW_BLOCK_KIND_GLYPH[block.kind];
+    return workflowBlockGlyph(block);
 }
 
 const PROBE_SERVICE: BrowserRequestServiceV1 = { id: 'probe', name: 'probe', origins: ['https://probe.invalid'], mode: 'block' };

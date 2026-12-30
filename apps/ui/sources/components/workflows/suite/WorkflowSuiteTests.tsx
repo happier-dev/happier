@@ -30,7 +30,7 @@ import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/Wo
 import { removeWorkflowBlockAction, type WorkflowBlockEditActionContext } from '../editor/workflowBlockEditActions';
 import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import type { WorkflowRunWindow } from '../library/workflowLibraryReads';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
+import { workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { useWorkflowReferenceTitleRead } from '../presentation/workflowReferenceOptions';
@@ -168,7 +168,7 @@ export function WorkflowSuiteTests(props: Readonly<{
                 {...(depth === 0 ? {} : { treeIndentPx: depth * INDENT_PX })}
                 // A test nobody ran yet keeps the empty ring its result will fill.
                 icon={mark !== null && !lost ? <WorkflowRunStateMark presentation={mark} size={ICON_SIZE.sm} />
-                    : <Icon name={lost ? 'warning-circle' : test ? 'circle' : WORKFLOW_BLOCK_KIND_GLYPH[block.kind]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
+                    : <Icon name={lost ? 'warning-circle' : test ? 'circle' : workflowBlockGlyph(block)} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
                 detail={result?.words}
                 detailStyle={result?.failed ? { color: theme.colors.state.danger.textForeground } : undefined}
                 accessibilityLabel={[name, subtitle, mark?.label ?? null, own === undefined ? null : olderMoment(own.runId)].filter(Boolean).join(' · ')}

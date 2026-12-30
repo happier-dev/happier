@@ -111,7 +111,7 @@ function WorkflowStepIoBlockTab(props: Readonly<{
             fieldIssues={collectWorkflowFieldIssueTexts(issues, draft)} />
     ) : block.kind === 'wait' ? (
         <View style={styles.prompt}>
-            <Text style={styles.label}>{t('workflows.run.stepIo.prompt')}</Text>
+            <Text style={styles.label}>{t(block.dateOnly === true ? 'workflows.page.descriptionLabel' : 'workflows.run.stepIo.prompt')}</Text>
             <WorkflowWaitBlockEditor {...page} block={block} onChangeBlock={write}
                 composerScope={props.composerScope} composerCustody={props.composerCustody}
                 inLane={findWorkflowBlockListRef(draft, blockId)?.kind !== 'root'}

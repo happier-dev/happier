@@ -18,7 +18,7 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
     case 'code':
     case 'finish':
     case 'parallel':
-    case 'if': return workflowBlockKindLabel(block.kind);
+    case 'if': return workflowBlockKindLabel(workflowBlockShownKind(block));
     case 'group': return block.purpose === 'setup' ? t('workflowSuites.setup') : workflowBlockKindLabel(block.kind);
     case 'action': {
       // A Machine setup leaf is named after the software it installs, not the Action's generic title.
@@ -88,13 +88,21 @@ export function workflowBlockCardSubtitle(block: WorkflowBlock, shownName: strin
   if (waitRule !== null) return waitRule;
   const identity = workflowBlockReferenceLabel({ ...block, name: undefined });
   if (identity !== shownName) return identity;
-  const kind = workflowBlockKindLabel(block.kind);
+  const kind = workflowBlockKindLabel(workflowBlockShownKind(block));
   return kind === shownName ? null : kind;
 }
 
+/** What a block is to a person: a Wait that only its date ends waits for no one, so it has its own noun and mark. */
+export type WorkflowBlockShownKind = WorkflowBlock['kind'] | 'waitDate';
+
+export function workflowBlockShownKind(block: WorkflowBlock): WorkflowBlockShownKind {
+  return block.kind === 'wait' && block.dateOnly === true ? 'waitDate' : block.kind;
+}
+
 /** A kind's own noun ("Agent step", "Action", "Repeat"): what a named block is, said once beside its name. */
-export function workflowBlockKindLabel(kind: WorkflowBlock['kind']): string {
+export function workflowBlockKindLabel(kind: WorkflowBlockShownKind): string {
   switch (kind) {
+    case 'waitDate': return t('workflows.page.blocks.waitDateTitle');
     case 'step': return t('workflows.editor.addStep');
     case 'wait': return t('workflows.page.blocks.waitTitle');
     case 'code': return t('workflows.page.blocks.codeTitle');

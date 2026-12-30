@@ -240,6 +240,11 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s6,
     },
+    /** The number a step reports leads its detail. */
+    readingValue: {
+        ...Typography.variant('title'),
+        color: theme.colors.text.primary,
+    },
     decidedWord: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,

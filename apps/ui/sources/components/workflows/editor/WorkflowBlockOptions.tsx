@@ -53,6 +53,7 @@ import type {
     WorkflowLeafExecutionTargetV1,
     WorkflowStep,
 } from '@happier-dev/protocol/workflows/workflowV1';
+import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import {
@@ -64,6 +65,7 @@ import { SessionAuthoringControls } from '@/components/sessions/authoring/contro
 import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
+import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
@@ -585,7 +587,8 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                         <Item
                             testID={`${testIDPrefix}-result`}
                             title={t('workflows.page.inspector.resultTitle')}
-                            subtitle={t('workflows.page.inspector.resultFromAction', { action: spec?.title ?? block.actionId })}
+                            subtitle={[t('workflows.page.inspector.resultFromAction', { action: spec?.title ?? block.actionId }),
+                                ...(declaresWorkflowReadingReportV1(block) ? [formatWorkflowFieldLabel(WORKFLOW_READING_RESULT_FIELD_V1)] : [])].join(' · ')}
                             showChevron={false}
                         />
                     </ItemGroup>

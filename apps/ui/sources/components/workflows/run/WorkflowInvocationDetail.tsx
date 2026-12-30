@@ -46,6 +46,8 @@ import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureIt
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 import { readWorkflowActionStep, type WorkflowCheckReading } from '../presentation/workflowActionStepReading';
+import { describeExperimentReadingProblem } from '@/components/experiments/experimentCopy';
+import { createExperimentNumberFormat } from '@/components/experiments/experimentUnits';
 import { WorkflowResultRows, WorkflowReviewValue } from './WorkflowReviewCard';
 import { useAnsweredByLabel } from './workflowAnsweredBy';
 import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
@@ -495,6 +497,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
         if (actionStep !== null) lines.push(...actionStep.technicalLines);
         return lines;
     }, [actionStep, causeHeadline, reportedFailure, setupDirectory, setupOperationId]);
+    const reading = props.progress?.reading?.reading;
     const showResult = props.resultShownAbove !== true && props.machineSetupStep !== true
         && !(failureDetails !== undefined && showRecoveryCard)
         && (visibleResult !== undefined || (props.waitPrompt != null && (stopped || props.lifecycle === 'completed')));
@@ -990,6 +993,18 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     <ItemGroup header="none">
                         <Item title={t(actionStep.check.met ? 'workflowSuites.check.matched' : 'workflowSuites.check.notMatched')} titleLines={0} showChevron={false} />
                         <WorkflowCheckAnswers check={actionStep.check} testIDPrefix={testIDPrefix} />
+                    </ItemGroup>
+                </ListPresentationProvider></View>
+            )}
+            {reading === undefined || reading.kind === 'series' ? null : (
+                <View testID={`${testIDPrefix}-invocation-reading`}><ListPresentationProvider value="page">
+                    <ItemGroup header="none">
+                        <SectionContentRow>
+                            {reading.kind === 'value' ? <>
+                                <Text selectable style={styles.readingValue}>{createExperimentNumberFormat(reading.unit).format(reading.value)}</Text>
+                                <Text selectable style={styles.provenance}>{`${reading.measure} · ${reading.subject}`}</Text>
+                            </> : <Text style={styles.decidedWord}>{describeExperimentReadingProblem({ kind: 'unreadable', reason: reading.reason, wrote: null })}</Text>}
+                        </SectionContentRow>
                     </ItemGroup>
                 </ListPresentationProvider></View>
             )}

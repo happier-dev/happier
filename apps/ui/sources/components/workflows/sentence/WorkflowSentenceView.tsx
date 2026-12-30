@@ -37,7 +37,7 @@ import {
   useWorkflowEditorSelector,
   type WorkflowEditorDraftStore,
 } from '../editor/workflowEditorDraftStore';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
+import { WORKFLOW_BLOCK_KIND_GLYPH, workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import { formatWorkflowSummaryStepName } from '../presentation/workflowSummaryLine';
 import {
   WorkflowSentenceChip,
@@ -474,7 +474,7 @@ function useWorkflowSentenceStepChip(
         kind="step"
         label={formatWorkflowSummaryStepName(block)}
         {...(mark === null
-          ? { icon: WORKFLOW_BLOCK_KIND_GLYPH[block.kind] }
+          ? { icon: workflowBlockGlyph(block) }
           : { mark })}
         selected={selected}
         onPress={() => props.onSelectStep(block.id)}

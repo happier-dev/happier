@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
-import { indexWorkflowProducerReferenceLabels, workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { indexWorkflowProducerReferenceLabels, workflowBlockKindLabel, workflowBlockReferenceLabel, workflowBlockShownKind, type WorkflowBlockShownKind } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 
 import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
@@ -46,7 +46,7 @@ export type WorkflowStepDetailSection = Readonly<{
 }>;
 export type WorkflowStepDetails = Readonly<{
     blockId: string;
-    kind: WorkflowBlock['kind'];
+    kind: WorkflowBlockShownKind;
     kindLabel: string;
     title: string;
     /** The step's visible number and how many there are; a container (If, Repeat, lanes) has no number. */
@@ -59,7 +59,7 @@ export type WorkflowStepDetails = Readonly<{
 export function summarizeWorkflowPreview(definition: WorkflowDefinitionV1): readonly string[] {
     const blocks = workflowDefinitionInvocationBlocksV1(definition);
     const agents = workflowDefinitionPreviewAgentsV1({ ...definition, blocks }).length;
-    const approvals = walkWorkflowBlocks(blocks).filter(block => block.kind === 'wait').length;
+    const approvals = walkWorkflowBlocks(blocks).filter(block => workflowBlockShownKind(block) === 'wait').length;
     return [
         t('workflowPreview.steps', { count: listWorkflowBlockOrdinalsV1(blocks).size }),
         ...(agents === 0 ? [] : [t('workflowPreview.agents', { count: agents })]),
@@ -292,8 +292,8 @@ export function projectWorkflowPreview(definition: WorkflowDefinitionV1): Workfl
         const ordinal = ordinals.get(block.id);
         details.set(block.id, {
             blockId: block.id,
-            kind: block.kind,
-            kindLabel: workflowBlockKindLabel(block.kind),
+            kind: workflowBlockShownKind(block),
+            kindLabel: workflowBlockKindLabel(workflowBlockShownKind(block)),
             title: workflowBlockReferenceLabel(block),
             ordinal: ordinal === undefined ? null : Number(ordinal),
             count: ordinals.size,

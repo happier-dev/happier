@@ -14,6 +14,12 @@ const AGENT_TARGET = {
 };
 
 describe('workflowBlockLabel', () => {
+    it('never calls a Wait that only its date ends a wait for you', () => {
+        const wait = { kind: 'wait' as const, id: 'pause', waitEndsAt: '2035-02-04T09:00:00.000Z', document: { text: '', references: [], attachments: [] } };
+        expect(workflowBlockReferenceLabel(wait)).toBe(t('workflows.page.blocks.waitTitle'));
+        expect(workflowBlockReferenceLabel({ ...wait, dateOnly: true })).toBe(t('workflows.page.blocks.waitDateTitle'));
+    });
+
     it('shows the saved chip label in a prompt-derived card name', () => {
         const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
         const token = formatInlineReferenceTokenV1({ label: 'Previous draft', ref });

@@ -5,7 +5,7 @@ import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/work
 // The real English words, so the sections read as a guest reads them.
 vi.mock('@/text', async () => await import('@/components/artifacts/publicViewerText'));
 
-import { projectWorkflowPreview, type WorkflowStepDetailSection } from './workflowStepDetails';
+import { projectWorkflowPreview, summarizeWorkflowPreview, type WorkflowStepDetailSection } from './workflowStepDetails';
 
 const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 const definition = WorkflowDefinitionV1Schema.parse({
@@ -76,6 +76,14 @@ describe('projectWorkflowPreview', () => {
             rows: [{ label: 'Ship' }, { label: 'Change', value: 'Needs a note' }], note: 'Anyone who can act on the run can choose.',
         });
         expect(section('approve', 'when')?.rows?.[0]?.label).toContain('If ');
+    });
+
+    it('counts a Wait that only its date ends as no approval, and names it for what it is', () => {
+        const pause = { kind: 'wait', id: 'pause', dateOnly: true, waitEndsAt: '2035-02-04T09:00:00.000Z', document: { text: 'Show both for a week', references: [], attachments: [] } };
+        const timed = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: claude }, blocks: [pause] });
+        expect(projectWorkflowPreview(timed).details.get('pause')?.kindLabel).toBe('Wait until a date');
+        expect(summarizeWorkflowPreview(timed).join(' ')).not.toMatch(/approval/);
+        expect(summarizeWorkflowPreview(definition).join(' ')).toMatch(/1 approval/);
     });
 
     it('names the Event a value comes from in the words the public page carries', () => {

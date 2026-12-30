@@ -11,7 +11,7 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { Typography } from '@/constants/Typography';
 import { t, usePreferredLanguage } from '@/text';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
+import { WORKFLOW_BLOCK_KIND_GLYPH, workflowBlockGlyph } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { formatWorkflowAgentStatusLabel } from '@/components/workflows/presentation/workflowStatusLabel';
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
@@ -237,7 +237,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                 // On a Run the lifecycle owns the Wait's one state mark. Its authored
                 // hand belongs in the editor; beside a completion check it contradicts it.
                 const glyph = node.kind === 'wait' && props.hasRunStates && props.hasSlots === undefined
-                    ? undefined : FLOW_KIND_GLYPH[node.kind];
+                    ? undefined : node.kind === 'wait' && props.block !== undefined ? workflowBlockGlyph(props.block) : FLOW_KIND_GLYPH[node.kind];
                 // On the editable Canvas the number reads inline in the title (lab `canvas-authoring`), so the
                 // name keeps its width beside the mark.
                 const ordinal = quiet || node.observed || node.stepOrdinal === undefined || props.hasSlots !== undefined ? null : (

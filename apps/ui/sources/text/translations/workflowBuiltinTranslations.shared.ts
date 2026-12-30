@@ -35,7 +35,7 @@ export const en = {
             "measure": "Measure the change",
             "evaluate": "See whether it helped",
             "select-for-confirmation": "Which version to measure again",
-            "confirmation-repeats": "Measure it again",
+            "confirmation-repeats": "Better? Measure again",
             "confirm-measure": "Measure it again",
             "confirm": "See whether it held",
             "experiment-result": "Keep the result",
