@@ -475,7 +475,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // A group label is sentence case, quiet and on the rows' text edge ("Ask an agent to"): never an
     // uppercase eyebrow over a menu.
     categoryTitle: {
-        ...Typography.variant('meta', 'semiBold'),
+        ...Typography.variant('meta', 'medium'),
         // The rows' own inset (`SelectableRow` menu rows), so the label starts where its rows start.
         paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
         paddingVertical: MENU_ROW_METRICS.sectionPaddingVerticalPx,
