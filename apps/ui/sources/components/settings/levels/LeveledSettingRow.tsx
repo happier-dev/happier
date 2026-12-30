@@ -88,7 +88,7 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
 
     const below = !source && !state.failure ? undefined : (
         <View style={styles.below}>
-            {source ? <HappierPressable testID={`${testID}.source`} accessibilityRole="button" accessibilityState={{ expanded: whyOpen }}
+            {source ? <HappierPressable testID={`${testID}.source`} accessibilityRole="button" expanded={whyOpen}
                 accessibilityLabel={t('leveledSettings.source.seeWhy', { value: source })} onPress={() => setWhyOpen(open => !open)} style={styles.source}>
                 <Icon name={counts.lock ? 'lock' : 'stack'} size={14} color={theme.colors.text.secondary} />
                 <Text variant="body" style={styles.sourceText}>{source}</Text>

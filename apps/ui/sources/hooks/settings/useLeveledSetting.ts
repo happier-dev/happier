@@ -60,8 +60,8 @@ export type LeveledSettingState<Id extends LeveledSettingIdV1> = Readonly<{
 const UNOBSERVED = Symbol('unobserved account settings');
 const UNSET = Symbol('unset account choice');
 const ME_TEAM = resolveManagedSessionDefaultsTeamId({});
-function makeFailure(errorCode: string): ActionExecuteFailure {
-    return { ok: false, errorCode, error: errorCode };
+function makeFailure(errorCode: string) {
+    return { ok: false as const, errorCode, error: errorCode };
 }
 
 function readFailure(error: unknown): ActionExecuteFailure {

@@ -48,7 +48,7 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
     const open = OFFERED.filter(setting => !Object.hasOwn(settings, setting.id));
     const others = Object.keys(settings).length - set.length;
     return <ItemGroup title={props.title} description={t(set.length + others > 0 ? 'leveledSettings.authored.counts' : 'leveledSettings.authored.empty')}>
-        {set.map(setting => <LeveledSettingRow key={setting.id} testID={`${testID}-${setting.id}`} shared
+        {set.map(setting => <LeveledSettingRow<typeof setting.id> key={setting.id} testID={`${testID}-${setting.id}`} shared
             title={t(setting.title)} subtitle={t(setting.description)} options={setting.options} words={setting.words}
             state={authoredState(setting.id, settings, props.onChange)} takeOutTitle={t('leveledSettings.authored.takeOut')}
             popoverBoundaryRef={props.popoverBoundaryRef} />)}

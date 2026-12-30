@@ -2426,7 +2426,7 @@ export class ApiClient {
       ? loadWorkspaceManagedSessionDefaultsContextV1({
         serverId, machineId: session.metadata.machineId ?? this.localMachineId ?? '',
         checkoutRootPath: session.metadata.path, projectKey: session.projectKey,
-        workspaceRefId: session.metadata.workspaceId,
+        workspaceRefId: session.metadata.workspaceId ?? undefined,
       }, defaultsLoader).catch(() => null)
       : undefined;
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({

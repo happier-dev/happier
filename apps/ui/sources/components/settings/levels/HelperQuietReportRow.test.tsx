@@ -41,10 +41,13 @@ it('shows whose value counts, explains it, and gives the person’s own value ba
         const place = { kind: 'project', scope: 'personal', projectRef, serverId } as const;
         const screen = await renderScreen(<HelperQuietReportRow testID="quiet" place={place} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('quiet.source')).toBeTruthy());
+        const sourceExpanded = () => screen.findByTestId('quiet.source')?.props['aria-expanded'];
         expect(screen.findByTestId('quiet.why')).toBeNull();
+        expect(sourceExpanded()).toBe(false);
 
         await screen.pressByTestIdAsync('quiet.source');
         expect(screen.findByTestId('quiet.why')).toBeTruthy();
+        expect(sourceExpanded()).toBe(true);
         await screen.pressByTestIdAsync('quiet.back');
 
         // Never is a choice: it counts again and is not mistaken for nothing chosen.

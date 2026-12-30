@@ -75,7 +75,7 @@ export type TeamRecord = Readonly<{
     defaultSessionHistoryAccess: SessionHistoryAccess;
     admissionMode: TeamAdmissionMode;
     authenticationPolicy: unknown;
-    managedDefaults?: Prisma.JsonValue;
+    managedDefaults?: unknown;
     archivedAt: Date | null;
     directorySources?: readonly DirectoryMembershipProjectionRow[];
 }>;

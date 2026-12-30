@@ -1,6 +1,7 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1, type LeveledSettingChoicesV1 } from "@happier-dev/protocol/teams";
+import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1 } from "@happier-dev/protocol/teams";
+import type { LeveledSettingChoicesV1 } from "@happier-dev/protocol/teams/leveledSettingsV1";
 
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { db } from "@/storage/db";

@@ -44,17 +44,19 @@ export function readStoredTeamPolicyDocument(raw: unknown, options?: Parameters<
     };
 }
 
-export function writeStoredTeamPolicyDocument(raw: Prisma.JsonValue | undefined, defaults: ManagedDefaultsV1 | null | undefined, others: Readonly<{
+export function writeStoredTeamPolicyDocument(raw: unknown, defaults: ManagedDefaultsV1 | null | undefined, others: Readonly<{
     userBrowserExtension: BrowserUserBrowserExtensionPolicyV1 | undefined;
     usageBudgets: readonly TeamUsageBudgetV1[];
     computeMemberLimit?: JsonValue;
     managedDefaultsRevision: number;
 }>): Prisma.InputJsonObject | null {
     const { userBrowserExtension, usageBudgets, computeMemberLimit, managedDefaultsRevision } = others;
+    // The Team row's JSON column; its reader gives it no type.
+    const document = raw as Prisma.JsonValue | undefined;
     const {
         userBrowserExtension: _browser, usageBudgets: _budgets, computeMemberLimit: _compute,
         managedDefaultsRevision: _revision, ...prior
-    } = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } = document && typeof document === 'object' && !Array.isArray(document) ? document : {};
     const previousGroups = prior.groups && typeof prior.groups === 'object' && !Array.isArray(prior.groups) ? prior.groups : {};
     const nextGroups = defaults?.groups ?? {};
     const groupIds = new Set([...Object.keys(previousGroups), ...Object.keys(nextGroups)]);

@@ -13,7 +13,7 @@ export const HelperQuietReportRow = React.memo(function HelperQuietReportRow(pro
     onApprovalPending?: Parameters<typeof useLeveledSetting>[2]; popoverBoundaryRef?: React.RefObject<ScrollView | null>;
 }>) {
     const state = useLeveledSetting('coordinationHelperQuietReport', props.place, props.onApprovalPending);
-    return <LeveledSettingRow testID={props.testID} state={state} shared={props.shared} projectName={props.projectName} popoverBoundaryRef={props.popoverBoundaryRef}
+    return <LeveledSettingRow<'coordinationHelperQuietReport'> testID={props.testID} state={state} shared={props.shared} projectName={props.projectName} popoverBoundaryRef={props.popoverBoundaryRef}
         title={t('leveledSettings.quiet.title')} subtitle={t('leveledSettings.quiet.description')}
         options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords} />;
 });
