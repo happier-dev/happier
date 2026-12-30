@@ -235,7 +235,7 @@ export function createTriageTransitionTaskActionHandler(): TriageDataActionHandl
 }
 
 export const deleteTriageTask: TriageDataActionHandler<TriageDeleteTaskActionInputV1, TriageDeleteTaskActionResultV1> =
-    async ({ v: _version, ...address }, context) => {
-        const result = await context.services.actions.execute('tasks.internal.delete', address, { signal: context.signal });
+    async ({ v: _version, ...request }, context) => {
+        const result = await context.services.actions.execute('tasks.internal.delete', request, { signal: context.signal });
         return isPluginActionApprovalRequestCreated(result) ? { status: 'refused', reason: 'approvalRequired' } : result;
     };

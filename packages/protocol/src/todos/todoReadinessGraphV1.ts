@@ -1,4 +1,4 @@
-import { createTodoBlockerStateReaderV1, resolveTodoReadinessV1, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { createTodoBlockerStateReaderV1, isTodoBlockerFinishedV1, resolveTodoReadinessV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
 
 export type TaskGraphRow = Readonly<{ ownerAccountId: string; todo: TodoItemV1 }>;
@@ -154,17 +154,25 @@ export async function readTodoReadinessGraphV1(
     return hold;
   };
 
+  const blockerState = (blocker: NonNullable<TodoItemV1['blockedBy']>[number], rowOwnerAccountId: string) => {
+    const address = readTaskBlockerAddressV1(blocker, rowOwnerAccountId);
+    if (!address || (address.ownerAccountId === ownerAccountId && load && !membership && groupKeys.has(buildTaskAddressKeyV1(address)))) return undefined;
+    return readBlockerState(address.ownerAccountId, address.taskId);
+  };
+
   return {
+    unfinishedBlockers: (row: TaskGraphRow) => (row.todo.blockedBy ?? [])
+      .filter(blocker => !isTodoBlockerFinishedV1(blockerState(blocker, row.ownerAccountId))),
     readiness: (row: TaskGraphRow) => resolveTodoReadinessV1(row.todo, {
       ancestors: readAncestors(row),
-      blockerState: blocker => {
-        const address = readTaskBlockerAddressV1(blocker, row.ownerAccountId);
-        if (!address || (address.ownerAccountId === ownerAccountId && load && !membership && groupKeys.has(buildTaskAddressKeyV1(address)))) return undefined;
-        return readBlockerState(address.ownerAccountId, address.taskId);
-      },
+      blockerState: blocker => blockerState(blocker, row.ownerAccountId),
       hold: () => readHold(row),
     }),
-    canReadParent: (row: TaskGraphRow) => canReadParent(row, ownerAccountId,
-      address => rows.has(buildTaskAddressKeyV1(address))),
+    canReadParent: (row: TaskGraphRow) => {
+      const parent = parentAddress(row);
+      if (parent === undefined) return true;
+      const key = buildTaskAddressKeyV1(parent);
+      return rows.has(key) || (row.ownerAccountId === ownerAccountId && unavailable.has(key));
+    },
   };
 }

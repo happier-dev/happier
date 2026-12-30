@@ -1083,9 +1083,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedOperands = isJsonObject(confirmedInput) ? confirmedInput.input : undefined;
         const confirmedTaskDelete = actionId === 'tasks.internal.delete'
             && params.seed.plugin.id === INTERNAL_TASK_SOURCE_V1.pluginId
-            && params.seed.contribution?.id === 'tasks/delete-v1'
-            && isJsonObject(confirmedOperands) && confirmedOperands.v === 1;
-        const reviewedDelete = confirmedTaskDelete
+            && params.seed.contribution?.id === 'tasks/delete-v1';
+        // Bind the child to every reviewed operand, including the whole graph preview when supplied.
+        const reviewedDelete = confirmedTaskDelete && isJsonObject(confirmedOperands) && confirmedOperands.v === 1
             ? InternalTaskDeleteInputSchema.safeParse(Object.fromEntries(
                 Object.entries(confirmedOperands).filter(([key]) => key !== 'v'),
             )) : null;

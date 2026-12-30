@@ -2,7 +2,7 @@ import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 import { TaskResourcesListQueryV1Schema, TaskResourceSelectionV1Schema, type TaskResourceSelectionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TaskResourceAddressV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema,
-    TaskResourceMutateRequestV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessGrantRemoveRequestV1Schema,
+    TaskResourceMutateRequestV1Schema, TaskResourceDeleteRequestV1Schema, TaskResourceDeleteResponseV1Schema, TASK_RESOURCE_DELETE_SUFFIX_V1, TaskAccessGrantSetRequestV1Schema, TaskAccessGrantRemoveRequestV1Schema,
     TaskAccessGrantsListResponseV1Schema, TaskAccessGrantMutationResponseV1Schema,
     TaskAccessRecipientCensusRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema,
     TaskRecipientKeyEnvelopeCommitInputV1Schema, TaskRecipientKeyEnvelopeCommitResponseV1Schema,
@@ -100,9 +100,10 @@ export function taskRoutes(app: Fastify): void {
         schema: { params: TaskResourceAddressV1Schema, body: TaskResourceMutateRequestV1Schema,
             response: { 200: TaskResourceV1Schema, ...failures } },
     }, async (request, reply) => sendResult(reply, await mutateTaskResource({ ...taskActor(request), request: request.body })));
-    app.delete(taskPath, { ...options,
-        schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskResourceDeleteResponseV1Schema, ...failures } },
-    }, async (request, reply) => sendResult(reply, await deleteTaskResource(taskActor(request))));
+    app.delete(`${taskPath}${TASK_RESOURCE_DELETE_SUFFIX_V1}`, { ...options,
+        schema: { params: TaskResourceAddressV1Schema, body: TaskResourceDeleteRequestV1Schema,
+            response: { 200: TaskResourceDeleteResponseV1Schema, ...failures } },
+    }, async (request, reply) => sendResult(reply, await deleteTaskResource({ ...taskActor(request), request: request.body })));
     app.get(`${taskPath}/grants`, { ...options, onSend: taskGrantsEntityTagOnSend,
         schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskAccessGrantsListResponseV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => sendResult(reply, await listTaskGrants(taskActor(request))));

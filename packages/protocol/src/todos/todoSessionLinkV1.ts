@@ -163,6 +163,10 @@ export function resolveTodoStateV1(todo: Pick<TodoItemV1, 'done' | 'state'>): To
   return terminal ? 'unstarted' : (todo.state ?? 'unstarted');
 }
 
+export function isTodoBlockerFinishedV1(state: TodoStateV1 | undefined): boolean {
+  return state === 'completed' || state === 'canceled';
+}
+
 type TodoBlocker = NonNullable<TodoItemV1['blockedBy']>[number];
 
 type TodoReadinessTask = Pick<TodoItemV1, 'id' | 'done' | 'state' | 'parentId' | 'group'>;
@@ -208,13 +212,13 @@ export function createTodoBlockerStateReaderV1(
       states.set(id, undefined);
       const children = owner.children.get(id);
       const ownState = resolveTodoStateV1(todo);
-      const ownOpen = !todo.group && ownState !== 'completed' && ownState !== 'canceled';
+      const ownOpen = !todo.group && !isTodoBlockerFinishedV1(ownState);
       let state: TodoStateV1 | undefined = ownOpen || (todo.group && complete && children === undefined) ? 'unstarted' : undefined;
       if (state === undefined) {
         let allTerminal = complete;
         for (const child of children ?? []) {
           const childState = visit(child);
-          if (childState !== undefined && childState !== 'completed' && childState !== 'canceled') {
+          if (childState !== undefined && !isTodoBlockerFinishedV1(childState)) {
             state = 'unstarted';
             break;
           }
@@ -247,7 +251,7 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
     for (const blocker of source.blockedBy ?? []) {
       const state = graph.blockerState(blocker);
       if (state === undefined) return { ready: false, reason: 'blocker_unreadable' };
-      if (state !== 'completed' && state !== 'canceled') blocked = true;
+      if (!isTodoBlockerFinishedV1(state)) blocked = true;
     }
   }
   if (blocked) return { ready: false, reason: 'blocker_not_terminal' };

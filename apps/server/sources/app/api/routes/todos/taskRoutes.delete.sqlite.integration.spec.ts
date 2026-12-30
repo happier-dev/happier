@@ -32,10 +32,12 @@ describe('Task resource deletion', () => {
         const taskId = 'shared-task';
         const key = `todo.${taskId}`;
         const taskUrl = `/v1/tasks/${owner.id}/${taskId}`;
+        const deleteUrl = `${taskUrl}/delete`;
+        const deletion = { expectedVersion: 0, changes: [] };
         const entityId = buildTaskResourceChangeEntityIdV1({ ownerAccountId: owner.id, taskId });
         const content = StoredJsonContentEnvelopeSchema.parse({ t: 'plain', v: { id: taskId, title: 'Keep until owner deletes', done: false } });
         const value = Buffer.from(JSON.stringify(content)).toString('base64');
-        const grant = { principal: { kind: 'account', accountId: grantee.id }, accessLevel: 'admin' };
+        const grant = { principal: { kind: 'account', accountId: grantee.id }, accessLevel: 'edit' };
         const granteeChange = () => db.accountChange.findUniqueOrThrow({ where: {
             accountId_kind_entityId: { accountId: grantee.id, kind: 'kv', entityId },
         } });
@@ -49,17 +51,18 @@ describe('Task resource deletion', () => {
             const before = await granteeChange();
 
             for (const headers of [granteeHeaders, outsiderHeaders]) {
-                const denied = await app.inject({ method: 'DELETE', url: taskUrl, headers });
+                const denied = await app.inject({ method: 'DELETE', url: deleteUrl, headers, payload: deletion });
                 expect(denied.statusCode, denied.body).toBe(404);
                 expect(TaskResourceErrorResponseV1Schema.parse(denied.json())).toEqual({ error: 'task_not_found' });
             }
             const intact = await app.inject({ method: 'GET', url: taskUrl, headers: granteeHeaders });
             expect(intact.statusCode, intact.body).toBe(200);
-            expect(intact.json()).toMatchObject({ access: 'admin', content, version: 0, sharedByName: true });
+            expect(intact.json()).toMatchObject({ access: 'edit', content, version: 0, sharedByName: true });
             expect((await granteeChange()).cursor).toBe(before.cursor);
 
             const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
-            const deleted = await fetch(`${baseUrl}${taskUrl}`, { method: 'DELETE', headers: ownerHeaders });
+            const deleted = await fetch(`${baseUrl}${deleteUrl}`, { method: 'DELETE',
+                headers: { ...ownerHeaders, 'content-type': 'application/json' }, body: JSON.stringify(deletion) });
             const receipt: unknown = await deleted.json();
             expect(deleted.status, JSON.stringify(receipt)).toBe(200);
             expect(TaskResourceDeleteResponseV1Schema.parse(receipt)).toEqual({ deleted: true });
@@ -71,7 +74,7 @@ describe('Task resource deletion', () => {
                 expect(missing.statusCode, missing.body).toBe(404);
                 expect(TaskResourceErrorResponseV1Schema.parse(missing.json())).toEqual({ error: 'task_not_found' });
             }
-            const repeated = await app.inject({ method: 'DELETE', url: taskUrl, headers: ownerHeaders });
+            const repeated = await app.inject({ method: 'DELETE', url: deleteUrl, headers: ownerHeaders, payload: deletion });
             expect(repeated.statusCode, repeated.body).toBe(404);
             expect(TaskResourceErrorResponseV1Schema.parse(repeated.json())).toEqual({ error: 'task_not_found' });
             expect((await granteeChange()).cursor).toBe(change.cursor);

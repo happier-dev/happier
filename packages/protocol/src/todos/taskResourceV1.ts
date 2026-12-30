@@ -52,6 +52,12 @@ export const TaskResourceMutateRequestV1Schema = lazyZodSchema(() => z.strictObj
   expectedVersion: TaskResourceVersionV1Schema, content: TaskResourceContentV1Schema,
 }));
 export type TaskResourceMutateRequestV1 = z.infer<typeof TaskResourceMutateRequestV1Schema>;
+export const TASK_RESOURCE_DELETE_SUFFIX_V1 = '/delete';
+export const TaskResourceDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  expectedVersion: TaskResourceMutateRequestV1Schema.shape.expectedVersion,
+  changes: z.array(z.extend(TaskResourceMutateRequestV1Schema, { taskId: TaskResourceAddressV1Schema.shape.taskId })),
+}));
+export type TaskResourceDeleteRequestV1 = z.infer<typeof TaskResourceDeleteRequestV1Schema>;
 export const TaskResourceDeleteResponseV1Schema = lazyZodSchema(() => z.strictObject({ deleted: z.literal(true) }));
 export const TaskResourcePromotionV1Schema = lazyZodSchema(() => z.strictObject({
   expectedVersion: TaskResourceVersionV1Schema,

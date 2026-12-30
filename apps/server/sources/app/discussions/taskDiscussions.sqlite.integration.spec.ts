@@ -8,6 +8,10 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, type TriageEntryRefV1 
 import tweetnacl from 'tweetnacl';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
+import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
+import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { createTodoItemV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
 import { deleteTaskResource } from '@/app/todos/taskResourceService';
@@ -263,9 +267,31 @@ describe('Task Discussion first comment', () => {
             encryptedPayload: { t: 'plain', v: { kind: 'unicode', emoji: '👍' } },
         } });
 
-        expect(await deleteTaskResource({ ownerAccountId: owner.id, taskId, actorAccountId: owner.id, authentication })).toEqual({
+        const childIds = [`a-${taskId}`, `z-${taskId}`];
+        const childContent = (id: string, parentId: string) => ({ t: 'plain' as const, v: { id, title: id, parentId } });
+        const children = await Promise.all(childIds.map((id, index) => db.userKVStore.create({ data: {
+            accountId: owner.id, key: `todo.${id}`, version: index,
+            value: new TextEncoder().encode(JSON.stringify(childContent(id, taskId))),
+        } })));
+        const actor = { ownerAccountId: owner.id, taskId, actorAccountId: owner.id, authentication };
+        const changes = childIds.map(id => ({ taskId: id, expectedVersion: 0, content: childContent(id, 'job') }));
+        expect(await deleteTaskResource({ ...actor, request: { expectedVersion: task.version, changes } })).toEqual({
+            ok: false, error: 'task_version_conflict',
+        });
+        expect(await db.userKVStore.findUnique({ where: { id: task.id } })).toEqual(task);
+        expect(await db.userKVStore.findMany({ where: { id: { in: children.map(child => child.id) } }, orderBy: { key: 'asc' } })).toEqual(children);
+        expect(await db.taskGrant.count({ where: { taskId: task.id } })).toBe(1);
+        expect(await getDiscussion({ discussionId, actorAccountId: member.id, authentication })).toMatchObject({ ok: true });
+
+        changes[1].expectedVersion = children[1].version;
+        expect(await deleteTaskResource({ ...actor, request: { expectedVersion: task.version, changes } })).toEqual({
             ok: true, value: { deleted: true },
         });
+
+        const moved = await db.userKVStore.findMany({ where: { id: { in: children.map(child => child.id) } }, orderBy: { key: 'asc' } });
+        expect(moved.map((child, index) => ({
+            version: child.version, content: JSON.parse(new TextDecoder().decode(child.value!)), previousVersion: children[index].version,
+        }))).toEqual(changes.map(change => ({ version: change.expectedVersion + 1, content: change.content, previousVersion: change.expectedVersion })));
 
         expect(await getDiscussion({ discussionId, actorAccountId: owner.id, authentication })).toEqual({ ok: false, error: 'discussion_not_found' });
         expect(await getDiscussion({ discussionId, actorAccountId: member.id, authentication })).toEqual({ ok: false, error: 'discussion_not_found' });
@@ -298,8 +324,77 @@ describe('Task Discussion first comment', () => {
         const withoutDiscussionTaskId = crypto.randomUUID();
         await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${withoutDiscussionTaskId}`,
             value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { id: withoutDiscussionTaskId, title: 'No comments' } })) } });
-        expect(await deleteTaskResource({ ownerAccountId: owner.id, taskId: withoutDiscussionTaskId, actorAccountId: owner.id, authentication })).toEqual({
+        expect(await deleteTaskResource({ ownerAccountId: owner.id, taskId: withoutDiscussionTaskId, actorAccountId: owner.id, authentication, request: { expectedVersion: 0, changes: [] } })).toEqual({
             ok: true, value: { deleted: true },
+        });
+    });
+
+    it('cleans the Task after a raw 0.2 tombstone and keeps its orphaned child usable', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const make = async (id: string, fields: Partial<TodoItemV1> = {}) => db.userKVStore.create({ data: {
+            accountId: owner.id, key: `todo.${id}`, value: new TextEncoder().encode(JSON.stringify({
+                t: 'plain', v: { ...createTodoItemV1({ id, title: id }, 1), ...fields },
+            })),
+        } });
+        const parent = await make('phase', { group: true, hold: { at: 1, by: { kind: 'person', accountId: owner.id } } });
+        const child = await make('child', { parentId: 'phase' });
+        await make('destination');
+        await db.taskGrant.create({ data: { taskId: parent.id, principalKind: 'account', accountId: member.id,
+            accessLevel: 'edit', createdByAccountId: owner.id } });
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication,
+            request: requestFor({ kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('phase', owner.id) } }) });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            const task = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+                executeInternalTaskAction({
+                    actionId, input, scope: { serverId: 'home', accountId: owner.id },
+                    claimant: { sessionId: 'child-worker' }, requireCurrent() {}, createId: () => 'unused',
+                    port: { read: async () => ({ value: null, version: -1 }), async list() { throw new Error('Unexpected raw KV list'); },
+                        async mutate() { throw new Error('Unexpected raw KV write'); } },
+                    resources: {
+                        accountId: owner.id, requireCurrent() {}, request: async ({ method, path, body }) => {
+                            const response = await app.inject({ method, url: path, headers, ...(body === undefined ? {} : { payload: JSON.stringify(body),
+                                headers: { ...headers, 'content-type': 'application/json' } }) });
+                            return { status: response.statusCode, body: response.json() };
+                        },
+                        crypto: {
+                            randomBytes: tweetnacl.randomBytes,
+                            async openAccount() { throw new Error('Expected plain Task'); },
+                            async sealAccount() { throw new Error('Expected plain Task'); },
+                            async openKey() { throw new Error('Expected plain Task'); },
+                            async open() { throw new Error('Expected plain Task'); },
+                            async seal() { throw new Error('Expected plain Task'); },
+                        },
+                    },
+                });
+            expect(await task('tasks.internal.read', { taskId: 'child' })).toMatchObject({
+                status: 'applied', todo: { parentId: 'phase', readiness: { reason: 'on_hold' } },
+            });
+            const deleted = await app.inject({ method: 'POST', url: '/v1/kv', headers,
+                payload: { mutations: [{ key: parent.key, version: parent.version, value: null }] } });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(deleted.json()).toMatchObject({ success: true });
+            expect(await db.userKVStore.findUnique({ where: { id: child.id } })).toEqual(child);
+            expect(await db.taskGrant.count({ where: { taskId: parent.id } })).toBe(0);
+            expect(await db.discussion.count({ where: { id: discussionId } })).toBe(0);
+            const list = await task('tasks.internal.list', {});
+            if (list.status !== 'ok') throw new Error('Task list unavailable');
+            const orphan = list.todos.find(todo => todo.id === 'child');
+            expect(orphan).toMatchObject({ readiness: { ready: true } });
+            expect(orphan).not.toHaveProperty('parentId');
+            expect(await task('tasks.internal.read', { taskId: 'child' })).toMatchObject({
+                status: 'applied', todo: { readiness: { ready: true } },
+            });
+            expect(await task('tasks.internal.transition', { taskId: 'child', expectedVersion: child.version,
+                state: 'started', claim: { kind: 'take' } })).toMatchObject({ status: 'applied',
+                todo: { attemptBinding: { sessionId: 'child-worker' } } });
+            expect(await task('tasks.internal.edit', { taskId: 'child', expectedVersion: child.version + 1,
+                fields: { parentId: 'destination' } })).toMatchObject({
+                status: 'applied', todo: { parentId: 'destination', attemptBinding: { sessionId: 'child-worker' } },
+            });
         });
     });
 

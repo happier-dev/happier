@@ -14,6 +14,8 @@ import { internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskRef
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
 import { readTodoParentVisibilityV1, readTodoReadinessGraphV1, type TaskGraphRow, type TaskGraphInventory } from './todoReadinessGraphV1.js';
+import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './todoRemovalV1.js';
+import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
@@ -437,11 +439,59 @@ export async function executeInternalTaskAction(args: Readonly<{
       const previous = committedResult(resource.todo, resource.resource.version);
       return previous ? { ...resource, todo: previous.todo, resource: { ...resource.resource, version: previous.version } } : null;
     };
+    if ((remove || read?.preview?.kind === 'delete') && ownerAccountId !== args.scope.accountId) {
+      return { status: 'refused', reason: 'task_not_found' };
+    }
+    const graphSnapshot = (result: Awaited<ReturnType<NonNullable<typeof resources>['list']>>) => {
+      const owned = new Map<string, OpenedTaskResourceV1>();
+      const other: TaskGraphRow[] = [];
+      for (const task of result.tasks) {
+        if (task.resource.ownerAccountId === ownerAccountId) owned.set(task.todo.id, task);
+        else other.push(toGraphRow(task));
+      }
+      return { owned, other, unavailable: result.unavailableTasks,
+        inventory: [...owned.values()].map(({ todo, resource }) => ({ todo, version: resource.version })) };
+    };
     if (remove) {
       if (!resources) return { status: 'refused', reason: 'task_resource_unsupported' };
-      await resources.remove({ ownerAccountId, taskId });
+      const { owned, other, unavailable, inventory } = graphSnapshot(await resources.list());
+      const current = owned.get(taskId);
+      if (!current) return { status: 'refused', reason: unavailable.some(row => row.ownerAccountId === ownerAccountId && row.taskId === taskId)
+        ? 'task_content_unavailable' : remove.expected === undefined ? 'task_not_found' : 'task_graph_changed' };
+      const { preview, changes, hasWaiters } = await planTodoRemovalV1(ownerAccountId, inventory, {
+        todo: current.todo, version: current.resource.version,
+      }, unavailable, other);
+      if (remove.expected !== undefined && !sameStrictJsonValue(remove.expected, preview)) {
+        return { status: 'refused', reason: 'task_graph_changed' };
+      }
+      if (preview.incomplete && (preview.group || preview.children > 0 || hasWaiters)) {
+        return { status: 'refused', reason: 'task_content_unavailable' };
+      }
+      // A child can be shared. Attribute the copied pause to its owner without private Session details.
+      const inheritedHold = { at: Date.now(), by: { kind: 'person' as const, accountId: ownerAccountId } };
+      const rewrites = changes.map(({ todo }) => {
+        const child = owned.get(todo.id)!;
+        return { current: child, todo: todo.hold && !child.todo.hold ? { ...todo, hold: inheritedHold } : todo };
+      });
+      writing = true;
+      try {
+        await resources.remove(current, rewrites);
+      } catch (error) {
+        if (error instanceof TaskResourceClientErrorV1
+          && (error.code === 'task_version_conflict' || error.code === 'task_not_found')) {
+          return { status: 'refused', reason: 'task_graph_changed' };
+        }
+        throw error;
+      }
       return { status: 'deleted', scope: args.scope, taskId };
     }
+    const previewRequest = read?.preview;
+    const computePreview = async (target: VersionedTodoV1, inventory: VersionedTodoV1[],
+      unavailable: readonly TaskResourceAddressV1[], other: readonly TaskGraphRow[]) => {
+      if (!previewRequest) return undefined;
+      if (previewRequest.kind === 'delete') return (await planTodoRemovalV1(ownerAccountId, inventory, target, unavailable, other)).preview;
+      return previewTodoMoveV1(ownerAccountId, inventory, target, previewRequest.parentId, unavailable, other, args.scope.accountId);
+    };
     const createFields = create ? { ...create.fields, createdBy: create.fields.createdBy ?? args.scope.accountId,
       parentId: taskParentId(create.fields.parentId, args.scope.accountId, args.scope.accountId),
       blockedBy: taskBlockers(create.fields.blockedBy, args.scope.accountId, args.scope.accountId) } : null;
@@ -523,8 +573,18 @@ export async function executeInternalTaskAction(args: Readonly<{
           const result = await resources.readExact(address);
           if (result.kind === 'present_content_withheld') return { status: result.kind, address: result.address, reason: result.reason };
           const current = result.task;
+          let preview;
+          if (previewRequest) {
+            const { other, unavailable, inventory } = graphSnapshot(await resources.list());
+            const target = { todo: current.todo, version: current.resource.version };
+            const listed = inventory.find(row => row.todo.id === taskId);
+            if (listed && listed.version !== target.version) return { status: 'refused', reason: 'task_graph_changed' };
+            if (!listed) inventory.push(target);
+            preview = await computePreview(target, inventory, unavailable, other);
+          }
           return { status: 'applied', scope: args.scope, todo: { ...await observeReadiness(projectResource(current), true),
-            labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) } };
+            labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) },
+            ...(preview === undefined ? {} : { preview }) };
         }
         const current = await resources.read(address);
         const previous = replayFromResource(current);
@@ -562,8 +622,27 @@ export async function executeInternalTaskAction(args: Readonly<{
       if (row.value === null) return { status: 'refused', reason: 'task_deleted' };
       const stored = parseTodo(taskId, row.value);
       const todo = project(stored, row.version);
+      let preview;
+      if (previewRequest) {
+        const target = { todo: stored, version: row.version };
+        const inventory = [target];
+        const unavailable: TaskResourceAddressV1[] = [];
+        for (const entry of await args.port.list('todo.')) {
+          if (entry.key === 'todo.index') continue;
+          if (entry.key === key) {
+            if (entry.version !== row.version) return { status: 'refused', reason: 'task_graph_changed' };
+            continue;
+          }
+          const id = entry.key.slice(5);
+          try { inventory.push({ todo: parseTodo(id, entry.value), version: entry.version }); }
+          catch { unavailable.push({ ownerAccountId, taskId: id }); }
+        }
+        args.requireCurrent();
+        preview = await computePreview(target, inventory, unavailable, []);
+      }
       return { status: 'applied', scope: args.scope, todo: { ...await observeReadiness(todo, false),
-        labelColors: projectTodoLabelColorsV1(todo.labels ?? [], (await readLabelCatalog()).value) } };
+        labelColors: projectTodoLabelColorsV1(todo.labels ?? [], (await readLabelCatalog()).value) },
+        ...(preview === undefined ? {} : { preview }) };
     }
     // Only an exact committed replay is acknowledged after a CAS conflict.
     const created = createFields ? createTodoItemV1({ ...createFields, id: taskId }, Date.now()) : null;

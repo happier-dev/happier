@@ -23,7 +23,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { assertUserKvKeyStorageAdmission } from "./userKvKeyStorage";
 import { assertAccountJsonKvReadStoredContentMatchesAccount } from "./accountJsonKvStoredContentRead";
-import { publishTaskKvMutationChangesInTx, readTaskKvMutationAudienceInTx } from "@/app/todos/taskChanges";
+import { isTaskResourceKvKey, publishTaskKvMutationChangesInTx, readTaskKvMutationAudienceInTx } from "@/app/todos/taskChanges";
 
 export interface KVMutation {
     key: string;
@@ -578,8 +578,10 @@ async function kvMutateWithStoredContentPolicyInTx(
             await acquireAccountChangePublicationLocksInTx(tx, [ctx.uid, ...audience], { includeSingleAccount: true });
         }
 
+        const isRawTaskTombstone = (mutation: KVMutation) =>
+            storedContentPolicy.kind === "regular" && mutation.value === null && isTaskResourceKvKey(mutation.key);
         const hasAccountJsonValues = mutations.some(
-            (mutation) => classifyAccountJsonKvModeKey(mutation.key) !== null,
+            (mutation) => classifyAccountJsonKvModeKey(mutation.key) !== null && !isRawTaskTombstone(mutation),
         );
         const needsAccountCurrentness = storedContentPolicy.kind === "regular" && hasAccountJsonValues;
         const fence = needsAccountCurrentness
@@ -617,7 +619,8 @@ async function kvMutateWithStoredContentPolicyInTx(
                     toMode: storedContentPolicy.toMode,
                 });
             } else {
-                if (classifyAccountJsonKvModeKey(mutation.key) === null) return;
+                // A tombstone removes content regardless of the stored Task representation.
+                if (isRawTaskTombstone(mutation) || classifyAccountJsonKvModeKey(mutation.key) === null) return;
                 const nextValue = mutation.value === null ? null : privacyKit.decodeBase64(mutation.value);
                 const classified = nextValue === null ? null
                     : classifyAndDecodeAccountJsonKvStoredContent({ key: mutation.key, value: nextValue });
@@ -650,7 +653,9 @@ async function kvMutateWithStoredContentPolicyInTx(
 
         const uniqueKeys = Array.from(new Set(mutations.map((m) => m.key)));
         if (storedContentPolicy.kind === "regular" && existingMutationKeys.length > 0) {
-            await publishTaskKvMutationChangesInTx(tx, ctx.uid, existingMutationKeys);
+            const finalChanges = new Map(application.changes.map(change => [change.key, change.value]));
+            const deletedKeys = new Set(existingMutationKeys.filter(key => finalChanges.get(key) === null && isTaskResourceKvKey(key)));
+            await publishTaskKvMutationChangesInTx(tx, ctx.uid, existingMutationKeys, deletedKeys);
         }
         const cursor = await markAccountChanged(tx, {
             accountId: ctx.uid, kind: 'kv', entityId: 'self', hint: { keys: uniqueKeys },

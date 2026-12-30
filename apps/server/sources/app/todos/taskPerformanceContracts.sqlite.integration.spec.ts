@@ -390,11 +390,37 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
             value: { appliedRecipientAccountIds: [viewer.id], skippedRecipientAccountIds: [] },
         });
 
-        // 5. deleteTaskResource: tombstones task and deletes grants + key envelopes
+        // The child's ciphertext changes under its existing key in the same commit that retires the phase.
+        const childId = `child-${e2eeTaskId}`;
+        const child = await db.userKVStore.create({ data: {
+            accountId: owner.id, key: `todo.${childId}`, version: 1,
+            value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', k: 'task', c: 'old-child-cipher' })),
+        } });
+        const childKey = tweetnacl.randomBytes(32);
+        await db.taskKeyEnvelope.createMany({ data: [
+            { taskId: child.id, ...storedTaskKey(await sealTaskKey(owner.id, childKey)) },
+            { taskId: child.id, ...storedTaskKey(await sealTaskKey(viewer.id, childKey)) },
+        ] });
+        await db.taskGrant.create({ data: {
+            taskId: child.id, principalKind: 'account', accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const readTaskKeys = (taskId: string) => db.taskKeyEnvelope.findMany({ where: { taskId }, orderBy: { recipientAccountId: 'asc' } });
+        const childKeys = await readTaskKeys(child.id);
+        const phaseKeys = await readTaskKeys(e2eeRow.id);
+        const update = { taskId: childId, expectedVersion: 0, content: { t: 'encrypted', k: 'task', c: 'new-child-cipher' } as const };
+        const actor = { actorAccountId: owner.id, ownerAccountId: owner.id, taskId: e2eeTaskId };
+        expect(await deleteTaskResource({ ...actor, request: { expectedVersion: e2eeRow.version, changes: [update] } }))
+            .toEqual({ ok: false, error: 'task_version_conflict' });
+        expect(await readTaskKeys(e2eeRow.id)).toEqual(phaseKeys);
+        expect(await readTaskKeys(child.id)).toEqual(childKeys);
+
         const deleted = await deleteTaskResource({
-            actorAccountId: owner.id,
-            ownerAccountId: owner.id,
-            taskId: e2eeTaskId,
+            ...actor, request: { expectedVersion: e2eeRow.version, changes: [{ ...update, expectedVersion: child.version }] },
+        });
+        expect(await readTaskKeys(child.id)).toEqual(childKeys);
+        expect(await db.taskGrant.count({ where: { taskId: child.id } })).toBe(1);
+        expect(await db.userKVStore.findUnique({ where: { id: child.id } })).toMatchObject({
+            version: child.version + 1, value: new TextEncoder().encode(JSON.stringify(update.content)),
         });
         expect(deleted).toEqual({ ok: true, value: { deleted: true } });
         expect(await db.taskGrant.count({ where: { taskId: e2eeRow.id } })).toBe(0);

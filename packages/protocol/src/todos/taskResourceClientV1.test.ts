@@ -3,13 +3,13 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { createTaskResourceClientV1, createTaskResourceSessionLinkPortV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
-import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, TaskRecipientKeyEnvelopeCommitInputV1Schema, buildTaskAddressKeyV1, type TaskResourceV1 } from './taskResourceV1.js';
+import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, TaskRecipientKeyEnvelopeCommitInputV1Schema, buildTaskAddressKeyV1, TaskResourceDeleteRequestV1Schema, TaskResourceContentV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
-import { openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { packSessionDataKeyBundle, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -116,6 +116,106 @@ const chosen = (audience: Partial<ItemShareAudienceV1> = { accountIds: ['peer'] 
 };
 
 describe('resource-aware task operations', () => {
+  it.each(['plain', 'e2ee'] as const)('preserves stored fields and redacts inherited pauses when deleting a %s phase', async mode => {
+    const ownerAccountId = 'owner';
+    const [owner, peer] = await Promise.all([recipient(ownerAccountId), recipient('peer')]);
+    const kem = await loadXWingDraft11();
+    const accountKey = randomBytes(32);
+    const childKey = randomBytes(32);
+    const wrap = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'task', suite: 'other', kem, dataKey: childKey, recipientPublicKey, randomBytes,
+    }));
+    const peerEnvelope = wrap(peer.recipient.publicKey);
+    const hold = { at: 1, by: { kind: 'session' as const, sessionId: 'private-session' }, reason: 'Private reason' };
+    const task = (id: string, parentId?: string) => createTodoItemV1({ id, title: id, parentId }, 1);
+    const ownExtension = { futureField: { label: 'Owner only' } };
+    const sharedExtension = { futureField: { label: 'Visible to peer' } };
+    const rows = new Map<string, TaskResourceV1>();
+    for (const [id, todo] of [['phase', { ...task('phase'), hold, blockedBy: ['private-blocker'], group: true }],
+      ['private-blocker', task('private-blocker')], ['child', { ...task('child', 'phase'), ...sharedExtension }],
+      ['own-child', { ...task('own-child', 'phase'), ...ownExtension }]] as const) {
+      rows.set(id, { taskId: id, ownerAccountId, version: 0, encryptionMode: mode, access: 'owner',
+        encryptedDataKey: mode === 'e2ee' && id === 'child' ? wrap(owner.recipient.publicKey) : null,
+        content: mode === 'plain' ? { t: 'plain', v: todo }
+          : id === 'child' ? { t: 'encrypted', k: 'task', c: await seal(todo, childKey) }
+            : { t: 'encrypted', c: await seal(todo, accountKey) } });
+    }
+    const run = (isOwner: boolean, actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown,
+      claimant?: { sessionId: string }) => {
+      const accountId = isOwner ? ownerAccountId : 'peer';
+      const visible = (row: TaskResourceV1) => isOwner ? row
+        : { ...row, access: 'view' as const, encryptedDataKey: mode === 'e2ee' ? peerEnvelope : null };
+      return executeInternalTaskAction({
+        actionId, input, claimant, scope: { serverId: homeId, accountId }, requireCurrent() {}, createId: () => 'unused',
+        port: { read: async () => ({ value: null, version: -1 }), async list() { throw new Error('Unexpected KV list'); },
+          async mutate() { throw new Error('Unexpected KV mutation'); } },
+        resources: { accountId, requireCurrent() {}, crypto: {
+          randomBytes, seal, open,
+          openAccount: async c => ({ value: await open(c, isOwner ? accountKey : randomBytes(32)) }),
+          sealAccount: value => seal(value, accountKey),
+          openKey: async envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'task', kem,
+            recipient: (isOwner ? owner : peer).recipient }),
+        }, request: async request => {
+          if (isOwner && request.method === 'DELETE') {
+            for (const change of TaskResourceDeleteRequestV1Schema.parse(request.body).changes) {
+              const row = rows.get(change.taskId)!;
+              rows.set(change.taskId, { ...row, version: row.version + 1, content: change.content });
+            }
+            rows.delete('phase');
+            return { status: 200, body: { deleted: true } };
+          }
+          if (request.path.startsWith('/v1/tasks?') || request.path === '/v1/tasks') {
+            const query = new URL(request.path, 'https://tasks.example').searchParams.get('selection');
+            const selection: { tasks?: { taskId: string }[] } = query ? JSON.parse(query) : {};
+            const tasks = [...rows.values()].filter(row => (isOwner || row.taskId === 'child')
+              && (!selection.tasks || selection.tasks.some(address => address.taskId === row.taskId))).map(visible);
+            return { status: 200, body: { tasks, selectionApplied: true } };
+          }
+          const id = request.path.split('/').at(-1)!;
+          const row = rows.get(id);
+          if (!row || (!isOwner && id !== 'child')) return { status: 404, body: { error: 'task_not_found' } };
+          if (request.method === 'PUT') {
+            const content = TaskResourceContentV1Schema.parse((request.body as { content: unknown }).content);
+            const saved = { ...row, version: row.version + 1, content };
+            rows.set(id, saved);
+            return { status: 200, body: saved };
+          }
+          return { status: 200, body: visible(row) };
+        } },
+      });
+    };
+    const readChild = () => run(false, 'tasks.internal.read', { ownerAccountId, taskId: 'child' });
+    const peerKey = await openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(peerEnvelope), purpose: 'task', kem,
+      recipient: peer.recipient });
+    const absent = await run(false, 'tasks.internal.read', { ownerAccountId, taskId: 'missing' });
+    expect(absent).toEqual({ status: 'refused', reason: 'task_not_found' });
+    expect(await run(false, 'tasks.internal.read', { ownerAccountId, taskId: 'phase' })).toEqual(absent);
+    expect(await run(false, 'tasks.internal.read', {
+      ownerAccountId, taskId: 'phase', preview: { kind: 'delete' },
+    })).toEqual(absent);
+    expect(await run(true, 'tasks.internal.delete', { taskId: 'phase' }, { sessionId: hold.by.sessionId }))
+      .toMatchObject({ status: 'deleted' });
+    expect(await readChild()).toMatchObject({ status: 'applied', todo: { readiness: { reason: 'on_hold', taskId: 'child' } } });
+    expect(await run(true, 'tasks.internal.read', { taskId: 'own-child' })).toMatchObject({
+      status: 'applied', todo: { readiness: { reason: 'on_hold', taskId: 'own-child' } },
+    });
+    if (!peerKey) throw new Error('Invalid child recipient key');
+    const reopenStored = async (id: string, key: Uint8Array) => {
+      const content = rows.get(id)!.content;
+      return content.t === 'plain' ? content.v : await open(content.c, key);
+    };
+    const inherited = { at: expect.any(Number), by: { kind: 'person', accountId: ownerAccountId } };
+    const reopened = [await reopenStored('own-child', accountKey), await reopenStored('child', peerKey)];
+    for (const stored of reopened) {
+      expect(stored).not.toHaveProperty('parentId');
+      expect.soft(stored).toHaveProperty('hold', inherited);
+      expect(stored).not.toHaveProperty('hold.at', hold.at);
+    }
+    expect.soft(reopened).toMatchObject([ownExtension, sharedExtension]);
+    expect(await run(true, 'tasks.internal.edit', { taskId: 'child', expectedVersion: 1, fields: { hold: null } })).toMatchObject({ status: 'applied' });
+    expect(await readChild()).toMatchObject({ status: 'applied', todo: { readiness: { ready: false, reason: 'blocker_unreadable' } } });
+  });
+
   it('reports an admitted encrypted row without its content only on the exact read', async () => {
     const state = fixture('e2ee');
     const address = { ownerAccountId: 'owner', taskId: 'task' };

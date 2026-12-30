@@ -6822,6 +6822,22 @@ path. Owner-qualified shared identities keep same-id tasks from different Accoun
 distinct while preserving personal aliases. This describes development source,
 not released sharing availability; see [the encryption boundary](encryption-account.md#shared-internal-tasks-03-development-integration).
 
+Versioned Task deletion uses `DELETE /v1/tasks/:ownerAccountId/:taskId/delete`.
+The Home requires the deleted Task's version and every changed Task's version
+and content envelope. It applies the rewrites and the existing Discussion and
+access cleanup together. The former unversioned endpoint is retired. A client
+on an older Home receives the typed unsupported-route result. Exact Task reads
+can request a graph preview, and a confirmed deletion can echo the whole preview
+in `expected`. The writer compares every preview field. With incomplete owner
+content, a readable ordinary Task with no known children or waiters can still be
+deleted. Both Action fields are optional. This change uses the existing Task row
+and content formats.
+
+Released 0.2 App deletes still use a raw KV tombstone. The Home removes existing
+Task grants, envelopes and the anchored Discussion in that transaction regardless
+of the stored Task format. This path leaves child rows untouched. A child whose
+parent is gone appears at the top level, and its own restrictions still govern Take.
+
 The development Task Action contract accepts omitted edit/transition Task scope
 from plugins: the authenticated invocation supplies it, while explicit UI echoes
 must still match. Applied mutation snapshots include that captured scope. Session
@@ -6923,11 +6939,6 @@ issue, while earlier Run socket updates have no replay cursor. Without a positiv
 fact, the claim remains active until explicit Release or another qualifying
 observation. Use matching development Host and Plugin SDK sources for the closed
 Session result. The read adds no exact Task or Run probe and writes no Task data.
-
-The owner's permanent delete uses `DELETE /v1/tasks/:ownerAccountId/:taskId`
-and the corresponding Task Action asks for confirmation before agents can
-invoke it. Reads of the deleted row return `task_not_found`. Older Homes
-without the route return `task_resource_unsupported`.
 
 ### Retired workspace replication files (0.3 development)
 

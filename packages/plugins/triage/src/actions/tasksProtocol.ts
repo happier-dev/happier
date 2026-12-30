@@ -1,6 +1,7 @@
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { InternalTaskGraphPreviewV1ProtocolSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import {
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
@@ -126,6 +127,7 @@ export const TriageDeleteTaskActionInputV1Schema = defineProtocolObject({
     taskId: taskIdentifier,
     ownerAccountId: taskIdentifier.optional(),
     scope: taskActionScope.optional(),
+    expected: InternalTaskGraphPreviewV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriageDeleteTaskActionInputV1 = ReturnType<typeof TriageDeleteTaskActionInputV1Schema.parse>;
 

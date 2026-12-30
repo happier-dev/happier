@@ -12,6 +12,7 @@ import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '../plugins/actions/protocolComposableSchema.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputTasksV1Schema } from '../messages/structured/planOutputV1.js';
 export * from '../todos/taskResourceV1.js';
@@ -66,14 +67,36 @@ export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObj
   expectedVersion, state: z.optional(TodoStateV1Schema), claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }).check(
     z.refine(({ state, claim }) => state !== undefined || claim?.kind === 'merge' || claim?.kind === 'deployment' || claim?.kind === 'accept'),
   ));
-export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress }));
-export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject(taskAddress));
+const taskGraphPreviewInput = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('delete') }),
+  z.strictObject({ kind: z.literal('move'), parentId: z.nullable(taskAddress.taskId) }),
+]);
+const taskGraphPreviewTask = defineProtocolObject({
+  taskId: defineProtocolString({ minLength: 1 }), title: defineProtocolString(),
+}, { policy: 'closed' });
+export const InternalTaskGraphPreviewV1ProtocolSchema = defineProtocolObject({
+  children: defineProtocolNumber({ integer: true, minimum: 0 }),
+  released: defineProtocolArray(taskGraphPreviewTask),
+  revision: defineProtocolString({ minLength: 1 }),
+  group: defineProtocolLiteral(true).optional(),
+  parent: taskGraphPreviewTask.optional(),
+  incomplete: defineProtocolLiteral(true).optional(),
+}, { policy: 'closed' });
+export const InternalTaskGraphPreviewV1Schema = asProtocolZod(InternalTaskGraphPreviewV1ProtocolSchema);
+export type InternalTaskGraphPreviewV1 = z.infer<typeof InternalTaskGraphPreviewV1Schema>;
+
+export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject({
+  scope: z.optional(InternalTaskScopeSchema), ...taskAddress, expected: z.optional(InternalTaskGraphPreviewV1Schema),
+}));
+export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject({
+  ...taskAddress, preview: z.optional(taskGraphPreviewInput),
+}));
 /** The exact read of one Task, or the look-up of a saved plan by the plan itself. */
 export const InternalTaskReadActionInputSchema = lazyZodSchema(() => z.union([InternalTaskReadInputSchema, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskShareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress,
   principal: PrincipalRefV1Schema, accessLevel: ResourceAccessLevelV1Schema }));
 export const InternalTaskUnshareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress, principal: PrincipalRefV1Schema }));
-export const InternalTaskGrantsInputSchema = InternalTaskReadInputSchema;
+export const InternalTaskGrantsInputSchema = lazyZodSchema(() => z.strictObject(taskAddress));
 export const InternalTaskPrepareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress }));
 const unavailable = z.strictObject({ status: z.literal('unavailable') });
 const failed = z.strictObject({ status: z.literal('failed'), reason: z.string() });
@@ -111,7 +134,8 @@ export type InternalTaskListOutput = z.infer<typeof InternalTaskListOutputSchema
 export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutputSchema>;
 export type InternalTaskScope = z.infer<typeof InternalTaskScopeSchema>;
 export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema }),
+  z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema,
+    preview: z.optional(InternalTaskGraphPreviewV1Schema) }),
   z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
     reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),
   unavailable, failed, refused,

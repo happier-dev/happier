@@ -7,7 +7,7 @@ import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { TodoItemV1StoredSchema, type TodoItemV1, type TodoSessionLinkJsonPortV1 } from './todoSessionLinkV1.js';
 import {
-  TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
+  TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TASK_RESOURCE_DELETE_SUFFIX_V1, buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
   TaskAccessGrantMutationResponseV1Schema, TaskAccessRecipientCensusResponseV1Schema,
   TaskRecipientKeyEnvelopeCommitResponseV1Schema, TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
   type TaskResourceV1, type TaskResourceAddressV1, type TaskAccessGrantSetRequestV1, type TaskResourceContentV1, type TaskResourceSelectionV1,
@@ -310,8 +310,21 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       },
     });
   };
-  const remove = async (address: TaskResourceAddressV1) => {
-    const result = TaskResourceDeleteResponseV1Schema.safeParse(await request('DELETE', bindTaskResourcePathV1(address)));
+  const remove = async (current: OpenedTaskResourceV1, changes: readonly {
+    current: OpenedTaskResourceV1; todo: TodoItemV1;
+  }[]) => {
+    const sealed = await Promise.all(changes.map(async ({ current: child, todo }) => {
+      const storedTodo = retainStoredFields(child.storedTodo, child.todo, todo);
+      return {
+        taskId: child.resource.taskId,
+        expectedVersion: child.resource.version,
+        content: await sealTaskResourceContentV1(child, storedTodo, options.crypto),
+      };
+    }));
+    const result = TaskResourceDeleteResponseV1Schema.safeParse(await request(
+      'DELETE', bindTaskResourcePathV1(current.resource) + TASK_RESOURCE_DELETE_SUFFIX_V1,
+      { expectedVersion: current.resource.version, changes: sealed },
+    ));
     if (!result.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
     return result.data;
   };

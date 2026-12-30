@@ -1,12 +1,26 @@
 import { buildTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { deleteTaskDiscussionInTx } from '@/app/discussions/deleteTaskDiscussionInTx';
 import type { Tx } from '@/storage/inTx';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveResourceGrantAudienceFromFacts } from '@/app/teams/resourceGrantAccess';
-import { taskAccessFactsSelect, taskGrantFacts, type TaskAccessFacts } from './taskGrantStorageAdapter';
+import { taskAccessFactsSelect, taskGrantFacts, taskRowsWhere, type TaskAccessFacts } from './taskGrantStorageAdapter';
 
 type TaskPublicationRow = TaskAccessFacts & Readonly<{ id: string; key: string }>;
+
+export function isTaskResourceKvKey(key: string): boolean {
+    return key.startsWith(taskRowsWhere.key.startsWith) && key !== taskRowsWhere.key.not;
+}
+
+/** Retire a tombstoned Task's grant, key and Discussion state in its write transaction. */
+export async function cleanupDeletedTaskResourceInTx(
+    tx: Tx,
+    input: Readonly<{ taskRowId: string; ownerAccountId: string; audienceAccountIds: readonly string[] }>,
+): Promise<void> {
+    await deleteTaskDiscussionInTx(tx, input);
+    await tx.taskGrant.deleteMany({ where: { taskId: input.taskRowId } });
+    await tx.taskKeyEnvelope.deleteMany({ where: { taskId: input.taskRowId } });
+}
 
 /** Publish only the qualified identity to an already-known audience, without re-reading the task row. */
 export async function publishTaskAudienceChangedInTx(
@@ -36,13 +50,18 @@ export async function publishTaskChangedInTx(tx: Tx, resourceId: string, additio
     await publishTaskRowChangedInTx(tx, row, additionalAccountIds);
 }
 
-/** Read only touched shared task metadata. Tombstones retain their removal audience. */
-async function readTaskKvMutationPublicationRowsInTx(tx: Tx, ownerAccountId: string, keys: readonly string[]): Promise<TaskPublicationRow[]> {
-    const taskKeys = [...new Set(keys.filter(key => classifyAccountJsonKvKey(key) === 'todo' && key !== 'todo.index'))];
+/** Read touched shared Tasks and newly tombstoned Tasks, which can still anchor a private Discussion. */
+async function readTaskKvMutationPublicationRowsInTx(
+    tx: Tx, ownerAccountId: string, keys: readonly string[], deletedKeys?: ReadonlySet<string>,
+): Promise<TaskPublicationRow[]> {
+    const taskKeys = [...new Set(keys.filter(isTaskResourceKvKey))];
     const rows: TaskPublicationRow[] = [];
-    for (const chunk of portableQueryChunks({ values: taskKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
+    for (const chunk of portableQueryChunks({ values: taskKeys, bindingsPerValue: deletedKeys?.size ? 2 : 1, fixedBindings: 2 })) {
+        const deleted = chunk.filter(key => deletedKeys?.has(key));
         rows.push(...await tx.userKVStore.findMany({ where: { accountId: ownerAccountId, key: { in: [...chunk] },
-            grants: { some: {} } },
+            ...(deleted.length === 0 ? { grants: { some: {} } } : {
+                OR: [{ grants: { some: {} } }, { key: { in: deleted } }],
+            }) },
             select: { ...taskAccessFactsSelect(), id: true, key: true } }));
     }
     return rows;
@@ -54,9 +73,18 @@ export async function readTaskKvMutationAudienceInTx(tx: Tx, ownerAccountId: str
     return [...new Set(rows.flatMap(row => resolveResourceGrantAudienceFromFacts(taskGrantFacts(row))))];
 }
 
-/** Raw Plain task writes share the task publisher; only the owner receives the KV body. */
-export async function publishTaskKvMutationChangesInTx(tx: Tx, ownerAccountId: string, keys: readonly string[]): Promise<void> {
-    for (const row of await readTaskKvMutationPublicationRowsInTx(tx, ownerAccountId, keys)) {
-        await publishTaskRowChangedInTx(tx, row);
+/** Raw task writes share the task publisher and tombstone cleanup; only the owner receives the KV body. */
+export async function publishTaskKvMutationChangesInTx(
+    tx: Tx, ownerAccountId: string, keys: readonly string[], deletedKeys: ReadonlySet<string>,
+): Promise<void> {
+    for (const row of await readTaskKvMutationPublicationRowsInTx(tx, ownerAccountId, keys, deletedKeys)) {
+        if (row.grants.length > 0) await publishTaskRowChangedInTx(tx, row);
+        if (deletedKeys.has(row.key)) {
+            await cleanupDeletedTaskResourceInTx(tx, {
+                taskRowId: row.id,
+                ownerAccountId,
+                audienceAccountIds: resolveResourceGrantAudienceFromFacts(taskGrantFacts(row)),
+            });
+        }
     }
 }
