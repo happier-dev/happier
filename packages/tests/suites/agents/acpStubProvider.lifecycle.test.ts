@@ -34,11 +34,15 @@ async function scratchCwd() {
 async function connectToStub(opts: {
   onPermission?: (request: RequestPermissionRequest) => Promise<'allow' | 'deny'>;
   choice?: string;
+  scriptedTools?: boolean;
 } = {}) {
   const acp = await loadAcpSdk();
-  const child = spawn(process.execPath, [stubPath], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(process.execPath, opts.scriptedTools ? [stubPath, '--scripted-tools'] : [stubPath], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
   children.push(child);
   const chunks: string[] = [];
+  const updates: SessionNotification['update'][] = [];
   let observeFirstUpdate: (update: SessionNotification['update']) => void = () => {};
   const firstUpdate = new Promise<SessionNotification['update']>(resolveUpdate => {
     observeFirstUpdate = resolveUpdate;
@@ -46,6 +50,7 @@ async function connectToStub(opts: {
   const app = acp.client({ name: 'happier-acp-stub-test' })
     .onNotification('session/update', ({ params }) => {
       const update = params.update;
+      updates.push(update);
       observeFirstUpdate(update);
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         chunks.push(update.content.text);
@@ -67,7 +72,7 @@ async function connectToStub(opts: {
     });
   const { agent } = app.connect(acp.ndJsonStream(Writable.toWeb(child.stdin!), Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>));
   await agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: { elicitation: { form: {} } } });
-  return { agent, chunks, firstUpdate };
+  return { agent, chunks, firstUpdate, updates };
 }
 
 describe('ACP stub provider as a healthy custom ACP agent', () => {
@@ -129,6 +134,37 @@ describe('ACP stub provider as a healthy custom ACP agent', () => {
       await expect(readFile(runs)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(chunks).toContain('ACP_STUB_SHELL_DENIED');
     }
+  });
+
+  it('runs a script in one turn, reporting the real failed command before starting its retry', async () => {
+    const cwd = await scratchCwd();
+    const commands = [
+      'sleep 0.1 && printf ready > state.txt && printf failed >&2 && exit 7',
+      'cat state.txt && printf passed',
+    ];
+    const { agent, chunks, firstUpdate, updates } = await connectToStub({ scriptedTools: true });
+    const { sessionId } = await agent.request('session/new', { cwd, mcpServers: [] });
+    const running = agent.request('session/prompt', {
+      sessionId, prompt: [{ type: 'text', text: `ACP_STUB_SCRIPT=${JSON.stringify(commands)}` }],
+    });
+    void running.catch(() => {});
+
+    expect(await firstUpdate).toMatchObject({ sessionUpdate: 'tool_call', rawInput: { command: commands[0] } });
+    await expect(running).resolves.toMatchObject({ stopReason: 'end_turn' });
+    const toolUpdates = updates.filter(update => update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update');
+    const [first, , second] = toolUpdates;
+    expect(first?.toolCallId).not.toBe(second?.toolCallId);
+    expect(toolUpdates).toEqual([
+      expect.objectContaining({ sessionUpdate: 'tool_call', toolCallId: first?.toolCallId, rawInput: { command: commands[0] } }),
+      expect.objectContaining({ sessionUpdate: 'tool_call_update', toolCallId: first?.toolCallId, status: 'failed',
+        rawOutput: { stdout: '', stderr: 'failed', exitCode: 7 },
+      }),
+      expect.objectContaining({ sessionUpdate: 'tool_call', toolCallId: second?.toolCallId, rawInput: { command: commands[1] } }),
+      expect.objectContaining({ sessionUpdate: 'tool_call_update', toolCallId: second?.toolCallId, status: 'completed',
+        rawOutput: { stdout: 'readypassed', stderr: '', exitCode: 0 },
+      }),
+    ]);
+    expect(chunks).toEqual(['ACP_STUB_SCRIPT_DONE']);
   });
 
   it.each([

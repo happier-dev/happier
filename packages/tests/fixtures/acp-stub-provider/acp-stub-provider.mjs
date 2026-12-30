@@ -18,6 +18,10 @@
  * `--session-commands <log> <input tokens> <output tokens>` answers each prompt at once instead,
  * with that usage. A prompt whose last line is `{ id, name, arguments }` first calls the tool through
  * the Session's own Happier MCP server and logs its outcome in the fake Claude's format.
+ *
+ * `--scripted-tools` accepts a final prompt line `ACP_STUB_SCRIPT=["command", "next command"]`.
+ * Each shell command runs in the Session cwd. Its actual result is published before the next
+ * command starts, including when a failed command is followed by a retry in the same turn.
  */
 
 import { exec, spawn } from 'node:child_process';
@@ -78,6 +82,18 @@ function extractPromptText(blocks) {
 const sessionCommands = process.argv[2] === '--session-commands'
   ? { logPath: process.argv[3], usage: { input_tokens: Number(process.argv[4]), output_tokens: Number(process.argv[5]),
     total_tokens: Number(process.argv[4]) + Number(process.argv[5]) } } : null;
+const scriptPrefix = 'ACP_STUB_SCRIPT=';
+
+function parseScript(text) {
+  if (process.argv[2] !== '--scripted-tools') return null;
+  const lastLine = text.trimEnd().split('\n').at(-1);
+  if (!lastLine.startsWith(scriptPrefix)) return null;
+  const commands = JSON.parse(lastLine.slice(scriptPrefix.length));
+  if (!Array.isArray(commands) || !commands.length || commands.some(command => typeof command !== 'string' || !command.trim())) {
+    throw new Error('ACP_STUB_SCRIPT expects a nonempty JSON array of shell commands');
+  }
+  return commands;
+}
 
 async function runSessionCommand(text, mcpServers, report) {
   let command;
@@ -161,7 +177,7 @@ function createSessionState(params) {
     steer: null,
     steerDeferred: null,
     canceled: false,
-    sleep: null,
+    toolProcess: null,
   };
 }
 
@@ -203,7 +219,7 @@ class AcpStubAgent {
     const state = this.sessions.get(sessionId);
     if (!state) return;
     state.canceled = true;
-    state.sleep?.kill();
+    state.toolProcess?.kill();
     if (state.steerDeferred) {
       try {
         state.steerDeferred.reject(new Error('canceled'));
@@ -244,12 +260,49 @@ class AcpStubAgent {
     } });
   }
 
+  async runScript(sessionId, state, commands) {
+    state.canceled = false;
+    try {
+      for (const command of commands) {
+        const toolCallId = randomUUID();
+        await this.connection.sessionUpdate({ sessionId, update: {
+          sessionUpdate: 'tool_call', toolCallId, kind: 'execute', title: command,
+          status: 'in_progress', rawInput: { command },
+        } });
+        if (state.canceled) return { stopReason: 'cancelled' };
+
+        const running = runShell(command, { cwd: state.cwd });
+        state.toolProcess = running.child;
+        const rawOutput = await running.then(
+          ({ stdout, stderr }) => ({ stdout, stderr, exitCode: 0 }),
+          error => ({ stdout: error.stdout, stderr: error.stderr,
+            exitCode: typeof error.code === 'number' ? error.code : null,
+            ...(error.signal ? { signal: error.signal } : {}),
+          }),
+        );
+        state.toolProcess = null;
+        if (state.canceled) return { stopReason: 'cancelled' };
+
+        await this.connection.sessionUpdate({ sessionId, update: {
+          sessionUpdate: 'tool_call_update', toolCallId,
+          status: rawOutput.exitCode === 0 ? 'completed' : 'failed', rawOutput,
+        } });
+        if (state.canceled) return { stopReason: 'cancelled' };
+      }
+      await this.reply(sessionId, 'ACP_STUB_SCRIPT_DONE');
+      return { stopReason: 'end_turn' };
+    } finally {
+      state.toolProcess = null;
+      state.canceled = false;
+    }
+  }
+
   async runSleep(sessionId, state) {
     const toolCallId = randomUUID();
     const [file, seconds] = sleepCommand;
     const command = sleepCommand.join(' ');
     const child = spawn(file, [seconds], { cwd: state.cwd, stdio: 'ignore' });
-    state.sleep = child;
+    state.toolProcess = child;
     const closed = once(child, 'close');
     try {
       await this.connection.sessionUpdate({ sessionId, update: {
@@ -263,7 +316,7 @@ class AcpStubAgent {
       } });
       return { stopReason: 'end_turn' };
     } finally {
-      state.sleep = null;
+      state.toolProcess = null;
       state.canceled = false;
     }
   }
@@ -298,6 +351,9 @@ class AcpStubAgent {
       await this.reply(sessionId, text);
       return { stopReason: 'end_turn', usage: sessionCommands.usage };
     }
+
+    const script = parseScript(rawText);
+    if (script) return this.runScript(sessionId, state, script);
 
     if (parseTaggedValue(rawText, 'ACP_STUB_SHELL=') === 'run') {
       return this.runApprovedTool(sessionId, {
