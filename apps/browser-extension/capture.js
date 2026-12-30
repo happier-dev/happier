@@ -511,6 +511,7 @@ export function runActiveTabCapture(mode, requestId) {
 
       function cleanup(removeHost = true) {
         document.removeEventListener('mousemove', onMove, true);
+        document.removeEventListener('mouseover', onMove, true);
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('keydown', onKeyDown, true);
         if (removeHost) {
@@ -520,9 +521,11 @@ export function runActiveTabCapture(mode, requestId) {
         }
       }
 
+      let outlined = null;
       function onMove(event) {
         const target = event.target;
         if (!(target instanceof Element) || target === host) return;
+        outlined = target;
         const rect = target.getBoundingClientRect();
         box.style.left = `${rect.left}px`;
         box.style.top = `${rect.top}px`;
@@ -535,6 +538,11 @@ export function runActiveTabCapture(mode, requestId) {
         event.preventDefault();
         event.stopPropagation();
         const target = event.target instanceof Element ? event.target : null;
+        // The page changed under the pointer: outline what is there now, and send it on the next click.
+        if (target && outlined && target !== outlined) {
+          onMove(event);
+          return;
+        }
         cleanup(!target || !requestId);
         if (!target) {
           resolve({ kind: 'element', cancelled: true });
@@ -578,6 +586,8 @@ export function runActiveTabCapture(mode, requestId) {
 
       globalThis.__happierCancelElementPick = cancel;
       document.addEventListener('mousemove', onMove, true);
+      // Moves the outline when the page changes under a pointer that stays still.
+      document.addEventListener('mouseover', onMove, true);
       document.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKeyDown, true);
       if (requestId) {

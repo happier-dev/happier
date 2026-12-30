@@ -701,4 +701,25 @@ describe('toolbar element capture handoff', () => {
     // Only a sent element still waits for its outcome.
     expect(listeners.size).toBe(end === 'click' ? 1 : 0);
   });
+
+  it('sends only the element that is outlined when the page changes under the pointer', async () => {
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
+    document.documentElement.innerHTML = '<body><p id="old">Build failed</p><p id="new">Inserted above</p></body>';
+    const old = document.getElementById('old')!;
+    const inserted = document.getElementById('new')!;
+    let sent = false;
+    const pick = Promise.resolve(runActiveTabCapture('element')).then(result => { sent = true; return result; });
+    old.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    inserted.click();
+    await new Promise(resolve => setTimeout(resolve));
+    expect(sent).toBe(false);
+    inserted.click();
+    await expect(pick).resolves.toMatchObject({ kind: 'element', text: 'Inserted above' });
+
+    const still = Promise.resolve(runActiveTabCapture('element'));
+    old.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    inserted.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    inserted.click();
+    await expect(still).resolves.toMatchObject({ kind: 'element', text: 'Inserted above' });
+  });
 });
