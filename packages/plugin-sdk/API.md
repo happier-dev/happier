@@ -4006,6 +4006,7 @@
 | `./scm` | `ScmWorktreesEnrichmentRequest` | type | any |
 | `./scm` | `ScmWorktreesEnrichmentResponse` | type | any |
 | `./scm` | `UNKNOWN_SCM_FILE_VIEWED` | value | any |
+| `./scm` | `buildScmHostingPullRequestWebUrl` | value | any |
 | `./scm` | `buildWorktreeRelativePath` | value | any |
 | `./scm` | `createScmCapabilities` | value | any |
 | `./scm` | `encodeCompareRef` | value | any |
