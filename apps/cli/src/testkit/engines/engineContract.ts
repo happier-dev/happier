@@ -390,11 +390,12 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         vendor.refuseReading!(null);
       } else {
         vendor.refuseReading!(404);
-        if (engine.agentId === 'cursor') {
-          await expect(stop()).rejects.toMatchObject({ code: 'cursor_cloud_target_unavailable' });
-        } else {
-          await stop();
-        }
+        await expect(stop()).rejects.toMatchObject(engine.agentId === 'cursor'
+          ? { code: 'cursor_cloud_target_unavailable' }
+          : {
+              code: engine.agentId === 'devin' ? 'devin_rest_request_rejected' : 'factory_cloud_http_404',
+              details: { status: 404 },
+            });
         expect(vendor.stops).toBe(1);
         vendor.quiet?.();
         expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: 'cloud_task_gone' } });
