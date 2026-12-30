@@ -84,8 +84,8 @@ describe('shared system-prompt prefix stability & visual_actions lazy-loading', 
           "sha256": "730071921b6ad0774544f0a82ef354b6c9a11b18bc54b579d9e2f4085ffa07ad",
         },
         "toolSchemas": {
-          "length": 2278,
-          "sha256": "93f3189596fc4b8e65de30a1df87ac06920ceab15f11374664d4448398da7f46",
+          "length": 2368,
+          "sha256": "cd94d67b1aec24e0d96f047c0c65731836aeb14b6476a81c7c803c4c0a30e3e0",
         },
       }
     `);
