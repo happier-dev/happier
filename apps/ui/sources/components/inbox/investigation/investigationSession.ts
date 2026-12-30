@@ -178,7 +178,8 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 const publication = await discussion.read(ref.discussion.discussionId, { messageId: ref.messageId });
                 const message = publication.kind === 'succeeded' ? publication.value.messages.find(entry => entry.id === ref.messageId) : undefined;
                 if (!message) return answer;
-                const text = message.content?.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('\n');
+                const parts = message.content && 'parts' in message.content ? message.content.parts : [];
+                const text = parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('\n');
                 return { ...answer, at: message.createdAt, ...(text ? { answer: text } : {}) };
             }
             if (!areServerProfileIdentifiersEquivalent(ref.session.serverId, scope.serverId)) return answer;

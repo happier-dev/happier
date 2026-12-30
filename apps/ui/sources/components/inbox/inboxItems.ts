@@ -330,7 +330,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const message = messageId ? transcript?.messagesById[messageId] : undefined;
         if (message?.kind !== 'user-text' || message.seq === undefined || message.localId !== currentInputLocalId) return {};
         const authority = readSessionInputAuthority(message.meta, 'stored');
-        if (!authority?.replyIntent || authority.returnedAnswer) return {};
+        if (!authority?.replyIntent || (authority.v === 1 && authority.returnedAnswer)) return {};
         const recipientId = authority.sourceSession?.sourceSessionId ?? authority.replyIntent.humanOrigin?.sessionId;
         if (!recipientId) return {};
         return { addressedInput: { requestLocalId: message.localId, text: message.displayText ?? message.text, recipientId } };

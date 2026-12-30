@@ -1,8 +1,9 @@
+import { InteractionTransientQuestionArtifactReferenceV1Schema } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { z } from 'zod';
 
 const common = {
     id: z.string().min(1), itemKey: z.string().min(1).optional(), name: z.string().min(1), evidence: z.string(),
-    picture: z.strictObject({ artifactId: z.string().min(1), bodyVersion: z.number().int().optional(), description: z.string() }).optional(), route: z.string().regex(/^\/(?![\\/])/u),
+    picture: z.optional(InteractionTransientQuestionArtifactReferenceV1Schema).catch(undefined), route: z.string().regex(/^\/(?![\\/])/u),
 };
 const sourceSchema = z.discriminatedUnion('kind', [
     z.strictObject({ ...common, kind: z.literal('question'), sessionId: z.string().min(1), requestId: z.string().min(1),

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { Href } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
@@ -85,7 +86,7 @@ export function InvestigationFinding(props: Readonly<{ message: FindingMessage; 
             {rows.length > 1 || rows.some(takesReply) ? (
                 <InvestigationReplies rows={rows} audiences={audiences} onSendAll={(positions) => { void review?.send([...positions]); }}
                     actions={{
-                        open: route => router.push(route),
+                        open: route => router.push(route as Href),
                         picture: source => source.picture && serverId ? <QuestionKeptPicture role="mark" serverId={serverId} picture={source.picture} testID={`investigation.picture:${source.id}`} /> : null,
                         ...(live && review ? {
                             edit: review.edit, takeOut: review.takeOut, putBack: review.putBack,

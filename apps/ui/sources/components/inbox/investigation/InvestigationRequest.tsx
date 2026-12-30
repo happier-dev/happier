@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { Href } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -44,7 +45,7 @@ export function InvestigationRequest({ sources, picture }: Readonly<{
                         <View key={source.id} style={[styles.fanned, { transform: [{ rotate: `${(index - (sources.length - 1) / 2) * 4}deg` }] }, index > 0 && styles.fannedNext]}>{picture(source)}</View>
                     ))}
                 </View>
-            ) : <InvestigationSources sources={sources} onOpen={route => router.push(route)} />}
+            ) : <InvestigationSources sources={sources} onOpen={route => router.push(route as Href)} />}
             <View style={styles.bubble}><StructuredFindText blockId="investigation" variant="body" selectable text={t('investigation.question', { count: sources.length })} /></View>
         </View>
     );

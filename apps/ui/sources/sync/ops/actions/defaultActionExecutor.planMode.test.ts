@@ -4249,7 +4249,7 @@ describe('default Action executor mode and catalog contracts', () => {
     homes.answer(serverId, `/v2/sessions/${addressedSession}/messages/by-local-id/${nativeLocalId}/reply`,
       { body: { v: 1, status: 'available', progress } });
     daemonAnswer = ({ method }) => method.endsWith(':session.message.reply') ? { v: 1, ok: true, progress } : { ok: true };
-    const makeItem = (focus: import('@/components/inbox/inboxItemFocus').InboxItemFocus,
+    const makeItem = (focus: import('@/components/inbox/inboxItems').InboxItem['focus'],
       type: import('@/components/inbox/inboxItems').InboxItemType): import('@/components/inbox/inboxItems').InboxItem => ({
       key: focus.id, type, producer: 'live', view: type === 'update' ? 'updates' : 'needs_you',
       title: focus.id, context: null, createdAt: 1, read: false, focus, pageRoute: '/inbox',

@@ -40,6 +40,15 @@ describe('Inbox investigation', () => {
         expect(readInvestigationSources('A quote of it:\n' + message + '\nand more words')).toBeNull();
     });
 
+    it('reads a source whose picture names no version without its picture', () => {
+        const [first, ...others] = questions;
+        const picture = { artifactId: 'poster', bodyVersion: 2, description: 'The poster' };
+        const read = (value: object) => readInvestigationSources(
+            investigationPrompt('What do these three have in common?', questions).replace(JSON.stringify(questions), JSON.stringify([{ ...first, picture: value }, ...others])));
+        expect(read(picture)).toEqual([{ ...first, picture }, ...others]);
+        expect(read({ artifactId: 'poster', description: 'The poster' })).toEqual(questions);
+    });
+
     it('asks why one thing happened, not what it has in common with others', () => {
         const notice = { kind: 'notice' as const, id: 'sales', name: 'Paid orders', evidence: 'Fewer paid orders than usual', route: '/inbox', noticeId: 'sales' };
         const message = investigationPrompt('Why did this happen?', [notice]);
