@@ -8,6 +8,9 @@ import type {
     ConnectedServiceBindingsV2,
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
+import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -23,7 +26,8 @@ import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { prepareProviderLaunch, type PreparedProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
 import type { ManagedPurposeLaunchContext, PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
-import { readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
+import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { readConnectedAccountCatalogDeclarations, readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createRuntimeProviderSpawnAuthorizationAttempt, filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
@@ -301,13 +305,40 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 const agentAndToolServices = new Set(launchPurposes?.authorizedPurposes.flatMap(
                     scope => scope.serviceRefs.map(buildQualifiedPluginContributionKey),
                 ));
-                // Keep saved Provider inputs for later picks without submitting them as Agent credentials.
                 const isolated = filterSuppressedConnectedServiceBindings({ bindings: connectedServices,
                     suppressConnectedServiceIds: providerSelections.map(({ binding: { target } }) =>
                         buildQualifiedPluginContributionKey(target.kind === 'account' ? target.account.service : target.service),
                     ).filter(serviceId => !agentAndToolServices.has(serviceId)),
                 });
                 if (isolated.suppressedServiceIds.length > 0) {
+                    if ((!providerSessionId || input.options.freshSessionCreation === true)
+                        && !input.options.scopedSessionReopen
+                        && !input.persistedProviderBinding
+                        && !readNonBlankOpaqueIdentifier(input.options.resume)
+                        && readSessionSpawnModelChoice({
+                            modelSelection: input.modelSelection ?? input.options.modelSelection,
+                            // Explicit Automatic still occupies the model slot in the creation recipe.
+                            configuration: input.options.sessionCreationCorrespondence?.recipe.configuration ?? undefined,
+                            teamCredentialBindings: input.options.teamCredentialBindings,
+                        }, input.effectiveBackendTarget) === undefined) {
+                        const agent = readLeasedAgentProviderRequirements({ lease: appliedPluginRuntimeLease, agentId: input.catalogAgentId });
+                        const hasApplicablePool = agent && providerSelections.some(({ provider, binding }) => {
+                            const { target } = binding;
+                            if (target.kind !== 'group' || agentAndToolServices.has(buildQualifiedPluginContributionKey(target.service))) return false;
+                            return readConnectedAccountCatalogDeclarations({
+                                registry: contributions, provider, target, purpose: binding.purpose.purpose, protocols: agent.acceptsProtocols,
+                            }).some(({ endpoints }) => endpoints.some(endpoint => resolveProviderBrokerLocalCredential(endpoint.protocol, agent).ok));
+                        });
+                        if (hasApplicablePool) {
+                            const code = 'agent_startup_model_reconciliation_failed';
+                            const failureCause = { code, phase: 'client_start', failureReason: 'model_selection_required', retryable: false } as const;
+                            return { ok: false, result: projectSpawnValidationFailure({
+                                kind: 'launch_error', code, failureCause,
+                                message: readSessionStartupFailurePreview(code, undefined, failureCause)!,
+                            }) };
+                        }
+                    }
+                    // Retain Provider inputs for later picks without using them as Agent credentials.
                     retainedConnectedServices = connectedServices;
                     optionsWithProviderIsolation = {
                         ...optionsWithProviderIsolation,

@@ -14,6 +14,8 @@ import { io } from 'socket.io-client';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, deriveSessionCreationTagV1,
   ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -264,7 +266,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
   const runJourney = async (brokerOnly: boolean, onTestFailed: TestContext['onTestFailed'], resumeOnly = false, uiAuthoring: boolean | 'profile' = false,
     startupOutcomes?: readonly ('exited' | 'acknowledged' | 'misbound')[], pendingRestart = false, preRunnerRefusalOnly = false,
     /** The person chose their pool itself, or a gateway that spends it. */
-    ownPool?: 'direct' | 'gateway' | 'native', bundledAgent?: 'codex' | 'claude' | 'pi', accountMode: 'plain' | 'e2ee' = 'plain') => withTempHappyCliEntrypoint(async entrypoint => {
+    ownPool?: 'direct' | 'gateway' | 'native', bundledAgent?: 'codex' | 'claude' | 'pi', accountMode: 'plain' | 'e2ee' = 'plain', providerPoolChoice = false) => withTempHappyCliEntrypoint(async entrypoint => {
     let phase = 'setup';
     let borrowedActive = false;
     let beforeSessionWrite: (() => Promise<unknown>) | undefined;
@@ -1178,6 +1180,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                 return task;
               },
               processEnv: { ...process.env, RUN_NATIVE_API_KEY: '', HAPPIER_HOME_DIR: worker.happyHomeDir,
+                ...(providerPoolChoice ? { GEMINI_API_KEY: 'fixture-native-login' } : {}),
                 ...(bundledAgent ? { CODEX_HOME: join(directory, 'native-home', 'codex'), CLAUDE_CONFIG_DIR: join(directory, 'native-home', 'claude'),
                   PI_CODING_AGENT_DIR: join(directory, 'native-home', 'pi') } : {}) },
               resolveProvidersFeatureEnabled: () => true,
@@ -1241,6 +1244,100 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           readAcceptedBindingLogs = () => acceptedBindingLogs;
           const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
             sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({ machineId: worker.machineId, spawnLifecycleHandler: handler }) });
+          if (providerPoolChoice) {
+            phase = 'provider-pool:model-choice';
+            const connectedServices = { v: 2, bindingsByServiceId: {
+              'happier.provider.openrouter/openrouter-api-key': { source: 'connected', selection: 'group', groupId: 'openrouter-pool' },
+            } } satisfies ConnectedServiceBindingsV2;
+            const start = (creationKey: string, selection: Partial<Pick<SessionSpawnNewInputV2,
+              'agentTarget' | 'modelSelection' | 'configuration' | 'connectedServices'>> = {}) => createActionExecutor(deps).execute('session.spawn_new', {
+              creationKey, executionTarget: { serverId: configuration.activeServerId, machineId: worker.machineId },
+              directory: { kind: 'path', path: directory }, agentTarget, connectedServices, ...selection,
+            }, { surface, authority: 'present_user', actionCaller: { kind: 'host' } });
+            const startWithNativeRunner = async <Result>(launch: () => Promise<Result>): Promise<Result> => {
+              // This is the native runner's OS boundary. Its stand-in login is
+              // a loopback request. Successful native launches prove the probe is wired.
+              tracked.clear();
+              runner = undefined;
+              os.runner = (_args, environment) => { runner = (async () => {
+                const response = await fetch(`http://127.0.0.1:${carrierAddress.port}/v1/responses`, {
+                  method: 'POST', body: JSON.stringify({ fixture: 'computer-login' }),
+                });
+                await response.text();
+                expect(response.ok).toBe(true);
+                expect(JSON.parse(environment.HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON ?? 'null')).toEqual(connectedServices);
+                const owned = trackedForPid(os.pid);
+                const acceptWebhook = awaiters.get(keyForPid(os.pid));
+                if (!owned || !acceptWebhook) throw new Error('Daemon webhook custody is unavailable');
+                acceptWebhook(owned);
+              })().catch(error => { runnerFailure = String(error); throw error; }); };
+              const result = await launch();
+              await runner;
+              await closeControlledRunner();
+              await Promise.all(exitTasks);
+              return result;
+            };
+            const workflowDefaults = { connectedServices };
+            const workflowStep = (target: typeof agentTarget) => {
+              const { selection } = resolveWorkflowStepSelectionV1({ defaults: workflowDefaults, step: { agentTarget: target } });
+              expect(selection.connectedServices).toEqual(connectedServices);
+              return { agentTarget: target, connectedServices: selection.connectedServices ?? undefined };
+            };
+            const namedPool = await startWithNativeRunner(() => start('openrouter-pool-without-model'));
+            const workflowPool = await startWithNativeRunner(() => start('workflow-openrouter-pool-without-model', workflowStep(agentTarget)));
+            const modelRequired = {
+              ok: false, errorCode: 'spawn_failed',
+              details: { retryable: false, launchError: { code: 'agent_startup_model_reconciliation_failed',
+                failureCause: { code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
+                  failureReason: 'model_selection_required', retryable: false } } },
+            };
+            expect([namedPool, workflowPool], JSON.stringify({ lastDaemonRefusal, runnerFailure, requests })).toMatchObject([
+              modelRequired, modelRequired,
+            ]);
+            expect(requests.slice(requestStart)).toEqual([]);
+
+            // The same Workflow pool is unusable by Gemini, which speaks the Gemini protocol.
+            const geminiTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.gemini', localId: 'gemini' } };
+            writeExecutableShimSync({ dir: directory, fileName: process.platform === 'win32' ? 'gemini.cmd' : 'gemini',
+              contents: process.platform === 'win32' ? '@echo off\r\necho 0.21.0\r\n' : '#!/bin/sh\necho 0.21.0\n' });
+            const differentAgent = await startWithNativeRunner(() => start('workflow-openrouter-pool-with-gemini', workflowStep(geminiTarget)));
+            expect(differentAgent, JSON.stringify({ differentAgent, lastDaemonRefusal, runnerFailure })).toMatchObject({ ok: true });
+
+            const native = await startWithNativeRunner(() => start('openrouter-pool-native-model', {
+              modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: launchAgentTargetKey, modelId: 'gpt-5.6-luna' } },
+            }));
+            expect(native, JSON.stringify({ native, runnerFailure })).toMatchObject({ ok: true });
+
+            const automatic = await startWithNativeRunner(() => start('openrouter-pool-native-automatic', {
+              configuration: { model: { value: null, updatedAtMs: 1, selectionSource: 'explicit' },
+                mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {} },
+            }));
+            expect(automatic, JSON.stringify({ automatic, runnerFailure })).toMatchObject({ ok: true });
+            const born = automatic.ok ? automatic.result : undefined;
+            if (!born || typeof born !== 'object' || !('sessionId' in born) || typeof born.sessionId !== 'string') {
+              throw new Error('Missing created Session');
+            }
+            sessionId = born.sessionId;
+            const reopened = await startWithNativeRunner(() => spawnSession({
+              directory, existingSessionId: sessionId, agentTarget, connectedServices,
+            }));
+            expect(reopened, JSON.stringify({ reopened, runnerFailure })).toMatchObject({ type: 'success', sessionId });
+
+            const switched = await startWithNativeRunner(() => spawnSession({
+              directory, existingSessionId: sessionId, agentTarget, connectedServices,
+              providerBindingMetadataV1: {
+                v: 1, connectionId: 'run-gateway', contributionKey: null, connectionRevision: 1,
+                protocol: 'openai-responses', materialization: 'configFile',
+                compatibilityFingerprint: 'fixture', bindingSecurityFingerprint: 'fixture',
+                displaySnapshot: { providerName: 'OpenRouter', connectionName: 'Gateway', connectionRole: 'named',
+                  connectionDisplayNameMode: 'custom' },
+              },
+              modelSelection: { v: 2, updatedAt: 2, ref: { source: 'native', agentTargetKey: launchAgentTargetKey, modelId: 'default' } },
+            }));
+            expect(switched, JSON.stringify({ switched, runnerFailure })).toMatchObject({ type: 'success', sessionId });
+            expect(requests.slice(requestStart)).toEqual(Array.from({ length: 5 }, () => ({ fixture: 'computer-login' })));
+            return;
+          }
           const savedProfileStart = {
             creationKey: 'team-pool-profile',
             executionTarget: { serverId: configuration.activeServerId, machineId: worker.machineId },
@@ -1914,6 +2011,8 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     ({ onTestFailed }) => runJourney(false, onTestFailed, true, false, ['exited', 'acknowledged', 'misbound']));
   it('runs a person\'s own pool on the shared account active in it, at a start and at every reopen',
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'direct'));
+  it('requires a model for a compatible Provider pool named by a start or a Workflow default',
+    ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, undefined, 'codex', 'plain', true));
   it('starts and reopens a native model Session with an active lent account',
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, 'native'));
   for (const agent of ['codex', 'claude', 'pi'] as const) {
