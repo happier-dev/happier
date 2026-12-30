@@ -14,14 +14,14 @@ export async function sendNoteToLead(input: Readonly<{
         const sent = await createFrontDoorActionExecute()('session.message.send', { sessionId: input.sessionId, message: input.message, reply: 'none' }, {
             surface: 'ui', serverId: input.serverId, expectedAccountId: input.expectedAccountId,
         });
-        if (!sent.ok) return { title, message: resolveActionExecutionFailureMessage(sent, t('transcript.selection.sendTo.sendFailed')) };
+        if (!sent.ok) return { title, message: resolveActionExecutionFailureMessage(sent, t('transcript.selection.sendTo.sendFailed')) ?? undefined };
         if (ActionApprovalRequestCreatedResultSchema.safeParse(sent.result).success) return null;
         const receipt = SessionMessageSendResultV1Schema.safeParse(sent.result);
         if (!receipt.success) return { title };
         const { status } = receipt.data;
         if (status !== 'rejected' && status !== 'failed' && status !== 'cancelled' && status !== 'outcomeUnknown') return null;
         return 'code' in receipt.data
-            ? { title, message: resolveActionExecutionFailureMessage({ ok: false, errorCode: receipt.data.code }, title) } : { title };
+            ? { title, message: resolveActionExecutionFailureMessage({ ok: false, errorCode: receipt.data.code }, title) ?? undefined } : { title };
     } catch {
         return { title };
     }
