@@ -1,8 +1,10 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, type SyncAccountChangeWakeSchedulingHarness, account, changesResponse, domainHttp, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { expect } from 'vitest';
+import { SESSION_MESSAGES_PAGE_SIZE } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 const id = 'revised-while-away';
 type Row = Readonly<{ seq: number; text: string; updatedAt: number; fromAgent?: true;
@@ -20,19 +22,34 @@ const wireRow = (row: Row) => ({
 });
 type Runtime = SyncAccountChangeCatchUpHarness & Pick<SyncAccountChangeWakeSchedulingHarness, 'handleUpdate'> & Readonly<{
     refreshSessionMessages(sessionId: string): Promise<void>;
+    loadOlderMessagesFromCursor(sessionId: string, beforeSeq: number): Promise<{ loaded: number }>;
     onSessionVisible(sessionId: string): void;
     consumeSessionRealtimeEphemeralForHome(input: unknown): Promise<void>;
-}> & { lastSocketOfflineDurationMs: number | null; liveRevisionsMissedSinceMs: number | null; socketOfflineCatchUpConsumedSessionIds: Set<string> };
+}> & { lastSocketOfflineDurationMs: number | null; liveRevisionsMissedSinceMs: number | null; socketOfflineCatchUpConsumedTranscriptKeys: Set<string> };
 
 /** An open or retained Session whose first page came from a transcript the test then changes. */
-export async function openSession() {
-    const rows = new Map<number, Row>([1, 2, 3].map(seq => [seq, { seq, text: `row ${seq}`, updatedAt: seq }]));
+export async function openSession(options: { rowCount?: number; initialReaction?: ReactionFactV1 } = {}) {
+    const rowCount = options.rowCount ?? 3;
+    const rows = new Map<number, Row>(Array.from({ length: rowCount }, (_, index) => {
+        const seq = index + 1;
+        const reactions = options.initialReaction?.targetId === `m${seq}` ? [options.initialReaction] : undefined;
+        return [seq, { seq, text: `row ${seq}`, updatedAt: seq, reactions }];
+    }));
     const reads: string[] = [];
     let failReads: boolean | 'all' = false;
     let feedCursor: number | null = null;
     let pendingVersion: number | null = null;
+    const sessionRecord = () => createPlainSessionCurrentProjectionRecordFixture({ id, seq: Math.max(...rows.keys()) });
+    domainHttp.mockImplementation(async ({ url }) => new URL(url).pathname === `/v2/sessions/${id}`
+        ? jsonResponse({ session: sessionRecord() })
+        : Response.json({}, { status: 404 }));
     await restoreTestAccount({ connectedSocket: true, physicalRequest: raw => {
         const url = new URL(raw);
+        if (url.pathname === '/v2/sessions') {
+            return Promise.resolve(jsonResponse({
+                sessions: [createCompactSessionListRowFixture(sessionRecord())], nextCursor: null, hasNext: false,
+            }));
+        }
         if (feedCursor !== null && url.pathname === '/v2/cursor') {
             return Promise.resolve(Response.json({ cursor: feedCursor, changesFloor: feedCursor }));
         }
@@ -44,35 +61,50 @@ export async function openSession() {
         }
         if (url.pathname !== `/v1/sessions/${id}/messages`) return undefined;
         reads.push(url.search);
-        const after = Number(url.searchParams.get('afterSeq') ?? 0);
-        // Only the read of rows already on the page fails; the read of newer rows still answers.
-        if (failReads === 'all' || (failReads && after < 3)) return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
-        const messages = [...rows.values()].filter(row => row.seq > after).map(wireRow);
-        return Promise.resolve(Response.json({ messages, hasMore: false, nextAfterSeq: null }));
+        const after = url.searchParams.get('afterSeq');
+        const before = url.searchParams.get('beforeSeq');
+        const limit = Number(url.searchParams.get('limit') ?? SESSION_MESSAGES_PAGE_SIZE);
+        // Only the read of the oldest rows fails; later ranges and the tail still answer.
+        if (failReads === 'all' || (failReads && Number(after) < 3)) {
+            return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+        }
+        const forward = after !== null;
+        const matching = [...rows.values()].filter(row => forward ? row.seq > Number(after) : before === null || row.seq < Number(before));
+        const page = forward ? matching.slice(0, limit) : matching.slice(-limit);
+        const hasMore = matching.length > page.length;
+        return Promise.resolve(Response.json({
+            messages: (forward ? page : [...page].reverse()).map(wireRow),
+            hasMore,
+            nextAfterSeq: forward && hasMore ? page.at(-1)?.seq : null,
+            nextBeforeSeq: !forward && hasMore ? page[0]?.seq : null,
+        }));
     } });
     if (!syncRuntime || !account) throw new Error('Expected restored Account');
     const { serverId } = account;
     const { storage } = await import('./domains/state/storage');
     const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('./domains/session/sessionSurfaceVisibility');
     const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
-    domainHttp.mockImplementation(async ({ url }) => new URL(url).pathname.endsWith(`/${id}`)
-        ? jsonResponse({ session: createPlainSessionCurrentProjectionRecordFixture({ id, seq: Math.max(...rows.keys()) }) })
-        : Response.json({}, { status: 404 }));
-    storage.getState().applySessions([createSessionFixture({ id, seq: 3, serverId, encryptionMode: 'plain' })]);
     const runtime = syncRuntime as unknown as Runtime;
     markSessionSurfaceVisible(id, serverId);
+    await expect(syncRuntime.ensureSessionVisibleForMessageRoute(id, { serverId, awaitMessageHydration: true }))
+        .resolves.toMatchObject({ kind: 'available' });
     runtime.onSessionVisible(id);
     await runtime.refreshSessionMessages(id);
     const texts = () => readStoredSessionMessages(storage.getState(), id)
         .map(message => message.kind === 'user-text' || message.kind === 'agent-text' ? message.text : message.kind);
-    await expect.poll(texts).toEqual(['row 1', 'row 2', 'row 3']);
+    for (let before = rowCount - SESSION_MESSAGES_PAGE_SIZE + 1; before > 1; before -= SESSION_MESSAGES_PAGE_SIZE) {
+        const result = await runtime.loadOlderMessagesFromCursor(id, before);
+        expect(result.loaded, `Older Session page before ${before}: ${JSON.stringify(result)}`)
+            .toBe(Math.min(before - 1, SESSION_MESSAGES_PAGE_SIZE));
+    }
+    await expect.poll(texts).toEqual([...rows.values()].map(row => row.text));
     reads.length = 0;
     return {
         id, reads, texts, runtime, serverId,
-        setReaction: (seq: number, fact: ReactionFactV1) => {
+        setReaction: (seq: number, fact: ReactionFactV1 | null) => {
             const row = rows.get(seq);
             if (!row) throw new Error(`Expected message at ${seq}`);
-            rows.set(seq, { ...row, reactions: [fact] });
+            rows.set(seq, { ...row, reactions: fact === null ? [] : [fact] });
         },
         setPendingVersion: (version: number) => { pendingVersion = version; },
         readPendingVersion: () => storage.getState().sessionPending[id]?.mainSnapshot?.version,
@@ -124,7 +156,7 @@ export async function openSession() {
         reconnectAfterOutage: (offlineMs = 73_000) => {
             runtime.lastSocketOfflineDurationMs = offlineMs;
             runtime.liveRevisionsMissedSinceMs = Date.now() - offlineMs;
-            runtime.socketOfflineCatchUpConsumedSessionIds = new Set();
+            runtime.socketOfflineCatchUpConsumedTranscriptKeys = new Set();
         },
         /** The feed was pruned while this device was away: it starts again from a snapshot. */
         catchUpPruned: async (cursor: number) => {

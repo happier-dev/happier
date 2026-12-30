@@ -15797,25 +15797,24 @@ class Sync {
       }
 
       /**
-       * Live frames carry every revision while the socket is up. After an outage the changes feed says
-       * only that rows were revised, so the held end of the transcript (one page) becomes stale: its first
-       * row is the marker, and the repair page that starts there brings every newer revision after it.
+       * The feed can coalesce several missed revisions into one target. Mark one row
+       * per held sequence range so the existing repair pages cover every held row.
        */
       private markTranscriptsRevisedDuringOutage(sessionIds: readonly string[]): void {
           if (this.liveRevisionsMissedSinceMs === null) return;
           for (const sessionId of sessionIds) {
               const transcript = storage.getState().sessionMessages[sessionId];
               if (!transcript?.isLoaded) continue;
-              let newestSeq: number | null = null;
-              let first: { messageId: string; seq: number } | null = null;
-              for (let index = transcript.messageIdsOldestFirst.length - 1; index >= 0; index--) {
-                  const message = transcript.messagesById[transcript.messageIdsOldestFirst[index]!];
+              let pageStartSeq: number | null = null;
+              for (const id of transcript.messageIdsOldestFirst) {
+                  const message = transcript.messagesById[id];
                   if (!message?.realID || typeof message.seq !== 'number') continue;
-                  newestSeq ??= message.seq;
-                  if (message.seq <= newestSeq - SESSION_MESSAGES_PAGE_SIZE) break;
-                  if (!first || message.seq < first.seq) first = { messageId: message.realID, seq: message.seq };
+                  if (pageStartSeq !== null && message.seq - pageStartSeq < SESSION_MESSAGES_PAGE_SIZE) continue;
+                  pageStartSeq = message.seq;
+                  this.markSessionTranscriptStale(sessionId, {
+                      updateType: 'message-updated', messageId: message.realID, seq: message.seq,
+                  });
               }
-              if (first) this.markSessionTranscriptStale(sessionId, { updateType: 'message-updated', ...first });
           }
       }
 
@@ -15826,14 +15825,14 @@ class Sync {
               this.sessionReceivedMessages, repair.sessionId, messageId, repair.messageUpdatedAts?.[messageId],
           ));
           // A marker set for the outage stays until its page was read, also across a failed attempt.
-          const repairsHeldEnd = repair.revisedSinceCursor === true
+          const repairsHeldRanges = repair.revisedSinceCursor === true
               && hasStaleTranscriptMarkers(this.deferredTranscriptState, repair.sessionId);
-          if (messageIds.length === 0 && !repairsHeldEnd) return;
+          if (messageIds.length === 0 && !repairsHeldRanges) return;
           // Delivery follows consumption: a retained transcript nobody is viewing (Home shows only
           // its row) records the revision as stale, exactly as a hidden live edit does, and the
           // Session open repairs it once (`repairStaleTranscriptIfNeeded`).
           const isViewed = resolveSessionLiveConsumption(repair.sessionId).isFullContentConsumer;
-          if (!isViewed || repairsHeldEnd) {
+          if (!isViewed || repairsHeldRanges) {
               for (const messageId of messageIds) {
                   this.markSessionTranscriptStale(repair.sessionId, {
                       updateType: 'message-updated',

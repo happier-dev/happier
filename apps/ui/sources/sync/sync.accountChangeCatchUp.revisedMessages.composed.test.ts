@@ -1,6 +1,7 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { openSession } from './revisedMessagesCatchUpTestFixture';
 import { ACCOUNT_ID } from './accountChangeCatchUpTestFixture';
+import { mergeSessionCoalescedHint } from '../../../server/sources/app/changes/sessionProjectionChangeHint';
 import { describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
@@ -139,6 +140,70 @@ describe('sync AccountChange catch-up projection · messages changed while the H
             await session.catchUp(10, { ...hint, metadataVersion: 3 });
             expect(session.reads).toEqual([]);
         } finally { session.hide(); }
+    });
+
+    it('repairs both retained reactions across three held pages after the feed coalesces their changes', async () => {
+        const reaction = { kind: 'unicode', emoji: '😂' } as const;
+        const factFor = (seq: number) => {
+            const target = { targetKind: 'session_message', targetId: `m${seq}`, actorId: ACCOUNT_ID } as const;
+            return {
+                ...target,
+                equalityToken: deriveMessageReactionEqualityTokenV1(target, reaction, null),
+                encryptedPayload: { t: 'plain', v: reaction } as const,
+            };
+        };
+        const first = factFor(2);
+        const last = factFor(302);
+        const session = await openSession({ rowCount: 450, initialReaction: first });
+        const { readSessionMessageReactions } = await import('./api/session/sessionMessageReactions');
+        const scope = { accountId: ACCOUNT_ID, serverId: session.serverId };
+        const read = (messageId: string) => readSessionMessageReactions(scope, session.id, messageId);
+        const matches = (fact: typeof first) => [{ actorId: fact.actorId, equalityToken: fact.equalityToken, reaction }];
+        const coalesce = (cursor: number) => {
+            const earlier = mergeSessionCoalescedHint(null, { updatedMessageSeq: 2, updatedMessageId: 'm2' }, cursor - 2);
+            const later = mergeSessionCoalescedHint(
+                { cursor: cursor - 2, hint: earlier }, { updatedMessageSeq: 302, updatedMessageId: 'm302' }, cursor - 1,
+            );
+            return mergeSessionCoalescedHint({ cursor: cursor - 1, hint: later }, { metadataVersion: cursor }, cursor);
+        };
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await expect.poll(() => read('m2')).toEqual(matches(first));
+            await session.catchUp(10, { metadataVersion: 10 });
+            session.reads.length = 0;
+            session.reconnectAfterOutage();
+            session.setReaction(2, null);
+            session.setReaction(302, last);
+            const hint = coalesce(13);
+            await expect(session.catchUp(13, hint)).resolves.toMatchObject({ status: 'ok' });
+            await expect.poll(() => read('m302')).toEqual(matches(last));
+            expect(read('m2')).toEqual([]);
+            expect(session.runtime.changesCursor).toBe('13');
+            expect(session.texts()).toHaveLength(450);
+            expect(session.reads.map(query => new URLSearchParams(query).get('afterSeq')).filter(seq => seq !== '450'))
+                .toEqual(['0', '150', '300']);
+
+            session.reads.length = 0;
+            await session.catchUp(14, { ...hint, metadataVersion: 14 });
+            expect(session.reads).toEqual([]);
+
+            session.reconnectAfterOutage();
+            session.setReaction(2, first);
+            session.setReaction(302, null);
+            session.failReads(true);
+            const nextHint = coalesce(17);
+            await session.catchUp(17, nextHint).catch(() => undefined);
+            expect(session.runtime.changesCursor).toBe('14');
+            expect(read('m2')).toEqual([]);
+            session.failReads(false);
+            await expect(session.catchUp(17, nextHint)).resolves.toMatchObject({ status: 'ok' });
+            expect(session.runtime.changesCursor).toBe('17');
+            session.hide();
+            session.show();
+            await expect.poll(() => read('m2')).toEqual(matches(first));
+            expect(read('m302')).toEqual([]);
+            expect(session.texts()).toHaveLength(450);
+        } finally { consoleError.mockRestore(); session.hide(); }
     });
 
     it('reads nothing more on a device that was connected all along', async () => {
