@@ -10,10 +10,58 @@ const platformRuntime = vi.hoisted(() => ({
     setTheme: vi.fn(),
     setRootViewBackgroundColor: vi.fn(),
 }));
+const nativeAppearance = vi.hoisted(() => {
+    type Scheme = 'light' | 'dark';
+    const listeners = new Set<(event: { colorScheme: Scheme }) => void>();
+    let system: Scheme = 'light';
+    let reported: Scheme = 'light';
+    let override: Scheme | null = null;
+    let pending: Scheme | null | undefined;
+    const effective = () => override ?? system;
+    const publish = (previous: Scheme) => {
+        const colorScheme = effective();
+        if (previous === colorScheme) return;
+        reported = colorScheme;
+        for (const listener of listeners) listener({ colorScheme });
+    };
+    const setColorScheme = vi.fn((scheme: Scheme | 'auto' | 'unspecified') => {
+        pending = scheme === 'auto' || scheme === 'unspecified' ? null : scheme;
+        reported = pending ?? effective();
+    });
+    return {
+        api: {
+            getColorScheme: () => reported,
+            setColorScheme,
+            addChangeListener: (listener: (event: { colorScheme: Scheme }) => void) => {
+                listeners.add(listener);
+                return { remove: () => listeners.delete(listener) };
+            },
+        },
+        effective,
+        flush: () => {
+            if (pending === undefined) return;
+            const previous = effective();
+            override = pending;
+            pending = undefined;
+            publish(previous);
+        },
+        setSystem: (scheme: Scheme) => {
+            const previous = effective();
+            system = scheme;
+            publish(previous);
+        },
+        reset: () => {
+            reported = system = 'light';
+            override = null;
+            pending = undefined;
+            setColorScheme.mockClear();
+        },
+    };
+});
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
         Platform: { OS: 'ios', select: (values: Record<string, unknown>) => values.ios ?? values.default },
-        Appearance: { getColorScheme: () => 'light' },
+        Appearance: nativeAppearance.api,
     }));
 vi.mock('expo-status-bar', () => ({ setStatusBarStyle: platformRuntime.setStatusBarStyle }));
 vi.mock('expo-system-ui', () => ({ setBackgroundColorAsync: vi.fn(async () => {}) }));
@@ -30,6 +78,9 @@ vi.mock('react-native-unistyles', async () => {
 import { darkTheme, lightTheme, type Theme } from '@/theme';
 import {
     applyThemeRuntimeSelection,
+    initializeThemeRuntimeAppearance,
+    readSystemTheme,
+    subscribeSystemTheme,
     transitionThemeRuntimeSelection,
     resolveEffectiveThemeRuntimeBackground,
     resolveThemeRuntimeStartupThemes,
@@ -90,6 +141,106 @@ const pairedProfileState = {
 } as unknown as ThemeProfilesLocalStateV1;
 
 describe('theme profile runtime', () => {
+    it.each(['ios', 'android'])('applies the saved native appearance during %s startup', (platform) => {
+        nativeAppearance.reset();
+        const input = { platform, themePreference: 'dark', themeProfiles: pairedProfileState } as const;
+        onTestFinished(() => {
+            applyThemeRuntimeSelection({ ...input, themePreference: 'adaptive' });
+            nativeAppearance.reset();
+        });
+        const { themes } = resolveThemeRuntimeStartupThemes(input);
+        initializeThemeRuntimeAppearance(input, themes);
+        nativeAppearance.flush();
+        expect(nativeAppearance.effective()).toBe('dark');
+    });
+
+    it.each(['ios', 'android'])('keeps native appearance and system appearance distinct on %s', async (platform) => {
+        nativeAppearance.reset();
+        onTestFinished(nativeAppearance.reset);
+        const input = { platform, themePreference: 'adaptive', themeProfiles: pairedProfileState, style: null } as const;
+        const systemChanged = vi.fn();
+        onTestFinished(subscribeSystemTheme(systemChanged));
+        const { themes } = resolveThemeRuntimeStartupThemes(input);
+        initializeThemeRuntimeAppearance(input, themes);
+        expect(nativeAppearance.api.setColorScheme).not.toHaveBeenCalled();
+        nativeAppearance.setSystem('dark');
+        expect(platformRuntime.setTheme).toHaveBeenLastCalledWith('dark');
+        nativeAppearance.setSystem('light');
+        expect(platformRuntime.setTheme).toHaveBeenLastCalledWith('light');
+        expect(systemChanged).toHaveBeenCalledTimes(2);
+
+        const fixed = { ...input, themePreference: 'dark' } as const;
+        await transitionThemeRuntimeSelection(fixed, true);
+        nativeAppearance.flush();
+        expect.soft(nativeAppearance.effective(), 'fixed appearance').toBe('dark');
+        expect.soft(readSystemTheme(), 'system scheme after forcing dark').toBe('light');
+
+        nativeAppearance.api.setColorScheme.mockClear();
+        await transitionThemeRuntimeSelection(fixed, true);
+        nativeAppearance.setSystem('dark');
+        expect.soft(readSystemTheme(), 'last system scheme while fixed').toBe('light');
+        expect.soft(systemChanged, 'native override is not a system change').toHaveBeenCalledTimes(2);
+        expect.soft(platformRuntime.setTheme).toHaveBeenLastCalledWith('dark');
+        expect.soft(nativeAppearance.api.setColorScheme, 'reapplied fixed scheme and native echoes').not.toHaveBeenCalled();
+        nativeAppearance.setSystem('light');
+
+        await transitionThemeRuntimeSelection(input, true);
+        nativeAppearance.flush();
+        expect.soft(nativeAppearance.api.setColorScheme.mock.calls).toEqual([['auto']]);
+        expect.soft(nativeAppearance.effective()).toBe('light');
+        expect.soft(platformRuntime.setTheme).toHaveBeenLastCalledWith('light');
+
+        const preview: ThemeTryOnSnapshot = { mode: 'dark', document: null, selection: null,
+            origin: { kind: 'editor' }, previewRef: 'base' };
+        await transitionThemeRuntimeSelection({ ...input, preview }, true);
+        nativeAppearance.flush();
+        expect.soft(nativeAppearance.effective(), 'try-on appearance').toBe('dark');
+        await transitionThemeRuntimeSelection(input, true);
+        nativeAppearance.flush();
+        expect.soft(nativeAppearance.effective(), 'appearance after leaving try-on').toBe('light');
+    });
+
+    it.each(['ios', 'android'])('releases to the current system scheme without an event on %s', async (platform) => {
+        nativeAppearance.reset();
+        const input = { platform, themePreference: 'adaptive', themeProfiles: pairedProfileState, style: null } as const;
+        const systemChanged = vi.fn();
+        onTestFinished(subscribeSystemTheme(systemChanged));
+        applyThemeRuntimeSelection({ ...input, themePreference: 'dark' });
+        nativeAppearance.flush();
+        nativeAppearance.setSystem('dark');
+
+        expect.soft(readSystemTheme(), 'system value retained while fixed').toBe('light');
+        await transitionThemeRuntimeSelection(input, true);
+        expect.soft(platformRuntime.setTheme).toHaveBeenLastCalledWith('dark');
+        nativeAppearance.flush();
+        expect.soft(readSystemTheme()).toBe('dark');
+        expect.soft(systemChanged).not.toHaveBeenCalled();
+
+        await transitionThemeRuntimeSelection(input, true);
+        expect.soft(nativeAppearance.api.setColorScheme.mock.calls).toEqual([['dark'], ['auto']]);
+    });
+
+    it.each(['ios', 'android'])('reconciles a stale release read via one native event on %s', async (platform) => {
+        nativeAppearance.reset();
+        const input = { platform, themePreference: 'adaptive', themeProfiles: pairedProfileState, style: null } as const;
+        const systemChanged = vi.fn(() => readSystemTheme());
+        onTestFinished(subscribeSystemTheme(systemChanged));
+        applyThemeRuntimeSelection(input);
+        await transitionThemeRuntimeSelection({ ...input, themePreference: 'dark' }, true);
+        nativeAppearance.flush();
+        nativeAppearance.setSystem('dark');
+        nativeAppearance.setSystem('light');
+
+        await transitionThemeRuntimeSelection(input, true);
+        expect.soft(readSystemTheme(), 'immediate release read').toBe('dark');
+        expect.soft(platformRuntime.setTheme).toHaveBeenLastCalledWith('dark');
+        nativeAppearance.flush();
+
+        expect.soft(systemChanged.mock.results.map(result => result.value)).toEqual(['light']);
+        expect.soft(platformRuntime.setTheme).toHaveBeenLastCalledWith('light');
+        expect.soft(nativeAppearance.api.setColorScheme.mock.calls).toEqual([['dark'], ['auto']]);
+    });
+
     it('applies the personal CSS after the selected theme and preserves the theme when disabled', async () => {
         await (await import('../css/cssTreeBoundary')).acquireThemeCssParser();
         const themeProfiles = { ...profileState, profiles: profileState.profiles.map(profile => ({
