@@ -88,7 +88,7 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
     const sections: ContextualStartSource['sections'] = [
         { category: 'crew', section: { id: 'task-crews', kind: 'static', title: t('crews.title'),
             options: crewState ? [...crewOptions, crewState] : crewOptions } },
-        { category: 'newAgent', section: { id: 'task-agents', kind: 'static', title: t('chipPicker.agentsTitle'), options: agentOptions } },
+        { category: 'newAgent', section: { id: 'task-agents', kind: 'static', title: t('agentInput.chipPicker.agentsTitle'), options: agentOptions } },
         { category: 'person', section: { id: 'task-people', kind: 'static',
             title: t('session.collaboration.discussion.controls.whoFilterPeople'), options: peopleOptions,
             whileSearching: includeAccountPeople ? 'keep' : undefined } },

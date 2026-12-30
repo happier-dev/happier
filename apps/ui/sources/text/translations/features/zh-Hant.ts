@@ -16131,6 +16131,7 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hant': {
         revoke: '撤銷端點',
         revokeTitle: '撤銷 webhook 端點？',
         revokeBody: '到此端點的新交付將被拒絕。根據保留策略，現有的交付元資料仍然可用。',
+        revokeMissingSignerBody: '沒有原始金鑰，Happier 無法使此簽名憑證失效。請在提供方移除該 webhook 或輪換簽名密鑰。現在要在 Happier 中撤銷此端點嗎？',
         operationFailed: 'Webhook 操作未完成。重試之前刷新目前狀態。',
         targetChanged: "傳送目標已變更。繼續移動之前，請重新整理 Webhook 狀態。",
         targetIncompatible: "此目標無法接收這些 Webhook 傳送。請選擇相容的目標後重試。",
@@ -26973,6 +26974,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
     problem: {
         sessionReplyTimedOut: '代理程式未能及時回覆。',
         interruptedSessionStartup: "Happier 在啟動工作階段時停止了。請開始一次新的執行以重試。",
+        workCapacityExhausted: '代理的名額已全部用完。有空位時請再試一次。',
         testNotSetUp: "測試無法準備好。",
         testsFailed: "至少有一個測試未通過。",
         browserCheckNotMet: "頁面與瀏覽器檢查不符。",

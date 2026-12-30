@@ -16217,6 +16217,7 @@ const pluginWebhookAdministrationTranslations = { ca: {
         revoke: 'Revoca el punt final',
         revokeTitle: 'Voleu revocar el punt final del webhook?',
         revokeBody: 'Es rebutjaran els nous lliuraments a aquest punt final. Les metadades de lliurament existents continuen disponibles segons la política de retenció.',
+        revokeMissingSignerBody: 'Happier no pot invalidar aquesta credencial de signatura sense la clau original. Elimineu el webhook o canvieu el secret de signatura al proveïdor. Voleu revocar ara aquest punt final a Happier?',
         operationFailed: 'L\'operació del webhook no s\'ha completat. Actualitza l\'estat actual abans de tornar-ho a provar.',
         targetChanged: "La destinació de lliurament ha canviat. Actualitza l’estat del webhook abans de reprendre el trasllat.",
         targetIncompatible: "Aquesta destinació no pot acceptar aquests lliuraments del webhook. Tria una destinació compatible abans de tornar-ho a provar.",
@@ -27093,6 +27094,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
     problem: {
         sessionReplyTimedOut: 'L’agent no ha respost a temps.',
         interruptedSessionStartup: "Happier s’ha aturat mentre iniciava la sessió. Inicia una execució nova per tornar-ho a provar.",
+        workCapacityExhausted: 'Tots els llocs per a agents estan ocupats. Torna-ho a provar quan n’hi hagi un de lliure.',
         testNotSetUp: "La prova no s’ha pogut preparar.",
         testsFailed: "Ha fallat almenys una prova.",
         browserCheckNotMet: "La pàgina no coincidia amb la comprovació del navegador.",

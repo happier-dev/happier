@@ -16248,6 +16248,7 @@ const pluginWebhookAdministrationTranslations = { fr: {
         revoke: 'Révoquer l’endpoint',
         revokeTitle: 'Révoquer l’endpoint webhook ?',
         revokeBody: 'Les nouvelles livraisons vers cet endpoint seront rejetées. Les métadonnées de livraison existantes restent disponibles selon la politique de rétention.',
+        revokeMissingSignerBody: 'Happier ne peut pas invalider cet identifiant de signature sans sa clé d’origine. Supprime le webhook ou renouvelle le secret de signature chez son fournisseur. Révoquer cet endpoint dans Happier maintenant ?',
         operationFailed: 'L’opération sur le webhook n’a pas abouti. Actualise l’état actuel avant de réessayer.',
         targetChanged: "La cible de livraison a changé. Actualise l’état des webhooks avant de reprendre le déplacement.",
         targetIncompatible: "Cette cible ne peut pas accepter ces livraisons de webhook. Choisis une cible compatible avant de réessayer.",
@@ -27153,6 +27154,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
     problem: {
         sessionReplyTimedOut: 'L’agent n’a pas répondu à temps.',
         interruptedSessionStartup: "Happier s’est arrêté pendant le démarrage de la session. Lance une nouvelle exécution pour réessayer.",
+        workCapacityExhausted: 'Toutes les places pour les agents sont prises. Réessayez quand une place se libère.',
         testNotSetUp: "Le test n’a pas pu être préparé.",
         testsFailed: "Au moins un test a échoué.",
         browserCheckNotMet: "La page ne correspondait pas à la vérification du navigateur.",

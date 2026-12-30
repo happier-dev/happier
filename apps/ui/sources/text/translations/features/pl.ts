@@ -16250,6 +16250,7 @@ const pluginWebhookAdministrationTranslations = { pl: {
         revoke: 'Odwołaj punkt końcowy',
         revokeTitle: 'Unieważnić punkt końcowy webhooka?',
         revokeBody: 'Nowe dostawy do tego punktu końcowego zostaną odrzucone. Istniejące metadane dotyczące dostawy pozostają dostępne zgodnie z zasadami przechowywania.',
+        revokeMissingSignerBody: 'Happier nie może unieważnić tych danych logowania do podpisywania bez ich pierwotnego klucza. Usuń webhook lub zmień sekret podpisywania u dostawcy. Unieważnić teraz ten punkt końcowy w Happier?',
         operationFailed: 'Operacja elementu webhook nie została ukończona. Odśwież bieżący stan przed ponowną próbą.',
         targetChanged: "Cel dostawy uległ zmianie. Odśwież stan webhooka, zanim wznowisz przenoszenie.",
         targetIncompatible: "Ten cel nie może przyjmować tych dostaw webhooka. Wybierz zgodny cel i spróbuj ponownie.",
@@ -27104,6 +27105,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
     problem: {
         sessionReplyTimedOut: 'Agent nie odpowiedział na czas.',
         interruptedSessionStartup: "Happier zatrzymał się podczas uruchamiania sesji. Rozpocznij nowe wykonanie, aby spróbować ponownie.",
+        workCapacityExhausted: 'Wszystkie miejsca dla agentów są zajęte. Spróbuj ponownie, gdy jedno się zwolni.',
         testNotSetUp: "Nie udało się przygotować testu.",
         testsFailed: "Co najmniej jeden test nie został zaliczony.",
         browserCheckNotMet: "Strona nie odpowiadała temu, co sprawdzano w przeglądarce.",

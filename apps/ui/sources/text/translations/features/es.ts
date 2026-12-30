@@ -16112,6 +16112,7 @@ const pluginWebhookAdministrationTranslations = { es: {
         revoke: 'Revocar punto final',
         revokeTitle: '¿Revocar el punto final del webhook?',
         revokeBody: 'Se rechazarán nuevas entregas a este punto final. Los metadatos de entrega existentes permanecen disponibles según la política de retención.',
+        revokeMissingSignerBody: 'Happier no puede invalidar esta credencial de firma sin su clave original. Elimine el webhook o cambie el secreto de firma en el proveedor. ¿Revocar ahora este punto final en Happier?',
         operationFailed: 'La operación del webhook no se completó. Actualice el estado actual antes de volver a intentarlo.',
         targetChanged: "El destino de entrega cambió. Actualice el estado del webhook antes de reanudar el traslado.",
         targetIncompatible: "Este destino no puede aceptar estas entregas del webhook. Elija un destino compatible y vuelva a intentarlo.",
@@ -27015,6 +27016,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
     problem: {
         sessionReplyTimedOut: 'El agente no respondió a tiempo.',
         interruptedSessionStartup: "Happier se detuvo al iniciar la sesión. Inicia una nueva ejecución para volver a intentarlo.",
+        workCapacityExhausted: 'Todos los puestos para agentes están ocupados. Vuelve a intentarlo cuando haya uno libre.',
         testNotSetUp: "No se pudo preparar la prueba.",
         testsFailed: "Falló al menos una prueba.",
         browserCheckNotMet: "La página no coincidía con la comprobación del navegador.",

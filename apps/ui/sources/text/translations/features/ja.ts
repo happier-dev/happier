@@ -16170,6 +16170,7 @@ const pluginWebhookAdministrationTranslations = { ja: {
         revoke: 'エンドポイントの取り消し',
         revokeTitle: 'Webhook エンドポイントを取り消しますか?',
         revokeBody: 'このエンドポイントへの新しい配信は拒否されます。既存の配信メタデータは、保持ポリシーに従って引き続き利用できます。',
+        revokeMissingSignerBody: '元の鍵がないため、Happier はこの署名資格情報を無効にできません。プロバイダー側で Webhook を削除するか、署名シークレットをローテーションしてください。今すぐ Happier でこのエンドポイントを取り消しますか?',
         operationFailed: 'Webhook 操作は完了しませんでした。再試行する前に現在のステータスを更新してください。',
         targetChanged: "配信先が変更されました。移動を再開する前に Webhook のステータスを更新してください。",
         targetIncompatible: "この配信先ではこれらの Webhook 配信を受け付けられません。互換性のある配信先を選んでから再試行してください。",
@@ -27012,6 +27013,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
     problem: {
         sessionReplyTimedOut: 'エージェントから時間内に応答がありませんでした。',
         interruptedSessionStartup: "セッションの起動中に Happier が停止しました。新しい実行を開始して、もう一度お試しください。",
+        workCapacityExhausted: 'エージェントの枠はすべて使用中です。空きが出たら、もう一度お試しください。',
         testNotSetUp: "テストを準備できませんでした。",
         testsFailed: "1件以上のテストが不合格でした。",
         browserCheckNotMet: "ページがブラウザーの確認内容と一致しませんでした。",

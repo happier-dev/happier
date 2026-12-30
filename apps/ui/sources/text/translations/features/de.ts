@@ -16235,6 +16235,7 @@ const pluginWebhookAdministrationTranslations = { de: {
         revoke: 'Endpunkt widerrufen',
         revokeTitle: 'Webhook-Endpunkt widerrufen?',
         revokeBody: 'Neue Zustellungen an diesen Endpunkt werden abgelehnt. Bestehende Zustell-Metadaten bleiben gemäß der Aufbewahrungsregel verfügbar.',
+        revokeMissingSignerBody: 'Happier kann diese Signatur-Zugangsdaten ohne den ursprünglichen Schlüssel nicht ungültig machen. Entferne den Webhook oder erneuere das Signaturgeheimnis beim Anbieter. Diesen Endpunkt jetzt in Happier widerrufen?',
         operationFailed: 'Die Webhook-Operation wurde nicht abgeschlossen. Aktualisiere den aktuellen Status, bevor du es erneut versuchst.',
         targetChanged: "Das Zustellziel hat sich geändert. Aktualisiere den Webhook-Status, bevor du die Verschiebung fortsetzt.",
         targetIncompatible: "Dieses Ziel kann diese Webhook-Zustellungen nicht annehmen. Wähle ein kompatibles Ziel, bevor du es erneut versuchst.",
@@ -26584,6 +26585,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
     problem: {
         sessionReplyTimedOut: 'Der Agent hat nicht rechtzeitig geantwortet.',
         interruptedSessionStartup: "Happier wurde beim Start der Session unterbrochen. Starte einen neuen Lauf, um es erneut zu versuchen.",
+        workCapacityExhausted: 'Alle Plätze für Agenten sind belegt. Versuche es erneut, sobald einer frei ist.',
         testNotSetUp: "Der Test ließ sich nicht vorbereiten.",
         testsFailed: "Mindestens ein Test ist fehlgeschlagen.",
         browserCheckNotMet: "Die Seite entsprach nicht der Browserprüfung.",

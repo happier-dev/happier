@@ -16110,6 +16110,7 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hans': {
         revoke: '撤销端点',
         revokeTitle: '撤销 webhook 端点？',
         revokeBody: '到此端点的新交付将被拒绝。根据保留策略，现有的交付元数据仍然可用。',
+        revokeMissingSignerBody: '没有原始密钥，Happier 无法使此签名凭证失效。请在提供方移除该 webhook 或轮换签名密钥。现在要在 Happier 中撤销此端点吗？',
         operationFailed: 'Webhook 操作未完成。重试之前刷新当前状态。',
         targetChanged: "传送目标已更改。继续移动之前，请刷新 Webhook 状态。",
         targetIncompatible: "此目标无法接收这些 Webhook 传送。请选择兼容的目标后重试。",
@@ -26952,6 +26953,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
     problem: {
         sessionReplyTimedOut: '智能体未能及时回复。',
         interruptedSessionStartup: "Happier 在启动会话时停止了。请开始一次新的运行以重试。",
+        workCapacityExhausted: '代理的名额已全部占用。有空位时请重试。',
         testNotSetUp: "测试无法准备好。",
         testsFailed: "至少有一个测试未通过。",
         browserCheckNotMet: "页面与浏览器检查不符。",
