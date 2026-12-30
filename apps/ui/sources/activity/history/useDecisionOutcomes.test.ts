@@ -19,7 +19,7 @@ describe('decision outcomes', () => {
         });
         const run: Message = { id: 'tool', realID: 'tool', localId: null, kind: 'tool-call', createdAt: 10,
             tool: { id: 'tool', name: 'SubAgentRun', state: 'completed', input: { runId: row.occurrence.runId },
-                result: { status: 'succeeded' }, createdAt: 10, completedAt: 30, description: null },
+                result: { status: 'succeeded' }, createdAt: 10, startedAt: 10, completedAt: 30, description: null },
             children: [message('run-output', 25)] };
         expect(projectDecisionOutcomes(row, null, [run, message('parent-output', 26)], false).items)
             .toMatchObject([{ kind: 'message', at: 25 }, { kind: 'ended', at: 30 }]);
@@ -62,13 +62,13 @@ describe('decision outcomes', () => {
     // As recorded live: the call's row carries no permission and is written before the Agent's request.
     const asked = (id: string, realID: string, createdAt: number, completedAt: number | null): Message => ({
         id: realID, realID, localId: null, kind: 'tool-call', createdAt, children: [],
-        tool: { id, name: 'AskUserQuestion', state: completedAt === null ? 'running' : 'completed', input: {}, createdAt, completedAt, description: null },
+        tool: { id, name: 'AskUserQuestion', state: completedAt === null ? 'running' : 'completed', input: {}, createdAt, startedAt: createdAt, completedAt, description: null },
     });
     const answered = (id: string, requestCreatedAt: number, completedAt: number) => ({
         key: id, kind: 'question', tool: 'AskUserQuestion', status: 'approved', completedAt,
         occurrence: { serverId: 'home', accountId: 'person', sessionId: 'session', requestId: id, turnId: 'turn', requestCreatedAt },
         source: { scope: { serverId: 'home', accountId: 'person' }, sessionId: 'session' }, askingSession: {},
-        questions: normalizeAskUserQuestionInput({ questions: [{ question: 'When does it go out?', header: 'When', options: [] }] }).questions,
+        questions: normalizeAskUserQuestionInput({ questions: [{ question: 'When does it go out?', header: 'When', options: [] }] })!.questions,
         memorySeed: { kind: 'absent', reason: 'transcript_required' },
     } satisfies DecisionHistoryRow);
 

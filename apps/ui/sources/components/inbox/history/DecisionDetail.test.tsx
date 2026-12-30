@@ -17,7 +17,7 @@ afterEach(() => {
 
 const scope = { serverId: 'home', accountId: 'person' };
 const { questions } = normalizeAskUserQuestionInput({ questions: [{ question: 'When?', header: 'When',
-    options: [{ label: 'Tuesday', description: '' }, { label: 'Thursday', description: '' }] }] });
+    options: [{ label: 'Tuesday', description: '' }, { label: 'Thursday', description: '' }] }] })!;
 const key = questions[0]!.answerKey;
 const row = {
     key: 'row', kind: 'question', tool: 'AskUserQuestion', status: 'approved', questions, completedAt: 10,

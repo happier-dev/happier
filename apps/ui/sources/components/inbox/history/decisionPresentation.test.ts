@@ -10,7 +10,7 @@ import { describeDecisionAnswer, describeReplacingAnswer, describeWholeDecision 
 it('remembers a decision with its answer, the corrected one once there is one', () => {
     const scope = { serverId: 'home', accountId: 'person' };
     const { questions } = normalizeAskUserQuestionInput({ questions: [{ question: 'When does it go out?', header: 'When',
-        options: [{ label: 'Tuesday', description: '' }, { label: 'Thursday', description: '' }] }] });
+        options: [{ label: 'Tuesday', description: '' }, { label: 'Thursday', description: '' }] }] })!;
     const key = questions[0]!.answerKey;
     const row = {
         key: 'row', kind: 'question', tool: 'AskUserQuestion', status: 'approved', questions,

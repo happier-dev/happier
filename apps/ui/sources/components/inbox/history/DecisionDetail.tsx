@@ -270,8 +270,8 @@ function CorrectionArrival(props: Readonly<{ correction: QuestionCorrection; nam
     const words = correction.status === 'sending' || (waiting && !away) ? t('inbox.work.history.onItsWay', { name })
         : waiting ? t('inbox.work.history.waitsForComputer', { name })
         : correction.status === 'arrived' ? t('inbox.work.history.hasIt', { name })
-        : correction.status === 'not_confirmed' ? t('inbox.work.history.notConfirmed', { name })
-        : t('inbox.work.history.correctionFailed', { reason: describeCorrectionFailure(correction.reason) });
+        : correction.status === 'failed' ? t('inbox.work.history.correctionFailed', { reason: describeCorrectionFailure(correction.reason) })
+        : t('inbox.work.history.notConfirmed', { name });
     return (
         <View testID={`decision-history.arrival:${correction.status}`} accessibilityLiveRegion="polite">
             <Text style={[styles.step, correction.status === 'failed' && styles.failed, correction.status === 'not_confirmed' && styles.attention]}>{words}</Text>
