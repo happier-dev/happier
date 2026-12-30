@@ -8507,6 +8507,10 @@ const fr: typeof en = {
             title: 'Partage de session',
             description: 'Partage une session avec quelqu’un sur ce Home.',
         },
+        sessionMinimumView: {
+            title: 'Partager en demandant',
+            description: 'Laisse la personne à qui tu poses une question d’une session voir cette session.',
+        },
         public: {
             title: 'Liens publics',
             description: 'Partage le contenu d’une session avec un lien public.',

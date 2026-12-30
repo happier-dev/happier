@@ -8392,6 +8392,10 @@ const zhHant: typeof en = {
             title: '工作階段分享',
             description: '與這個 Home 上的某人分享工作階段。',
         },
+        sessionMinimumView: {
+            title: '提問時分享',
+            description: '把工作階段中的問題交給某人時，讓對方可以檢視該工作階段。',
+        },
         public: {
             title: '公開連結',
             description: '透過公開連結分享工作階段內容。',

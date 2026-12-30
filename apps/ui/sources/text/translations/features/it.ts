@@ -8482,6 +8482,10 @@ const it: typeof en = {
             title: 'Condivisione delle sessioni',
             description: 'Condividi una sessione con qualcuno su questo Home.',
         },
+        sessionMinimumView: {
+            title: 'Condividi quando chiedi',
+            description: 'Fai vedere una sessione alla persona a cui passi una sua domanda.',
+        },
         public: {
             title: 'Link pubblici',
             description: 'Condividi il contenuto di una sessione con un link pubblico.',

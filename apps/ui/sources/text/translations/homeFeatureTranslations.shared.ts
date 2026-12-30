@@ -133,6 +133,10 @@ export const en = {
             title: 'Session sharing',
             description: 'Share a session with someone on this Home.',
         },
+        sessionMinimumView: {
+            title: 'Share when you ask',
+            description: 'Let someone view a session when you ask them its question.',
+        },
         public: {
             title: 'Public links',
             description: 'Share session content with a public link.',

@@ -8498,6 +8498,10 @@ const pl: typeof en = {
             title: 'Udostępnianie sesji',
             description: 'Udostępnij sesję komuś w tym Home.',
         },
+        sessionMinimumView: {
+            title: 'Udostępnianie przy pytaniu',
+            description: 'Pozwól osobie, której przekazujesz pytanie z sesji, wyświetlić tę sesję.',
+        },
         public: {
             title: 'Linki publiczne',
             description: 'Udostępnij zawartość sesji przez publiczny link.',

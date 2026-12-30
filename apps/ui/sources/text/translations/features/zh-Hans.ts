@@ -8371,6 +8371,10 @@ const zhHans: typeof en = {
             title: '会话共享',
             description: '与这个 Home 上的某人共享会话。',
         },
+        sessionMinimumView: {
+            title: '提问时共享',
+            description: '把会话中的问题交给某人时，让对方可以查看该会话。',
+        },
         public: {
             title: '公开链接',
             description: '通过公开链接共享会话内容。',

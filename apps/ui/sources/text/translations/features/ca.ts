@@ -8474,6 +8474,10 @@ const ca: typeof en = {
             title: 'Compartir sessions',
             description: 'Comparteix una sessió amb algú d’aquest Home.',
         },
+        sessionMinimumView: {
+            title: 'Compartir en preguntar',
+            description: 'Dona accés de lectura a una sessió a la persona a qui en fas una pregunta.',
+        },
         public: {
             title: 'Enllaços públics',
             description: 'Comparteix el contingut d’una sessió amb un enllaç públic.',

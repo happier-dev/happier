@@ -8483,6 +8483,10 @@ const de: typeof en = {
             title: 'Session-Freigabe',
             description: 'Teile eine Session mit jemandem auf diesem Home.',
         },
+        sessionMinimumView: {
+            title: 'Beim Fragen teilen',
+            description: 'Lass jemanden eine Session ansehen, wenn du dieser Person eine Frage daraus gibst.',
+        },
         public: {
             title: 'Öffentliche Links',
             description: 'Teile Session-Inhalte über einen öffentlichen Link.',

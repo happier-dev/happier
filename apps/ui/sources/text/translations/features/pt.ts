@@ -8468,6 +8468,10 @@ const pt: typeof en = {
             title: 'Partilha de sessões',
             description: 'Partilhe uma sessão com alguém neste Home.',
         },
+        sessionMinimumView: {
+            title: 'Partilhar ao perguntar',
+            description: 'Permita que a pessoa a quem faz uma pergunta de uma sessão veja essa sessão.',
+        },
         public: {
             title: 'Ligações públicas',
             description: 'Partilhe o conteúdo de uma sessão com uma ligação pública.',

@@ -8431,6 +8431,10 @@ const ja: typeof en = {
             title: 'セッションの共有',
             description: 'この Home のメンバーとセッションを共有します。',
         },
+        sessionMinimumView: {
+            title: '質問するときに共有',
+            description: 'セッションの質問を誰かに頼むとき、その人がセッションを閲覧できるようにします。',
+        },
         public: {
             title: '公開リンク',
             description: '公開リンクでセッションの内容を共有します。',

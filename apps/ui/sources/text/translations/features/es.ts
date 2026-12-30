@@ -8369,6 +8369,10 @@ const es: typeof en = {
             title: 'Compartir sesiones',
             description: 'Comparte una sesión con alguien de este Home.',
         },
+        sessionMinimumView: {
+            title: 'Compartir al preguntar',
+            description: 'Permite ver una sesión a la persona a la que le haces una de sus preguntas.',
+        },
         public: {
             title: 'Enlaces públicos',
             description: 'Comparte el contenido de una sesión con un enlace público.',
