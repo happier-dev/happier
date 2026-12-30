@@ -249,9 +249,11 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
                 scopeSessionId: true,
                 targetType: true,
                 cloudJobKind: true,
-                armedWorkflowGrant: true,
-                account: { select: { encryptionMode: true } },
-                assignments: { where: { enabled: true }, take: 2, select: { machineId: true } },
+                ...(!input.scopedTrigger ? {
+                    armedWorkflowGrant: true,
+                    account: { select: { encryptionMode: true } },
+                    assignments: { where: { enabled: true }, take: 2, select: { machineId: true } },
+                } : {}),
             },
         });
         if (!automation) {
