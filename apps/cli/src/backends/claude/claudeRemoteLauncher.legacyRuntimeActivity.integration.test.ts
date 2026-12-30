@@ -321,6 +321,19 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       [{ type: 'assistant', message: { role: 'assistant', model: 'claude-next-1', content: [{ type: 'text', text: 'Hi' }] } }],
       500_000,
     ],
+    [
+      'keeps the streamed model window when a reconstructed tool message gets a requested alias',
+      [
+        { type: 'stream_event', session_id: 'model-proof-session', parent_tool_use_id: null,
+          event: { type: 'message_start', message: { model: 'claude-next-1', usage: { input_tokens: 123 } } } },
+        { type: 'stream_event', session_id: 'model-proof-session', parent_tool_use_id: null,
+          event: { type: 'content_block_start', index: 0,
+            content_block: { type: 'tool_use', id: 'toolu_model-proof', name: 'Bash', input: { command: 'echo hi' } } } },
+        { type: 'stream_event', session_id: 'model-proof-session', parent_tool_use_id: null,
+          event: { type: 'content_block_stop', index: 0 } },
+      ],
+      500_000,
+    ],
   ])('%s', async (_name, reply, savedWindow) => {
     const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {
