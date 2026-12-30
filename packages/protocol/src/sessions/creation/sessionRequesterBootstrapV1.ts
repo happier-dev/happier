@@ -58,7 +58,7 @@ import { RequesterBootstrapPublicKeyV1Schema, SessionRequesterBootstrapCredentia
 import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
 import { isSessionPresetMadeByHomeV1 } from '../../auth/apiTokenGrantSchemaV1.js';
-import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
+import { isDelegatedPresetStartV1, isPlainRestrictedBackgroundStartBindingV1, readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { SelectedProviderConnectionV1Schema } from '../../providers/connections/selectedConnectionV1.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
@@ -734,6 +734,7 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   restrictedSessionBirth: z.optional(RestrictedSessionBirthV1Schema),
   restrictedReviewBirth: z.optional(RestrictedReviewBirthV1Schema),
   restrictedWorkflowBirth: z.optional(RestrictedWorkflowBirthV1Schema),
+  backgroundStartMode: z.optional(z.literal('plain')),
   runSignIns: z.optional(WorkflowRunSignInsV1Schema),
   reviewRoles: z.optional(RequesterRolesV1Schema),
   startValues: z.optional(RestrictedSessionStartValuesV1Schema),
@@ -742,8 +743,13 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   (isRestrictedWorkflowStartBindingV1(binding) && binding.accountEncryptionMode === 'e2ee') === (restrictedWorkflowBirth !== undefined)),
 z.refine(({ authorization, restrictedReviewBirth }) =>
   (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
-z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, reviewRoles }) =>
+z.refine(({ authorization: { binding }, backgroundStartMode, accountKeyProof, guestWorkProofs, guestWorkKey, runSignIns }) =>
+  (backgroundStartMode === 'plain') === isPlainRestrictedBackgroundStartBindingV1(binding)
+    && (backgroundStartMode !== 'plain' || (runSignIns !== undefined
+      && accountKeyProof === undefined && guestWorkProofs === undefined && guestWorkKey === undefined))),
+z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, reviewRoles, backgroundStartMode }) =>
   runSignIns === undefined && reviewRoles === undefined
+  || backgroundStartMode === 'plain' && reviewRoles === undefined
   || reviewRoles === undefined && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
     && binding.accountEncryptionMode === 'e2ee' && isScopedDetachedRunBindingV1(binding)
   || runSignIns !== undefined && reviewRoles !== undefined && restrictedReviewBirth !== undefined
@@ -1122,7 +1128,7 @@ export function readRestrictedDeploymentDatabaseWriteRefusalV1(binding: External
 
 /** Account roots and reviewed Setup leaves carry this codec; ordinary PAT roots use their own transport. */
 export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
+  return isPlainRestrictedBackgroundStartBindingV1(binding) || binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
     || (isRestrictedWorkflowStartBindingV1(binding) || isScopedDetachedRunBindingV1(binding)) && binding.accountEncryptionMode === 'e2ee'
     || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentCarrierCodecV1(binding)
     || readSessionTargetForInstalledControllerCodecV1(binding) !== undefined
@@ -1130,8 +1136,11 @@ export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionA
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }
 
+export { isPlainRestrictedBackgroundStartBindingV1 };
+
 /** The authenticated routing facts that select an invocation codec at the Action receiver. */
 export function usesManagedControllerExternalActionCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  if (isPlainRestrictedBackgroundStartBindingV1(binding)) return false;
   // Plain scoped Runs use the same direct transport as plain Session starts.
   if (isScopedDetachedRunBindingV1(binding)) return binding.accountEncryptionMode === 'e2ee';
   return (binding.accountId !== binding.custodianAccountId
@@ -1275,6 +1284,7 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
   restrictedWorkflowBirth?: RestrictedWorkflowBirthV1;
+  backgroundStartMode?: 'plain';
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
   startValues?: RestrictedSessionStartValuesV1;
@@ -1320,6 +1330,7 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
     ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
     ...(input.restrictedReviewBirth ? { restrictedReviewBirth: input.restrictedReviewBirth } : {}),
     ...(input.restrictedWorkflowBirth ? { restrictedWorkflowBirth: input.restrictedWorkflowBirth } : {}),
+    ...(input.backgroundStartMode ? { backgroundStartMode: input.backgroundStartMode } : {}),
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     ...(input.reviewRoles ? { reviewRoles: input.reviewRoles } : {}),
     ...(input.startValues ? { startValues: input.startValues } : {}),
@@ -1739,6 +1750,7 @@ export type ManagedControllerOpenedActionCodec = Readonly<{
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
   restrictedWorkflowBirth?: RestrictedWorkflowBirthV1;
+  backgroundStartMode?: 'plain';
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
   startValues?: RestrictedSessionStartValuesV1;
@@ -1766,6 +1778,7 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),
     ...(plaintext.restrictedReviewBirth ? { restrictedReviewBirth: plaintext.restrictedReviewBirth } : {}),
     ...(plaintext.restrictedWorkflowBirth ? { restrictedWorkflowBirth: plaintext.restrictedWorkflowBirth } : {}),
+    ...(plaintext.backgroundStartMode ? { backgroundStartMode: plaintext.backgroundStartMode } : {}),
     ...(plaintext.runSignIns ? { runSignIns: plaintext.runSignIns } : {}),
     ...(plaintext.reviewRoles ? { reviewRoles: plaintext.reviewRoles } : {}),
     ...(plaintext.startValues ? { startValues: plaintext.startValues } : {}),

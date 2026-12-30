@@ -29,31 +29,44 @@ export function readPressedWorkflowMaterial(authorization: ExternalActionExecuti
   return authorization && admittedWorkflowMaterial.get(authorization);
 }
 
-export async function openClaimedRestrictedWorkflowBirth(input: Omit<Parameters<typeof openManagedControllerActionCodecV1>[0], 'installationXWing'>
-  & Readonly<{ loadInstallationXWingSeed: () => Promise<Uint8Array> }>): Promise<RestrictedWorkflowBirthV1 | null> {
+type WorkflowCodecOpening = Omit<Parameters<typeof openManagedControllerActionCodecV1>[0], 'installationXWing'>
+  & Readonly<{ loadInstallationXWingSeed: () => Promise<Uint8Array> }>;
+
+async function openClaimedWorkflowCodec({ loadInstallationXWingSeed, ...opening }: WorkflowCodecOpening) {
   const [{ openManagedControllerActionCodecV1 }, { withInstallationXWingSeed }] = await Promise.all([
     import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1'),
     import('../externalActions/openInstalledControllerCodec'),
   ]);
-  const { loadInstallationXWingSeed, ...opening } = input;
   return await withInstallationXWingSeed(loadInstallationXWingSeed, installationXWing => {
     const opened = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true, installationXWing });
     opened?.material.machineKey.fill(0);
-    const birth = opened?.restrictedWorkflowBirth;
-    const key = opened?.guestWorkKey;
-    try {
-      if (!birth) return null;
-      const { guestWorkKey: _storedKey, ...runBirth } = birth.birth;
-      return { ...birth, birth: { ...runBirth, ...(key ? { guestWorkKey: encodeBase64(key) } : {}) } };
-    } finally {
-      key?.fill(0);
-    }
+    return opened;
   });
+}
+
+export async function openClaimedPlainWorkflowSignIns(input: WorkflowCodecOpening): Promise<WorkflowRunSignInsV1 | null> {
+  const opened = await openClaimedWorkflowCodec(input);
+  opened?.guestWorkKey?.fill(0);
+  return opened?.backgroundStartMode === 'plain' ? opened.runSignIns ?? null : null;
+}
+
+export async function openClaimedRestrictedWorkflowBirth(input: WorkflowCodecOpening): Promise<RestrictedWorkflowBirthV1 | null> {
+  const opened = await openClaimedWorkflowCodec(input);
+  const birth = opened?.restrictedWorkflowBirth;
+  const key = opened?.guestWorkKey;
+  try {
+    if (!birth) return null;
+    const { guestWorkKey: _storedKey, ...runBirth } = birth.birth;
+    return { ...birth, birth: { ...runBirth, ...(key ? { guestWorkKey: encodeBase64(key) } : {}) } };
+  } finally {
+    key?.fill(0);
+  }
 }
 
 /** The installed credential stays scoped to the computer. Its claimed Run carries only the requester's Run material. */
 export function bindPressedRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
-  requesterAccountId: string, start: RestrictedWorkflowBirthV1 | null, providerSignIns?: WorkflowRunProviderSignInsV1): StoredCredentials {
+  requesterAccountId: string, start: RestrictedWorkflowBirthV1 | null, providerSignIns?: WorkflowRunProviderSignInsV1,
+  signIns?: WorkflowRunSignInsV1): StoredCredentials {
   const scoped = { token: credentials.token, encryption: null };
   const credentialsForRun = start ? bindHeldRunKey(scoped, { runId, requesterAccountId, birth: start.birth,
     accountXWingPublicKey: decodeBase64(start.accountXWingPublicKey),
@@ -61,7 +74,7 @@ export function bindPressedRestrictedStartToCredentials(credentials: StoredCrede
     ...(start.sources ? { savedSources: start.sources } : {}),
     ...(start.replaySourceKey ? { replaySourceKey: start.replaySourceKey } : {}),
   }) : scoped;
-  return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId, ...(!start && providerSignIns ? { providerSignIns } : {}) });
+  return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId, ...(!start && providerSignIns ? { providerSignIns } : {}), ...(signIns ? { signIns } : {}) });
 }
 
 export function bindKeptStartToCredentials(credentials: StoredCredentials, runId: string, requesterAccountId: string,

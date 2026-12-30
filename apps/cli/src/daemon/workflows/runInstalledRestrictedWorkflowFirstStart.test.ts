@@ -167,10 +167,12 @@ it('reclaims a pressed plain Workflow on the same Restricted installation after 
     runId: claim.runId, acceptedEnvelope: claim.acceptedEnvelope, attempt: claim.attempt,
     requester: start.machineAdmission.actorAccountId, birth: start.birth,
     providerSignIns: start.providerSignIns,
-  }))).toEqual([
-    { runId, acceptedEnvelope, attempt: 1, requester: actorAccountId, birth: null, providerSignIns: workflowRunProviderSignIns },
-    { runId, acceptedEnvelope, attempt: 2, requester: actorAccountId, birth: null, providerSignIns: workflowRunProviderSignIns },
-  ]);
+    content: start.signIns?.startContent,
+    omissions: start.signIns?.startContentOmissions,
+  }))).toEqual([1, 2].map(attempt => ({
+    runId, acceptedEnvelope, attempt, requester: actorAccountId, birth: null,
+    providerSignIns: workflowRunProviderSignIns, content: undefined, omissions: ['project_setup', 'skill'],
+  })));
   expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
   expect(reportError).not.toHaveBeenCalled();
 });

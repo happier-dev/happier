@@ -13,6 +13,9 @@ export const RunStartContentOmissionsV1Schema = lazyZodSchema(() =>
   z.array(z.enum(sessionCapabilityKinds)).check(z.minLength(1)));
 export type RunStartContentOmissionsV1 = z.infer<typeof RunStartContentOmissionsV1Schema>;
 
+/** An unsealed plain guest start carries none of this launch content. */
+export const UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1: RunStartContentOmissionsV1 = ['project_setup', 'skill'];
+
 export const SessionCapabilityNoticeV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   items: z.array(z.strictObject({

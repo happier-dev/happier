@@ -40,7 +40,7 @@ import { createHomeSessionPictureUpload, type HomeSessionPictureSubmission } fro
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRequesterRunTeamCredentialSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
-    loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+    loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readProvenAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -97,7 +97,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
+import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type InstallationRecipientV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -1614,6 +1614,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const scopedDetachedRunCandidate = scopedDetachedCandidate && isScopedDetachedRunActionIdV1(binding.actionId);
     const scopedReviewCandidate = scopedDetachedCandidate && binding.actionId === REVIEW_START_ACTION_ID_V1;
     const plainScopedReview = scopedReviewCandidate && custody.accountMode === 'plain';
+    const plainGuestBackgroundStart = foreignGuest && custody.accountMode === 'plain'
+        && (restrictedWorkflowCandidate || scopedReviewCandidate
+            || scopedDetachedRunCandidate && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1);
     const encryptedReviewStart = custody?.accountMode === 'e2ee' && binding.actionId === REVIEW_START_ACTION_ID_V1
         && (foreignGuest || scopedReviewCandidate);
     const encryptedScopedRunCandidate = scopedDetachedRunCandidate && custody.accountMode === 'e2ee';
@@ -1656,6 +1659,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         : undefined;
     let restrictedWorkflowStepActionIds: readonly string[] | undefined;
     let restrictedReplay: Awaited<ReturnType<typeof prepareAccountWorkflowReplaySource>>;
+    let plainWorkflowSignIns: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1 | undefined;
     let plainWorkflowMaterial: Pick<ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>,
         'workflowRunActionChoices' | 'workflowRunApprovalProfiles' | 'workflowRunProviderSignIns'> | undefined;
     if (restrictedWorkflowRequest?.success && receivingMachineId) {
@@ -1683,6 +1687,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const roles = roleIds.size ? await readUiRequesterRoles(account, params.signal, roleIds) : undefined;
                 const signIns = await readWorkflowRunSignInsInContext(account, readWorkflowRunSignInNeedsV1({ ...signInChoices, roles }),
                     { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal, 'restricted');
+                plainWorkflowSignIns = signIns ?? undefined;
                 const { readWorkflowStartApprovalProfiles } = await import('@/sync/ops/actions/readWorkflowStartApprovalProfiles');
                 const [snapshot, profiles] = await Promise.all([
                     readExternalActionRequesterSettingsSnapshot(account, params.signal),
@@ -1690,7 +1695,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ]);
                 plainWorkflowMaterial = { workflowRunActionChoices: settingsParse(snapshot.raw).actionsSettingsV1,
                     ...(profiles.length ? { workflowRunApprovalProfiles: profiles } : {}),
-                    ...(signIns?.providers?.length ? { workflowRunProviderSignIns: { providers: signIns.providers, providerKeys: signIns.providerKeys } } : {}) };
+                    ...(signIns?.providers?.length ? { workflowRunProviderSignIns: {
+                        providers: signIns.providers,
+                        ...(plainGuestBackgroundStart ? {} : { providerKeys: signIns.providerKeys }),
+                    } } : {}) };
             } catch (error) {
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                 return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
@@ -2055,7 +2063,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(!encryptedRestrictedSpawn && restrictedStartValues ? { startValues: restrictedStartValues } : {}),
         ...(custody?.accountMode === 'plain' && runManagedDefaults ? { runManagedDefaults } : {}),
         ...plainWorkflowMaterial,
-        ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainDetachedProviderSignIns } : {}),
+        ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainGuestBackgroundStart
+            ? { providers: plainDetachedProviderSignIns.providers } : plainDetachedProviderSignIns } : {}),
         ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}) });
     const rootHandoff = params.movesSession?.handoff?.authorization.binding.handoffAdmission;
     const handoffAdmission = rootHandoff?.recap
@@ -2664,7 +2673,43 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const detachedWork = signedForeign && root.accountEncryptionMode === 'e2ee' && root.target.kind === 'machine'
             && isExactDetachedRunOrReview(root.actionId, params.input, root.target, root.machineId);
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
-        if (managedControllerCodec && controllerCodecMaterial) {
+        if (custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root)) {
+            if (wake) return failure('admission_unavailable');
+            const proof = await readProvenAuthorizationRecipientV1(authorization.data);
+            if (proof.kind === 'invalid') return failure('admission_unavailable');
+            if (proof.kind === 'verified') {
+                if (restrictedWorkflowRequest?.success) {
+                    const sources = restrictedReplay?.signInChoices ?? {
+                        request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [],
+                    };
+                    const project = params.workflowPlacement?.workflowPreparation.project;
+                    const needs = readWorkflowRunSignInNeedsV1(sources);
+                    const startContent = await prepareUiWorkflowStartContent(account, root,
+                        readWorkflowStartContentProbesV1({ ...sources, agentTargets: needs.startAgentTargets.values(),
+                            cwd: project?.machineId === root.machineId ? project.directory : undefined }), params.signal, readRequesterGitIdentity);
+                    runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...plainWorkflowSignIns, ...startContent };
+                } else {
+                    const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+                    const start = plainScopedReview ? readInitialDetachedReviewEngineRunSelectionV1(params.input)?.selection : runInput;
+                    const prepared = start && await prepareRestrictedRunStartContentV1(start, root.machineId,
+                        createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
+                    runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...plainDetachedProviderSignIns,
+                        ...(mintRequest.envelope.v === 1 && mintRequest.envelope.runManagedDefaults
+                            ? { managedDefaults: mintRequest.envelope.runManagedDefaults } : {}),
+                        ...(prepared?.content ? { startContent: { kind: 'direct', content: prepared.content } } : {}),
+                        ...(prepared?.omissions ? { startContentOmissions: prepared.omissions } : {}) };
+                }
+                account.assertCurrent();
+                const machineKey = getRandomBytes(32);
+                try {
+                    executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
+                        ...proof.recipient, material: { type: 'dataKey', machineKey }, backgroundStartMode: 'plain',
+                        runSignIns, randomBytes: getRandomBytes });
+                } finally {
+                    machineKey.fill(0);
+                }
+            }
+        } else if (managedControllerCodec && controllerCodecMaterial) {
             if (!wake && !startRecipient && !installationRecipient) {
                 return { ...failure('daemon_upgrade_required'), effectAttempted: false };
             }

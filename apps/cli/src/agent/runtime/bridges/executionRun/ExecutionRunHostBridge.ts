@@ -4327,6 +4327,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const launchIngress = ingress.projectLaunchContext?.ingress;
     const workflow = launchIngress?.requesterSessionBootstrap;
     const heldRun = workflow?.credentials.heldWorkflowRun;
+    const pressedRun = workflow?.credentials.pressedWorkflowRun;
     let broughtContent: ExecutionRunBackendStartContext['broughtContent'];
     let environments: Parameters<typeof selectRunStartEnvironmentV1>[0];
     let workflowPreset: RunStartEnvironmentV1['launchProfile'];
@@ -4346,6 +4347,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           accountId: workflow.attribution.accountId, runId: heldRun.runId, installation,
         }).catch((error: unknown) => { throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed'); });
       }
+    } else if (ingress.sessionId === null && pressedRun && pressedRun.runId === ingress.workflowRunId) {
+      broughtContent = readWorkflowStepStartContentV1(pressedRun.signIns, ingress.workflowObservationSink?.invocationPath);
+      environments = pressedRun.signIns?.startEnvironments;
+      startContentOmissions = pressedRun.signIns?.startContentOmissions;
     } else if (ingress.sessionId === null) {
       const authorization = ingress.requesterExecutionAuthorization ?? readRunRequesterAuthorization(launchIngress);
       const signIns = readRequesterAccountActionContext(authorization)?.runSignIns ?? readScopedRunSignIns(authorization);

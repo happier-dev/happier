@@ -1497,6 +1497,10 @@ export function registerExternalActionRoutes(
                 // Encrypted Runs carry their requester inputs sealed to the admitted installation.
                 const sealedRunStart = (fullRequesterStart || restrictedWorkflowStart || scopedDetachedRun) && requesterMode?.mode === 'e2ee';
                 const sealsStartKey = scopedStartCodec || sealedRunStart;
+                const plainScopedBackgroundStart = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
+                    && admission.requesterStart?.placement === 'scoped' && (restrictedWorkflowStart
+                        || actionId.data === REVIEW_START_ACTION_ID_V1
+                        || scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1);
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
                 if (sealsStartKey && machine && !machine.installationXWingPublicKey) {
                     // Only an updated Happier registers the key this start is sealed to.
@@ -1511,7 +1515,7 @@ export function registerExternalActionRoutes(
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                         accessClass: installed.accessClass,
                         ...installationKeys,
-                        ...(enrolledWorkflowRunStep || restrictedWorkflowStart
+                        ...(enrolledWorkflowRunStep || restrictedWorkflowStart || plainScopedBackgroundStart
                             ? readStoredEnrolledInstallationBinding(installed.installationBinding) : {}),
                     } : undefined;
                 const sessionDirectTeamModel = readExternalActionSessionDirectTeamModelV1(actionId.data, body.data.envelope);
@@ -1520,7 +1524,7 @@ export function registerExternalActionRoutes(
                         sessionId: target.sessionId, accountId: principal.accountId,
                         machineId: receivingMachineId, installationId: installationRecipient.installationId,
                     }));
-                const custodianRecipient = sealsStartKey || sessionDirectTeamModelNeedsGrant
+                const custodianRecipient = sealsStartKey || plainScopedBackgroundStart || sessionDirectTeamModelNeedsGrant
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
                         .get(admission.custodianAccountId)
                     : undefined;

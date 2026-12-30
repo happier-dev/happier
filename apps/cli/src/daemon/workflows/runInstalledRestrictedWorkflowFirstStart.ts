@@ -13,6 +13,8 @@ import { openAutomationRunSignInsV1, type HandedOverRunSignInsV1 } from '@happie
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { isWorkflowProjectFilesCopyRefusalV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { isPlainRestrictedBackgroundStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -37,7 +39,7 @@ import {
   type KeptWorkflowSessionV1, type RestrictedWorkflowFirstStart,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowClaimForCoordination } from './worker';
-import { openClaimedRestrictedWorkflowBirth, sealKeptRunStartEnvironments } from './restrictedWorkflowRunClaimPlaintext';
+import { openClaimedPlainWorkflowSignIns, openClaimedRestrictedWorkflowBirth, sealKeptRunStartEnvironments } from './restrictedWorkflowRunClaimPlaintext';
 import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 
 type RunGrant = NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
@@ -84,6 +86,7 @@ export type PressedRestrictedWorkflowStart = Readonly<{
   machineAdmission: SocketRpcMachineAdmissionContextV1;
   birth: RestrictedWorkflowBirthV1 | null;
   providerSignIns?: WorkflowRunProviderSignInsV1;
+  signIns?: WorkflowRunSignInsV1;
   kept?: Readonly<{ mode: 'plain'; signIns?: WorkflowRunSignInsV1; launchFacts: RestrictedWorkflowFirstStart['launchFacts'];
     roles?: RestrictedWorkflowFirstStart['roles']; approvalProfiles?: RestrictedWorkflowFirstStart['approvalProfiles'];
     launchProfiles?: RestrictedWorkflowFirstStart['launchProfiles'] }>
@@ -274,13 +277,22 @@ export async function openPressedWorkflowClaim(claim: AutomationClaimedRunPayloa
     || binding.accountEncryptionMode !== accountCurrentness.mode || binding.admittedMachineRole !== machineAdmission.role) return undefined;
 
   signal?.throwIfAborted();
-  const birth = accountCurrentness.mode === 'e2ee' ? await openClaimedRestrictedWorkflowBirth({
-    authorization: pressedWorkflowStart, machineId, installationId, serverIdentityId: homeId,
-    loadInstallationXWingSeed: input.loadInstallationXWingSeed,
-  }) : null;
-  if (accountCurrentness.mode === 'e2ee' && !birth) return null;
-  return { machineAdmission, birth, ...(accountCurrentness.mode === 'plain' && workflowRunProviderSignIns
-    ? { providerSignIns: workflowRunProviderSignIns } : {}) };
+  const opening = { authorization: pressedWorkflowStart, machineId, installationId, serverIdentityId: homeId,
+    loadInstallationXWingSeed: input.loadInstallationXWingSeed };
+  if (accountCurrentness.mode === 'e2ee') {
+    const birth = await openClaimedRestrictedWorkflowBirth(opening);
+    return birth ? { machineAdmission, birth } : null;
+  }
+  if (pressedWorkflowStart.requesterAccountContext) {
+    const signIns = await openClaimedPlainWorkflowSignIns(opening);
+    return signIns ? { machineAdmission, birth: null, signIns } : null;
+  }
+  return { machineAdmission, birth: null, ...(workflowRunProviderSignIns
+    ? { providerSignIns: workflowRunProviderSignIns } : {}),
+    ...(isPlainRestrictedBackgroundStartBindingV1(binding) ? { signIns: {
+      defaultsByAgentTargetKey: {}, accounts: [], ...workflowRunProviderSignIns,
+      startContentOmissions: UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1,
+    } } : {}) };
 }
 
 /** Use the saved start only for the requester and installation named by the existing Run claim. */

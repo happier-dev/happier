@@ -936,7 +936,7 @@ export function createDaemonMachineBootstrapRuntime(
       };
       const coordinatePressed = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
         start: import('../workflows/runInstalledRestrictedWorkflowFirstStart').PressedRestrictedWorkflowStart) => {
-        const { machineAdmission, birth, providerSignIns } = start;
+        const { machineAdmission, birth, providerSignIns, signIns } = start;
         let { kept } = start;
         const { bindPressedRestrictedStartToCredentials, bindKeptStartToCredentials } = await import('../workflows/restrictedWorkflowRunClaimPlaintext');
         if (kept?.mode === 'e2ee' && claim.acceptedEnvelope !== undefined) {
@@ -977,7 +977,7 @@ export function createDaemonMachineBootstrapRuntime(
         };
         return await coordinateEnrolled(claim, enrolledRunAdmission, makeEnrolledRunCredentials(enrolledRunAdmission,
           kept ? bindKeptStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, kept, namedSessions)
-            : bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns)));
+            : bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns, signIns)));
       };
       if (restrictedMachineScope !== undefined) {
         const scope = restrictedMachineScope;

@@ -938,9 +938,10 @@ async function startReview(request: ReviewRequest = {}) {
       }
     }
     const runOwnerEntered = receiverStages.includes('Run owner entered');
-    const runs = executionRuns?.listPublic().map(run => ({
-      runId: run.runId, requester: executionRuns.get(run.runId)?.requesterWorkAttributionV1,
-    })) ?? [];
+    const publicRuns = executionRuns?.listPublic() ?? [];
+    const runs = publicRuns.map(run => ({
+      runId: run.runId, requester: executionRuns?.get(run.runId)?.requesterWorkAttributionV1,
+    }));
     const reviewInstructions = runs.map(({ runId }) => executionRuns?.get(runId)?.instructions);
     if (inspectRunner && turn && executionRuns && runs[0]) {
       const [{ runId }] = runs;
@@ -1133,7 +1134,8 @@ async function startReview(request: ReviewRequest = {}) {
       expect(openRunStartChoicesReceiptV1(contentRoot, { ...rootAuthorization.binding, runId: run.runId }, receipt))
         .toEqual([{ reviewer }]);
     }
-    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, reviewInstructions, runOwnerEntered, homeVerifications, findingPrepares };
+    const runOmissions = publicRuns.map(run => run.startContentOmissions);
+    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, runOmissions, reviewInstructions, runOwnerEntered, homeVerifications, findingPrepares };
   }); } finally { await channel.close(); }
 }
 
@@ -1269,6 +1271,9 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     });
     expect(review.runs).toEqual([{ runId: expect.any(String),
       requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
+    if (!request.encrypted && request.installedAccountId) {
+      expect(review.runOmissions).toEqual([['project_setup', 'skill']]);
+    }
   });
 
   it('requires a device proof to open an encrypted guest’s detached Run', async () => {

@@ -309,7 +309,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   }
 }
 
-/** A plain claimed Run uses the same scoped Session write with no sealed content. */
+/** A plain claimed Run uses the same scoped Session write and carries its admitted step grants. */
 async function preparePlainPressedWorkflowSessionStart(
   input: Parameters<typeof prepareHeldWorkflowSessionStart>[0],
   machineAdmission: NonNullable<StepAdmission['context']['machineAdmission']>,
@@ -347,6 +347,9 @@ async function preparePlainPressedWorkflowSessionStart(
     isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
   if (!authorization) throw new WorkflowSessionCompositionError('credential_scope_denied');
   const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);
+  const { directory } = sessionInput;
+  const project = directory.kind === 'path' ? readRestrictedRunStartProjectV1(brought, directory.path) : undefined;
+  const projectLeftOut = Boolean(brought?.project && !project) || signIns?.startContentOmissions?.includes('project_setup');
   const toolKeys = brought?.mcp && Object.fromEntries(listStartToolKeysV1(brought.mcp).flatMap(({ name }) => {
     const value = brought.toolKeys?.[name];
     return value === undefined ? [] : [[name, value]];
@@ -355,14 +358,21 @@ async function preparePlainPressedWorkflowSessionStart(
   const launchProfile = presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined;
   const environment = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
   const chosenSkills = brought?.startSkills;
-  const selectedGrants = [...lent.selected, ...(chosenSkills?.length ? [{ credential: { kind: 'startSkills' as const },
-    open: async () => ({ kind: 'startSkills' as const, skills: chosenSkills }) }] : [])];
+  const selectedGrants = [
+    ...lent.selected,
+    ...(project ? [{ credential: { kind: 'startProject' as const },
+      open: async () => ({ kind: 'startProject' as const, project }) }] : []),
+    ...(chosenSkills?.length ? [{ credential: { kind: 'startSkills' as const },
+      open: async () => ({ kind: 'startSkills' as const, skills: chosenSkills }) }] : []),
+  ];
   retainRestrictedSessionBirthCarrier(authorization, {
     startValues: { ...(named ? { provider: named.provider } : {}), ...(ownAgent ? { agent: ownAgent.definition } : {}),
-      ...(launchProfile ? { launchProfile } : {}), ...(brought?.skills ? { skills: brought.skills } : {}),
-      ...(brought?.skillsIncomplete ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
+      ...(project ? { project: true as const } : {}), ...(launchProfile ? { launchProfile } : {}), ...(brought?.skills ? { skills: brought.skills } : {}),
+      ...(brought?.skillsIncomplete || (!brought && signIns?.startContentOmissions?.includes('skill')) ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
       ...(brought?.mcp ? { mcp: brought.mcp } : {}) },
-    workflowStep: { runId, workDepth: input.workDepth },
+    workflowStep: { runId, workDepth: input.workDepth,
+      ...(projectLeftOut ? { startContentNotice: { v: 1, items: [{ kind: 'project_setup',
+        name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] } } : {}) },
     ...(Object.keys(environment).length ? { providerEnvironment: environment } : {}),
     ...(selectedGrants.length ? { selectedGrants } : {}),
   });

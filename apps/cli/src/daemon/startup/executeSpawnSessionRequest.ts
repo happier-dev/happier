@@ -211,7 +211,7 @@ import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { addScopedSessionHomeCallProof } from '../spawn/scopedSessionHomeCalls';
 import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch,
     readScopedSessionRequester, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
-import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { OwnCreationSetupHost } from '@/machines/setup/armedCreationSetup';
 import { readProfileSettingsFromAccountSnapshot,
@@ -2865,7 +2865,7 @@ export async function executeSpawnSessionRequest(
                     }))
                     .catch(() => logger.warn('[DAEMON RUN] Session spawn observer could not be dispatched'));
             }
-            const workflowNotice = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep?.startContentNotice;
+            const workflowNotice = scopedStartAuthorization && readRestrictedSessionWorkflowStep(scopedStartAuthorization)?.startContentNotice;
             const runnerPid = readRunnerPid();
             if (workflowNotice && runnerPid !== undefined && spawnResult.type === 'success' && spawnResult.sessionId
                 && committedLaunchSession?.sessionCreationOutcome?.disposition === 'created') {

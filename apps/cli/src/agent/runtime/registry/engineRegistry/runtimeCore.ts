@@ -595,7 +595,8 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 const content = options.start?.broughtContent;
                                 const admittedProject = readRestrictedRunStartProjectV1(content, input.cwd);
                                 const bootstrap = options.scope === 'detached' ? captured.ingress?.requesterSessionBootstrap ?? captured.requester?.bootstrap : undefined;
-                                const heldWorkflow = bootstrap?.credentials.heldWorkflowRun ? bootstrap : undefined;
+                                const heldWorkflow = bootstrap?.credentials.heldWorkflowRun || bootstrap?.credentials.pressedWorkflowRun
+                                    ? bootstrap : undefined;
                                 const foreign = authorization?.binding.custodianAccountId !== authorization?.binding.accountId;
                                 const signed = foreign ? authorization?.binding : undefined;
                                 const scoped = heldWorkflow && (admittedProject || heldWorkflow.settingsWithheld)

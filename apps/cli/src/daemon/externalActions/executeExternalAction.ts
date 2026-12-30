@@ -10,6 +10,7 @@ import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1, isOwnH
 import { openInstalledControllerCodec, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
+import { UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { projectRequesterReviewKey, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows, retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
@@ -81,7 +82,7 @@ import { refuseExternalActionEnvelope, type StrictOpenPhase } from './externalAc
 import type { DeploymentChildDerivationRefusal } from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
-import { admitExternalActionRequesterInvocationAttributionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, usesManagedControllerExternalActionCodecV1, openManagedCreationActionCodecV1,
+import { admitExternalActionRequesterInvocationAttributionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, openManagedCreationActionCodecV1,
   savedProviderDescribeTargetV1, type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ManagedMachinePolicyRequest } from '../startup/managedMachineActionAdapter';
@@ -485,8 +486,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   let requesterContext: Awaited<ReturnType<PrepareExternalActionRequesterAccountContext>> = null;
   const restrictedDeploymentCarrier = executionAuthorization?.success && isRestrictedDeploymentCarrierCodecV1(executionAuthorization.data.binding);
+  const plainRestrictedStart = executionAuthorization?.success && isPlainRestrictedBackgroundStartBindingV1(executionAuthorization.data.binding);
+  const plainStartCodec = plainRestrictedStart && executionAuthorization.data.requesterAccountContext !== undefined;
+  const heldPlainWorkflowCodec = plainStartCodec && pressedWorkflowStart;
+  if (plainStartCodec && envelope.data.v !== 1) {
+    return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
+  }
   const managedControllerCodec = executionAuthorization?.success
-    && (executionAuthorization.data.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
+    && (plainStartCodec && !heldPlainWorkflowCodec || executionAuthorization.data.providerDescribeCodec
+      || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
   let scopedWorkProof: NonNullable<Awaited<ReturnType<typeof openInstalledControllerCodec>>>['guestWorkProof'];
@@ -496,6 +504,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let restrictedWorkflowBirth: Parameters<typeof retainPressedWorkflowMaterial>[1]['birth'];
   let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
   let reviewRunner: Pick<Parameters<typeof retainRequesterReviewKey>[1], 'runSignIns' | 'reviewRoles'> | undefined;
+  let plainStartSignIns: Parameters<typeof retainScopedRunSignIns>[1] | undefined;
   let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
   let machineSetupAppBlockIds: ActionExecutorContext['machineSetupAppBlockIds'];
   let workspaceSyncRows: Parameters<typeof retainRequesterWorkspaceSyncRows>[1] | undefined;
@@ -550,7 +559,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     }
     // The managed codec admits sign-ins only on the exact Run or Review start.
-    if (opened?.runSignIns) {
+    if (opened?.backgroundStartMode === 'plain') {
+      plainStartSignIns = opened.runSignIns;
+      opened.material.machineKey.fill(0);
+    } else if (opened?.runSignIns) {
       if (!input.receivingFullMachine && !scopedDetachedRun && !authorization.binding.restrictedReviewStartCodec) {
         return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
       }
@@ -641,7 +653,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const workflowSetupRequester = managedControllerCodec && executionAuthorization?.success
     && input.prepareRequesterAccountContext !== undefined
     && readWorkflowSetupRequesterRunId(executionAuthorization.data.binding) !== null;
-  if ((!managedControllerCodec || workflowSetupRequester) && executionAuthorization?.success
+  if ((!managedControllerCodec || workflowSetupRequester) && !heldPlainWorkflowCodec && executionAuthorization?.success
     && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
     const authorization = executionAuthorization.data;
     diagnoseSessionInput('requester_prepare', 'started');
@@ -1610,15 +1622,18 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   });
   else if (admittedAuthorization) {
     const scopedRunStart = scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1;
-    if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
+    if (plainStartSignIns) retainScopedRunSignIns(admittedAuthorization, plainStartSignIns);
+    else if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
     else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
       const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
         ? envelope.data.workflowRunProviderSignIns : undefined;
       const managedDefaults = scopedRunStart ? envelope.data.runManagedDefaults : undefined;
-      if (providerSignIns || managedDefaults) {
+      const omissions = plainRestrictedStart && !pressedWorkflowStart ? UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 : undefined;
+      if (providerSignIns || managedDefaults || omissions) {
         retainScopedRunSignIns(admittedAuthorization, {
           defaultsByAgentTargetKey: {}, accounts: [],
           ...providerSignIns, ...(managedDefaults ? { managedDefaults } : {}),
+          ...(omissions ? { startContentOmissions: omissions } : {}),
         });
       }
     }

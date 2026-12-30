@@ -12,6 +12,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { ManagedMachineActionInputSchemasV1, readMachineSetupPlanChildInputV1 } from '../../machines/managed/actionsV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { verifyScopedWorkProofsV1, verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
@@ -595,6 +596,33 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(proof && changed && verifyScopedWorkProofsV1({
       proofs: proof.proofs, request: { ...proof.request, codec: { machineKey: encodeBase64(changed.material.machineKey) } }, key: keys[0]!,
     })).toBe(false);
+  });
+
+  it('refuses the plain start form for an encrypted guest', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const target = { kind: 'machine' as const, machineId: 'shared-machine' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scoped-run', binding: {
+      accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'execution.run.start', requestId: 'start-run', requestEnvelopeDigest: 'a'.repeat(43), target,
+      admittedMachineRole: 'use', restrictedTarget: true,
+    } });
+    const plainStart = { backgroundStartMode: 'plain' as const, runSignIns: { defaultsByAgentTargetKey: {}, accounts: [] } };
+    expect(() => bootstrap.sealManagedControllerActionCodecV1({ ...plainStart, authorization,
+      material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(22) },
+      ...installationRecipientFixture(receiver), randomBytes: tweetnacl.randomBytes,
+    })).toThrow();
+
+    const recipient = { machineId: target.machineId, installationId: 'installation' };
+    const seal = bootstrap.prepareInstallationSealer({ ...installationRecipientFixture(receiver), ...recipient,
+      randomBytes: tweetnacl.randomBytes });
+    const signedStart = { v: authorization.v, token: authorization.token, binding: authorization.binding };
+    const requesterAccountContext = seal({ v: 1, authorization: signedStart, purpose: { kind: 'managed_controller_codec' },
+      codec: { machineKey: encodeBase64(new Uint8Array(32).fill(22)) }, ...plainStart },
+    new TextEncoder().encode(createCanonicalJsonSigningInput(signedStart)));
+    expect(bootstrap.openManagedControllerActionCodecV1({ ...recipient, serverIdentityId: 'home', includeInvocation: true,
+      authorization: { ...authorization, requesterAccountContext },
+      installationXWing: installationXWingFixture(receiver.secretKey) })).toBeNull();
   });
 
   it('carries the Account proof of an own reviewed Setup leaf', () => {

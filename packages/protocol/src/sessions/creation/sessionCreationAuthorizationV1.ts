@@ -18,6 +18,7 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnv
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema,
   type MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
+import { verifyMachineInstallationXWingKeyV1 } from '../../machines/identity/installationXWingKeySignatureV1.js';
 import { ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import type { InstallationRecipientV1 } from './sessionRequesterBootstrapV1.js';
 import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
@@ -206,6 +207,24 @@ export async function readAuthorizationRecipientV1({ binding, installationRecipi
   Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<InstallationRecipientV1 | null> {
   const verified = installationRecipient && await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
   return verified ? await loadInstallationRecipientV1(verified) : null;
+}
+
+/** Background content from a plain guest requires the computer owner's proof. */
+export async function readProvenAuthorizationRecipientV1({ binding, installationRecipient }:
+  Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<
+    { kind: 'verified'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
+  > {
+  if (!installationRecipient) return { kind: 'missing' };
+  const installationPublicKey = decodeBase64(installationRecipient.installationPublicKey, 'base64url');
+  const signature = installationRecipient.installationXWingKeySignature;
+  if (installationRecipient.installationId !== binding.installationId || !isValidEd25519PublicKey(installationPublicKey)
+    || (signature !== undefined && !verifyMachineInstallationXWingKeyV1({
+      ...installationRecipient, installationPublicKey, signature,
+    }))) return { kind: 'invalid' };
+  if (!installationRecipient.installationBinding) return { kind: 'missing' };
+  if (!installationRecipient.custodianRecipient) return { kind: 'invalid' };
+  const verified = await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
+  return verified ? { kind: 'verified', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
 }
 
 type GuestSessionInstallationRecipientInput = Readonly<{

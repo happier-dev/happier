@@ -54,7 +54,7 @@ import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/se
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -691,7 +691,7 @@ it.each(['alice', 'bob'] as const)('starts a plain Review on $0’s exact Restri
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: null };
   const target = await home('plain', events, { originalOwnAction: REVIEW_START_ACTION_ID_V1,
     custodianAccountId, machineAccessClass: 'restricted', sessionsWithoutSignIn: true, publishedMachineContent: true,
-    scopedInstallation: { opener: receiver.opener }, ownExecution: { ok: true, result: { runId: 'live-run' } },
+    scopedInstallation: { opener: receiver.opener, installation: { ...receiver.installation, accessClass: 'restricted' } }, ownExecution: { ok: true, result: { runId: 'live-run' } },
   });
   const result = await dispatchOriginalAccountAction({ actionId: REVIEW_START_ACTION_ID_V1, requestId: 'request-1', credentials,
     input: { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
@@ -701,9 +701,115 @@ it.each(['alice', 'bob'] as const)('starts a plain Review on $0’s exact Restri
   const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   expect(received.envelope.v).toBe(1);
   expect(received.executionAuthorization?.binding.restrictedTarget).toBe(true);
-  expect(await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization,
+  const opened = await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization, includeInvocation: true,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
-    installationXWing: receiver.opener })).toBeNull();
+    installationXWing: receiver.opener });
+  if (custodianAccountId === 'bob') expect(opened).toBeNull();
+  else expect(opened?.backgroundStartMode).toBe('plain');
+});
+
+const plainGuestStartActions = [EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1] as const;
+it.each(plainGuestStartActions.flatMap(actionId =>
+  (['verified', 'missing', 'invalid'] as const).map(proof => ({ actionId, proof }))))(
+  'prepares a plain Restricted start for $actionId with $proof installation proof', async ({ actionId, proof }) => {
+  const events: string[] = [];
+  const receiver = await createSignedFixtureInstallation('alice');
+  const { custodianRecipient, installationBinding, ...installationKeys } = receiver.installation;
+  const otherInstallation = proof === 'invalid' ? await createSignedFixtureInstallation('alice') : undefined;
+  const installation = { ...installationKeys, accessClass: 'restricted' as const,
+    ...(proof === 'missing' ? {} : {
+      custodianRecipient, installationBinding: otherInstallation ? { ...installationBinding, accountSignature: otherInstallation.installation.installationBinding.accountSignature } : installationBinding,
+    }) };
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: null };
+  const workflow = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+  const cwd = '/work/repository';
+  const guestValue = 'fixture-guest-project-value';
+  const ownerValue = 'fixture-owner-project-value';
+  const secret = (accountId: string, value: string) => {
+    const resourceId = `${accountId}-project-secret`;
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    return { resourceId, encryptionMode: 'plain' as const, recipientEnvelope: null,
+      entry: { ref, source: 'shared_resource' as const, relationship: 'owner' as const, ownerAccountId: accountId,
+        name: 'Project key', kind: 'token' as const, revision: 1, materialStatus: 'ready' as const,
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+      storedContent: { t: 'plain' as const, v: { v: 1 as const, name: 'Project key', kind: 'token' as const, value } } };
+  };
+  const guestSecret = secret('bob', guestValue);
+  const ownerSecret = secret('alice', ownerValue);
+  const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+  const { readWorkflowStepStartContentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+  const cipher = createProjectAccountRowCipherV1({ mode: 'plain' });
+  const workspace = { id: 'guest-project', serverId: homeIdentityId, machineId: 'alice-machine', rootPath: cwd, createdAtMs: 1 };
+  const ref = { kind: 'workspace-ref' as const, serverId: homeIdentityId, id: workspace.id };
+  const config = { kind: 'project-organization' as const, serverId: homeIdentityId, projectKey: workspace.id };
+  const rows = [
+    { key: ref, revision: 1, content: cipher.seal({ key: ref, value: workspace }) },
+    { key: config, revision: 1, content: cipher.seal({ key: config, value: {
+      environmentBindings: { v: 1, bindings: { PROJECT_TOKEN: { ref: guestSecret.entry.ref, revision: 1 } } },
+    } }) },
+  ];
+  const target = await home('plain', events, { originalOwnAction: actionId, custodianAccountId: 'alice',
+    machineAccessClass: 'restricted', sessionsWithoutSignIn: true, publishedMachineContent: true,
+    scopedInstallation: { installation, opener: receiver.opener },
+    ...(workflow ? { workflowInstallation: installation } : {}),
+    requesterSavedSecrets: { resources: [guestSecret, ownerSecret] },
+    onSavedSecretRequest: ids => expect(ids).toEqual(proof === 'verified' ? [guestSecret.resourceId] : []),
+    restrictedProfile: {
+      installationXWingPublicKey: installation.installationXWingPublicKey,
+      observeGrants: async () => {},
+      read: url => url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+        ? { status: 'listed', coverage: 'complete', rows }
+        : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [] } : undefined,
+    },
+    ownExecution: { ok: true, result: { runId: 'live-run' } },
+  });
+  const machine = { kind: 'machine', machineId: 'alice-machine' } as const;
+  const requestId = workflow ? '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d' : 'request-1';
+  const runInput = { sessionId: null, cwd, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
+    runClass: 'long_lived', ioMode: 'request_response' };
+  const workflowFields = Object.fromEntries(Object.entries(runInput).map(([field, value]) => [field, { kind: 'literal', value }]));
+  const input = workflow ? { runId: requestId,
+    source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: workflowFields,
+    }] } } }
+    : actionId === REVIEW_START_ACTION_ID_V1
+      ? { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+        cwd, permissionMode: 'read_only', instructions: 'Review the work without edits.' }
+      : runInput;
+  const { projectWorkflowRequesterConfirmationInputV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
+  const confirmation = workflow && projectWorkflowRequesterConfirmationInputV1({ actionId, target: machine, requestId }, input);
+  const result = await dispatchOriginalAccountAction({ actionId, requestId, authority: 'present_user', input,
+    target: machine, credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
+    invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
+      ...(confirmation ? { presentUserConfirmation: { actionId, requestId, accountId: 'bob', serverId: homeIdentityId,
+        target: machine, inputDigest: confirmation.inputDigest } } : {}) },
+  });
+  if (proof === 'invalid') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+    expect(target.readReceived()).toBeUndefined();
+    return;
+  }
+  expect(result, JSON.stringify({ result, events })).toMatchObject({ ok: true });
+  const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  if (proof === 'missing') {
+    expect(received.envelope.v).toBe(1);
+    expect(received.executionAuthorization?.requesterAccountContext).toBeUndefined();
+    expect(JSON.stringify(received)).not.toContain(guestValue);
+    expect(JSON.stringify(received)).not.toContain(ownerValue);
+    return;
+  }
+  const opened = await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization!, includeInvocation: true,
+    machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
+  expect(opened).toMatchObject({ backgroundStartMode: 'plain', runSignIns: { accounts: [] } });
+  const start = opened?.runSignIns?.startContent;
+  const content = workflow
+    ? readWorkflowStepStartContentV1(opened?.runSignIns, { scope: [], blockId: 'check' })
+    : start?.kind === 'direct' ? start.content : undefined;
+  expect(content?.project).toMatchObject({ directory: cwd, grant: { secrets: { PROJECT_TOKEN: guestValue } } });
+  expect(JSON.stringify(opened?.runSignIns)).not.toContain(ownerValue);
+  expect(opened).not.toHaveProperty('provenRequest');
+  expect(opened).not.toHaveProperty('guestWorkProof');
 });
 
 it('keeps the existing refusal for a paired terminal starting a Full guest Review', async () => {

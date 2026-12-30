@@ -7,7 +7,7 @@ import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessi
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
-type WorkflowStepOrigin = Readonly<{ runId: string; workDepth: number }>;
+type WorkflowStepOrigin = Readonly<{ runId: string; workDepth: number; startContentNotice?: SessionCapabilityNoticeV1 }>;
 
 /** What this Machine opened for one Session start. Later steps read it here instead of opening the packet again. */
 type OpenedRestrictedSessionStart = Readonly<{
@@ -16,7 +16,7 @@ type OpenedRestrictedSessionStart = Readonly<{
   startValues?: RestrictedSessionStartValuesV1 | undefined;
   invocation?: ExternalActionRequesterInvocationV1 | undefined;
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
-  workflowStep?: Readonly<WorkflowStepOrigin & { recipientFingerprint: string; startContentNotice?: SessionCapabilityNoticeV1; publishKey(sessionId: string): Promise<void> }> | undefined;
+  workflowStep?: Readonly<WorkflowStepOrigin & { recipientFingerprint: string; publishKey(sessionId: string): Promise<void> }> | undefined;
 }>;
 
 type ReadableRestrictedSessionStart = Readonly<{ birth?: undefined; startValues: RestrictedSessionStartValuesV1;
