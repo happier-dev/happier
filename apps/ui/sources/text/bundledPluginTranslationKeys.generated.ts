@@ -3922,6 +3922,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.drawing'
     | 'plugins.design.ui.drawing2'
     | 'plugins.design.ui.drawingDesignVariants'
+    | 'plugins.design.ui.drawingNotLoaded'
     | 'plugins.design.ui.drawingStopped'
     | 'plugins.design.ui.drawn'
     | 'plugins.design.ui.drewThisDesign'
@@ -16172,6 +16173,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.drawing",
   "plugins.design.ui.drawing2",
   "plugins.design.ui.drawingDesignVariants",
+  "plugins.design.ui.drawingNotLoaded",
   "plugins.design.ui.drawingStopped",
   "plugins.design.ui.drawn",
   "plugins.design.ui.drewThisDesign",

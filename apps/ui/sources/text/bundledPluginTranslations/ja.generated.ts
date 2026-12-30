@@ -3924,6 +3924,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.drawing": "描画中…",
   "plugins.design.ui.drawing2": "描き込み",
   "plugins.design.ui.drawingDesignVariants": "デザインのバリエーションを描画中…",
+  "plugins.design.ui.drawingNotLoaded": "描画を読み込めませんでした。",
   "plugins.design.ui.drawingStopped": "描画を停止しました。",
   "plugins.design.ui.drawn": "描画済み",
   "plugins.design.ui.drewThisDesign": "このデザインを描画",

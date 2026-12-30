@@ -3924,6 +3924,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.drawing": "正在繪製…",
   "plugins.design.ui.drawing2": "繪圖",
   "plugins.design.ui.drawingDesignVariants": "正在繪製設計變體…",
+  "plugins.design.ui.drawingNotLoaded": "無法載入你的繪圖。",
   "plugins.design.ui.drawingStopped": "繪製已停止。",
   "plugins.design.ui.drawn": "已繪製",
   "plugins.design.ui.drewThisDesign": "繪製了此設計",
