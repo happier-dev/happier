@@ -600,6 +600,7 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { emitSessionMetadataUpdateWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope, throwForFailedSessionHydration } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { createSessionRouteReader } from '@/sync/engine/sessions/routeReader';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import {
@@ -8437,6 +8438,31 @@ class Sync {
         return isSessionListRowVisible(sessionId, serverId, 'session')
             || resolveSessionLiveConsumption(sessionId, serverId).isFullContentConsumer
             || (route?.sessionId === sessionId && areServerProfileIdentifiersEquivalent(route.serverId, serverId));
+    };
+
+    /** Hydrate Session snapshots for a mounted caller with exact Account authority. */
+    public hydrateSessionSnapshots = async (
+        sessionIds: readonly string[], lifetime: ServerAccountScopeLifetime, signal: AbortSignal,
+    ): Promise<void> => {
+        const { scope } = lifetime;
+        const isCurrent = () => !signal.aborted && lifetime.isCurrent()
+            && areServerAccountScopesEqual(storage.getState().sessionLocalStateScope, scope);
+        if (!sessionIds.length || !isCurrent()) return;
+        await runWithServerRequestAuthorityForServerAccountScope({
+            scope, signal, activeRequest: this.requestViaConfiguredSocket,
+        }, async authority => {
+            const results = await readSessionSnapshotsForAuthority({
+                authority, sessionIds, signal, isCurrent, includeTurns: false,
+                includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false,
+                processingConcurrencyLimit: this.syncTuning.sessionListHydrationConcurrencyLimit,
+                isHistoricalSessionDemandCurrent: id => this.isSessionHydrationDemanded(id, scope.serverId),
+                sessionDataKeys: this.sessionDataKeys, sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
+                getExistingSession: id => selectHomeQualifiedSession(storage.getState(), id, scope.serverId, scope.serverId),
+            });
+            if (!isCurrent()) return;
+            const sessions = [...results.values()].flatMap(result => result.ok ? [result.snapshot.session] : []);
+            if (sessions.length > 0) this.applyReadSessions(sessions);
+        });
     };
 
     public readSessionListLatestMessages = async (

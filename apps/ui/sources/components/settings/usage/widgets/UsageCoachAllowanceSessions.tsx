@@ -17,10 +17,7 @@ import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQua
 import { hasNewerObservedSessionMetadata, readLatestSessionMetadataRevision } from '@/sync/domains/session/sessionDocumentAdmission';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { compareSessionMetadataRevisions } from '@/sync/engine/sessions/parsePlainSessionPayload';
-import { serverFetch } from '@/sync/http/client';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
-import { captureServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { useSessionListRowsByServerId } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
@@ -40,27 +37,34 @@ function readCurrentOwnerMetadata(revision: ReturnType<typeof readLatestSessionM
   return metadata && agentId ? { metadata, agentId } : null;
 }
 
-function matchesAllowance(owner: NonNullable<ReturnType<typeof readCurrentOwnerMetadata>>, planKey: string) {
-  const usage = resolveSessionUsageAccount(owner);
-  return usage.status === 'known' && usage.groupId === null
-    && accountKeyOf(usage.account.service, usage.account.accountId) === planKey;
-}
-
 function selectHeldSession(state: StorageState, id: string, scope: ServerAccountScope) {
   return areServerAccountScopesEqual(state.sessionLocalStateScope, scope)
     ? selectHomeQualifiedSession(state, id, scope.serverId, scope.serverId)
     : null;
 }
 
-export function UsageCoachAllowanceSessions(props: Readonly<{
-  lifetime: ServerAccountScopeLifetime;
-  allowance: NonNullable<UsageCoachFinding['allowance']>;
-  testID: string;
+type AllowanceCandidate = Readonly<{
+  row: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string];
+  waiting: boolean;
+  reason: string;
+  revision: ReturnType<typeof readLatestSessionMetadataRevision>;
+}>;
+
+type AllowanceSuggestion = Readonly<{
+  row: AllowanceCandidate['row'];
+  reason: string;
+  agentId: NonNullable<ReturnType<typeof readSessionPresentationAgentId>>;
+}>;
+
+const AllowanceSessions = React.createContext<ReadonlyMap<string, readonly AllowanceSuggestion[]> | null>(null);
+
+export function UsageCoachAllowanceSessionScope({ lifetime, children }: React.PropsWithChildren<{
+  lifetime: ServerAccountScopeLifetime | undefined;
 }>) {
-  const { lifetime, allowance } = props;
-  const { serverId } = lifetime.scope;
-  const router = useRouter();
-  const candidates = useSessionListRowsByServerId([serverId], React.useCallback(rows => {
+  const scope = lifetime?.scope;
+  const serverId = scope?.serverId;
+  const candidates = useSessionListRowsByServerId(serverId ? [serverId] : [], React.useCallback((rows): AllowanceCandidate[] => {
+    if (!serverId) return [];
     const bucket = readSessionListRowsForServerId(rows, serverId);
     return Object.values(bucket ?? {}).flatMap(row => {
       if (row.archivedAt != null || row.metadataUnavailable || !isSessionAccessOwner(row.access, row.accessLevel)) return [];
@@ -78,63 +82,64 @@ export function UsageCoachAllowanceSessions(props: Readonly<{
       || resolveSessionListRenderableMeaningfulActivityAt(right.row) - resolveSessionListRenderableMeaningfulActivityAt(left.row));
   }, [serverId]));
   const candidateIds = React.useMemo(() => candidates.map(({ row }) => row.id), [candidates]);
-  const heldSessions = useStorage(useShallow(state => candidateIds.map(id => selectHeldSession(state, id, lifetime.scope))),
+  const heldSessions = useStorage(useShallow(state => scope ? candidateIds.map(id => selectHeldSession(state, id, scope)) : []),
     { sessions: candidateIds, sessionLocalStateScope: true });
-  const canReadHeldSessions = useStorage(state => areServerAccountScopesEqual(state.sessionLocalStateScope, lifetime.scope),
+  const canReadHeldSessions = useStorage(state => areServerAccountScopesEqual(state.sessionLocalStateScope, scope),
     { sessionLocalStateScope: true });
-  const planKey = accountKeyOf(allowance.account.service, allowance.account.accountId);
 
-  // Publication can replace a display row without changing its owner-view demand.
+  // Publication can replace or reorder a display row without changing its owner-view demand.
   const candidateDemand = React.useMemo(() => JSON.stringify(candidates.map(({ row, revision }) =>
-    [row.id, revision.metadataLayoutVersion, revision.metadataVersion])), [candidates]);
-  const readMissingSessions = React.useEffectEvent(async (signal: AbortSignal) => {
-    const isCurrent = () => !signal.aborted && lifetime.isCurrent();
-    const readHeld = (id: string) => selectHeldSession(getStorage().getState(), id, lifetime.scope);
-    let authority: ServerAccountRequestAuthority | undefined;
-    let matched = 0;
-    try {
-      for (const { row, revision } of candidates) {
-        if (!isCurrent()) return;
-        let owner = readCurrentOwnerMetadata(revision, readHeld(row.id));
-        if (!owner) {
-          authority ??= await captureServerRequestAuthorityForServerAccountScope({
-            scope: lifetime.scope, signal, activeRequest: (path, init) => serverFetch(path, init),
-          });
-          if (!isCurrent()) return;
-          await getSyncSingleton().ensureSessionVisibleForMessageRoute(row.id, {
-            serverId, authority, scopeCurrentness: isCurrent, signal, forceRefresh: true, hydrateMessages: false,
-          }).catch(() => {});
-          if (!isCurrent()) return;
-          owner = readCurrentOwnerMetadata(revision, readHeld(row.id));
-        }
-        if (owner && matchesAllowance(owner, planKey)) {
-          matched += 1;
-          if (matched === MAX_ALLOWANCE_SESSIONS) return;
-        }
-      }
-    } finally { await releaseCompletedServerRequest(authority); }
+    [row.id, revision.metadataLayoutVersion, revision.metadataVersion] as const)
+    .sort(([left], [right]) => left.localeCompare(right))), [candidates]);
+  const readMissingSessions = React.useEffectEvent(async (lifetime: ServerAccountScopeLifetime, signal: AbortSignal) => {
+    const state = getStorage().getState();
+    const missingIds = candidates.flatMap(({ row, revision }) =>
+      readCurrentOwnerMetadata(revision, selectHeldSession(state, row.id, lifetime.scope)) ? [] : [row.id]);
+    await getSyncSingleton().hydrateSessionSnapshots(missingIds, lifetime, signal);
   });
   React.useEffect(() => {
-    if (!canReadHeldSessions || !lifetime.isCurrent()) return;
+    if (!canReadHeldSessions || !lifetime?.isCurrent()) return;
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
-    void readMissingSessions(controller.signal).catch(() => {});
+    void readMissingSessions(lifetime, controller.signal).catch(() => {});
     return () => {
       controller.abort();
       retirement.dispose();
     };
-  }, [canReadHeldSessions, candidateDemand, lifetime, planKey]);
+  }, [canReadHeldSessions, candidateDemand, lifetime]);
+  const suggestions = React.useMemo(() => {
+    const byPlan = new Map<string, AllowanceSuggestion[]>();
+    for (const [index, { row, reason, revision }] of candidates.entries()) {
+      const owner = readCurrentOwnerMetadata(revision, heldSessions[index]);
+      if (!owner) continue;
+      const usage = resolveSessionUsageAccount(owner);
+      if (usage.status !== 'known' || usage.groupId !== null) continue;
+      const planKey = accountKeyOf(usage.account.service, usage.account.accountId);
+      const rows = byPlan.get(planKey) ?? [];
+      if (rows.length === MAX_ALLOWANCE_SESSIONS) continue;
+      rows.push({ row, reason, agentId: owner.agentId });
+      byPlan.set(planKey, rows);
+    }
+    return byPlan;
+  }, [candidates, heldSessions]);
+  return <AllowanceSessions.Provider value={lifetime ? suggestions : null}>{children}</AllowanceSessions.Provider>;
+}
 
-  if (!lifetime.isCurrent()) return null;
-  const rows: React.ReactNode[] = [];
-  for (const [index, { row, reason, revision }] of candidates.entries()) {
-    const owner = readCurrentOwnerMetadata(revision, heldSessions[index]);
-    if (!owner || !matchesAllowance(owner, planKey)) continue;
-    rows.push(<Item key={row.id} testID={`${props.testID}.${row.id}`} title={getSessionName(row, serverId, { snapshotOnly: true })}
-      subtitle={joinUsageCaption(usageAgentTitle(owner.agentId), reason) ?? undefined} onPress={() => {
+export function UsageCoachAllowanceSessions(props: Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  allowance: NonNullable<UsageCoachFinding['allowance']>;
+  testID: string;
+}>) {
+  const { lifetime, allowance } = props;
+  const { serverId } = lifetime.scope;
+  const router = useRouter();
+  const data = React.useContext(AllowanceSessions);
+  if (!data || !lifetime.isCurrent()) return null;
+  const planKey = accountKeyOf(allowance.account.service, allowance.account.accountId);
+  return <>{data.get(planKey)?.map(({ row, reason, agentId }) => (
+    <Item key={row.id} testID={`${props.testID}.${row.id}`} title={getSessionName(row, serverId, { snapshotOnly: true })}
+      subtitle={joinUsageCaption(usageAgentTitle(agentId), reason) ?? undefined} onPress={() => {
         if (lifetime.isCurrent()) router.push(buildScopedSessionRouteHref({ sessionId: row.id, serverId }) as Parameters<typeof router.push>[0]);
-      }} />);
-    if (rows.length === MAX_ALLOWANCE_SESSIONS) break;
-  }
-  return <>{rows}</>;
+      }} />
+  ))}</>;
 }

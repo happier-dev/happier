@@ -871,11 +871,11 @@ Usage Coach ranks projected unused allowance using quota readings observed
 since the selected period began. A reading from before Today cannot hide a
 plan with a usable reading from Today.
 
-While the allowance finding is visible, Coach checks unfinished Sessions on the
+While an allowance finding is visible, Coach checks unfinished Sessions on the
 page's Home, starting with those waiting for you. It shows up to three Sessions
-bound to the plan's connected Account. After an App reload, Coach reads missing
-Session owner metadata one Session at a time without loading transcripts. It skips
-unreadable Sessions and stops when the finding closes or the Account or Home changes.
+bound to the plan's connected Account. Coach shares batched reads of missing
+Session owner metadata across findings and skips unreadable Sessions. The reads
+omit transcripts and stop when Coach closes or the Account or Home changes.
 
 A source can declare an optional separate `billingCredential`, including a Saved
 Secret slot and permitted transport. Account and Machine binding writers validate

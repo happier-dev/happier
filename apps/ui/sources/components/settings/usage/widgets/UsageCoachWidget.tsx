@@ -75,7 +75,7 @@ import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
 export { isUsageCoachStrip };
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageDisclosureCommand } from './usageMountedControls';
-import { UsageCoachAllowanceSessions } from './UsageCoachAllowanceSessions';
+import { UsageCoachAllowanceSessionScope, UsageCoachAllowanceSessions } from './UsageCoachAllowanceSessions';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const STRIP_FINDINGS = 3;
@@ -442,28 +442,34 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   ];
   // On Overview the Coach is a strip of up to three findings (lab wgusage-CD); its own view lists all.
   const shown = glance ? visible.slice(0, STRIP_FINDINGS) : visible;
-  const row = (finding: UsageCoachFinding) => (
-    <UsageCoachFindingRow
-      key={finding.evidenceKey}
-      finding={finding}
-      layout={strip ? 'card' : 'row'}
-      evaluationAsOfMs={coach.asOfMs}
-      applied={
-        snapshot.applied.find(
-          (entry) => entry.evidenceKey === finding.evidenceKey,
-        ) ?? null
-      }
-      controller={controller}
-      snapshot={snapshot}
-      allowanceLifetime={finding.allowance && lifetime
-        && areServerProfileIdentifiersEquivalent(props.serverId, lifetime.scope.serverId) ? lifetime : undefined}
-      query={props.slice.requestedQuery}
-      slice={finding.allowance ? props.slice : undefined}
-      refresh={refresh}
-      serverId={props.serverId}
-      testID={`${props.testID}.finding.${finding.detectorId}`}
-    />
-  );
+  const allowanceLifetime = lifetime && areServerProfileIdentifiersEquivalent(props.serverId, lifetime.scope.serverId)
+    ? lifetime : undefined;
+  const appliedFinding = (finding: UsageCoachFinding) =>
+    snapshot.applied.find(entry => entry.evidenceKey === finding.evidenceKey) ?? null;
+  const allowanceScopeFor = (finding: UsageCoachFinding, applied: UsageCoachAppliedEntry | null) =>
+    finding.allowance && !applied && !(controller && canApplyUsageCoachFinding(finding, applied))
+      ? allowanceLifetime : undefined;
+  const readsAllowanceSessions = shown.some(finding => allowanceScopeFor(finding, appliedFinding(finding)));
+  const row = (finding: UsageCoachFinding) => {
+    const applied = appliedFinding(finding);
+    return (
+      <UsageCoachFindingRow
+        key={finding.evidenceKey}
+        finding={finding}
+        layout={strip ? 'card' : 'row'}
+        evaluationAsOfMs={coach.asOfMs}
+        applied={applied}
+        controller={controller}
+        snapshot={snapshot}
+        allowanceLifetime={allowanceScopeFor(finding, applied)}
+        query={props.slice.requestedQuery}
+        slice={finding.allowance ? props.slice : undefined}
+        refresh={refresh}
+        serverId={props.serverId}
+        testID={`${props.testID}.finding.${finding.detectorId}`}
+      />
+    );
+  };
   return (
     <View style={styles.body} testID={`${props.testID}.coach`}>
         {/* The facts band belongs to the Coach view; the Overview strip is the findings alone (lab wgusage-CD). */}
@@ -491,13 +497,16 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           />
         ) : null}
         {/* No findings, no container: an empty one still takes the body's row gap, which grew the reading state past its settled height. */}
-        {shown.length > 0 || (!glance && appliedOnly.length > 0) ? <View style={strip ? styles.strip : styles.list}>
-          {strip ? shown.map((finding, index) => <React.Fragment key={finding.evidenceKey}>
-            {index > 0 ? <View style={styles.stripRule} /> : null}
-            {row(finding)}
-          </React.Fragment>) : shown.map(row)}
-          {glance ? null : appliedOnly.map((entry) => row(entry.finding))}
-        </View> : null}
+        {shown.length > 0 || (!glance && appliedOnly.length > 0) ? <UsageCoachAllowanceSessionScope
+          lifetime={readsAllowanceSessions ? allowanceLifetime : undefined}>
+          <View style={strip ? styles.strip : styles.list}>
+            {strip ? shown.map((finding, index) => <React.Fragment key={finding.evidenceKey}>
+              {index > 0 ? <View style={styles.stripRule} /> : null}
+              {row(finding)}
+            </React.Fragment>) : shown.map(row)}
+            {glance ? null : appliedOnly.map((entry) => row(entry.finding))}
+          </View>
+        </UsageCoachAllowanceSessionScope> : null}
         {glance && visible.length > shown.length ? <Text style={[styles.quiet, prose]}>
           {t('usage.board.coach.moreFindings', { count: visible.length - shown.length })}</Text> : null}
         {!glance && suppressed.length ? <UsagePlanDisclosure testID={`${props.testID}.hidden`}
@@ -697,6 +706,11 @@ function UsageCoachAllowancePlan(props: Readonly<{ allowance: NonNullable<UsageC
   return props.children(account ? nameOf(account).title : null, formatPlanCountdown(resetAtMs, nowMs), resetAtMs > nowMs);
 }
 
+function canApplyUsageCoachFinding(finding: UsageCoachFinding, applied: UsageCoachAppliedEntry | null) {
+  return finding.action !== null && finding.remedy !== null && finding.currentness === 'current'
+    && (!applied || applied.undone);
+}
+
 const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   props: Readonly<{
     finding: UsageCoachFinding;
@@ -791,11 +805,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     ? <ChartDatum testID={`${props.testID}.model.detail`} datum={{ label: title,
       value: `${usageDimensionLabel('model', comparison.modelId)}: ${formatExactCoachValue(comparison.modelCost, 'currency', comparison.currency)} · ${usageDimensionLabel('model', comparison.candidateModelId)}: ${formatExactCoachValue(comparison.candidateCost, 'currency', comparison.currency)}`,
       subtitle: qualifiedModel ?? undefined }}>{visual}</ChartDatum> : visual;
-  const canApply =
-    finding.action !== null &&
-    finding.remedy !== null &&
-    finding.currentness === 'current' &&
-    (!applied || applied.undone);
+  const canApply = canApplyUsageCoachFinding(finding, applied);
   const glyphColor =
     finding.severity === 'warning'
       ? theme.colors.state.warning.foreground
@@ -884,7 +894,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
             subtitle: method }}>{evidenceInk}</ChartDatum> : evidenceInk : null}
         {/* A narrow row keeps its trend under the measured line (lab d2coach-P); the Overview strip stays text. */}
         {!wide && props.layout === 'row' ? <UsageCoachFindingTrend finding={finding} layout="below" testID={`${props.testID}.trend`} /> : null}
-        {finding.allowance && props.allowanceLifetime && !action
+        {finding.allowance && props.allowanceLifetime
           ? <UsageCoachAllowanceSessions allowance={finding.allowance} lifetime={props.allowanceLifetime}
             testID={`${props.testID}.sessions`} /> : null}
         {/* These have no Apply by design: the next step is the page where the person decides it. */}
