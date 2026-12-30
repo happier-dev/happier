@@ -181,6 +181,8 @@ type InboxJourneyNotice = Readonly<{
 
 export function mountUiInboxJourney(): Promise<Readonly<{
     getCurrent(): Readonly<{
+        /** Resolved notices too: a recovered service's notice stays here after it leaves the open ones. */
+        accountNotices: readonly InboxJourneyNotice[];
         openAccountNotices: readonly InboxJourneyNotice[];
         items: readonly Pick<ReturnType<typeof import('@happier-dev/protocol/actions/appShellActionFamily').projectInboxReadItemV1>, 'focus' | 'title' | 'view'>[];
         dismissAccountNotice(entry: InboxJourneyNotice): Promise<void>;

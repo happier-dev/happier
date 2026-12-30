@@ -118,7 +118,7 @@ it.each([
         { initialProps: { opened: 1, openedTask: taskId } });
     const person = () => hook.getCurrent().people.find(candidate => candidate.accountId === peer);
     const gainsAccess = 'expected' in scenario && scenario.expected !== 'cantOpenYet';
-    const key = 'expected' in scenario ? `sessionWork.cameBack.person.${scenario.expected}` as const : undefined;
+    const key = 'expected' in scenario && scenario.expected ? `sessionWork.cameBack.person.${scenario.expected}` as const : undefined;
     await waitForHomeGovernance(() => {
         expect(store.requests.filter(request => request.path === `${path}/grants` && request.method === 'GET')).toHaveLength(1);
         expect(person()).toBeDefined();
