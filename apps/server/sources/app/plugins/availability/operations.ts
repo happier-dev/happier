@@ -2147,8 +2147,17 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const expectedRevision = parseExpectedIntentRevision(input.expectedRevision);
         const projectScope = input.projectScope ? normalizePluginProjectScopeV1(input.projectScope) : input.projectScope;
 
+        const homeDeclaration = input.enabled && input.desiredVersion === null && input.projectScope === undefined
+            ? (await import("./generatedHomeCollectionDeclarations")).homeBundledPluginCollectionDeclarations.get(input.pluginId)
+            : undefined;
+
         try {
             const outcome = await inTx(async (tx) => {
+                // Use the writer claim's Contract → Account order. These
+                // immutable definitions grant no Account or shared access.
+                const homeContracts = homeDeclaration && await materializePluginCollectionContractsTx({
+                    tx, pluginId: input.pluginId, contributions: homeDeclaration.collections,
+                });
                 const collectionAudience = await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId: input.pluginId });
                 await acquireAccountChangePublicationLocksInTx(tx, [params.accountId, ...collectionAudience], { includeSingleAccount: true, intent: "serializing" });
                 const release = input.desiredVersion === null
@@ -2186,10 +2195,21 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     );
                 }
                 const currentIntent = current ? intentFromRow(current) : null;
+                // An admitted Machine declaration or selected release
+                // already owns the Account's writer selection.
+                const firstHomePublication = homeContracts && current?.releaseLessDeclaration == null
+                    && (currentIntent === null || (currentIntent.desiredVersion === null && currentIntent.writableCollections.length === 0))
+                    ? homeContracts
+                    : undefined;
                 const expectedContracts = release
                     ? releaseFactsFromRow(release).collectionContracts
-                    : currentIntent?.desiredVersion === null ? currentIntent.writableCollections : [];
-                if (!collectionContractsEqual(expectedContracts, input.writableCollections)) {
+                    : firstHomePublication
+                        ? firstHomePublication.map(({ ref }) => ref)
+                        : currentIntent?.desiredVersion === null ? currentIntent.writableCollections : [];
+                // Empty refs let Home select on first Enable and preserve
+                // the admitted refs on a later Enable or rejoin.
+                if (!(homeDeclaration && input.writableCollections.length === 0)
+                    && !collectionContractsEqual(expectedContracts, input.writableCollections)) {
                     throw new PluginAvailabilityOperationError("plugin_release_collection_contract_mismatch");
                 }
                 // An identical body is an idempotent rejoin: it is not a
@@ -2201,7 +2221,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         && currentIntent.enabled === input.enabled
                         && (projectScope === undefined || JSON.stringify(currentIntent.projectScope ?? null) === JSON.stringify(projectScope))
                         && currentIntent.offlineUiHosting === input.offlineUiHosting
-                        && collectionContractsEqual(currentIntent.writableCollections, input.writableCollections)
+                        && collectionContractsEqual(currentIntent.writableCollections, expectedContracts)
                     ) {
                         return { intent: currentIntent };
                     }
@@ -2215,12 +2235,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     accountId: params.accountId,
                     pluginId: input.pluginId,
                     current,
+                    materialized: firstHomePublication,
                     next: {
                         desiredVersion: input.desiredVersion,
                         enabled: input.enabled,
                         projectScope,
                         offlineUiHosting: input.offlineUiHosting,
-                        writableCollections: input.writableCollections,
+                        writableCollections: expectedContracts,
                         releaseLessDeclaration: input.desiredVersion === null
                             ? readCurrentReleaseLessDeclarationV1(current, input.pluginId)
                             : null,

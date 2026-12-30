@@ -10,6 +10,7 @@ export function resolveBundledVoiceRuntimeProjectionOutPath(rootDir, platform) {
 export function resolveGeneratorHostProjectionOutPaths(rootDir) {
   return {
     cliOutPath: resolve(rootDir, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPlugins.ts'),
+    homeCollectionDeclarationsOutPath: resolve(rootDir, 'apps/server/sources/app/plugins/availability/generatedHomeCollectionDeclarations.ts'),
     cliManifestOutPath: resolve(rootDir, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'),
     uiOutPath: resolve(rootDir, 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts'),
     agentLogoSvgOutPath: resolve(rootDir, 'apps/ui/sources/agents/registry/generatedAgentLogoSvgXml.ts'),

@@ -7397,7 +7397,11 @@ the selected host digests through the existing scoped cache projection owner and
 uses the canonical Plugin UI feature decision. Cache and app-package bytes still
 pass exact graph and digest verification. Machine Actions and Resources remain
 bound to Administration's admitted daemon origin; the host declaration grants
-neither machine execution nor a Collection writer.
+neither machine execution nor a Collection writer. A person enabling a bundled
+plugin without a selected release can publish its saved lists through Home
+Availability. Home uses only the Collection declarations generated from the
+bundled release it ships. The App reads the returned writer references through
+its existing Account Availability projection.
 
 Rendering and execution placement are separate in 0.3 development source.
 Portable installed UI uses the Account-selected release/digest, bundled Account
@@ -7970,6 +7974,16 @@ Availability materializations qualify source admission independently of source
 identity and do not require plugin activation. A targeted detail whose origin cannot be stamped
 returns the existing typed mount-unavailable result and a daemon diagnostic,
 rather than publishing its handle with no executable mount.
+Home can initialize an Account's Collection writers at `intent.set` when the
+person uses release-less Enable and the Account has no selected release,
+Collection writers, or Machine declaration for that plugin. Home accepts the
+exact built-in refs or an empty list asking Home to supply them. Private plugins
+have no generated Home source. This goes through the normal Availability intent
+transition and Data contract store. It publishes only Collection writers in the
+owner's Account. A later Machine claim uses the existing Collection schema
+version and compatibility rules, and reads and writes across Accounts still
+require the friend's admitted share.
+
 A daemon-selected plugin's release-less Account
 declaration supplies server currentness for Collections, webhooks, Events and
 Machine provisioners. The daemon also claims this declaration for admitted

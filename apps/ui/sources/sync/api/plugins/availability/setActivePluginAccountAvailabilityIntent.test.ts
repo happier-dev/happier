@@ -171,6 +171,21 @@ describe('active Account Availability intent setter', () => {
         } finally { publication.queue.stop(); }
     });
 
+    it('publishes the collection refs returned by Home on release-less enable', async () => {
+        const pluginId = 'happier.telemetry';
+        const writableCollections = [{ pluginId, collectionId: 'exception-issues', schemaVersion: 1, contractDigest: 'a'.repeat(43) }];
+        const intent = { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled' as const };
+        const publication = createPublishedSetter(async () => Response.json({ intent: { ...intent, writableCollections, revision: '0' } }));
+        try {
+            await expect(publication.setter.set({ ...intent, expectedRevision: null, writableCollections: [] }))
+                .resolves.toEqual({ kind: 'updated', intent: { ...intent, writableCollections, revision: '0' } });
+            await publication.queue.awaitQueue();
+            expect(publication.reader.readMaterializations()).toMatchObject({ kind: 'available', intentReads: [{
+                pluginId, response: { intent: { writableCollections } },
+            }] });
+        } finally { publication.queue.stop(); }
+    });
+
     it('preserves an intent revision conflict for the present-user selection owner', async () => {
         const request = vi.fn(async () => new Response(JSON.stringify({
             error: 'plugin_intent_revision_conflict',
