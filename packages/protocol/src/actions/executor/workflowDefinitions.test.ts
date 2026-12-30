@@ -1076,11 +1076,14 @@ describe('shared workflow definition create', () => {
         metadata: { title: 'Preserve stored title' }, previewSteps: ['Review'] });
   });
 
-  it.each(['savedBy', 'clientMetadata'])('rejects %s when a generic Artifact write rebuilds a Workflow header', (field) => {
+  it('keeps extension metadata without trusting legacy authorship on a generic Workflow Artifact write', () => {
+    const clientMetadata = { newerEditor: true };
     const header = { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 2, bodyVersion: 3 },
-      metadata: { title: '  Preserve stored title  ' }, [field]: { private: true } };
-    expect(() => prepareArtifactHeaderForBodyV1(header, JSON.stringify({ kind: 'workflow-definition.v1', definition })))
-      .toThrow(expect.objectContaining({ code: 'content_unavailable' }));
+      metadata: { title: '  Preserve stored title  ' }, clientMetadata,
+      savedBy: { kind: 'person', accountId: 'untrusted-header-actor' } };
+    const rebuilt = prepareArtifactHeaderForBodyV1(header, JSON.stringify({ kind: 'workflow-definition.v1', definition }));
+    expect(rebuilt).toMatchObject({ metadata: { title: 'Preserve stored title' }, clientMetadata });
+    expect(rebuilt).not.toHaveProperty('savedBy');
   });
 
   it.each([
@@ -1113,11 +1116,17 @@ describe('shared workflow definition create', () => {
     expect(failure).toMatchObject({ ok: false, errorCode: 'content_unavailable', details: { reason: 'invalid_header' } });
   });
 
-  it('opens unknown stored fields without rewriting an equal Save, then canonicalizes a real edit', async () => {
+  it('keeps unknown stored fields while saving a result field order change', async () => {
+    const first = { type: 'string' as const };
+    const second = { type: 'number' as const };
+    const schema = { type: 'object' as const, allOf: [{ type: 'object' as const, properties: { first, second } }] };
+    const orderedStep = { ...definition.blocks[0], result: { kind: 'json' as const,
+      schema } };
     const authored = WorkflowDefinitionV1Schema.parse({ ...definition,
       roles: [{ roleId: 'reviewer', name: 'Reviewer', instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Review carefully' }], runsAs: { kind: 'session' } }],
       inputs: [{ name: 'repository', valueType: 'string', required: false,
         inputType: { pluginId: 'com.acme.inputs', localId: 'repository' } }],
+      blocks: [orderedStep],
     });
     let revision = { headerVersion: 2, bodyVersion: 2 };
     let header: Readonly<Record<string, unknown>> = { kind: 'workflow-definition.v1', definitionId,
@@ -1128,7 +1137,7 @@ describe('shared workflow definition create', () => {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude', extra: true } } },
       roles: authored.roles?.map(role => ({ ...role, extra: true })),
       inputs: authored.inputs?.map(input => ({ ...input, inputType: { ...input.inputType, extra: true } })),
-      blocks: [{ ...definition.blocks[0], extra: true, document: { text: 'Review', references: [], attachments: [], extra: true } }],
+      blocks: [{ ...orderedStep, extra: true, document: { text: 'Review', references: [], attachments: [], extra: true } }],
     } });
     const row = () => ({ artifactId: definitionId, header, body, headerVersion: revision.headerVersion,
       bodyVersion: revision.bodyVersion, updatedAt: 1, ownerAccountId: 'owner', access: 'owner' as const });
@@ -1156,12 +1165,16 @@ describe('shared workflow definition create', () => {
     await actions.update({ definitionId, expectedRevision: revision, metadata: opened.metadata, definition: opened.definition }, undefined, { surface: 'ui' });
     expect(writes).toBe(0);
     expect(revision).toEqual({ headerVersion: 2, bodyVersion: 2 });
-    await actions.update({ definitionId, expectedRevision: revision, metadata: { title: 'Changed' }, definition: opened.definition }, undefined, { surface: 'ui' });
+    const reordered = { ...opened.definition, blocks: [{ ...orderedStep, result: { ...orderedStep.result,
+      schema: { ...schema, allOf: [{ ...schema.allOf[0]!, properties: { second, first } }] } } }] };
+    await actions.update({ definitionId, expectedRevision: revision, metadata: opened.metadata, definition: reordered }, undefined, { surface: 'ui' });
     expect(writes).toBe(1);
-    expect(header).toEqual({ kind: 'workflow-definition.v1', definitionId, revision,
-      metadata: { title: 'Changed' }, previewSteps: ['Review'],
-      previewAgents: [{ pluginId: 'happier.agent.claude', localId: 'claude' }], previewReviewScopes: [] });
-    expect(JSON.parse(body)).toEqual({ kind: 'workflow-definition.v1', definition: authored });
+    const reopened = await actions.get({ definitionId });
+    const savedStep = reopened.definition.blocks[0];
+    if (savedStep?.kind !== 'step' || savedStep.result?.kind !== 'json') throw new Error('Expected the saved step JSON result');
+    expect(Object.keys(savedStep.result.schema.allOf?.[0]?.properties ?? {})).toEqual(['second', 'first']);
+    expect(JSON.parse(body)).toMatchObject({ extra: true, definition: { extra: true,
+      inputs: [{ inputType: { extra: true } }], blocks: [{ extra: true, document: { extra: true } }] } });
   });
 
   it('lists grant-reachable workflows with their owner/access and filters other opened kinds', async () => {

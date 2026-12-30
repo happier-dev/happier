@@ -534,8 +534,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     const { header: storedHeader, body: storedBody } = existing.stored;
     const nextHeader = retainStoredFields(storedHeader.raw, storedHeader.previous,
       header(input.definitionId, nextRevision, metadata, definition));
+    // Reusing a stored list must preserve the authored order of its JSON result fields.
     const nextBody = retainStoredFields(storedBody.raw, storedBody.previous, { kind: 'workflow-definition.v1', definition },
-      workflowStoredListIdentityFields(storedBody.previous.definition));
+      { listIdentityFields: workflowStoredListIdentityFields(storedBody.previous.definition), compareObjectKeyOrder: true });
     const result = await params.artifactStore.update({ artifactId: input.definitionId,
       expectedRevision: input.expectedRevision, header: nextHeader, body: JSON.stringify(nextBody), savedBy: savedBy(caller) });
     if (!result.ok) throw createActionExecuteFailureError({

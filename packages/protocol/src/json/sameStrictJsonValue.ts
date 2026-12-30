@@ -1,10 +1,10 @@
 /**
- * Compares admitted JSON without depending on object insertion order. Native
- * carriers can opt into transport's omission of undefined object members;
+ * Compares admitted JSON. Callers can opt into object insertion order or
+ * transport's omission of undefined object members;
  * comparison never validates, clones or re-admits either input.
  */
 export function sameStrictJsonValue(left: unknown, right: unknown,
-  options?: Readonly<{ omitUndefinedObjectMembers: true }>): boolean {
+  options?: Readonly<{ omitUndefinedObjectMembers?: true; compareObjectKeyOrder?: true }>): boolean {
   if (left === right) return true;
   // Keep one reusable frame per nesting level. A wide Usage curve must not
   // allocate a pending pair for every point and each of its scalar fields.
@@ -43,6 +43,7 @@ export function sameStrictJsonValue(left: unknown, right: unknown,
       }
       length = keys.length;
       if (length !== rightKeys.length) return false;
+      if (options?.compareObjectKeyOrder && keys.some((key, index) => key !== rightKeys[index])) return false;
     }
     const frame = frames[depth];
     if (frame) {
