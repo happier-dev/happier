@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+
 import { connectedEditorChoices } from '../src/filePage';
 import { activateAccount } from '../src/manifest';
 
@@ -27,8 +29,12 @@ it('registers the App authentication artifact that saves the reviewed server', a
     if (mode?.kind !== 'manual') throw new Error('The App could not load the declared manual authentication artifact');
     const signal = new AbortController().signal;
     const kept = new Map<string, string>();
+    const http = createPluginHttpFixture({ async request() {
+        return { status: 503, headers: {}, body: new Uint8Array() };
+    } });
     const context = {
         signal,
+        services: { http },
         configuration: { values: { server: origin } },
         attemptCredentials: { async set(field: string, value: string) { kept.set(field, value); } },
     } as Parameters<typeof mode.complete>[1];

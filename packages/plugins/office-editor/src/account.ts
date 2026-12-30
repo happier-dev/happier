@@ -1,10 +1,14 @@
 import { definePlugin, type PluginConnectedAccountDefinition } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
-    OFFICE_EDITOR_AUTH_MODE, OFFICE_EDITOR_PLUGIN_ID, OFFICE_EDITOR_PURPOSE, OFFICE_EDITOR_SERVER_FIELD,
-    OFFICE_EDITOR_SERVICES, OFFICE_EDITOR_WORKSPACE_SERVICE, readOfficeEditorDestination,
+    OFFICE_EDITOR_AUTH_MODE, OFFICE_EDITOR_FORMATS, OFFICE_EDITOR_PLUGIN_ID, OFFICE_EDITOR_PURPOSE,
+    OFFICE_EDITOR_SERVER_FIELD, OFFICE_EDITOR_SERVICES, OFFICE_EDITOR_WORKSPACE_SERVICE, readOfficeEditorDestination,
 } from './connection.js';
+import { COLLABORA_DISCOVERY_HOST_MISMATCH, collaboraDiscoveryUrl, readCollaboraDiscovery } from './discovery.js';
+
+// Bound how long a person waits for the optional discovery check in Settings.
+const SETTINGS_DISCOVERY_WAIT_MS = 10_000;
 
 const title = 'Collabora Online';
 const unavailable = () => ({ status: 'unavailable' as const, diagnostic: { code: 'office_editor_broker_enrollment_unavailable', severity: 'error' as const } });
@@ -19,6 +23,33 @@ function connectionDefinition(): PluginConnectedAccountDefinition {
                 return { status: 'rejected', diagnostic: { code: destination.code, severity: 'error' } };
             }
             const { server } = destination;
+            const signal = options?.signal ?? context.signal;
+            signal.throwIfAborted();
+            const discovery = await context.services.http.request({
+                url: collaboraDiscoveryUrl(server),
+                method: 'GET',
+                redirect: 'error',
+                timeoutMs: SETTINGS_DISCOVERY_WAIT_MS,
+            }, { signal }).catch(() => undefined);
+            signal.throwIfAborted();
+
+            if (discovery && discovery.status >= 200 && discovery.status < 300) {
+                const xml = new TextDecoder().decode(discovery.body);
+                for (const format of OFFICE_EDITOR_FORMATS) {
+                    try {
+                        readCollaboraDiscovery(xml, server, format);
+                        break;
+                    } catch (error) {
+                        if (!isPluginError(error)) break;
+                        if (error.code === 'office_editor_discovery_proof_missing') {
+                            return { status: 'rejected', diagnostic: { code: error.code, severity: 'error' } };
+                        }
+                        if (error.code !== 'office_editor_discovery_format_unavailable'
+                            && error.code !== COLLABORA_DISCOVERY_HOST_MISMATCH) break;
+                    }
+                }
+            }
+
             await context.attemptCredentials.set(OFFICE_EDITOR_SERVER_FIELD, server.href, options);
             return { status: 'connected', accountId: server.href, displayName: server.host, scopes: [] };
         } },

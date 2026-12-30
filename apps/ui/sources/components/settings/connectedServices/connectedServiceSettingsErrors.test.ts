@@ -25,6 +25,18 @@ describe('connected-service settings errors', () => {
       code: 'office_editor_https_required', severity: 'error',
     } })).toBe(t('homeGovernance.reach.httpsRequired'));
   });
+  it('shows the translated missing proof key reason and next step in Settings', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+      const error = { status: 'rejected', diagnostic: { code: 'office_editor_discovery_proof_missing', severity: 'error' } };
+      expect(resolveConnectedServiceSettingsErrorMessage(error)).toBe(
+        `${t('files.pane.page.connectedEditorNoKey')} ${t('files.pane.page.connectedEditorNoKeyFix')}`,
+      );
+    } finally {
+      setPreferredLanguageFromSettings(null);
+    }
+  });
   it('repairs missing account configuration without asking for a new sign-in', () => {
     expect(resolveConnectedAccountRepair('vercel_project_required')).toBe('configuration');
     expect(resolveConnectedAccountRepair('credential_unavailable')).toBeUndefined();
