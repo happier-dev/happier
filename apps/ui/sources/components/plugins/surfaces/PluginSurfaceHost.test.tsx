@@ -9329,6 +9329,7 @@ describe('PluginSurfacePlacementHost', () => {
             surfacePlacementsById: { ...fixture.projection.surfacePlacementsById, [placement.id]: placement },
             hostedWebById: { ...fixture.projection.hostedWebById, [id]: {
                 ...developmentEntry,
+                pluginId: fixture.pluginId, contributionKind: 'hostedWeb' as const, contributionId: 'panel',
                 hostOrigin: { machineId, serverId: scope.serverId, phase: 'current' as const,
                     interactionEnabled: true, executionOrigin: null },
             } },

@@ -9,6 +9,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { manifest as documentPreviewsManifest } from '@happier-dev/plugins-document-previews/manifest';
+import { PluginUiRendererV2Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { PluginUiActionControlEventV1 } from '@happier-dev/protocol/plugins/ui';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import {
@@ -4529,7 +4530,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).flatMap(renderer => renderer.kind === 'hostedWeb'
         ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
             view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
-            requiredHostMethods: renderer.requiredHostMethods ?? null,
+            requiredHostMethods: PluginUiRendererV2Schema.parse(renderer).requiredHostMethods ?? null,
         })) : []),
     )('offers the hosted page of $view every host method it requires', ({ kind, requiredHostMethods }) => {
         const viewer = createBoundPluginSurfaceController({

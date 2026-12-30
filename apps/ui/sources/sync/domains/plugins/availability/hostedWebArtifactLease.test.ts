@@ -190,7 +190,7 @@ function fixture(input: Readonly<{
             digest: computePluginUiArtifactSha256DigestV1(bytes),
             byteSize: bytes.byteLength,
         })),
-    ] as const;
+    ];
     const digest = computePluginUiArtifactFileSetSha256DigestV1(
         [...bytesByPath].map(([relativePath, bytes]) => ({ relativePath, bytes })),
     );

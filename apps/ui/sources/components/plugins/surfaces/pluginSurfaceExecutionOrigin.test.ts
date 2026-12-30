@@ -597,11 +597,12 @@ describe('plugin surface execution requirement', () => {
                     throw new Error('Expected the mounted computer projection read');
                 }
                 const payload = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
-                if (payload.sectionRead) {
-                    const { digest, offset, includeDigests } = payload.sectionRead;
+                const sectionRead = 'sectionRead' in payload ? payload.sectionRead : undefined;
+                if (sectionRead) {
+                    const { digest, offset, includeDigests } = sectionRead;
                     return snapshot.read(digest, offset, includeDigests);
                 }
-                return snapshot.describe(payload.sectionDemand);
+                return snapshot.describe('sectionDemand' in payload ? payload.sectionDemand : undefined);
             });
             const projectionScope = { machineId, serverId: connection.home.id };
             // Discard the original Home placement's in-flight read before
