@@ -2272,11 +2272,15 @@ attaches Keep going. A new Keep going attachment is refused when the Agent
 already owns native goal continuation; an existing conflict is shown rather
 than presenting a second continuation control.
 
-**Set goal** saves the goal without starting anything. Choose **Start now** when
-you are ready. When work stops before the goal is reached, the Goal control says
-why and offers **Continue**. An Agent that keeps its own goal, such as Claude,
-gets the goal when its Session starts. If it doesn't take the goal, the Goal
-control says so and offers **Retry**.
+Write one sentence about what you want to get done. **Set goal** saves it
+without starting work. Choose **Start now** when you are ready. When work stops
+before the goal is reached, open the Goal to see why and continue where offered.
+An Agent that keeps its own goal, such as Claude, gets the goal when its Session
+starts. If it doesn't take the goal, the Goal control says so and offers **Retry**.
+
+To finish a goal yourself, choose **Complete** in its menu. Happier records your
+decision and keeps the answers as they were, including anything still unanswered.
+If Happier says it couldn't tell your Agent, stop the Agent separately if needed.
 
 #### How we'll know it worked
 
@@ -2284,17 +2288,18 @@ In unreleased 0.3 source, a goal can carry conditions next to its sentence.
 Choose **Add how we'll know it worked**, name what you look at and write what
 must be true. **Who says so** decides how each condition is answered:
 
-- **The agent checks it** or **A second agent checks it**: a check of the goal
-  answers it with what it found.
-- **I say so myself**: only a person can answer it. Press **I looked, it works**
-  once you have looked. **Not yet** takes your answer back.
-- **A script** or **A command** of the Project: Happier compares the number it
-  reports with your target, such as "At most 2 s". **Read it now** shows today's
-  number while you write the condition; you can save without it.
+- **The agent checks it** or **A second agent checks it** answers with what the
+  check found.
+- **I say so myself** waits for your answer. Choose **I looked, it works** after
+  you check. **Not yet** takes your answer back.
+- For a number, set a target and unit, such as at most 2 seconds. Happier compares
+  the reading from a [Project script](/organize/projects-and-worktrees#project-command-definitions)
+  or a measurement command supplied when an Agent sets up the goal. **Read it now**
+  lets you try a selected Project script before saving.
 
-The goal is reached only when every condition is met. A condition nobody could
-answer reads **Not known yet** with the reason, and the goal stays open. When
-work stops, **Still missing** names what is left.
+Every condition needs to be met for the goal to complete automatically. A
+condition nobody could answer reads **Not known yet** and shows why. When work
+stops, **Still missing** names what is left.
 
 Press a condition to change it. An answer counts only for the condition as it
 was when it was given, so a changed condition has to be answered again; earlier
@@ -2334,6 +2339,35 @@ not a failure; the Session transcript folds the continuation turns.
 Pending user messages go before a continuation at its final admission check.
 A message arriving after the step has passed that check follows the admitted
 step; an already running turn is not interrupted.
+
+### Improve through experiments
+
+In 0.3 development builds, open **Experiments** in a Project and choose
+**New experiment**. Name what should get better, how to measure it and what
+number is **Good enough**. Use [your own measurement command](/extras/workflows-ci#write-a-measurement-command)
+or ask an Agent to work out how to measure it. Under **What must stay**, name
+what must still work, such as paying by card. A version needs to pass those
+checks to win automatically.
+
+Choose **Try one change** for a single try, or **Keep trying** to build on the
+best version so far. Review the try and time limits. Reaching **Good enough**
+can end the run early. **Aim for** gives the Agent a more ambitious direction.
+To compare work you already have, choose **Compare some versions** and pick at
+least two. Happier compares them with the starting version using the same
+measurement. This option builds no new changes.
+
+To ask after a round, set the `afterRound` input to `ask_me` on a copy of the
+**Improve through Experiments** Workflow. When another round can follow, the
+Run pauses at **Ask me**. In **Steps**, choose **Continue** or **Finish with the
+best so far**. After a Run ends, **Another round**, when offered, starts a new
+Run with the accepted inputs. To run on a [schedule](#schedule), save the copied
+Workflow, set its inputs and Project, and turn on its schedule.
+
+Open **List** to see a version's readings and what it broke or could not prove.
+**Keep it** or **Keep this one**, when offered, starts a separate Run to measure
+the chosen version again. If it doesn't hold up, you can measure again or choose
+an earlier version when one is available. You can also leave your Project
+checkout as it is.
 
 ### Review & converge
 

@@ -787,7 +787,13 @@ let the script write one JSON object to the file named in
 `subject` and `unit` the same in every run: a Goal that reads the script compares
 only like with like. In the Goal, edit **How we’ll know it worked**, choose the
 script under **Who says so** and write the number it should reach and its unit.
-**Read it now** runs the script once to show what it reports.
+**Read it now** runs the script once to show what it reports. If the script
+fails or returns no usable reading, the condition stays unanswered and shows
+why.
+
+To try changes and compare their measurements, open the Project's
+**Experiments** tab. See [Improve through experiments](/extras/automations#improve-through-experiments)
+for how to start, compare versions and check your choice again.
 
 Import candidates distinguish available, unavailable, unresolved and ambiguous
 offers. Only verified available, unambiguous commands are preselected; other

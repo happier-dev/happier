@@ -242,6 +242,41 @@ Correct unavailable authentication, approvals, Machine connectivity, or the
 Workflow's requested inputs before deliberately starting another Run. A
 missing or invalid file fails before a new Run is admitted.
 
+## Write a measurement command
+
+In 0.3 development builds, an [experiment](/extras/automations#improve-through-experiments)
+can read one JSON line from a command. This example measures the size of
+`README.md` in bytes. Save it as `measure-readme.py` and enter
+`python3 measure-readme.py` under **With my own command**. Use **README size**
+as the thing to improve and **bytes** as the unit. The Machine needs Python 3,
+and each version you measure needs both files in the Project root.
+
+```python
+import json
+import os
+import time
+from pathlib import Path
+
+start = time.time_ns() // 1_000_000
+size = Path("README.md").stat().st_size
+end = max(start + 1, time.time_ns() // 1_000_000)
+
+print(json.dumps({
+    "kind": "value",
+    "measure": os.environ.get("HAPPIER_EXPERIMENT_MEASURE", "README size"),
+    "subject": os.environ.get("HAPPIER_EXPERIMENT_SUBJECT", "README size"),
+    "unit": os.environ.get("HAPPIER_EXPERIMENT_UNIT", "bytes"),
+    "period": {"from": start, "to": end},
+    "value": size,
+    "coverage": "complete",
+}))
+```
+
+The three environment variables carry the names the experiment expects.
+`period` uses milliseconds since 1970. A missing file makes the command fail.
+For a [Project script that answers a Goal](/organize/projects-and-worktrees#project-command-definitions),
+write the reading to the report file instead.
+
 ## Related
 
 - [Workflows](/extras/automations)

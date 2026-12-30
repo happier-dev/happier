@@ -7404,6 +7404,25 @@ These forms share the existing reference schema and input resolver.
 Protocol owns the built-in Workflow catalog and the separate editable example
 seeds. Keep going requires an origin Session and returns its recorded loop
 outcome. Stopping for budget, strikes or exhaustion leaves the goal incomplete.
+
+Saving a Session Goal records the objective and conditions without starting a
+Session or a continuation. Start is a separate action. The CLI Session Goal
+control router records a person's Finish in Session work state and preserves the
+condition evidence, including missing answers. The shared Workflow Goal evaluator
+decides whether measured or personal evidence satisfies a condition. A Goal can
+use a valid reading without a Git revision. Experiments require the revision to
+compare versions. Project scripts write their reading to the report file supplied
+by the CLI. Experiment commands print theirs for the command result reader.
+
+Protocol's Improve through Experiments starter owns the Workflow steps for
+baseline, comparison, building, **Ask me** and confirmation. The shared
+experiment evaluator decides what to keep from comparable readings and the
+required checks. The final result records the confirmed revision and its
+invocation, or that no version was kept. The experiment screen uses those
+results. A person's keep choice starts a separate measurement Run using the
+retained readings and selected revision. **Another round** uses the original
+Run's accepted start context. Scheduling uses ordinary Workflow triggers.
+
 Review & converge takes a Session to review, which defaults to the origin
 Session when available. The current starter runs one round and settles coverage
 through the Review owner. Review steps use the
