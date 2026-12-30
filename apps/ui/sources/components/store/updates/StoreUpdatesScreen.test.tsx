@@ -422,6 +422,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
     const copySourceUrl = 'https://copy-catalog.test/catalog.json';
     const copySourceId = deriveMarketplaceSourceId(copySourceUrl);
     let copySourceReads = 0;
+    let copySource: 'offered' | 'removed' | 'unreachable' = 'offered';
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
         value: { v: 2, sources: [{ id: copySourceId, title: 'Copy catalog', url: copySourceUrl, format: 'happier-catalog',
             kinds: ['prompt'], enabled: true, addedAt: 1 }], disabledSourceIds: [] } }] });
@@ -432,7 +433,8 @@ it('checks only the selected Project and keeps the last Home count in the badge'
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
         if (url.href === copySourceUrl) {
             copySourceReads++;
-            return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: {
+            if (copySource === 'unreachable') return new Response('unavailable', { status: 503 });
+            return Response.json({ v: 1, kind: 'happier-catalog', items: copySource === 'removed' ? [] : [{ summary: {
                 sourceId: copySourceId, kind: 'prompt', itemId: 'sample', version: '2', title: 'Copied prompt',
             } }] });
         }
@@ -541,6 +543,31 @@ it('checks only the selected Project and keeps the last Home count in the badge'
         await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('store.updates.checkNow');
         await vi.waitFor(() => expect(updateNames()).toEqual(['beta', 'theme']));
+
+        const copyRow = `store.updates.copy.${copy.id}`;
+        const checkAgain = async () => {
+            await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('store.updates.checkNow');
+            await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        };
+        // Its source no longer has it: the copy stays on the page and in the count, without a newer version, and opens.
+        copySource = 'removed';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.status.removed')));
+        expect(screen.findByTestId(copyRow)).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('1 → 2');
+        await vi.waitFor(expectBadge);
+        expect(screen.findByTestId('store.updates.checkFailed')).toBeNull();
+        await screen.pressByTestIdAsync(`${copyRow}.review`);
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${copy.id}?serverId=${encodeURIComponent(scope.serverId)}`);
+        // An outage is not a removal.
+        copySource = 'unreachable';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
+        expect(screen.findByTestId(copyRow)).toBeNull();
+        copySource = 'offered';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 → 2'));
         await screen.unmount();
     } finally {
         completeCensus.resolve();

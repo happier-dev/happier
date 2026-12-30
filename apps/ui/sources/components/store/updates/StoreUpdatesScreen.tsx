@@ -236,7 +236,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                     items={copies.entries}
                     keyForItem={(copy) => copy.artifactId}
                     pageLayout={UPDATE_PAGE_LAYOUT}
-                    renderItem={(copy) => <StoreCopyUpdateRow copy={copy} go={rowHost.go} />}
+                    renderItem={(copy) => <StoreCopyUpdateRow copy={copy} go={rowHost.go} serverId={scope.serverId} />}
                   />
                 </ItemGroup>
               ) : null}</>

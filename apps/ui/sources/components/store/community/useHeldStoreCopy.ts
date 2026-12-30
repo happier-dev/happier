@@ -9,8 +9,10 @@ import { readStoreArtifactCopyLineageV1, isWave2CommunityPayloadV1, RegistryCopy
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { readStoreCopyRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionRoutes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -50,6 +52,11 @@ export function readStoreCopySource(artifact: DecryptedArtifact) {
             lineage = readStoreArtifactCopyLineageV1(header ?? undefined);
     }
     return lineage && lineage.memberKey === undefined ? lineage.source : null;
+}
+
+/** Where a copied document opens: a Prompt in Prompts, the others in the document view. */
+export function storeCopyHref(kind: RegistryItemV1['payload']['kind'], artifactId: string, serverId: string): string {
+    return kind === 'prompt' ? promptCollectionItemHref('doc', artifactId, { serverId }) : artifactViewRoute(artifactId);
 }
 
 /**

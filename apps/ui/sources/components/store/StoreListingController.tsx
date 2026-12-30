@@ -61,11 +61,9 @@ import { StoreItemMark } from './catalog/StoreItemMark';
 import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
 import { HappyError } from '@/utils/errors/errors';
 import { openStoreWorkflowDraft, readStoreWorkflowSetup, STORE_WORKFLOW_SETUP_MESSAGE } from './community/storeWorkflowDraft';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
-import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionRoutes';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { useHeldStoreCopy } from './community/useHeldStoreCopy';
+import { storeCopyHref, useHeldStoreCopy } from './community/useHeldStoreCopy';
 import { openStoreBotCopy, useStoreBotCopies } from './community/storeBotCopies';
 import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
@@ -337,8 +335,6 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                     } : !content && heldCopy && opensHeldCopy ? async () => {
                         if (payload.kind === 'workflow') {
                             openRoute(createWorkflowDefinitionRoute(heldCopy.artifactId, recipient.serverId));
-                        } else if (payload.kind === 'prompt') {
-                            openRoute(promptCollectionItemHref('doc', heldCopy.artifactId, { serverId: recipient.serverId }) as Href);
                         } else if (payload.kind === 'botTemplate') {
                             openBot(heldCopy.version);
                         } else if (editorArtifactKind) {
@@ -349,7 +345,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                                 editorArtifactKind, heldCopy.artifactId);
                             if (subPath) openRoute(buildPluginAppPageRoutePath({ pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_STUDIO_ID, subPath }) as Href);
                         } else {
-                            openRoute(artifactViewRoute(heldCopy.artifactId));
+                            openRoute(storeCopyHref(payload.kind, heldCopy.artifactId, recipient.serverId) as Href);
                         }
                         return null;
                     } : adopt,

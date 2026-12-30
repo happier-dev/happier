@@ -13,7 +13,8 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import { heldCopyScope, noSubscription, readStoreCopySource } from '../community/useHeldStoreCopy';
 
 type HeldCopy = Readonly<{ artifactId: string; title: string; kind: Wave2CommunityArtifactKindV1; source: RegistryItemPointerV1 }>;
-export type StoreCopyUpdate = HeldCopy & Readonly<{ latest: string }>;
+/** `latest: null`: its source no longer has it, so there is no newer version to name. */
+export type StoreCopyUpdate = HeldCopy & Readonly<{ latest: string | null }>;
 type Results = RegistryUpdateCheckResultV1['results'];
 /** Each copied version's own answer; null when its check failed before the source answered. */
 type Checked = ReadonlyMap<string, Results | null>;
@@ -70,6 +71,7 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
             const upstream = answer?.[0]?.upstream;
             if (!upstream || upstream.state === 'unchecked') { unchecked += 1; results.push(...answer ?? []); }
             else if (upstream.state === 'update_available' && upstream.latest?.kind === 'version') entries.push({ ...copy, latest: upstream.latest.version });
+            else if (upstream.state === 'removed_from_source') entries.push({ ...copy, latest: null });
         }
         return { tracked: copies.length, answered: checked ? copies.filter(copy => checked.has(pointerKey(copy))).length - unchecked : 0,
             entries, unchecked, results, checking, loaded, checkNow, inventoryFailed, inventoryLoading, retryInventory: retry };
