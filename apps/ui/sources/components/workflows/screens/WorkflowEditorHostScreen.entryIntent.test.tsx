@@ -855,6 +855,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { encodeBase64 } = await import('@/encryption/base64');
+        const { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } =
             await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
         const { readEncryptedDataKeyEnvelopeV1Base64Tag, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } =
@@ -876,10 +877,11 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const stored = home.artifacts(serverId).read(saved.definitionId);
         if (!stored?.dataEncryptionKey) throw new Error('Expected the original encrypted Workflow');
         const encryption = await Encryption.create(secret);
-        const openingScope = { ...scope, dataKeyPurpose: 'artifact' as const };
-        const oldKey = await encryption.decryptEncryptionKey(stored.dataEncryptionKey, openingScope);
+        const openingScope = { ...scope, dataKeyPurpose: ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 };
+        const oldKey = await encryption.decryptEncryptionKey(stored.dataEncryptionKey, { ...openingScope, artifactId: saved.definitionId });
+        if (!oldKey) throw new Error('Expected the original Workflow key to open');
         const recipient = await resolveVerifiedResourceRecipientV1({ ...fixture.currentness, homeId, accountId });
-        if (!oldKey || !recipient) throw new Error('Expected original Workflow key and recipient');
+        if (!recipient) throw new Error('Expected a verified recipient for the predecessor Workflow writer');
         // A pre-upgrade writer uses the recipient envelope for the same well-formed Workflow bytes.
         const oldSeal = await sealAccountRecipientDataKey({ dataKey: oldKey,
             recipient: { kind: 'other', recipient }, purpose: 'artifact',
@@ -908,7 +910,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         });
         if (!copied?.dataEncryptionKey) throw new Error('Expected the encrypted copy');
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(copied.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
-        const copyKey = await encryption.decryptEncryptionKey(copied.dataEncryptionKey, openingScope);
+        const copyKey = await encryption.decryptEncryptionKey(copied.dataEncryptionKey, { ...openingScope, artifactId: copied.id });
         expect(copyKey).toBeInstanceOf(Uint8Array);
         expect(copyKey).not.toEqual(oldKey);
         expect((await getWorkflowDefinition({ definitionId: copied.id })).definition).toEqual(saved.definition);
