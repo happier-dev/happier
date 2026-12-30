@@ -956,8 +956,9 @@ it('opens the Session Board field editor from the released column and keeps a vi
         return admission.reason;
     };
     await vi.waitFor(() => expect(publishByMount.size).toBeGreaterThan(1));
-    const refusal = await release('To do');
-    expect(navigationNotifications).toEqual([refusal.message]);
+    await release('To do');
+    // The App's own drag says a refusal; the widget doesn't say it a second time.
+    expect(navigationNotifications).toEqual([]);
     expect(document.querySelector('input[aria-label="Resolution note"]')).toBeNull();
     const reads = harness.reads;
     expect((await release('Done')).code).toContain('completed');

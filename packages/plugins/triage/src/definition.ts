@@ -604,7 +604,7 @@ function createTriagePlugin(): TriagePlugin {
         id: 'session-tasks', container: 'widget', target: { kind: 'session' }, renderer: 'session-tasks-widget',
         title: { key: 'plugins.triage.tasks.title', fallback: 'Tasks' }, icon: 'task',
         description: { key: 'plugins.triage.sessionTasks.description', fallback: 'The tasks of the session you choose, as a list or a board.' },
-        sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
+        sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'large' },
         ...SESSION_WIDGET_BINDING,
       }, {
         // One Session-targeted contribution, mounted by the incumbent

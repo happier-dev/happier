@@ -581,7 +581,6 @@ function readTriageRowSaysReasonV1(
 
 function TriageStatusDragSource({ children, onApplied, ...props }:
   Omit<React.ComponentProps<typeof DragSource>, 'sourceId' | 'onDropOutcome'> & { onApplied(): Promise<void> }) {
-  const host = usePluginHostApi();
   const [transitionId, setTransitionId] = React.useState<string | null>(null);
   const editor = React.useMemo(() => transitionId === null ? null : {
     transitionId, consume: () => setTransitionId(null),
@@ -592,12 +591,9 @@ function TriageStatusDragSource({ children, onApplied, ...props }:
         void onApplied();
         return;
       }
+      // The App's own drag says a refusal; only a status that asks for fields goes on, in its editor.
       const fieldsTransition = outcome.status === 'refused' ? readTriageTaskStatusFieldsDropCode(outcome.reason.code) : null;
-      if (fieldsTransition !== null) {
-        setTransitionId(fieldsTransition);
-        return;
-      }
-      void host.notify(outcome.reason.message, { severity: 'warning' }).catch(() => undefined);
+      if (fieldsTransition !== null) setTransitionId(fieldsTransition);
     }}>{children}</DragSource>
   </TriageTaskStatusDropEditor.Provider>;
 }
@@ -836,7 +832,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
           </DropTarget>
         );
       },
-      glyph,
+      // A Board card's status control stands in its right corner: a second mark before the title would repeat it.
+      glyph: widgetTaskPresentation === 'board' ? item => statusControl(item) === null ? glyph(item) : null : glyph,
       // A task row says its agent at the end of its line (`listFact`, lab `tasks-list`); a badge there would sit on
       // the status control and collide with the source mark under it.
       glyphBadge: (item) => {
