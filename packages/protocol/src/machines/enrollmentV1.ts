@@ -142,7 +142,7 @@ export type ManagedBootstrapRegistrationV1 = z.infer<typeof ManagedBootstrapRegi
 const BrokerComputerRegistrationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ManagedAccountMachineEnrollmentRegistrationV1Schema, ManagedHostedPlainEnrollmentRegistrationV1Schema,
 ]));
-type BrokerComputerRegistrationV1 = z.output<typeof BrokerComputerRegistrationV1Schema>;
+export type BrokerComputerRegistrationV1 = z.output<typeof BrokerComputerRegistrationV1Schema>;
 
 type SealedBootstrapFacts = Omit<ManagedSealedBootstrapRegistrationV1, 'kind' | 'sealedContent'>;
 
