@@ -10,7 +10,7 @@ import { SourceControlRemotesSection } from '@/components/workspaces/scm/update/
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { Modal } from '@/modal';
 import { useProjectForSession, useSessionListRenderableWithServerScope, useSessionProjectScmInFlightOperation, useSessionProjectScmSnapshot } from '@/sync/domains/state/storage';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { resolveSessionWorkspacePath } from '@/sync/domains/session/resolveSessionWorkspacePath';
 import { sessionScmHostingRepositoryDescribePublishTargets, sessionScmHostingRepositoryPublish } from '@/sync/ops/sessions';
 import { t } from '@/text';
@@ -31,7 +31,7 @@ function GitRemotesAndMergesSheetBody(props: Props) {
     const snapshot = useSessionProjectScmSnapshot(props.sessionId, props.serverId);
     const inFlight = useSessionProjectScmInFlightOperation(props.sessionId, props.serverId);
     const session = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
-    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const ownerMetadata = session ? readSessionListRenderableOwnerMetadataView(session) : null;
     const project = useProjectForSession(props.sessionId, props.serverId);
     const activeServer = useActiveServerSnapshot();
     const sessionPath = resolveSessionWorkspacePath({ sessionPath: ownerMetadata?.path ?? null, projectPath: project?.key?.rootPath ?? null });

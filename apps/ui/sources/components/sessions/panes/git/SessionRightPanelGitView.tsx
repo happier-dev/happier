@@ -61,9 +61,13 @@ import {
     useSessionProjectScmSnapshot,
     useSessionProjectScmSnapshotError,
     useSessionRealtimeScmTranscriptConsumer,
+    useSessionSelector,
     useSetting,
 } from '@/sync/domains/state/storage';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readSessionMetadataLayoutVersion } from '@/sync/domains/session/parsePlainSessionPayload';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveAgentIdFromSessionMetadata, getAgentCore } from '@/agents/catalog/catalog';
@@ -173,7 +177,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         </View>
     ), [displayMenu, openWalkThrough, theme.colors.text.secondary]);
     const session = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
-    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const ownerMetadata = session ? readSessionListRenderableOwnerMetadataView(session) : null;
     const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
     const agent = agentId ? getAgentCore(agentId) : null;
     const agentName = agent ? formatAgentLikeIdForDisplay(agent.id) : null;
@@ -243,6 +247,7 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         sessionPath: ownerMetadata?.path ?? null,
         projectPath: project?.key?.rootPath ?? null,
     });
+    const hasSessionRouteData = useSessionSelector(props.sessionId, props.serverId, hasAuthoritativeSessionRouteData);
     const { machineReachable, machineReachability, machineRpcTargetAvailable } = useSessionMachineReachability(props.sessionId, props.serverId);
     const machineAccessRemoved = useSessionMachineAccessRemoved(session, props.serverId);
     const inactiveUi = getInactiveSessionUiState({
@@ -757,8 +762,14 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         if (startingLabel === undefined && checkoutReachability.unreachable) {
             return <CheckoutUnreachableState reachability={checkoutReachability} testID="session-rightpanel-git-unreachable" />;
         }
-        // Somebody else's Session doesn't say which folder it works in, so no snapshot will come.
-        if (startingLabel === undefined && session && !sessionPath) return <RepositoryTreeRootErrorState kind="unavailable" />;
+        if (startingLabel === undefined && session && !sessionPath) {
+            const layout = readSessionMetadataLayoutVersion(session.metadataLayoutVersion);
+            // An owner display can omit the checkout even after its name is readable.
+            const ownerMetadataPending = (layout === 0 || layout === 1)
+                && isSessionAccessOwner(session.access, session.accessLevel)
+                && session.metadataUnavailable !== true && !hasSessionRouteData;
+            if (!ownerMetadataPending) return <RepositoryTreeRootErrorState kind="unavailable" />;
+        }
         return (
             <SurfaceStateCard testID="session-rightpanel-git-loading" kind="loading" title={startingLabel ?? t('common.loading')} />
         );

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createScmCapabilities, type ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '../sessionPaneRuntimeTestHarness';
@@ -64,6 +65,54 @@ describe('SessionRightPanelGitView (snapshot SWR)', () => {
         expect(readMountedSessionRealtimeScmConsumerScopes().some((scope) => scope.serverId === 'other-home')).toBe(false);
         await act(async () => screen.tree.unmount());
         expect(readMountedSessionRealtimeScmConsumerScopes().some((scope) => scope.serverId === runtime.serverId && scope.sessionId === 's1')).toBe(false);
+    });
+
+    it('waits for the owner checkout and loads Git from the compact Session row', async () => {
+        const { SessionGitSurface } = await import('../surfaces/SessionGitSurface');
+        const sessionId = 'layout-one-owner';
+        const checkoutPath = '/owner-repo';
+        const session = createSessionFixture({
+            id: sessionId,
+            serverId: runtime.serverId,
+            active: true,
+            metadataLayoutVersion: 1,
+            metadata: null,
+        });
+        const pending = buildSessionListRenderableFromSession({ ...session, metadataUndecided: true });
+        storage.getState().applyServerScopedSessionListRows(runtime.serverId, [pending], { source: 'rowOnly', mode: 'append' });
+
+        const screen = await renderScreen(
+            <runtime.Wrapper>
+                <SessionGitSurface sessionId={sessionId} serverId={runtime.serverId} scopeId={`session:${sessionId}`} />
+            </runtime.Wrapper>,
+        );
+        expect(screen.findHostByTestId('session-rightpanel-git-loading')).not.toBeNull();
+        expect(screen.findHostByTestId('repository-tree-root-error')).toBeNull();
+
+        // An opened owner display can name a Session while still lacking its checkout facts.
+        const visibilityOnly = buildSessionListRenderableFromSession(
+            { ...session, metadataUndecided: true }, pending, undefined, undefined,
+            { shared: { v: 1 }, owner: { v: 1, name: 'Owner session' } },
+        );
+        await act(async () => {
+            storage.getState().applyServerScopedSessionListRows(runtime.serverId, [visibilityOnly], { source: 'rowOnly', mode: 'append' });
+        });
+        expect(screen.findHostByTestId('session-rightpanel-git-loading')).not.toBeNull();
+
+        const snapshot = createSnapshot();
+        refreshSnapshot = { ...snapshot, projectKey: `m1:${checkoutPath}`, repo: { ...snapshot.repo, rootPath: checkoutPath } };
+        const hydrated = buildSessionListRenderableFromSession({
+            ...session,
+            ownerMetadataView: { machineId: 'm1', path: checkoutPath, host: 'test-machine' },
+        }, visibilityOnly);
+        await act(async () => {
+            storage.getState().applyServerScopedSessionListRows(runtime.serverId, [hydrated], { source: 'rowOnly', mode: 'append' });
+        });
+
+        await vi.waitFor(() => {
+            expect(screen.findHostByTestId('session-rightpanel-git-surface:commit')).not.toBeNull();
+        });
+        expect(screen.findHostByTestId('repository-tree-root-error')).toBeNull();
     });
 
     it('keeps retrying refresh while the first snapshot is unavailable', async () => {
