@@ -156,7 +156,9 @@ import { WorkflowRunNeedsYouDock } from './WorkflowRunNeedsYouDock';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { readRunningReviewerRuns } from '@/components/reviews/runningReviewerProgress';
 import { WorkflowRunReview, type WorkflowRunResultReview } from './WorkflowRunReview';
+import { readReturnedLines } from '@/components/results/returnedLines';
 import { WorkflowRunReportCard } from './WorkflowRunReportCard';
+import { WorkflowRunCameBack } from './WorkflowRunCameBack';
 import { WorkflowRunAnswersCard, readWorkflowRunAnswers } from './WorkflowRoundAnswers';
 import { resolveWorkflowRunReport } from './workflowRunReport';
 import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
@@ -1797,6 +1799,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
 
     // On a wide window the page's lines start under its title, after its mark.
     const titleEdge = phone || props.underTitle === true ? null : styles.onTitleEdge;
+    // What the Run gave back, under its outcome. A phone's group brings the page's own edges itself.
+    const outcomeSectionStyle = phone ? styles.section : [styles.section, pageSectionStyle, titleEdge];
     const header = (
         <View style={styles.root}>
             {props.embedded === true ? (
@@ -1928,7 +1932,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     is read in its result pane, which Open result opens, never printed above the Map. */}
                 {props.resultLabel === null || props.resultLabel === undefined
                     || normalizeResultPreview(props.resultLabel).kind === 'json' ? null : (
-                    <Text testID={`${testIDPrefix}-result`} style={styles.metric} numberOfLines={2}>{props.resultLabel}</Text>
+                    <Text testID={`${testIDPrefix}-result`} style={styles.metric} numberOfLines={2}>{readReturnedLines(props.resultLabel, 'all')}</Text>
                 )}
 
                 {pageStateControls ? (
@@ -2155,12 +2159,16 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
 
             {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
                 improve={{ serverId: props.serverId ?? null, ...(props.run.where ? { target: props.run.where } : {}) }}
-                testIDPrefix={`${testIDPrefix}-report`}
-                style={[styles.section, pageSectionStyle, titleEdge]} />}
+                {...(navigationScope ? { results: { serverId: navigationScope.serverId, runId: props.run.id, enabled: props.active !== false } } : {})}
+                testIDPrefix={`${testIDPrefix}-report`} phone={phone}
+                style={outcomeSectionStyle} />}
 
             {runAnswers.length === 0 ? null : <WorkflowRunAnswersCard answers={runAnswers}
-                testIDPrefix={`${testIDPrefix}-answers`}
-                style={[styles.section, pageSectionStyle, titleEdge]} />}
+                testIDPrefix={`${testIDPrefix}-answers`} phone={phone}
+                style={outcomeSectionStyle} />}
+
+            {navigationScope ? <WorkflowRunCameBack serverId={navigationScope.serverId} runId={props.run.id} enabled={props.active !== false}
+                phone={phone} testID={`${testIDPrefix}-came-back`} style={[outcomeSectionStyle, phone && !showViewSwitch ? styles.sectionBeforeView : null]} /> : null}
 
             {/* A run that starts a Review (a Hunt) shows that Review itself: its findings so far (lab `hunts-running`). */}
             {/* A phone page without its view switch row gives the summary the page's section gap before the Map (U8 R4 R3). */}

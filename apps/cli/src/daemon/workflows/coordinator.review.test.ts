@@ -297,6 +297,39 @@ describe('workflow review pipeline', () => {
       expect(publish).toHaveBeenCalledTimes(step.id === 'all-facts' ? 1 : 0);
     });
 
+    it('says a shared reason once and still names every file that was not kept', async () => {
+      const files = [['a.md', 'Prices', 'ENOENT'], ['deep/b.md', undefined, 'ENOENT'], ['c.md', 'Notes', 'artifact_source_forbidden'],
+        ['d.md', undefined, 'other'], ['e.md', 'Plan', 'another']] as const;
+      const settle = createWorkflowStepReportSettlement(async () => ({
+        publish: async ({ path }) => {
+          const errorCode = files.find(file => file[0] === path)![2];
+          return { ok: false as const, errorCode, error: errorCode };
+        },
+        recordReturn: async () => ({ ok: true }),
+      }));
+      const text = await settle({ step: leaf('several'), runId: 'run', recordId: 'record', sessionId: 'session', directory: workspace.directory,
+        result: JSON.stringify({ summary: 'Ready', deliverables: files.map(([path, title]) => ({ ...file, path, ...(title ? { title } : {}) })) }) });
+      expect(text).toBe(['Ready', 'Not kept. The files weren’t there: Prices, b.md', 'Notes: Not kept. It isn’t in this step’s folder.',
+        'Not kept. They are still on that computer: d.md, Plan'].join('\n'));
+    });
+
+    it.each([
+      [1, 'Stopped before File 1 was confirmed. If it was kept, it is under Came back.'],
+      [3, 'Stopped before File 1, File 2 and File 3 were confirmed. Those that were kept are under Came back.'],
+      [24, 'Stopped before 24 files were confirmed. Those that were kept are under Came back.'],
+    ])('says once that Stop came before %i files were confirmed', async (count, expected) => {
+      const stop = new AbortController();
+      let sent = 0;
+      const settle = createWorkflowStepReportSettlement(async () => ({
+        publish: () => { if (++sent === count) stop.abort('workflow_cancel_requested'); return new Promise(() => {}); },
+        recordReturn: async () => ({ ok: true }),
+      }));
+      const text = await settle({ step: leaf('stopped'), runId: 'run', recordId: 'record', sessionId: 'session', directory: workspace.directory,
+        signal: stop.signal, result: JSON.stringify({ summary: 'Ready', deliverables: Array.from({ length: count },
+          (_, index) => ({ ...file, path: `${index + 1}.md`, title: `File ${index + 1}` })) }) });
+      expect(text).toBe(`Ready\n${expected}`);
+    });
+
     it('logs only the code when opening report publication fails', async () => {
       const log = vi.spyOn(logger, 'infoFile');
       try {
@@ -374,7 +407,7 @@ describe('workflow review pipeline', () => {
     claim.abort(new Error('private Stop details'));
     await expect(running).resolves.toMatchObject({ state: 'succeeded' });
     expect(store.list().find(row => row.blockId === 'report')?.result)
-      .toBe('Ready\nreport.md: Not kept. It is still on that computer.');
+      .toBe('Ready\nStopped before report.md was confirmed. If it was kept, it is under Came back.');
   });
   it('supplies exact draft publication context without changing authored inputs', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();

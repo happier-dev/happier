@@ -215,6 +215,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s4,
         minWidth: 0,
+        maxWidth: '100%',
         flexShrink: 1,
     },
     chip: {
@@ -239,8 +240,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
     },
     quiet: { color: theme.colors.text.secondary },
+    // Where there is no room for both, the computer's name gives way before the name of the work.
     machine: {
-        flexShrink: 0,
+        flexShrink: 10,
         ...Typography.variant('meta'),
         color: theme.colors.text.tertiary,
     },

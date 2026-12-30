@@ -22,7 +22,8 @@ const checked = ({ checks }: Pick<ListedArtifact, 'checks'>) => checks?.length ?
 
 type WorkspaceFile = Extract<WorkerDeliverableReferenceV1, { kind: 'workspace_file' }>;
 type FileNotKept = NonNullable<SessionUpdatePostOutputV1['filesNotKept']>[number];
-type KeptReference = Readonly<{ reference: WorkerDeliverableReferenceV1; failure?: FileNotKept }>;
+/** `unconfirmed`: Stop ended the wait after the file was sent, so its Home may have kept it. */
+type KeptReference = Readonly<{ reference: WorkerDeliverableReferenceV1; failure?: FileNotKept; unconfirmed?: true }>;
 
 export function reportHasFilesToKeep(
   deliverables: readonly WorkerDeliverableReferenceV1[] | undefined,
@@ -49,7 +50,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   publish: (file: Readonly<{ path: string; title?: string; checks?: ReturnedCheckV1[] }>, returnPublication: ArtifactReturnPublicationV1,
     signal?: AbortSignal) => Promise<unknown>;
   recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; checks?: readonly ReturnedCheckV1[]; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
-}>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[] }>> {
+}>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[]; unconfirmedFiles?: ReadonlySet<number> }>> {
   const { report } = params;
   const { deliverables } = report;
   if (!reportHasFilesToKeep(deliverables)) return { report, eventId: params.eventId };
@@ -62,8 +63,11 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   const keep = async (item: WorkspaceFile, returnPublication: ArtifactReturnPublicationV1): Promise<KeptReference> => {
     const { notKept: _earlier, ...file } = item;
     let kept: unknown;
+    let sent = false;
+    let unconfirmed: true | undefined;
     try {
       publication?.throwIfAborted();
+      sent = true;
       kept = await raceWithAbort(params.publish({ path: file.path, ...(file.title ? { title: file.title } : {}), ...checked(file) },
         returnPublication, publication), publication);
     } catch (error) {
@@ -73,12 +77,14 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
       const errorCode = readErrorCode(cause);
       if (!failure && !errorCode) logger.warnLocalFile('[KeepReportFiles] Unexpected failure', readUnexpectedActionErrorDiagnosticV1(error));
       kept = failure ?? { ok: false, errorCode: errorCode ?? 'artifact_action_failed' };
+      unconfirmed = sent && publication?.aborted ? true : undefined;
     }
     const failure = readActionFailureEnvelope(kept);
     if (failure) {
       const code = failure.errorCode;
       return {
         reference: { ...file, notKept: { code } },
+        ...(unconfirmed ? { unconfirmed } : {}),
         failure: { path: file.path, code,
           ...(code === 'download_too_large' && failure.error !== code ? { message: failure.error } : {}) },
       };
@@ -115,10 +121,12 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     }
     return { reference: item };
   }));
+  const unconfirmedFiles = new Set(kept.flatMap((item, index) => item.unconfirmed ? [index] : []));
   const filesNotKept = kept.flatMap(item => item.failure ? [item.failure] : []);
   return {
     report: { ...report, deliverables: kept.map(item => item.reference) },
     eventId,
     ...(filesNotKept.length > 0 ? { filesNotKept } : {}),
+    ...(unconfirmedFiles.size ? { unconfirmedFiles } : {}),
   };
 }

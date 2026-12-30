@@ -1,5 +1,6 @@
 import { useUnistyles } from 'react-native-unistyles';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { readReturnedLines } from '@/components/results/returnedLines';
 import * as React from 'react';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
@@ -1029,7 +1030,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                         })}>
                         {visibleResult !== undefined ? (
                             <>
-                                <WorkflowReviewValue value={visibleResult}
+                                <WorkflowReviewValue value={typeof visibleResult === 'string' ? readReturnedLines(visibleResult) : visibleResult}
                                     blockKind={props.finalResult != null ? undefined : props.progress?.blockKind}
                                     contract={props.finalResult != null ? undefined : resultContract}
                                     testIDPrefix={`${testIDPrefix}-invocation-result`} />

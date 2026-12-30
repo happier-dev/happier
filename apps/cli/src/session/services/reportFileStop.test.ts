@@ -291,6 +291,35 @@ describe('Stop while keeping a worker report', () => {
     await expectStored(1, 'session');
   });
 
+  it('says of a file which a stopped Workflow step was still keeping that it may be kept', async () => {
+    const network = setupHome(1);
+    const stop = new AbortController();
+    const settle = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+      credentials: home.credentials, accountId, machineId, serverId: 'return-home',
+      serverIdentityId: homeId, serverHttpBaseUrl: homeUrl,
+    }));
+    const keep = () => runWithServerHttpBaseUrl(homeUrl, () => settle({
+      step: { kind: 'step', id: 'report', document: { text: 'Report', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } },
+      result: JSON.stringify(report), directory, runId, recordId: 'report-step', sessionId, signal: stop.signal,
+    }));
+    const kept = keep();
+    try {
+      await network.arrived;
+      stop.abort('workflow_cancel_requested');
+      const text = String(await kept);
+      expect(text.split('\n').at(-1)).toBe('Stopped before second.txt and third.txt were confirmed. Those that were kept are under Came back.');
+      expect(text).not.toContain('Not kept');
+      // Nothing was sent for a step that starts keeping after Stop.
+      const late = String(await keep());
+      expect(late.split('\n').at(-1)).toMatch(/^Not kept\. They are still on that computer: .*second\.txt, third\.txt$/u);
+      expect(late).not.toContain('confirmed');
+    } finally {
+      await network.close();
+      await kept;
+    }
+  });
+
   it.each([0, 1, 3])('stops the Session with %i files accepted and no report admission', async accepted => {
     const network = setupHome(accepted);
     const turn = new AbortController();

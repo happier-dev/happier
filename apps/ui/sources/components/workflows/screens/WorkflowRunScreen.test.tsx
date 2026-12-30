@@ -1272,6 +1272,8 @@ beforeEach(async (context) => {
                     workflows: { enabled: false }, automations: { enabled: false },
                 } }));
             }
+            // The Account's list names the source too, so a held source is held there as well.
+            if (target.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') await heldSourceHeaderRead;
             if (target.pathname === '/v1/artifacts/read') {
                 const request = fixtureRecord(JSON.parse(String(init?.body)));
                 if (request.projection === 'headers') {

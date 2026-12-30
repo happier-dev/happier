@@ -70,6 +70,23 @@ describe('Returned results from the Artifact browser inventory', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('gives a Workflow Run only what that Run gave back', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        fixture.inventory = [
+            document(10, { returned: { v: 1, at: 20, by: { kind: 'workflow_run', id: 'run-a', sessionId } } }),
+            document(11, { returned: { v: 1, at: 30, by: { kind: 'workflow_run', id: 'run-a', sessionId: 'step-session' }, forSessionId: sessionId } }),
+            document(12, { returned: { v: 1, at: 40, by: { kind: 'workflow_run', id: 'run-b', sessionId } } }),
+            document(13, { returned: { v: 1, at: 50, by: { kind: 'execution_run', id: 'run-a', sessionId } } }),
+        ];
+        const hook = await renderHook(({ home }: { home: string }) => useReturnedResults({ kind: 'run', runId: 'run-a', serverId: home }, { enabled: true }),
+            { initialProps: { home: serverId } });
+        try {
+            await fixture.settleInventory();
+            expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(11), artifactId(10)]);
+            expect((await hook.rerender({ home: 'another-home' })).rows).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+
     it('opens the version a later report named, and the first one while no report named any', async () => {
         const serverId = storage.getState().settingsScope!.serverId;
         fixture.inventory = [

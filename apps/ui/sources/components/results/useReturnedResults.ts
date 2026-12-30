@@ -11,7 +11,9 @@ import { createProjectGroupIdentityKeyResolver } from '@/sync/domains/workspaces
 
 export type ReturnedResultsScope =
     | Readonly<{ kind: 'project'; serverId: string; projectKey: string }>
-    | Readonly<{ kind: 'session'; serverId: string; sessionId: string }>;
+    | Readonly<{ kind: 'session'; serverId: string; sessionId: string }>
+    /** What the steps of one Workflow Run gave back. */
+    | Readonly<{ kind: 'run'; serverId: string; runId: string }>;
 
 export type ReturnedResultRow = Readonly<{
     key: string;
@@ -56,6 +58,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
     const { serverId, kind } = scope;
     const projectKey = kind === 'project' ? scope.projectKey : undefined;
     const sessionId = kind === 'session' ? scope.sessionId : undefined;
+    const runId = kind === 'run' ? scope.runId : undefined;
     // The browser inventory lives in the active Account. Its list cannot serve another Home.
     const inventoryServerId = accountScope && areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId)
         ? accountScope.serverId : null;
@@ -87,8 +90,9 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
                 if (typeof header.projectKey !== 'string'
                     || resolveProject(artifactServerId, header.projectKey) !== project) continue;
             } else {
-                const returningSessionId = readReturnedSessionIdV1(returned);
-                if (sessionId !== returned.forSessionId && sessionId !== returningSessionId) continue;
+                if (runId !== undefined) {
+                    if (returned.by.kind !== 'workflow_run' || returned.by.id !== runId) continue;
+                } else if (sessionId !== returned.forSessionId && sessionId !== readReturnedSessionIdV1(returned)) continue;
                 if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
             }
             matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned,
@@ -97,6 +101,6 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
         matching.sort((left, right) => right.returned.at - left.returned.at);
         previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);
         return previousRows.current;
-    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId, snapshots, workspaceRefs]);
+    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, runId, serverId, sessionId, snapshots, workspaceRefs]);
     return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && inventory.failed, retry: inventory.retry };
 }

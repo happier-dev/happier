@@ -3,6 +3,7 @@ import { WorkflowReadingV1Schema } from '@happier-dev/protocol/workflows/workflo
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { namesReturnedFile, readReturnedLines } from '@/components/results/returnedLines';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -18,11 +19,14 @@ import { t } from '@/text';
 
 import { ExperimentStart } from './ExperimentStart';
 import { WorkflowReviewValue } from './WorkflowReviewCard';
+import { useWorkflowRunResults, type WorkflowRunResultsAddress } from './WorkflowRunCameBack';
 import { readWorkflowAnswerRounds } from './WorkflowRoundAnswers';
 import {
   readWorkflowRunReportDecision,
   type WorkflowRunReport,
 } from './workflowRunReport';
+
+const NO_RESULTS: WorkflowRunResultsAddress = Object.freeze({ serverId: '', runId: '', enabled: false });
 
 /**
  * A finished Run's Report (Plan D `UD4`, lab `journeys › control › Finished`): the workflow's authored final
@@ -38,8 +42,12 @@ export function WorkflowRunReportCard(
     /** The reported reference in the person's words ("Draft release notes · Sections"). */
     referenceLabel: string | null;
     testIDPrefix: string;
+    /** Wide, the page's column owns the edges; a phone gives a group the page's own. */
+    phone: boolean;
     /** Where the Run ran: a measured result can be improved from there. Without it the number only stands here. */
     improve?: Readonly<{ serverId: string | null; target?: WorkflowAuthoringTarget }>;
+    /** The page shows this Run's results itself, so the report doesn't name them again. */
+    results?: WorkflowRunResultsAddress;
     style?: StyleProp<ViewStyle>;
   }>,
 ): React.ReactElement {
@@ -48,6 +56,12 @@ export function WorkflowRunReportCard(
   const writeClipboard = useClipboardWrite();
   const { value, contract } = props.report;
   const prefix = props.testIDPrefix;
+  const namesFiles = typeof value === 'string' && namesReturnedFile(value);
+  const results = useWorkflowRunResults(namesFiles && props.results ? props.results : NO_RESULTS);
+  const shownValue = React.useMemo(
+    () => typeof value === 'string' && namesFiles ? readReturnedLines(value, new Set(results.map(({ key }) => key))) : value,
+    [namesFiles, results, value],
+  );
   const measured = React.useMemo(() => {
     const reading = WorkflowReadingV1Schema.safeParse(value).data;
     return reading?.kind === 'value' ? { objective: `${reading.subject}: ${reading.measure}`, now: { value: reading.value, unit: reading.unit } } : null;
@@ -102,9 +116,10 @@ export function WorkflowRunReportCard(
       style={props.style}
       accessibilityLabel={title}
     >
-      <ListPresentationProvider value="page">
+      <ListPresentationProvider value="page" pageInsets={props.phone ? 'standard' : 'contained'}>
         <ItemGroup
           title={title}
+          constrainToContentWidth={false}
           {...(props.referenceLabel && !isAnswers
             ? { description: props.referenceLabel }
             : {})}
@@ -139,7 +154,7 @@ export function WorkflowRunReportCard(
             </SectionContentRow>
           ) : (
             <WorkflowReviewValue
-              value={value}
+              value={shownValue}
               contract={contract}
               testIDPrefix={`${prefix}-fields`}
             />

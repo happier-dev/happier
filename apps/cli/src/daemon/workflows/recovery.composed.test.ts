@@ -892,8 +892,8 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
       envelope: parseWorkflowStoredContentEnvelopeV1(row?.contentEnvelope) });
     const unavailable = ['ended', 'unavailable', 'refused', 'other-sign-in', 'other-session'].some(value => value === scenario);
     const result = scenario === 'prose' ? prose : scenario === 'requester'
-      ? 'Ready\nreport.md: Not kept. Somebody else asked for this.'
-      : unavailable ? 'Ready\nreport.md: Not kept. It is still on that computer.'
+      ? 'Ready\nReport: Not kept. Somebody else asked for this.'
+      : unavailable ? 'Ready\nReport: Not kept. It is still on that computer.'
       : `Ready\nReport, version 1 (Artifact ${scenario === 'retained' ? 'kept-before-restart' : 'entry-1'})`;
     expect(reopened).toMatchObject({ kind: 'available', content: { result } });
     if (scenario === 'requester') {

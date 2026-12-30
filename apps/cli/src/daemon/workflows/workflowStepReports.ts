@@ -46,31 +46,51 @@ export type PrepareWorkflowStepReport = (input: StepReportInput) => Readonly<
   { result: WorkflowJsonValue } | { wait: () => Promise<string>; storeText: (text: string) => WorkflowJsonValue }
 >;
 
-const notKept = 'Not kept.';
 const sourceOnAnotherComputer = 'artifact_return_source_remote';
 const requesterAccountMismatch = 'workflow_report_requester_account_mismatch';
 
-function notKeptReason(code?: string): string {
+/** Why files weren't kept, for one file and for several that share the reason. */
+const notKept = {
+  noSession: { one: 'Not kept.', several: 'Not kept' },
+  missing: { one: 'Not kept. The file wasn’t there.', several: 'Not kept. The files weren’t there' },
+  outside: { one: 'Not kept. It isn’t in this step’s folder.', several: 'Not kept. They aren’t in this step’s folder' },
+  otherRequester: { one: 'Not kept. Somebody else asked for this.', several: 'Not kept. Somebody else asked for these' },
+  otherComputer: { one: 'Not kept. It is still on the other computer.', several: 'Not kept. They are still on the other computer' },
+  onComputer: { one: 'Not kept. It is still on that computer.', several: 'Not kept. They are still on that computer' },
+  incomplete: { one: 'Not kept. The report wasn’t complete.', several: 'Not kept. The report wasn’t complete' },
+} as const;
+type NotKept = typeof notKept[keyof typeof notKept];
+
+function notKeptReason(code?: string): NotKept {
   switch (code) {
-    case 'session_required': return notKept;
-    case 'ENOENT': return 'Not kept. The file wasn’t there.';
-    case 'artifact_source_forbidden': return 'Not kept. It isn’t in this step’s folder.';
-    case requesterAccountMismatch: return 'Not kept. Somebody else asked for this.';
-    case sourceOnAnotherComputer: return 'Not kept. It is still on the other computer.';
-    default: return 'Not kept. It is still on that computer.';
+    case 'session_required': return notKept.noSession;
+    case 'ENOENT': return notKept.missing;
+    case 'artifact_source_forbidden': return notKept.outside;
+    case requesterAccountMismatch: return notKept.otherRequester;
+    case sourceOnAnotherComputer: return notKept.otherComputer;
+    default: return notKept.onComputer;
   }
+}
+
+function renderUnconfirmed(names: readonly string[]): string[] {
+  if (names.length === 0) return [];
+  if (names.length === 1) return [`Stopped before ${names[0]} was confirmed. If it was kept, it is under Came back.`];
+  const files = names.length > 3 ? `${names.length} files` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return [`Stopped before ${files} were confirmed. Those that were kept are under Came back.`];
 }
 
 function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
   failureCode?: string;
+  unconfirmedFiles?: ReadonlySet<number>;
   incomplete?: boolean;
 }>): string {
   const artifacts: string[] = [];
-  const files: string[] = [];
+  const unconfirmed: string[] = [];
+  const filesNotKept = new Map<NotKept, string[]>();
   const pullRequests: string[] = [];
   const previews: string[] = [];
   const checks: string[] = [];
-  for (const item of report.deliverables ?? []) {
+  for (const [index, item] of (report.deliverables ?? []).entries()) {
     switch (item.kind) {
       case 'artifact':
       case 'screenshot': {
@@ -82,9 +102,13 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
         break;
       }
       case 'workspace_file': {
-        const reason = options?.incomplete ? 'Not kept. The report wasn’t complete.'
-          : notKeptReason(options?.failureCode ?? item.notKept?.code);
-        files.push(`${item.path}: ${reason}`);
+        const name = item.title ?? (item.path.split(/[\\/]/u).at(-1) || item.path);
+        if (options?.unconfirmedFiles?.has(index)) {
+          unconfirmed.push(name);
+          break;
+        }
+        const reason = options?.incomplete ? notKept.incomplete : notKeptReason(options?.failureCode ?? item.notKept?.code);
+        filesNotKept.set(reason, [...filesNotKept.get(reason) ?? [], name]);
         break;
       }
       case 'pull_request': pullRequests.push(`Pull request: ${item.url}`); break;
@@ -92,8 +116,9 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
       case 'check_outcome': checks.push(`Check ${item.outcome}: ${item.name}`); break;
     }
   }
+  const files = [...filesNotKept].map(([reason, names]) => names.length === 1 ? `${names[0]}: ${reason.one}` : `${reason.several}: ${names.join(', ')}`);
   return [
-    report.summary, ...artifacts, ...files, ...pullRequests, ...previews, ...checks,
+    report.summary, ...artifacts, ...renderUnconfirmed(unconfirmed), ...files, ...pullRequests, ...previews, ...checks,
     ...(report.deviations === undefined ? [] : [`Different from what was asked: ${report.deviations}`]),
     ...(report.nextStep === undefined ? [] : [`Next step: ${report.nextStep}`]),
   ].join('\n');
@@ -141,7 +166,7 @@ async function settleReport(report: SessionUpdatePostInputV1,
     eventId: JSON.stringify([runId, recordId]),
     publicationSignal: signal,
   });
-  return renderReport(kept.report);
+  return renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles });
 }
 
 type PublicationAccount = Readonly<{

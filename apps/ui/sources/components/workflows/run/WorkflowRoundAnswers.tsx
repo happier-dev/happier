@@ -123,12 +123,12 @@ export function readWorkflowRunAnswers(input: Readonly<{
 
 /** What a Run that ended without a result still heard, where a finished Run shows its Report. */
 export function WorkflowRunAnswersCard(props: Readonly<{
-    answers: readonly WorkflowRunAnswer[]; testIDPrefix: string; style?: StyleProp<ViewStyle>;
+    answers: readonly WorkflowRunAnswer[]; testIDPrefix: string; phone: boolean; style?: StyleProp<ViewStyle>;
 }>): React.ReactElement {
     return (
         <View testID={props.testIDPrefix} style={props.style}>
-            <ListPresentationProvider value="page">
-                <ItemGroup title={t('workflows.run.report.answers')}>
+            <ListPresentationProvider value="page" pageInsets={props.phone ? 'standard' : 'contained'}>
+                <ItemGroup title={t('workflows.run.report.answers')} constrainToContentWidth={false}>
                     {props.answers.map((answer, index) => (
                         <AnswerRow key={answer.id} testID={`${props.testIDPrefix}-answer-${index}`} name={answer.name}>
                             <MarkdownView markdown={answer.text} />

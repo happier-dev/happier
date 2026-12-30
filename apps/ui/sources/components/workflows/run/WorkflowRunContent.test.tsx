@@ -7037,6 +7037,55 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     ...overrides,
   });
 
+  it('shows a Run what its steps gave back, once, and opens the version that came back', async () => {
+    const accountId = 'result-reader';
+    const homes = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://run-results.test', accountId, currentAccount: true }],
+      route: request => createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined,
+    });
+    onTestFinished(() => homes.dispose());
+    const serverId = homes.homes.home!.id;
+    const id = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
+    const kept = (index: number, title: string, runId: string) => {
+      const header = { kind: 'markdown', title, returned: { v: 1, at: index, by: { kind: 'workflow_run', id: runId, sessionId: 'step' } } };
+      return { id: id(index), title, isDecrypted: true as const, header, rawHeader: header, kind: 'other', kindHint: 'markdown', sourceServerId: serverId,
+        ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 2, seq: index, createdAt: index, updatedAt: index };
+    };
+    const previous = getStorage().getState();
+    onTestFinished(() => getStorage().setState({ artifacts: previous.artifacts, profileScope: previous.profileScope, settingsScope: previous.settingsScope }));
+    getStorage().setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId }, artifacts: {} });
+    const definition = createWorkflowDefinitionFixture({ ...reportDefinition(), blocks: [{ kind: 'step', id: 'notes',
+      document: { text: 'Make the list', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
+    const result = `The list is ready.\nStock list, version 1 (Artifact ${id(1)})\nPrices, version 1 (Artifact ${id(9)})`;
+    const screen = await finished({ definition, result, resultLabel: result, serverId, active: true });
+    // Until the results are known here, the report names them without their ids.
+    expect(screen.findHostByTestId('workflow-run-came-back')).toBeNull();
+    expect(screen.getTextContent()).toContain('Stock list, version 1');
+    expect(screen.getTextContent()).not.toContain('Artifact');
+
+    await act(async () => { getStorage().getState().applyArtifacts([kept(1, 'Stock list', 'run-1'), kept(2, 'Other list', 'run-2')] as never); });
+    const group = screen.findHostByTestId('workflow-run-came-back');
+    expect(group).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(text.split('Stock list')).toHaveLength(2);
+    expect(text).toContain('The list is ready.');
+    // One that isn't shown here keeps its name in the report.
+    expect(text).toContain('Prices, version 1');
+    expect(text).not.toContain('Other list');
+    expect(screen.findByTestId('workflow-run-came-back-all')).toBeNull();
+    await screen.pressByTestIdAsync(`workflow-run-came-back:${id(1)}`);
+    expect(String(routerPush.mock.lastCall?.[0])).toContain(id(1));
+    expect(String(routerPush.mock.lastCall?.[0])).toContain('bodyVersion=1');
+
+    await act(async () => { getStorage().getState().applyArtifacts([3, 4, 5].map(index => kept(index, `Shelf ${index}`, 'run-1')) as never); });
+    expect(screen.findByTestId(`workflow-run-came-back:${id(1)}`)).toBeNull();
+    await screen.pressByTestIdAsync('workflow-run-came-back-all');
+    expect(screen.findByTestId(`workflow-run-came-back:${id(1)}`)).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-came-back-all')).toBeNull();
+    await screen.unmount();
+  });
+
   it.each([1, 2])('reads a finished Debate with %i rounds, each with its summary and answers', async (roundCount) => {
     const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
     await loadSyncSingletonForTests();
