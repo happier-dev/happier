@@ -270,7 +270,7 @@ describe('A saved .csv', () => {
     it('draws only a part of the rows of a long file', async () => {
         const { screen } = await openVersion({ v2: csv(1), v3: csv(20_000), bodyVersion: 3, mime: 'text/csv' });
         await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:table-rows')).not.toBeNull());
-        expect(screen.findByTestId('artifact:table-rows')?.props.data).toHaveLength(20_000);
+        expect(screen.findByTestId('artifact:table-rows')?.props.data).toHaveLength(20_001);
         expect(screen.getTextContent()).not.toContain('Mug, no. 20000');
         await screen.unmount();
     });

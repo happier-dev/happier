@@ -95,7 +95,7 @@ export function LivePagePreview({ page, ...props }: Omit<PictureProps, 'held'> &
 
 function Drawn({ picture, words, small, fallback, testID }: Omit<PictureProps, 'held'> & Readonly<{ picture: ArtifactPicture | null; words?: DecryptedArtifact | null }>) {
     const read = React.useMemo(() => picture?.kind === 'words'
-        ? { id: '', title: null, header: { title: null, excerpt: picture.text, ...(picture.mimeType === 'text/markdown' ? { mime: picture.mimeType } : {}) } } : null, [picture]);
+        ? { id: '', title: null, header: { title: null, excerpt: picture.text, ...(picture.mimeType === 'text/markdown' || picture.mimeType === 'text/csv' ? { mime: picture.mimeType } : {}) } } : null, [picture]);
     if (picture && picture.kind !== 'words') return <ArtifactPictureFill picture={picture} width={small?.width} />;
     const artifact = words ?? read;
     if (!artifact) return fallback;

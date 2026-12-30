@@ -72,7 +72,7 @@ export function useLivePagePicture(page: ArtifactHtmlBundleV1, target: React.Ref
 export function holdsWordsOf(held: DecryptedArtifact | null, bodyVersion: number | undefined): held is DecryptedArtifact {
     if (!held?.isDecrypted || (bodyVersion !== undefined && held.bodyVersion !== bodyVersion)) return false;
     const { kind } = readArtifactPreview(held);
-    return kind === 'markdown' || kind === 'code' || kind === 'board' || kind === 'workflow';
+    return kind === 'markdown' || kind === 'code' || kind === 'table' || kind === 'board' || kind === 'workflow';
 }
 
 /** What the entry's own header says it is: a file no small picture can be made of is never read for one. */

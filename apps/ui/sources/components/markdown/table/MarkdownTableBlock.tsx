@@ -15,10 +15,12 @@ import { MARKDOWN_TABLE_ACTION_ICON_SIZE, MarkdownTableCopyFooter } from './Mark
 import {
     MarkdownTableBodyRows,
     MarkdownTableHeaderRow,
+    markdownTableSheetFadeStyles,
     useMarkdownTableLayout,
     type MarkdownTableContent,
     type RenderMarkdownTableCell,
 } from './MarkdownTableRows';
+import { usePinnedTableColumn } from './pinnedTableColumn';
 import { MarkdownWorkspaceFileLinksContext } from '../rendering/MarkdownLinkPolicyContext';
 import { MarkdownTableViewerModal } from './MarkdownTableViewerModal';
 
@@ -43,10 +45,14 @@ export function MarkdownTableBlock(props: MarkdownTableContent & Readonly<{
     renderCell: RenderMarkdownTableCell;
     /** Cell renderer for the full-size viewer (no streaming reveal or find decorations). */
     renderViewerCell: RenderMarkdownTableCell;
+    /** The document itself instead of a table in a text: as wide as its page, its first column always in view. */
+    sheet?: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const { headers, rows, alignments, selectable, textStyle, renderViewerCell } = props;
-    const layout = useMarkdownTableLayout(headers, rows);
+    const { headers, rows, alignments, selectable, textStyle, renderViewerCell, sheet: isSheet = false } = props;
+    const pin = usePinnedTableColumn();
+    const sheet = isSheet ? pin : undefined;
+    const layout = useMarkdownTableLayout(headers, rows, isSheet);
     const fades = useScrollEdgeFades({ enabledEdges: FADE_EDGES, overflowThreshold: 2, edgeThreshold: 2 });
     const { onContentSizeChange } = fades;
     const onContentLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -71,21 +77,23 @@ export function MarkdownTableBlock(props: MarkdownTableContent & Readonly<{
     }, [alignments, headers, renderViewerCell, rows, selectable, textStyle, workspaceFileLinks]);
 
     return (
-        <View style={[styles.frame, frameSizeStyle, props.first && styles.first, props.last && styles.last]}>
-            <View style={styles.viewport} onLayout={fades.onViewportLayout}>
+        <View style={[styles.frame, isSheet ? styles.sheet : frameSizeStyle, props.first && styles.first, props.last && styles.last]}>
+            <View style={[styles.viewport, isSheet && styles.sheetViewport]} onLayout={fades.onViewportLayout}>
                 <HorizontalOverflowScrollView
                     testID="markdown-table-scroll"
+                    scrollRef={sheet?.scrollRef}
                     showsHorizontalScrollIndicator={true}
                     style={styles.scrollView}
                     contentContainerStyle={[styles.content, contentSizeStyle]}
                     onScroll={fades.onScroll}
                 >
                     <View onLayout={onContentLayout}>
-                        <MarkdownTableHeaderRow {...props} layout={layout} />
-                        <MarkdownTableBodyRows {...props} layout={layout} />
+                        <MarkdownTableHeaderRow {...props} layout={layout} sheet={sheet} />
+                        <MarkdownTableBodyRows {...props} layout={layout} sheet={sheet} />
                     </View>
                 </HorizontalOverflowScrollView>
-                <ScrollEdgeFades color={theme.colors.surface.base} size={OVERFLOW_FADE_SIZE} edges={fades.visibility} />
+                <ScrollEdgeFades color={theme.colors.surface.base} size={OVERFLOW_FADE_SIZE} edges={fades.visibility}
+                    {...(isSheet ? markdownTableSheetFadeStyles(layout) : null)} />
             </View>
             <MarkdownTableCopyFooter headers={headers} rows={rows} alignments={alignments} beforeCopy={(
                 <IconButton
@@ -118,8 +126,16 @@ const styles = StyleSheet.create((theme) => ({
     last: {
         marginBottom: 0,
     },
+    sheet: {
+        alignSelf: 'stretch',
+    },
     viewport: {
         position: 'relative',
+    },
+    sheetViewport: {
+        overflow: 'hidden',
+        borderTopLeftRadius: 7,
+        borderTopRightRadius: 7,
     },
     scrollView: {
         flexGrow: 0,

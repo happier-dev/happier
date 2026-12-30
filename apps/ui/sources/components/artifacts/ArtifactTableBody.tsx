@@ -1,53 +1,74 @@
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
-import { parseCsv } from '@happier-dev/plugin-ui/data';
-import { StyleSheet } from 'react-native-unistyles';
+import { Platform, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { MarkdownTableAlignment } from '@/components/markdown/parseMarkdown';
 import { MarkdownTableBlock } from '@/components/markdown/table/MarkdownTableBlock';
 import { MarkdownTableCopyFooter } from '@/components/markdown/table/MarkdownTableCopyFooter';
-import { MarkdownTableBodyRow, MarkdownTableHeaderRow, useMarkdownTableColumnStyles, useMarkdownTableLayout, type MarkdownTableContent, type RenderMarkdownTableCell } from '@/components/markdown/table/MarkdownTableRows';
+import { MARKDOWN_TABLE_SHEET_ROW_HEIGHT, MarkdownTableBodyRow, MarkdownTableHeaderRow, markdownTableSheetFadeStyles, useMarkdownTableColumnStyles, useMarkdownTableLayout, type MarkdownTableContent, type RenderMarkdownTableCell } from '@/components/markdown/table/MarkdownTableRows';
+import { usePinnedTableColumn } from '@/components/markdown/table/pinnedTableColumn';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { HorizontalOverflowScrollView } from '@/components/ui/scroll/HorizontalOverflowScrollView';
+import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
+import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { Text } from '@/components/ui/text/Text';
 
 import { artifactDocumentMarkdown } from './artifactCodeLanguage';
 import { ArtifactProseBody } from './ArtifactProseBody';
+import { readArtifactTable } from './artifactTable';
 
-/** One line of a cell with its padding: what a table of one-line rows needs at least. */
-const ROW_HEIGHT = 45;
-const NUMBER = /^[-+]?[\p{Sc}\s]*[\d.,'\s]*\d[\p{Sc}%\s]*$/u;
+const SIDE_EDGES = { left: true, right: true } as const;
+const HEAD_FIRST = [0];
 
 /** A saved .csv or .tsv as a table. A long one keeps its head in place and draws only the rows in view. */
 export const ArtifactTableBody = React.memo(function ArtifactTableBody({ text }: Readonly<{ text: string }>) {
-    const table = React.useMemo(() => readTable(text), [text]);
+    const table = React.useMemo(() => readArtifactTable(text), [text]);
     // The height a page or a PDF takes here before it scrolls by itself.
     const most = Math.max(560, Math.round(useWindowDimensions().height * 0.75));
     if (!table) return <ArtifactProseBody testID="artifact:body" markdown={artifactDocumentMarkdown(text, text === '' ? null : 'csv')} />;
     return <View testID="artifact:table">
-        {table.rows.length * ROW_HEIGHT <= most
-            ? <MarkdownTableBlock {...table} first last selectable renderCell={cell} renderViewerCell={cell} />
+        {table.rows.length * MARKDOWN_TABLE_SHEET_ROW_HEIGHT <= most
+            ? <MarkdownTableBlock {...table} sheet first last selectable renderCell={cell} renderViewerCell={cell} />
             : <LongTable table={table} height={most} />}
     </View>;
 });
 
 function LongTable({ table, height }: Readonly<{ table: MarkdownTableContent; height: number }>) {
+    const { theme } = useUnistyles();
     const { headers, rows, alignments } = table;
-    const layout = useMarkdownTableLayout(headers, rows);
+    const layout = useMarkdownTableLayout(headers, rows, true);
     const columnStyles = useMarkdownTableColumnStyles(layout);
+    const pin = usePinnedTableColumn();
+    const fades = useScrollEdgeFades({ enabledEdges: SIDE_EDGES, overflowThreshold: 2, edgeThreshold: 2 });
+    const { onContentSizeChange, onScroll } = fades;
+    React.useEffect(() => onContentSizeChange(layout.floorWidth, height), [height, layout.floorWidth, onContentSizeChange]);
     const content = React.useMemo(() => ({ width: '100%' as const, minWidth: layout.floorWidth }), [layout.floorWidth]);
-    const renderItem = React.useCallback(({ item, index }: { item: string[]; index: number }) => <MarkdownTableBodyRow row={item} rowIndex={index}
-        isLastRow={index === rows.length - 1} columnCount={headers.length} columnStyles={columnStyles} alignments={alignments} renderCell={cell} />,
-    [alignments, columnStyles, headers.length, rows.length]);
+    const head = <MarkdownTableHeaderRow {...table} layout={layout} sheet={pin} renderCell={cell} />;
+    const renderRow = (row: string[], index: number) => <MarkdownTableBodyRow row={row} rowIndex={index} isLastRow={index === rows.length - 1}
+        columnCount={headers.length} columnStyles={columnStyles} alignments={alignments} sheet={pin} renderCell={cell} />;
+    const list = { testID: 'artifact:table-rows', keyExtractor: rowKey, estimatedItemSize: MARKDOWN_TABLE_SHEET_ROW_HEIGHT };
     return <View style={styles.frame}>
-        <HorizontalOverflowScrollView testID="artifact:table-scroll" showsHorizontalScrollIndicator keepNativeTextSelection
-            style={styles.scroll} contentContainerStyle={[styles.content, content]}>
-            <MarkdownTableHeaderRow {...table} layout={layout} renderCell={cell} />
-            {/* The list fills its box; a height of its own would give way to its rows, and all of them would be drawn. */}
-            <View style={{ height }}>
-                <VirtualizedList testID="artifact:table-rows" data={rows} keyExtractor={rowKey} renderItem={renderItem} nestedScrollEnabled />
-            </View>
-        </HorizontalOverflowScrollView>
+        <View style={styles.viewport} onLayout={fades.onViewportLayout}>
+            {Platform.OS === 'web'
+                // One scroller for both directions: only then can the browser hold the head and the first column in place.
+                ? <View style={{ height }}>
+                    <VirtualizedList {...list} data={[headers, ...rows]} stickyHeaderIndices={HEAD_FIRST} contentContainerStyle={content}
+                        renderItem={({ item, index }) => index === 0 ? head : renderRow(item, index - 1)}
+                        webScrollHandlers={{ onScrollCapture: event => {
+                            const { scrollLeft, scrollTop, scrollWidth, scrollHeight, clientWidth, clientHeight } = event.currentTarget;
+                            onScroll({ nativeEvent: { contentOffset: { x: scrollLeft, y: scrollTop }, contentSize: { width: scrollWidth, height: scrollHeight },
+                                layoutMeasurement: { width: clientWidth, height: clientHeight } } });
+                        } }} />
+                </View>
+                : <HorizontalOverflowScrollView testID="artifact:table-scroll" showsHorizontalScrollIndicator keepNativeTextSelection
+                    scrollRef={pin.scrollRef} onScroll={onScroll} style={styles.scroll} contentContainerStyle={[styles.content, content]}>
+                    {head}
+                    {/* The list fills its box; a height of its own would give way to its rows, and all of them would be drawn. */}
+                    <View style={{ height }}>
+                        <VirtualizedList {...list} data={rows} renderItem={({ item, index }) => renderRow(item, index)} nestedScrollEnabled />
+                    </View>
+                </HorizontalOverflowScrollView>}
+            <ScrollEdgeFades color={theme.colors.surface.base} size={16} edges={fades.visibility} {...markdownTableSheetFadeStyles(layout)} />
+        </View>
         <MarkdownTableCopyFooter headers={headers} rows={rows} alignments={alignments} />
     </View>;
 }
@@ -57,35 +78,9 @@ const rowKey = (_row: string[], index: number) => String(index);
 /** What a file says is text, never formatting: a price with asterisks keeps them. */
 const cell: RenderMarkdownTableCell = ({ markdown, textStyle }) => <Text selectable style={textStyle}>{markdown}</Text>;
 
-/** Null when the text isn't a table: nothing in it, or a quote that never ends. */
-function readTable(text: string): MarkdownTableContent | null {
-    const source = text.startsWith('\uFEFF') ? text.slice(1) : text;
-    const { rows: [head, ...body], closed } = parseCsv(source, readSeparator(source));
-    if (!closed || !head) return null;
-    const width = body.reduce((most, row) => Math.max(most, row.length), head.length);
-    const headers = Array.from({ length: width }, (_, column) => head[column] ?? '');
-    return { headers, rows: body, alignments: headers.map((_, column) => readAlignment(body, column)) };
-}
-
-/** Spreadsheets write commas, semicolons where a comma is the decimal sign, or tabs: the first line says which. */
-function readSeparator(text: string): string {
-    const line = text.slice(0, /[\r\n]|$/u.exec(text)!.index).replace(/"[^"]*"/gu, '');
-    return [',', ';', '\t'].reduce((best, separator) => line.split(separator).length > line.split(best).length ? separator : best);
-}
-
-function readAlignment(rows: readonly string[][], column: number): MarkdownTableAlignment {
-    let numbers = false;
-    for (const row of rows) {
-        const value = row[column];
-        if (!value) continue;
-        if (!NUMBER.test(value)) return 'default';
-        numbers = true;
-    }
-    return numbers ? 'right' : 'default';
-}
-
 const styles = StyleSheet.create(theme => ({
-    frame: { borderWidth: 1, borderColor: theme.colors.border.default, borderRadius: 8, overflow: 'hidden' },
+    frame: { borderWidth: 1, borderColor: theme.colors.border.default, borderRadius: 8 },
+    viewport: { overflow: 'hidden', borderTopLeftRadius: 7, borderTopRightRadius: 7 },
     scroll: { flexGrow: 0 },
     content: { flexDirection: 'column' },
 }));

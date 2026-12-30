@@ -38,6 +38,7 @@ import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templ
 import { buildBotTemplateDraftAddress } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
+import { readArtifactTable } from './artifactTable';
 import { isArtifactTableDocument, resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
 
@@ -445,6 +446,8 @@ export function readArtifactPreview(artifact: Pick<DecryptedArtifact, 'id' | 'he
     if (!text) return { kind: 'none' };
     const clipped = deriveArtifactExcerptV1(text);
     if (clipped === undefined) return { kind: 'none' };
+    const table = isArtifactTable(artifact) ? readArtifactTable(clipped, true) : null;
+    if (table) return { kind: 'table', ...table };
     const language = readArtifactCodeLanguage(artifact);
     if (language) return { kind: 'code', text: clipped, language };
     if (EMPTY_JSON_TEXT.test(clipped)) return { kind: 'none' };

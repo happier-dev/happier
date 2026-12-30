@@ -72,6 +72,15 @@ describe('HappierArtifactPreviewCard visible structure', () => {
     expect(previewBand().findAllByType('span').map(node => node.props.children)).toEqual(expected);
   });
 
+  it('draws the first rows and columns of a table as cells', async () => {
+    await act(async () => { tree = create(card({ kind: 'table', headers: ['Product', 'Price', 'Sale', 'Stock', 'Note'],
+      alignments: ['default', 'right', 'right', 'right', 'default'],
+      rows: Array.from({ length: 1000 }, (_, index) => [`Mug ${index + 1}`, '24', '19', '3', 'none']) })); });
+    const cells = previewBand().findAllByType('span').map(node => node.props.children);
+    expect(cells.slice(0, 5)).toEqual(['Product', 'Price', 'Sale', 'Mug 1', '24']);
+    expect(cells.length).toBeLessThan(40);
+  });
+
   it('does not mount a second row below the band after the shared card inset', async () => {
     await act(async () => { tree = create(card({ kind: 'workflow', steps: [{ title: 'First' }, { title: 'Second' }] })); });
     await layoutBand(HAPPIER_PAGE_METRICS.cardPaddingPx + 16 + HAPPIER_PAGE_METRICS.rowCompactGapPx - 1);

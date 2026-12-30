@@ -8,6 +8,8 @@ import type { WorkBoardPreviewLayoutV1 } from '@happier-dev/plugin-sdk/ui';
 export type HappierArtifactPreview =
   | Readonly<{ kind: 'markdown'; text: string }>
   | Readonly<{ kind: 'code'; text: string; language: string }>
+  /** A saved table: only its first rows and columns are drawn. */
+  | Readonly<{ kind: 'table'; headers: readonly string[]; rows: readonly (readonly string[])[]; alignments: readonly ('default' | 'left' | 'center' | 'right')[] }>
   | Readonly<{ kind: 'image' | 'html'; name: string }>
   | Readonly<{ kind: 'file'; name: string; mime: string; sizeBytes: number }>
   | Readonly<{ kind: 'workflow'; steps: readonly Readonly<{ title: string }>[] }>
@@ -30,6 +32,7 @@ export type HappierArtifactPreviewCardProps = Readonly<{
 
 type PreviewLine = Readonly<{ kind: 'heading' | 'text' | 'bullet' | 'check'; text: string; done?: boolean }>;
 const PREVIEW_LINES = 7;
+const PREVIEW_COLUMNS = 3;
 const STRUCTURE_TOP = HAPPIER_PAGE_METRICS.cardPaddingPx;
 const STRUCTURE_GAP = HAPPIER_PAGE_METRICS.rowCompactGapPx;
 
@@ -111,6 +114,20 @@ export const HappierArtifactPreviewCard = React.memo(function HappierArtifactPre
       {text(line.length > 0 ? keepIndentation(line) : ' ', { flexShrink: 0, fontSize: 10.5, lineHeight: 16, color: colors.primary }, 1, 'mono')}
     </React.Fragment>)}
   </View>;
+  if (preview.kind === 'table') {
+    const shown = [preview.headers, ...preview.rows.slice(0, PREVIEW_LINES)];
+    // A column takes room as its values do, so a short number leaves it to the name beside it.
+    const widths = preview.headers.slice(0, PREVIEW_COLUMNS).map((_, column) => Math.min(14, Math.max(4, ...shown.map(row => row[column]?.length ?? 0))));
+    return <View style={{ flex: 1, overflow: 'hidden' }} testID={props.testID} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
+    {shown.map((row, rowIndex) => <View key={rowIndex} style={{ flexDirection: 'row', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx,
+      paddingHorizontal: STRUCTURE_GAP * 2, paddingVertical: 2, flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.paperBorder,
+      ...(rowIndex === 0 ? { backgroundColor: colors.paperBorder } : {}) }}>
+      {widths.map((width, column) => <View key={column} style={{ flex: width, minWidth: 0 }}>
+        {text(row[column] ?? '', { fontSize: 11, lineHeight: 15, color: colors.primary, textAlign: preview.alignments[column] === 'right' ? 'right' : 'left' }, 1, rowIndex === 0 ? 'semiBold' : undefined)}
+      </View>)}
+    </View>)}
+  </View>;
+  }
   if (preview.kind === 'workflow') return <View style={[band, { gap: STRUCTURE_GAP }]} testID={props.testID} onLayout={structure.onBandLayout}
     aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
     {preview.steps.slice(0, structure.count).map((step, index) => <View key={index} onLayout={event => structure.onRowLayout(index, event)} style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>

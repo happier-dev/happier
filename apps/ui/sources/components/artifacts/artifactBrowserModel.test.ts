@@ -475,6 +475,13 @@ describe('artifactBrowserModel', () => {
             expect(readArtifactPreview(artifact('prose', { title: 'Notes' }, { body: text }))).toEqual({ kind: 'markdown', text });
     });
 
+    it('previews a saved .csv as a table, also from an excerpt that was cut inside a quote', () => {
+        const table = { kind: 'table', headers: ['Product', 'Price'], rows: [['Mug, tall', '€24.00']], alignments: ['default', 'right'] };
+        expect(readArtifactPreview(artifact('prices', { title: 'Prices', mime: 'text/csv' }, { body: 'Product,Price\n"Mug, tall",€24.00\n' }))).toEqual(table);
+        expect(readArtifactPreview(artifact('prices', { title: 'prices.csv', excerpt: 'Product;Price\n"Mug, tall";€24.00\n"Bow' })))
+            .toMatchObject({ kind: 'table', headers: table.headers, rows: [...table.rows, ['Bow']] });
+    });
+
     it('recovers authored text from an excerpt the header clip cut inside its stored envelope', () => {
         const markdown = `# Review\nCheck "the" contract.\n${'word '.repeat(300)}`;
         const prompt = deriveArtifactExcerptV1(JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 2 }));
