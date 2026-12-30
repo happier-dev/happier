@@ -4,7 +4,7 @@ import { HappierChevron, PinnedLeadAction } from '@happier-dev/plugin-ui/compone
 import { readTriageActionTitleKeyV1 } from '../../../settings/actions.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
-import { triageJobPhaseTally, useTriageJobWords, type TriageJobWords } from './jobWords.js';
+import { useTriageJobWords, type TriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
 
 export const TRIAGE_JOB_START_TEST_ID_V1 = 'triage-job-start';
@@ -21,16 +21,28 @@ export function TriageJobStartScope({ children, ...input }: Parameters<typeof us
 }
 export const useTriageJobStartHere = (): Start | null => React.useContext(JobStart);
 
-/** A whole job leads to the next phase nobody has begun; everywhere else its free Tasks start from here. */
+/** The next phase to start. One that has begun goes on first, for as long as it has Tasks nobody began. */
+function nextPhase(phases: TriageJobModel['phases']): TriageJobTask | null {
+  for (const { task, pieces } of phases) {
+    const left = pieces.filter(({ group }) => group === 'can_start' || group === 'waiting');
+    if (task === null || left.length === 0) continue;
+    if (left.length < pieces.length) return null;
+    if (left.some(({ group }) => group === 'can_start')) return task;
+  }
+  return null;
+}
+
+/** A job with phases leads to its next phase; a phase, or a job without any, starts its free Tasks from here. */
 export function TriageJobLead({ model, isPhase }: Readonly<{ model: TriageJobModel; isPhase: boolean }>): React.ReactElement | null {
   const start = useTriageJobStartHere();
   const host = usePluginHostApi();
   const words = useTriageJobWords(model);
   if (start === null) return null;
-  const next = isPhase || start.running !== null || start.disabledReason !== undefined ? null
-    : model.phases.find(phase => phase.task !== null && phase.pieces.some(piece => piece.group === 'can_start')
-      && !triageJobPhaseTally(phase.pieces).begun)?.task;
-  return next == null ? <TriageJobStartButton start={start} words={words} />
+  const startsHere = isPhase || start.running !== null || start.disabledReason !== undefined
+    || model.phases.every(({ task }) => task === null);
+  if (startsHere) return <TriageJobStartButton start={start} words={words} />;
+  const next = nextPhase(model.phases);
+  return next === null ? null
     : <Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary" size="small" singleLine
       title={words.text('plugins.triage.tasks.job.startPhase', 'Start {name}', { name: next.title })}
       onPress={() => { void openTriageLinkedEntry(host, next.ref); }} />;

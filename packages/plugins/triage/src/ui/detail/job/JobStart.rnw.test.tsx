@@ -81,6 +81,29 @@ it('leads a whole job to the next phase nobody has begun, and starts nothing by 
   expect(resolveForExecution).not.toHaveBeenCalled();
 });
 
+it('offers no next phase while one that has begun still has Tasks nobody began', async () => {
+  const phase = (key: string, title: string, groups: readonly ('done' | 'waiting' | 'can_start')[]) => ({
+    ...model.phases[0]!, key, task: { ...model.root, key, title },
+    pieces: groups.map((group, index) => ({ ...model.pieces[0]!, key: `${key}-${index}`, phaseKey: key, group })),
+  });
+  const phases = [phase('build', 'Build', ['done', 'can_start', 'waiting']), phase('move', 'Move', ['can_start'])];
+  const begun = { ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) };
+  const lead = (shown: typeof begun) => () => <TriageJobStartScope model={shown} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+    canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><TriageJobLead model={shown} isPhase={false} /></TriageJobStartScope>;
+  await mount(lead(begun));
+  // Its free Tasks stand under "Can start" and on the phase's own page.
+  expect(document.querySelector('[data-testid="triage-job-start"]')).toBeNull();
+  await act(async () => { await fixture.dispose(); });
+
+  const built = [phase('build', 'Build', ['done', 'done']), phases[1]!];
+  await mount(lead({ ...begun, phases: built, pieces: built.flatMap(({ pieces }) => pieces) }));
+  await fixture.getByRole('button', { name: 'Start Move' });
+  await act(async () => { await fixture.dispose(); });
+
+  await mount(lead(model));
+  await fixture.getByRole('button', { name: 'Start 2 Tasks' });
+});
+
 it('keeps Start visible and explains a paused job with no currently free Tasks', async () => {
   const resolveForExecution = vi.fn();
   await mount(function Surface() {
