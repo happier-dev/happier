@@ -1,3 +1,4 @@
+import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import {
   SessionStoredTranscriptRowV1Schema, SessionTranscriptPageCursorV1Schema,
 } from '../../sessions/messages/sessionStoredMessageContent.js';
@@ -385,6 +386,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     startedByAccountId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     callId: z.ZodMiniString<string>;
     sidechainId: z.ZodMiniString<string>;
+    workspace: z.ZodMiniOptional<typeof WorkspaceAddressV2Schema>;
     intent: typeof ExecutionRunIntentSchema;
     backendTarget: typeof BackendTargetRefSchema;
     display: z.ZodMiniOptional<typeof ExecutionRunDisplaySchema>;
@@ -430,6 +432,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   startedByAccountId: z.optional(z.string().check(z.minLength(1))),
   callId: z.string().check(z.minLength(1)),
   sidechainId: z.string().check(z.minLength(1)),
+  workspace: z.optional(WorkspaceAddressV2Schema),
   intent: ExecutionRunIntentSchema,
   backendTarget: BackendTargetRefSchema,
   display: z.optional(ExecutionRunDisplaySchema),
@@ -493,6 +496,7 @@ export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSche
  */
 export const ExecutionRunSessionUpdateStateSchema = lazyZodSchema(() => z.looseObject({
   ...ExecutionRunPublicStateSchema.shape,
+  workspace: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   attention: z.optional(ExecutionRunAttentionWitnessSchema),
   display: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   voicePolicy: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
@@ -704,6 +708,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     runId: z.ZodMiniString<string>;
     callId: z.ZodMiniString<string>;
     sidechainId: z.ZodMiniString<string>;
+    workspace: z.ZodMiniOptional<typeof WorkspaceAddressV2Schema>;
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     wait: z.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
@@ -720,6 +725,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
   runId: z.string().check(z.minLength(1)),
   callId: z.string().check(z.minLength(1)),
   sidechainId: z.string().check(z.minLength(1)),
+  workspace: z.optional(WorkspaceAddressV2Schema),
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   wait: z.optional(ExecutionRunWaitResultSchema),

@@ -27,7 +27,7 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration } from '@/providers/broker/backgroundTaskRequest';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import type { ExecutionRunProviderLaunchServices } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
-import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunNativeOfferedModelReader, PrepareExecutionRunWorkspaceTarget } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 
 type SnapshotOperation = AgentRuntimeDaemonServiceRequestV1['operation'];
 type SnapshotServiceDispatch = (operation: SnapshotOperation) =>
@@ -314,7 +314,12 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
         if (result.kind !== 'execution_run.native_offered_model') return unavailable();
         return result.model ?? undefined;
       };
-      return { profileCatalog, engineRegistry, providerLaunch, readNativeOfferedModel,
+      const prepareWorkspaceTarget: PrepareExecutionRunWorkspaceTarget = async (draft, signal) => {
+        const response = await dispatchSnapshot({ kind: 'execution_run.shared_workspace.prepare_v1', draft }, signal);
+        if (response.kind !== 'execution_run.shared_workspace.prepared') return unavailable();
+        return response.result;
+      };
+      return { profileCatalog, engineRegistry, providerLaunch, readNativeOfferedModel, prepareWorkspaceTarget,
         nativeModelRegistry: engineRegistry.contributions, release: async () => {
         if (released) return;
         await releaseSources();

@@ -1,3 +1,5 @@
+import type { PreparedRequesterNativeIdentity } from './prepareNativeOperation';
+import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isDeepStrictEqual } from 'node:util';
 import { readMachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -161,12 +163,7 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
     const signal = input.signal ? AbortSignal.any([lifetimeSignal, input.signal]) : lifetimeSignal;
     signal.throwIfAborted();
     const birth = requester?.bootstrap;
-    const awaitReadable = options.agentIsolation?.awaitReadable;
-    const policy = await readSettledMachineIsolationPolicy({
-      read: () => options.agentIsolation?.read(), isUnread: isHostAgentIsolationPolicyUnread, awaitReadable, signal,
-    });
-    if (awaitReadable && policy && isHostAgentIsolationPolicyUnread(policy))
-      refuseIsolationNotReady(policy.status, 'agent_isolation_unavailable', 'exec');
+    const policy = await readSessionAgentIsolationPolicy(options.agentIsolation, signal);
     const isolationEnabled = policy?.enabled === true;
     let identity: HostRequesterExecutionIdentity;
     let homeServerIdentityId: string;
@@ -226,18 +223,42 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
     }
     if (identity.kind !== 'isolated') throw new PluginError({ code: 'agent_isolation_unavailable',
       message: 'Retained Session requester is unavailable', retryable: false });
-    const placement = resolveHostRequesterAgentPlacementForHost({ identity, snapshot: policy });
-    if (placement === 'daemon') return undefined;
-    const requesterIdentity = { ...identity, homeServerIdentityId };
-    if (placement === 'sharedAgent') {
-      return { kind: 'sharedAgent', requesterIdentity,
-        ...await prepareSharedAgentNativeIdentity(options.agentIsolation, identity, signal) };
-    }
-    if (!options.agentIsolation?.prepareMember) throw new PluginError({ code: 'agent_isolation_unavailable',
-      message: 'Requester native setup is unavailable', retryable: false });
-    const native = await options.agentIsolation.prepareMember({
-      requesterIdentity, signal, requesterMachineRole: birth?.savedSecretOperationContext.machineAdmission?.role,
+    return await prepareAdmittedSessionNativeIdentity({
+      identity, homeServerIdentityId, agentIsolation: options.agentIsolation, policy, signal,
+      requesterMachineRole: birth?.savedSecretOperationContext.machineAdmission?.role,
     });
-    return { kind: 'member', requesterIdentity, snapshot: policy, identity: native.identity, daemonObservation: native.daemonObservation };
   };
+}
+
+export async function readSessionAgentIsolationPolicy(agentIsolation: HostAgentIsolationLaunchContext | undefined, signal: AbortSignal) {
+  const awaitReadable = agentIsolation?.awaitReadable;
+  const policy = await readSettledMachineIsolationPolicy({
+    read: () => agentIsolation?.read(), isUnread: isHostAgentIsolationPolicyUnread, awaitReadable, signal,
+  });
+  if (awaitReadable && policy && isHostAgentIsolationPolicyUnread(policy))
+    refuseIsolationNotReady(policy.status, 'agent_isolation_unavailable', 'exec');
+  return policy;
+}
+
+/** Session birth and a Run's directory effect consume the same native placement. */
+export async function prepareAdmittedSessionNativeIdentity(input: Readonly<{
+  identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
+  homeServerIdentityId: string;
+  agentIsolation?: HostAgentIsolationLaunchContext;
+  policy: Awaited<ReturnType<typeof readSessionAgentIsolationPolicy>>;
+  signal: AbortSignal;
+  requesterMachineRole?: MachineAccessRoleV1;
+}>): Promise<PreparedRequesterNativeIdentity | undefined> {
+  const { identity, homeServerIdentityId, agentIsolation, policy, signal, requesterMachineRole } = input;
+  const placement = resolveHostRequesterAgentPlacementForHost({ identity, snapshot: policy });
+  if (placement === 'daemon') return undefined;
+  const requesterIdentity = { ...identity, homeServerIdentityId };
+  if (placement === 'sharedAgent') {
+    return { kind: 'sharedAgent', requesterIdentity,
+      ...await prepareSharedAgentNativeIdentity(agentIsolation, identity, signal) };
+  }
+  if (!agentIsolation?.prepareMember) throw new PluginError({ code: 'agent_isolation_unavailable',
+    message: 'Requester native setup is unavailable', retryable: false });
+  const native = await agentIsolation.prepareMember({ requesterIdentity, signal, requesterMachineRole });
+  return { kind: 'member', requesterIdentity, snapshot: policy, identity: native.identity, daemonObservation: native.daemonObservation };
 }

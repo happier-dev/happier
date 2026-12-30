@@ -1,3 +1,5 @@
+import { SharedWorktreeChoiceV1Schema, type SharedRunWorktreePlacementV1 } from '../../../execution/runs/startRequest.js';
+import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, resolveWaitingExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
@@ -159,14 +161,17 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             presetSecretReferences: _presetSecretReferences,
             requiredMachineSecretNames: _requiredMachineSecretNames,
             approvalProfileId: _approvalProfileId,
+            workspaceChoice: _workspaceChoice,
             ...runIntentInput
           } = data;
           const { capabilitySelection, codingPromptBehaviorOverrides, ...delegateIntentInput } = runIntentInput;
           const display = actionId === 'subagents.delegate.start' ? data.display : undefined;
-          const results = await fanoutStarts({
-            keys: startKeys,
-            recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
-            startOne: async (startKey, index) => {
+          const workspaceChoice = intent === 'delegate' && data.workspaceChoice !== undefined
+            ? SharedWorktreeChoiceV1Schema.safeParse(data.workspaceChoice) : undefined;
+          if (workspaceChoice && (!workspaceChoice.success || detached || (data.intent && data.intent !== 'delegate'))) {
+            return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          }
+          const startOne = (startKey: string, index: number, sharedWorkspacePlacement?: SharedRunWorktreePlacementV1) => {
               const backendTargetKey = backendTargetKeys.length > 0 ? startKey : undefined;
               const targetSelection = connectedSelections.selections.get(startKey)!;
               const connectedServices = targetSelection.bindings;
@@ -175,6 +180,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                 sessionId,
                 {
                   ...readFanoutPlace(ctx, index),
+                  ...(sharedWorkspacePlacement ? { sharedWorkspacePlacement, fanoutIndex: index } : {}),
                   intent: data.intent ?? intent,
                   ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
                   ...(typeof data.launchProfileId === 'string' ? { launchProfileId: data.launchProfileId } : {}),
@@ -240,6 +246,24 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                 },
                 { ...executionRunDispatchOpts, ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
               );
+          };
+          let producerStart: ReturnType<typeof startOne> | undefined;
+          const results = await fanoutStarts({
+            keys: startKeys,
+            recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
+            startOne: async (key, index) => {
+              if (!workspaceChoice?.success) return startOne(key, index);
+              producerStart ??= startOne(startKeys[0]!, 0, workspaceChoice.data);
+              const producer = await producerStart;
+              if (index === 0) return producer;
+              const receipt = readRecord(producer);
+              if (receipt.ok === false) return producer;
+              const admitted = ExecutionRunStartResponseSchema.safeParse(receipt.data ?? producer);
+              if (!admitted.success || !admitted.data.workspace) {
+                return { ok: false, errorCode: 'target_unavailable', error: 'Shared worktree unavailable',
+                  effectAttempted: false };
+              }
+              return startOne(key, index, { kind: 'reuse_shared_worktree', producerRunId: admitted.data.runId });
             },
           });
 

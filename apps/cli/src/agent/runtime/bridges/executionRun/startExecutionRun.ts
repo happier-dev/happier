@@ -1,3 +1,4 @@
+import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -217,6 +218,7 @@ export function projectExistingExecutionRunStartResult(run: ExecutionRunState): 
     runId: run.runId,
     callId: run.callId,
     sidechainId: run.sidechainId,
+    ...(run.launch?.workspace ? { workspace: run.launch.workspace } : {}),
     ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(run.launch?.selectionSource ? { resolvedSelection: projectExecutionRunResolvedSelection({
@@ -335,6 +337,7 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 type StartExecutionRunArgs = Readonly<{
   directLeadSessionCaller?: true;
   params: ExecutionRunManagerStartParams;
+  prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget;
   resolveAttachedQuietInterval?: (
     params: ExecutionRunManagerStartParams,
     operation: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | undefined,
@@ -918,6 +921,18 @@ async function startAdmittedExecutionRunInWorkspace(
     const existing = args.runs.get(requestBoundRunId);
     if (existing) return projectExistingExecutionRunStartResult(existing);
   }
+  const { prepareSharedWorkspace } = args.params;
+  if (prepareSharedWorkspace) {
+    try {
+      if (args.params.workspaceWrites === 'deny') {
+        throw Object.assign(new Error('Workspace writes are unavailable for this Run'), { code: 'execution_run_not_allowed' });
+      }
+      const placement = await prepareSharedWorkspace(runId, args.prepareWorkspaceTarget);
+      args = { ...args, params: { ...args.params, ...placement, prepareSharedWorkspace: undefined } };
+    } catch (error) {
+      throw markExecutionRunStartFailure(error, 'noRunCreated');
+    }
+  }
   // A detached Action's requester catalog port is invocation-scoped. Consume
   // it at admission and give the later runtime only the admitted schema hint.
   const usesStructuredOutputHint = args.params.intent === 'scm_diff_summary' || args.params.intent === 'review';
@@ -956,6 +971,7 @@ async function startAdmittedExecutionRunInWorkspace(
     ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
     callId,
     sidechainId,
+    ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
   };
@@ -999,6 +1015,7 @@ async function startAdmittedExecutionRunInWorkspace(
     selectionSource: childSelection.selectionSource,
     ...(childSelection.modelSelectionSource ? { modelSelectionSource: childSelection.modelSelectionSource } : {}),
     ...(args.params.cwd ? { cwd: args.params.cwd } : {}),
+    ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
     ...(args.params.capabilitySelection ? { capabilitySelection: args.params.capabilitySelection } : {}),
     ...(args.params.allowedTools !== undefined ? { allowedTools: args.params.allowedTools } : {}),
     ...(args.params.unlistedTools !== undefined ? { unlistedTools: args.params.unlistedTools } : {}),

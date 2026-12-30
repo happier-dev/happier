@@ -37,7 +37,7 @@ export function createGitWorkflowWorkspaceTestDependencies() {
     inspectCommittedRevision: async (directory: string) => (
       (await inspectLocation({ candidatePath: directory }))?.inspection.committedRevision ?? null
     ),
-    realizeWorktree: async (intent: WorkflowWorkspaceCreationIntentV1) => {
+    realizeWorktree: async (intent: WorkflowWorkspaceCreationIntentV1 & { preferredDisplayName?: string }) => {
       const realized = await runWithRealGitScmRuntime(async () => (
         await realizeWorkspaceCheckoutWithScmWorkspaceSource({
           sourcePath: intent.sourceDirectory,

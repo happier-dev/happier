@@ -3779,6 +3779,17 @@ export async function startDaemonSessionControlRuntime(
   const runnerExecutionRunSnapshots = createRunnerExecutionRunSnapshots({
     controller: pluginRuntimeController,
     custodianAccountId: params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token),
+    sessionDirectory: {
+      get machineId() { return params.machineId; },
+      serverId: params.serverId, serverBaseUrl: params.serverBaseUrl, get credentials() { return params.credentials; },
+      readOrigin: params.resolveCurrentMachineExecutionOriginContext, agentIsolation: params.agentIsolation,
+      resolveRuntime: resolveSessionAccountContext, releaseRuntime: releaseSessionAccountContext,
+      open: input => {
+        const machine = params.getApiMachineForSessions();
+        if (!machine) throw new Error('Session native operation owner is unavailable');
+        return machine.prepareNativeSessionFilesystemEffect(input);
+      },
+    },
     withNativeModelAccount: async (context, read) => {
       // The native model of a Session whose Account stays closed is read with no Account's settings or credentials.
       if (keepsAccountContentClosed(context.trackedSession, params.externalActionAccountId)) return await read({ accountSettings: {}, withholdAccount: true });

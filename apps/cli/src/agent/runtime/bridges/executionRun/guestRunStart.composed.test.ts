@@ -1,5 +1,11 @@
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { executeNativeSessionDirectoryPreparation, NativeSessionDirectoryCommandSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
+import { readFile, writeFile } from 'node:fs/promises';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { WorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { z } from 'zod';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
@@ -327,6 +333,165 @@ it.each(['own Preset', 'older brought environment'] as const)(
       expect(native.opens[0]?.mcpServers?.happier).toBeDefined();
       expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({ state: { admittedAccountId: guest.accountId } });
       expect(await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toMatchObject({ ok: true });
+    },
+  });
+});
+
+it('starts two direct helpers in one completed separate worktree and reopens their exact address', { timeout: 120_000 }, async () => {
+  const requesterUid = 42424;
+  const openedDirectories: string[] = [];
+  await runRequesterAttributionCase('protected child', true, {
+    computerOwnerAccountId,
+    agentNativeHome: true,
+    ...(process.platform === 'linux' ? { sharedWorktreeAgentIsolation: owner => ({
+      read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }),
+      async prepareMember({ requesterIdentity }) {
+        expect(requesterIdentity.requester).toMatchObject({ accountId: owner.accountId, machineId: owner.machineId });
+        expect(requesterIdentity.homeServerIdentityId).toBe(home);
+        return { identity: { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: requesterUid, agentGid: requesterUid },
+          daemonObservation: { daemonIdentity: 'nonRoot', daemonUsername: 'test-daemon', daemonUid: 42423, daemonPrimaryGroup: 'test-daemon' } };
+      },
+    }) } : {}),
+    async sharedWorktreeFilesystemEffect({ preparedIdentity, signal }) {
+      // The RunAs process/pipe is the boundary here. The command still runs the
+      // real Session directory preparation and Git, including post-checkout.
+      expect(preparedIdentity.kind).toBe('member');
+      expect(preparedIdentity.identity.agentUid).toBe(requesterUid);
+      return {
+        async request(raw) {
+          const command = NativeSessionDirectoryCommandSchema.parse(raw);
+          openedDirectories.push(command.request.checkoutCreationDraft?.displayName ?? '');
+          const variable = 'HAPPIER_TEST_WORKTREE_USER';
+          const previous = process.env[variable];
+          try {
+            process.env[variable] = 'requester';
+            return await executeNativeSessionDirectoryPreparation(command, signal);
+          } finally {
+            if (previous === undefined) delete process.env[variable];
+            else process.env[variable] = previous;
+          }
+        },
+        dispose: async () => {},
+      };
+    },
+    runtimePluginIds: ["happier.scm.backend.git"],
+    resume: true,
+    directOwner: true,
+    tools: { async executeAccountAction() { throw new Error('Unexpected Account Action'); } },
+    async run(fixture) {
+      const { directory, session, requesterWorkAttributionV1: owner } = fixture;
+      const git = (...args: string[]) => runScmExecutable(directory, 'git', args);
+      git('init');
+      git('config', 'user.name', 'Worktree fixture');
+      git('config', 'user.email', 'worktree@example.invalid');
+      await writeFile(join(directory, 'tracked.txt'), 'lead checkout\n');
+      await writeFile(join(directory, '.gitignore'), 'setup.local\n');
+      await writeFile(join(directory, '.worktreeinclude'), 'setup.local\n');
+      await writeFile(join(directory, 'setup.local'), 'prepared on this Machine\n');
+      git('add', 'tracked.txt', '.gitignore', '.worktreeinclude');
+      git('commit', '-m', 'Create lead checkout');
+      if (process.platform === 'linux') {
+        await writeFile(join(directory, '.git', 'hooks', 'post-checkout'),
+          '#!/bin/sh\nprintf "%s\\n" "${HAPPIER_TEST_WORKTREE_USER:-daemon}" > setup.checkout-user\n',
+          { mode: 0o755 });
+      }
+      const { installationId } = await readOrCreateInstallationIdentity();
+      const sessionId = session.sessionId;
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      let sequence = 0;
+      const invoke = (method: string, params: unknown) => fixture.rpc.handleRequest({
+        method: `${sessionId}:${method}`, params, traceId: `direct-worktree-${++sequence}`,
+        requestId: `rpc_1111111${sequence}-1111-4111-8111-111111111111`, callerAuthority: 'present_user',
+        authorization: resolveSocketRpcSameAccountSessionAuthorizationV1(method, sessionId, { admittedAgentStart: true })!,
+        machineAdmission: { actorAccountId: owner.accountId, custodianAccountId: computerOwnerAccountId,
+          machineId: owner.machineId, installationId, role: 'use', encryptionMode: 'plain' },
+      }, undefined, 'authenticated_home_socket');
+      const execute = createActionExecutor({
+        executionRunStart: (sessionId, request) =>
+          invoke(SESSION_RPC_METHODS.EXECUTION_RUN_START, { ...request, sessionId }),
+      });
+      const context = { surface: 'ui' as const, authority: 'present_user' as const,
+        defaultSessionId: sessionId, serverId: owner.serverId, runtimeAccountId: owner.accountId };
+      const target = buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity });
+      const result = await execute.execute(SUBAGENTS_DELEGATE_START_ACTION_ID_V1, {
+        sessionId, backendTargetKeys: [target, target], instructions: 'Inspect the prepared files.',
+        retentionPolicy: 'resumable', workspaceChoice: { kind: 'shared_new_worktree', displayName: 'shared-files' },
+      }, context);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [
+        { ok: true, result: { runId: expect.any(String) } },
+        { ok: true, result: { runId: expect.any(String) } },
+      ] } });
+      if (!result.ok) throw new Error(result.error);
+      const starts = z.object({ results: z.array(z.object({ result: z.object({
+        runId: z.string(), workspace: WorkspaceAddressV2Schema,
+      }) })) }).parse(result.result).results.map(item => item.result);
+      const first = starts[0]!;
+      const second = starts[1]!;
+      expect(second.runId).not.toBe(first.runId);
+      expect(second.workspace).toEqual(first.workspace);
+      expect(first.workspace).toMatchObject({ serverId: home, machineId: owner.machineId });
+      expect(first.workspace.rootPath).not.toBe(directory);
+      expect(await readFile(join(first.workspace.rootPath, 'setup.local'), 'utf8')).toBe('prepared on this Machine\n');
+      if (process.platform === 'linux') {
+        expect(await readFile(join(first.workspace.rootPath, 'setup.checkout-user'), 'utf8')).toBe('requester\n');
+        expect(openedDirectories).toEqual(['shared-files']);
+      }
+      expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+      await vi.waitFor(async () => {
+        if (native.opens.length !== 2) {
+          const observations = await Promise.all(starts.map(({ runId }) =>
+            invoke(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })));
+          expect(native.opens, JSON.stringify(observations)).toHaveLength(2);
+        }
+        expect(native.opens.map(request => request.cwd)).toEqual([first.workspace.rootPath, first.workspace.rootPath]);
+      }, { timeout: 10_000 });
+      const unavailableBase = await execute.execute(SUBAGENTS_DELEGATE_START_ACTION_ID_V1, {
+        sessionId, backendTargetKeys: [target], instructions: 'Inspect the prepared files.',
+        workspaceChoice: { kind: 'shared_new_worktree', displayName: 'missing-base', baseRef: 'no-such-ref' },
+      }, context);
+      expect(unavailableBase).toMatchObject({ ok: true, result: { results: [
+        { ok: false, errorCode: 'checkout_failed', failureCause: { errorCode: 'ref_unavailable' } },
+      ] } });
+      expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+      expect(session.getMetadataSnapshot()?.path).toBe(directory);
+      expect(await readFile(join(directory, 'tracked.txt'), 'utf8')).toBe('lead checkout\n');
+      for (const { runId } of starts) {
+        expect(await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({ ok: true });
+      }
+      const saved = await readRetainedExecutionRunRecord(first.runId);
+      if (!saved?.state.launch || !('machineId' in first.workspace)) throw new Error('Missing retained Machine workspace');
+      const otherMachineRunId = 'same-path-on-another-machine';
+      // Represent the retained receipt from a different Machine where the path happens to match.
+      await retainExecutionRunState({
+        ...saved.state, runId: otherMachineRunId, launch: {
+          ...saved.state.launch, workspace: { ...first.workspace, machineId: 'other-machine' },
+        },
+      }, undefined, saved.requesterWorkAttributionV1);
+      const reopened = await fixture.restartRunHost();
+      const scope = { scopedWorkProof: undefined, protectedObservationAccountId: owner.accountId };
+      expect(await reopened.getForRequest(otherMachineRunId, sessionId, owner, scope)).toMatchObject({
+        launch: { workspace: { ...first.workspace, machineId: 'other-machine' } },
+      });
+
+      const refused = await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+        sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+        instructions: 'Inspect the files.', permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        modelSelection: null, connectedServices: null,
+        sharedWorkspacePlacement: { kind: 'reuse_shared_worktree', producerRunId: otherMachineRunId },
+      });
+      expect(refused).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(native.opens).toHaveLength(2);
+
+      for (const { runId, workspace } of starts) {
+        expect(await reopened.getForRequest(runId, sessionId, owner, scope))
+          .toMatchObject({ admittedAccountId: owner.accountId, launch: { workspace } });
+        expect(reopened.getPublic(runId)).toMatchObject({ runId, workspace });
+        expect(await reopened.getForRequest(runId, sessionId, { ...owner, accountId: computerOwnerAccountId }, {
+          scopedWorkProof: undefined, protectedObservationAccountId: computerOwnerAccountId,
+        })).toBeNull();
+      }
     },
   });
 });

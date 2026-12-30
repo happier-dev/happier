@@ -15,8 +15,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
-import { NativeSessionDirectoryResultSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
-import { prepareAdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
+import { prepareSessionDirectoryEffect } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import type { PersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { configuration } from '@/configuration';
@@ -147,7 +146,6 @@ import {
 } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonSpawnChildEnvironment } from '../spawn/prepareDaemonSpawnChildEnvironment';
 import { validateSpawnAgentCliLaunch, type AdmittedSpawnAgentCliLaunch } from '../spawn/resolveSpawnChildEnvironment';
-import { closeFilesystemEffectAfterResult } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { resolveBackendDisabledSpawnRefusal } from '@/settings/backendEnabled';
 import { prepareDaemonSpawnLifecycle } from '../spawn/prepareDaemonSpawnLifecycle';
 import {
@@ -1181,32 +1179,23 @@ export async function executeSpawnSessionRequest(
             if (prepared.directoryKind !== 'managed' && preparedAgentIsolationIdentity.requesterNativeIdentity) {
                 if (!params.prepareNativeFilesystemEffect) throw new Error('Session native filesystem owner is unavailable');
                 const signal = preparationSignal ?? params.signal ?? new AbortController().signal;
-                const scm = options.checkoutCreationDraft
-                    ? await prepareAdmittedScmEffect({ registry: appliedPluginRuntimeLease.registry }) : undefined;
-                const channel = await params.prepareNativeFilesystemEffect({
-                    preparedIdentity: preparedAgentIsolationIdentity.requesterNativeIdentity,
-                    operationKey: randomUUID(), signal,
+                const target = await prepareSessionDirectoryEffect({
+                    request: { directory: { kind: 'path', path: directory },
+                        ...(options.checkoutCreationDraft ? { checkoutCreationDraft: options.checkoutCreationDraft } : {}),
+                        ...(options.sessionCreationTag ? { sessionCreationTag: options.sessionCreationTag } : {}) },
+                    approvedNewDirectoryCreation, registry: appliedPluginRuntimeLease.registry, signal,
+                    requestId: options.spawnNonce,
+                    native: { identity: preparedAgentIsolationIdentity.requesterNativeIdentity, open: params.prepareNativeFilesystemEffect },
                 });
-                try {
-                    scm?.assertCurrent();
-                    const target = NativeSessionDirectoryResultSchema.parse(await channel.request({
-                        kind: 'session.directory.prepare', request: { directory: { kind: 'path', path: directory },
-                            ...(options.checkoutCreationDraft ? { checkoutCreationDraft: options.checkoutCreationDraft } : {}),
-                            ...(options.sessionCreationTag ? { sessionCreationTag: options.sessionCreationTag } : {}) },
-                        approvedNewDirectoryCreation,
-                        ...(scm ? { scm: scm.effect } : {}),
-                    }));
-                    if (!target.ok) {
-                        if (requesterAccountId) invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterAccountId });
-                        return await refuseDirectoryPreparation(target.result);
-                    }
-                    nativeDirectory = target;
-                    directory = target.directory;
-                    options = { ...options, directory, checkoutCreationDraft: undefined,
-                        ...(target.checkoutCreated ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const } : {}) };
-                } finally {
-                    await closeFilesystemEffectAfterResult(channel.dispose, options.spawnNonce);
+                if (!target.ok) {
+                    if (requesterAccountId) invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterAccountId });
+                    return await refuseDirectoryPreparation({ ...target.result,
+                        ...(target.failureCause ? { failureCause: target.failureCause } : {}) });
                 }
+                nativeDirectory = target;
+                directory = target.directory;
+                options = { ...options, directory, checkoutCreationDraft: undefined,
+                    ...(target.checkoutCreated ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const } : {}) };
             } else {
                 // This branch runs filesystem preparation locally. The native
                 // branch above resolves home intent in its selected process.

@@ -1,3 +1,4 @@
+import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../../sessions/authoring/creationFieldsV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
@@ -494,8 +495,24 @@ export function normalizeExecutionRunStartBackendTargetInput(input: unknown): un
   return normalizeBackendTargetRefV2InputToV2(input);
 }
 
+export const SharedWorktreeChoiceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('shared_new_worktree'),
+  displayName: SessionAuthoringCheckoutCreationDraftV1Schema.shape.displayName,
+  baseRef: z.optional(SessionAuthoringCheckoutCreationDraftV1Schema.shape.baseRef),
+}));
+
+const SharedRunWorktreePlacementV1Schema = lazyZodSchema(() => z.union([
+  SharedWorktreeChoiceV1Schema,
+  z.strictObject({
+    kind: z.literal('reuse_shared_worktree'),
+    producerRunId: z.string().check(z.minLength(1)),
+  }),
+]));
+export type SharedRunWorktreePlacementV1 = z.infer<typeof SharedRunWorktreePlacementV1Schema>;
+
 export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObject({
   ...AgentSessionToolPolicyShapeV1,
+  sharedWorkspacePlacement: z.optional(SharedRunWorktreePlacementV1Schema),
   /** Existing Agent workspace ceiling, independent of tool permission mode. */
   workspaceWrites: z.optional(z.literal('deny')),
   kind: z.optional(ExecutionRunKindSchema),

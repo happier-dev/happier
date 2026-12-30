@@ -1,4 +1,8 @@
 import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { randomUUID } from 'node:crypto';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
@@ -931,6 +935,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         actionRequestId: _callerActionRequestId,
         actionRequestAttributionV1: _callerActionRequestAttribution,
         fanoutIndex,
+        sharedWorkspacePlacement,
+        workspace: _callerWorkspace,
+        prepareSharedWorkspace: _callerPrepareSharedWorkspace,
         requesterWorkAttributionV1: _callerAttribution,
         requesterExecutionAuthorization: _callerRequesterExecutionAuthorization,
         requesterReviewPorts: _callerRequesterReviewPorts,
@@ -1030,6 +1037,54 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         && (sessionId === null || origin.kind === 'session' && origin.sessionId === sessionId));
       const launchOrigin = starterOrigin ?? (parsed.data.intent === 'side_question' && sessionId
         ? { kind: 'session' as const, sessionId } : undefined);
+      const workspaceHost = params.context;
+      const serverId = workspaceHost.readHomeServerIdentityId?.() ?? workspaceHost.serverId;
+      const machineId = workspaceHost.machineId;
+      if (sharedWorkspacePlacement && (
+        parsed.data.intent !== 'delegate' || sessionId === null || sessionId !== workspaceHost.sessionId
+        || !serverId || !machineId || nativeRequester === null
+        || !requesterWorkAttributionV1 || requesterWorkAttributionV1.accountId !== workspaceHost.runtimeAccountId
+        || requesterWorkAttributionV1.machineId !== machineId
+      )) {
+        return beforeStart({ ok: false, errorCode: 'target_unavailable', error: 'Shared worktree unavailable' });
+      }
+      const prepareSharedWorkspace = sharedWorkspacePlacement && serverId && machineId && sessionId
+        ? async (runId: string, prepareWorkspaceTarget?: import('@/agent/runtime/bridges/executionRun/executionRunTypes').PrepareExecutionRunWorkspaceTarget) => {
+            const unavailable = () => createRpcCallError({ error: 'Shared worktree unavailable', errorCode: 'target_unavailable' });
+            if (sharedWorkspacePlacement.kind === 'reuse_shared_worktree') {
+              const producer = await params.manager.getForRequest(
+                sharedWorkspacePlacement.producerRunId, sessionId, requesterWorkAttributionV1,
+                { scopedWorkProof: undefined, protectedObservationAccountId: requesterWorkAttributionV1?.accountId },
+              );
+              const workspace = producer?.launch?.workspace;
+              const cwd = producer?.launch?.cwd;
+              if (!cwd || !workspace || !('machineId' in workspace)
+                || workspace.serverId !== serverId || workspace.machineId !== machineId) throw unavailable();
+              // The admitted launch supplies the path. The selected native Agent opens it.
+              return { cwd, workspace };
+            }
+            if (!prepareWorkspaceTarget) throw unavailable();
+            const folder = await prepareWorkspaceTarget({
+              sessionCreationTag: deriveSessionCreationTagV1({
+                callerCreationNamespace: JSON.stringify(['shared-run-checkout', serverId, machineId, sessionId]),
+                creationKey: runId,
+              }),
+              displayName: sharedWorkspacePlacement.displayName,
+              baseRef: sharedWorkspacePlacement.baseRef,
+            }, actionOptions?.signal);
+            if (!folder.ok) {
+              if (folder.result.type !== 'error') throw unavailable();
+              const detail = folder.result.errorDetail;
+              const code = detail?.kind === 'launch_error' ? detail.code : folder.result.errorCode;
+              throw createRpcCallError({ error: folder.result.errorMessage, errorCode: code, failureCause: folder.failureCause });
+            }
+            if (!folder.checkoutRoot) throw unavailable();
+            const { workspaceRef } = materializeWorkspaceRefForMachineRoot([], {
+              serverId, machineId, rootPath: folder.checkoutRoot, nowMs: Date.now(), createId: randomUUID,
+            });
+            return { cwd: folder.directory, workspace: workspaceAddressFromRefV2(workspaceRef) };
+          }
+        : undefined;
       const started = await params.manager.start({
         ...runStartRequest,
         ...(lentDefault && backendTarget ? {
@@ -1037,6 +1092,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           modelSelection: resolveExecutionRunAgentDefaultSelection({ backendTarget: parsed.data.runnerAgentTarget ?? backendTarget, accountSettings }),
           connectedServices: lentDefault,
         } : {}),
+        ...(prepareSharedWorkspace ? { prepareSharedWorkspace } : {}),
         ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
         requestedBy,
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
@@ -1089,9 +1145,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           instructions: runStartRequest.instructions?.trim() ? runStartRequest.instructions : normalizedReviewIntentInput.instructions,
         } : {}),
         ...readRunRequestAuthority(requestedBy, caller, actionOptions?.causalPermissionAuthority),
-        ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt || invocation?.admittedGuestStart || sealedReviewReplay || restrictedAttachedReview)
+        ...(actionOptions?.actionRequestId && (workflowStep || prepareSharedWorkspace || hasStartEnvironmentReceipt || invocation?.admittedGuestStart || sealedReviewReplay || restrictedAttachedReview)
           ? { actionRequestId: actionOptions.actionRequestId,
-              ...(workflowStep && typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
+              ...((workflowStep || prepareSharedWorkspace) && typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
           : {}),
         ...(permissionRequestStore
           ? { getPermissionRequestStore: () => permissionRequestStore }
@@ -1185,18 +1241,18 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const scmErrorCode = ScmDiffSummaryErrorCodeSchema.safeParse(code);
       const refusalCode = scmErrorCode.success ? scmErrorCode.data
         : transportCode.success ? undefined : readRpcErrorCode(error);
+      const failureCause = ActionFailureCauseV1Schema.safeParse(
+        error && typeof error === 'object' ? (error as { failureCause?: unknown }).failureCause : undefined);
       if (refusalCode) {
         return classifyFailure({
           ok: false,
           // A Run's coded refusal says why, with secrets masked. Any other error sends only its code.
           error: error && typeof error === 'object' && 'executionRunErrorCode' in error ? readExecutionRunErrorMessage(error, refusalCode) : refusalCode,
           errorCode: refusalCode,
+          ...(failureCause.success ? { failureCause: failureCause.data } : {}),
           ...(rawDetails !== undefined ? { details: rawDetails } : {}),
         }, runCreation, error);
       }
-      // A producer's closed cause, such as the parent's model refusal, rides the refusal unchanged.
-      const failureCause = ActionFailureCauseV1Schema.safeParse(
-        error && typeof error === 'object' ? (error as { failureCause?: unknown }).failureCause : undefined);
       return classifyFailure({
         ok: false,
         error: error instanceof Error ? error.message : 'Execution failed',
@@ -1242,6 +1298,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             runId: started.runId,
             callId: started.callId,
             sidechainId: started.sidechainId,
+            ...(started.workspace ? { workspace: started.workspace } : {}),
             ...(started.requestedConfiguration
               ? { requestedConfiguration: started.requestedConfiguration }
               : {}),

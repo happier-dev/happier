@@ -1,3 +1,6 @@
+import type { SharedRunWorkspaceDraft } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+import type { NativeSessionDirectoryResult } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type {
@@ -47,6 +50,10 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  prepareSharedWorkspace?: (
+    runId: string, prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget,
+  ) => Promise<Readonly<{ cwd: string; workspace: WorkspaceAddressV2 }>>;
+  workspace?: WorkspaceAddressV2;
   /** Opened at detached Run admission and kept only by the Run owner. */
   guestWorkKey?: string;
   /** Scope already admitted by the Review round owner for this start only. */
@@ -245,6 +252,7 @@ export type ExecutionRunStartResult = Readonly<{
   runId: string;
   callId: string;
   sidechainId: string;
+  workspace?: WorkspaceAddressV2;
   requestedConfiguration?: ExecutionRunRequestedConfiguration;
   resolvedSelection?: import('@happier-dev/protocol/execution/runs/requestedConfiguration').ExecutionRunResolvedSelection;
   preparedInstructionsFor?: import('@/agent/voice/agent/voiceAgentTypes').VoicePromptPreparation['preparedInstructionsFor'];
@@ -355,6 +363,7 @@ export type ExecutionRunState = Readonly<{
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
     modelSelectionSource?: AgentSessionConfigurationSnapshotV1['model']['selectionSource'];
     cwd?: string;
+    workspace?: WorkspaceAddressV2;
     capabilitySelection?: SessionCapabilitySelectionV1;
     allowedTools?: ExecutionRunManagerStartParams['allowedTools'];
     unlistedTools?: ExecutionRunManagerStartParams['unlistedTools'];
@@ -483,3 +492,7 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
 
 export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
   'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>;
+
+export type PrepareExecutionRunWorkspaceTarget = (
+  draft: SharedRunWorkspaceDraft, signal?: AbortSignal,
+) => Promise<NativeSessionDirectoryResult>;

@@ -66,7 +66,7 @@ type Dependencies = Readonly<{
     inspection: Readonly<{ rootPath: string }>;
   }> | null>;
   inspectCommittedRevision?: (directory: string) => Promise<string | null>;
-  realizeWorktree?: (intent: WorkflowWorkspaceCreationIntent) => Promise<Readonly<{ directory: string; checkoutRootPath: string; branchName: string }> | null>;
+  realizeWorktree?: (intent: WorkflowWorkspaceCreationIntent & { preferredDisplayName?: string }) => Promise<Readonly<{ directory: string; checkoutRootPath: string; branchName: string }> | null>;
   persistCreationIntent?: (intent: WorkflowWorkspaceCreationIntent) => Promise<void>;
   persistWorkspace?: (workspace: WorkflowWorkspaceDescriptor) => Promise<void>;
   verifyRecordedWorkspace?: (
@@ -489,7 +489,7 @@ export async function prepareWorkflowAcceptedWorkspaceTarget(input: Parameters<t
   return admitted.ok ? await admitted.prepare(input.definition) : admitted;
 }
 
-async function realizeWorktree(intent: WorkflowWorkspaceCreationIntent): Promise<Readonly<{
+async function realizeWorktree(intent: WorkflowWorkspaceCreationIntent & { preferredDisplayName?: string }): Promise<Readonly<{
   directory: string;
   checkoutRootPath: string;
   branchName: string;
@@ -670,7 +670,12 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   }
   let realized;
   try {
-    realized = await (input.deps.realizeWorktree ?? realizeWorktree)(creationIntent);
+    // A recorded descriptor above reopens the exact workspace. An intent
+    // without that receipt can reconstruct the Run's unique fallback.
+    realized = await (input.deps.realizeWorktree ?? realizeWorktree)({
+      ...creationIntent,
+      ...(!intent && selection.displayName !== undefined ? { preferredDisplayName: selection.displayName } : {}),
+    });
   } catch (error) {
     if ((expectedHeadSha || selection.baseRevision)
       && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {

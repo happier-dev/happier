@@ -47,6 +47,7 @@ type GitWorkspaceCheckoutCreationInput = Readonly<{
     displayName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
+    preferredDisplayName?: string;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>;
 
@@ -131,11 +132,15 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
  * A source can therefore distinguish a selected-root remote mismatch from an
  * unavailable SCM operation without inspecting human error prose.
  */
-function reviewWorkspaceOperationError(
+function gitWorkspaceOperationError(
     message: string,
     errorCode: ScmOperationErrorCode,
 ): Error & Readonly<{ errorCode: ScmOperationErrorCode }> {
     return Object.assign(new Error(message), { errorCode });
+}
+
+function namedWorktreeConflict() {
+    return gitWorkspaceOperationError('The selected worktree branch or folder is already in use', SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE);
 }
 
 async function runGitOrThrow(input: Readonly<{
@@ -296,12 +301,12 @@ async function resolveSourceTipRemote(input: Readonly<{
             }
         }
     } else if (result.exitCode !== 1 || result.timedOut || result.outputLimitExceeded || input.signal?.aborted) {
-        throw reviewWorkspaceOperationError(
+        throw gitWorkspaceOperationError(
             result.stderr || 'Git command failed',
             SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
         );
     }
-    throw reviewWorkspaceOperationError(
+    throw gitWorkspaceOperationError(
         'The selected workspace has no remote for the provider-authorized source repository',
         SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND,
     );
@@ -351,7 +356,7 @@ export async function fetchGitSourceRef(input: Readonly<{
         if (!fetched.success) {
             const message = fetched.stderr || fetched.stdout || SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
             const code = fetched.errorCode ?? getScmCommandIndeterminateErrorCode(fetched);
-            throw code ? reviewWorkspaceOperationError(message, code) : new Error(message);
+            throw code ? gitWorkspaceOperationError(message, code) : new Error(message);
         }
         return { remote, commitSha: await readGitRevision({ cwd: input.repoRoot, revision: fetchedRef, signal: input.signal }) };
     } finally {
@@ -786,6 +791,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     displayName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
+    requireNew?: true;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>): Promise<Readonly<{
     targetPath: string;
@@ -804,6 +810,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
             branchName,
         });
     if (reusableIdentity) {
+        if (input.requireNew) throw namedWorktreeConflict();
         return {
             targetPath: await reuseExistingGitWorktree({
                 targetIdentity: reusableIdentity,
@@ -819,6 +826,10 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
         targetPath: input.targetPath,
         branchName,
     });
+    if (input.requireNew && (branchRegistration.existingPath || branchRegistration.missingAtTarget
+        || await pathExists(input.targetPath))) {
+        throw namedWorktreeConflict();
+    }
     if (input.branchMode === 'existing' && branchRegistration.existingPath) {
         if (!observation.branchRegistration) {
             input.assertFilesystemPathAuthorized?.(branchRegistration.existingPath);
@@ -840,7 +851,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
         ? await hasGitWorktreeBranch(input.repoRoot, branchName)
         : await ensureGitWorkspaceCommit(input.repoRoot, normalizedBaseRef ?? 'HEAD');
     if (!refAvailable) throw Object.assign(new Error('The selected Git ref is unavailable'), { code: 'ref_unavailable' });
-    if (!await isDirectoryEmpty(input.targetPath)) {
+    if (!input.requireNew && !await isDirectoryEmpty(input.targetPath)) {
         return {
             targetPath: await materializeGitWorktreeIntoExistingDirectory({
                 repoRoot: input.repoRoot,
@@ -1048,6 +1059,22 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
     reused: boolean;
     worktreeInclude?: WorktreeIncludeCopySummary;
 }>> {
+    if (input.preferredDisplayName !== undefined && input.branchMode === 'new') {
+        const preferredBranch = resolveWorktreeBranchName(input.preferredDisplayName, 'new');
+        try {
+            return await materializeGitWorkspaceCheckoutAtPath({
+                ...input,
+                targetPath: buildWorktreeTargetPath(input.worktreesRoot ?? input.repoRoot, preferredBranch),
+                displayName: preferredBranch,
+                requireNew: true,
+            });
+        } catch (error) {
+            const conflict = error instanceof Error && 'errorCode' in error
+                && error.errorCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE;
+            if (!conflict && !isGitWorktreeAlreadyExistsFailure(error)) throw error;
+        }
+    }
+
     const branchName = resolveWorktreeBranchName(input.displayName, input.branchMode);
     if (input.branchMode === 'existing') {
         return await materializeGitWorkspaceCheckoutAtPath({

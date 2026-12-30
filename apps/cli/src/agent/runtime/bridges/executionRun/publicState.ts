@@ -93,6 +93,7 @@ export function projectExecutionRunPublicState(
     ...(startedByAccountId ? { startedByAccountId } : {}),
     backendTarget: run.backendTarget, ...(run.display ? { display: run.display } : {}),
     ...(launchOrigin ? { launchOrigin } : {}),
+    ...(run.launch?.workspace ? { workspace: run.launch.workspace } : {}),
     ...(run.profileId ? { profileId: run.profileId } : {}),
     ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
@@ -162,7 +163,7 @@ function projectInputTurnWitness({ result: _result, error: _error, ...witness }:
 
 /** Clear Session socket frames use the Protocol owner's non-content error projection. */
 export function projectExecutionRunSessionUpdateState(run: ExecutionRunPublicState): ExecutionRunSessionUpdateState {
-  const { inputTurns, error, attention, profileId: _profileId, profileSourceCustody: _profileSourceCustody, display: _display, voicePolicy: _voicePolicy, ...state } = run;
+  const { inputTurns, error, attention, workspace: _workspace, profileId: _profileId, profileSourceCustody: _profileSourceCustody, display: _display, voicePolicy: _voicePolicy, ...state } = run;
   return { ...state,
     ...(error ? { error: ExecutionRunSessionUpdateStateSchema.shape.error.parse(error) } : {}),
     ...(attention ? { attention: ExecutionRunSessionUpdateStateSchema.shape.attention.parse(attention) } : {}),

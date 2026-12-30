@@ -383,6 +383,8 @@ export type WorkspaceCheckoutCreationRequest = Readonly<{
     displayName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
+    /** For a new checkout at its default path, first try this name if its branch and folder are free. */
+    preferredDisplayName?: string;
 }>;
 
 export type WorkspaceCheckoutCreationResult = Readonly<{
@@ -409,12 +411,7 @@ export type WorkspaceCheckoutMaterializationResult = Readonly<{
     worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
-export type WorkspaceCheckoutRealizationRequest = Readonly<{
-    kind: CreatableWorkspaceCheckoutKind;
-    sourcePath: string;
-    displayName: string;
-    baseRef: string | null;
-    branchMode: 'new' | 'existing';
+export type WorkspaceCheckoutRealizationRequest = WorkspaceCheckoutCreationRequest & Readonly<{
     targetPath: string | null;
 }>;
 

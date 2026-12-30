@@ -147,6 +147,8 @@ type AdmittedSessionRunOptions = Readonly<{
   machineId?: string;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  sharedWorktreeFilesystemEffect?: import('@/rpc/handlers/fileSystem/sessionDirectoryEffect').OpenSessionDirectoryEffect;
+  sharedWorktreeAgentIsolation?: NonNullable<AdmittedSessionRunOptions['machineRunAgentIsolation']>;
   /** The daemon's answer to a `directOwner` Run that names a Provider connection. */
   providerLaunch?: import('../runtime/providerLaunch').ExecutionRunProviderLaunchServices;
   /** The daemon opens a Run on a directly shared model, and says whose sharing of that model was withdrawn. */
@@ -840,6 +842,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const tracked: TrackedSession[] = [];
   const createSnapshots = () => createRunnerExecutionRunSnapshots({ controller: pluginReloadController,
     custodianAccountId: options?.computerOwnerAccountId ?? accountId,
+    ...(options?.sharedWorktreeFilesystemEffect ? { sessionDirectory: {
+      machineId: attribution.machineId, serverId: attribution.serverId, serverBaseUrl: origin,
+      get credentials() { return credentials; },
+      readOrigin: async () => ({ machineId: attribution.machineId, serverIdentityId: 'srv_admitted_home' }),
+      agentIsolation: options.sharedWorktreeAgentIsolation?.(attribution), releaseRuntime: async () => {},
+      open: options.sharedWorktreeFilesystemEffect,
+    } } : {}),
     withNativeModelAccount: async (_context, read) => read({
       accountSettings: getActiveAccountSettingsSnapshot()?.rawSettings ?? null, promptCredentials: credentials,
     }),

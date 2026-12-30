@@ -1,3 +1,4 @@
+import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -284,6 +285,7 @@ type ExecutionRunProfileCatalogResolution = Readonly<{
   providerLaunch?: ExecutionRunProviderLaunchServices;
   readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
   nativeModelRegistry?: ResolvedContributionRegistry;
+  prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget;
 }>;
 
 async function awaitExecutionRunObservation<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -2081,6 +2083,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     providerLaunch?: ExecutionRunProviderLaunchServices;
     readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
     nativeModelRegistry?: ResolvedContributionRegistry;
+    prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget;
   }>> {
     const controller = runId ? this.controllers.get(runId) : undefined;
     const pinned = controller?.profileCatalog;
@@ -4905,6 +4908,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           .filter(([, binding]) => binding.source === 'connected')
           .map(([serviceId]) => serviceId),
         directLeadSessionCaller: startCaller?.directLeadSessionCaller,
+        prepareWorkspaceTarget: resolution.prepareWorkspaceTarget,
         resolveAttachedQuietInterval: this.sessionInteractionHost?.session.getProjectKey
           ? (current, operation, snapshot, nearer, isLeadAccount) => resolveAttachedRunQuietInterval({
               current, operation, snapshot, nearer, projectKey: isLeadAccount ? this.sessionInteractionHost?.session.getProjectKey?.() : undefined,
