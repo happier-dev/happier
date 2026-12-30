@@ -3978,6 +3978,124 @@ describe("workflowRunService (integration)", () => {
             hasExecution: false })).toMatchObject({ resumeBoundary: true });
     });
 
+    it("continues after recovery receives the exact reply from a Session held by the person", async () => {
+        const [{ createWorkflowCoordinator }, { DurableWorkflowCoordinatorStore }, { createWorkflowInvocationRecoveryFactWriter },
+            { openWorkflowCheckpointStoredEnvelopeV1 }] = await Promise.all([
+            import("../../../../cli/src/daemon/workflows/coordinator"),
+            import("../../../../cli/src/daemon/workflows/production"),
+            import("../../../../cli/src/daemon/workflows/recovery"),
+            import("@happier-dev/protocol/workflows/workflowStoredContentV1"),
+        ]);
+        const seeded = { ...await seed(), machineId: randomUUID() };
+        const keyPair = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        const workspace = { machineId: seeded.machineId, directory: "/repo", checkoutRootPath: "/repo" };
+        const [step] = definition.blocks;
+        const snapshot = await acceptedSnapshotFixture({ ...seeded, definition: { ...definition, blocks: [
+            { ...step!, execution: { conversation: { kind: "existing_session", sessionId: seeded.sessionId, machineId: seeded.machineId } } },
+            { ...step!, id: "following" },
+        ] } });
+        const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: "plain", accountId: seeded.accountId, runId,
+            acceptedSnapshot: snapshot });
+        await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, ...sealed });
+        const initialized = await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+            rootLifecycle: "running",
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n, 0),
+            rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId,
+                sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const path = "/v3/automations/runs/workflow-storage";
+        const storage = { execute: async (operation: import("../../../../cli/src/daemon/workflows/workflowRunStorageClient").WorkflowRunStorageOperation) => {
+            const body = { ...operation, publisherMachineId: seeded.machineId };
+            const response = await app.inject({ method: "POST", url: path, payload: body, headers: { ...headers,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId: seeded.machineId, installationId, path, body }) } });
+            if (response.statusCode !== 200) throw Object.assign(new Error(response.body), {
+                response: { status: response.statusCode, data: response.json() },
+            });
+            return response.json();
+        } };
+        const witness = await accountCurrentness(seeded.accountId);
+        if (witness.mode !== "plain") throw new Error("Fixture must be plain");
+        const encryption = { witness, runCrypto: { mode: "plain" as const } };
+        const checkpoint = { kind: "happier.workflow-checkpoint.v1" as const, rootRecordId: rootId, nextSequence: "1",
+            frontier: { nextBlockOrdinal: 0, paused: false } };
+        const machine = observeWorkflowMachineWake(seeded.accountId, seeded.machineId);
+        try {
+            const store = await DurableWorkflowCoordinatorStore.load({ ...seeded, runId, parentAttempt: 1, rootRecordId: rootId,
+                revision: initialized.run.revision, storage, encryption, checkpoint,
+                authoredDefinition: snapshot.authoredDefinition, definition: snapshot.definition });
+            const dispatched: string[] = [];
+            const localInputId = randomUUID();
+            const runCoordinator = async (coordinatorStore: typeof store, held: boolean) => await createWorkflowCoordinator({
+                store: coordinatorStore, rootInvocationRecordId: rootId,
+                resolveWorkspace: async () => ({ ok: true, workspace }),
+                executeStep: async ({ step, beforeInputAdmission, onInputAccepted }) => {
+                    dispatched.push(step.id);
+                    await beforeInputAdmission();
+                    await onInputAccepted({ kind: "session", sessionId: seeded.sessionId, localInputId: held ? localInputId : randomUUID() });
+                    return held ? { kind: "needs_attention", code: "held_by_person" } : { kind: "completed", result: "next reply" };
+                },
+            }).run({ ...snapshot, runId });
+            const result = await runCoordinator(store, true);
+            if (result.state !== "interrupted") throw new Error(`Expected the Session hold to interrupt the Run: ${result.state}`);
+            expect(result.reason).toBe("held_by_person");
+            expect(dispatched).toEqual(["step"]);
+            const current = await getWorkflowRun({ ...seeded, runId });
+            const interrupted = WorkflowRunSummaryV1Schema.parse(await storage.execute({ operation: "transition", runId, parentAttempt: 1,
+                accountCurrentness: witness, expectedRevision: current.run.revision, state: result.state,
+                errorCode: result.reason, checkpointEnvelope: current.checkpointEnvelope! }));
+            const invocationId = (await db.workflowRunInvocation.findFirstOrThrow({ where: {
+                runId, parentRecordId: rootId, memberOrdinal: 0n,
+            }, select: { id: true } })).id;
+
+            // Recreate the recovery owner with only persisted Home state, as after a restart.
+            const recovery = createWorkflowInvocationRecoveryFactWriter({ ...seeded, run: interrupted, parentAttempt: 1,
+                expectedRevision: interrupted.revision,
+                storage, encryption, resolveReviewServices: async () => null, requesterWorkAttributionV1: undefined });
+            const held = await recovery.readInvocation(invocationId);
+            expect(held).toMatchObject({ index: { lifecycle: "needs_attention" }, progress: {
+                execution: { sessionId: seeded.sessionId, localInputId },
+            } });
+            await expect(recovery.commitObservation(held!, {
+                kind: "completed", result: "exact reply", observedSessionInputLocalId: localInputId,
+            })).resolves.toMatchObject({ lifecycle: "completed" });
+            const queued = await getWorkflowRun({ ...seeded, runId });
+            expect(queued.run.state).toBe("queued");
+            expect(queued.run.errorCode ?? null).toBeNull();
+            expect(machine.updates.map(update => update.body)).toContainEqual(expect.objectContaining({
+                t: "automation-run-updated", runId, state: "queued",
+            }));
+
+            const claim = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+                ...seeded, scope: "workflow", leaseDurationMs: 60_000,
+                claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+            }));
+            if (claim.run?.id !== runId || !queued.checkpointEnvelope) throw new Error("Missing resumed Workflow claim or checkpoint");
+            const active = WorkflowRunSummaryV1Schema.parse(await storage.execute({
+                operation: "transition", runId, parentAttempt: claim.run.attempt, accountCurrentness: witness,
+                expectedRevision: claim.run.revision, state: "running", checkpointEnvelope: queued.checkpointEnvelope,
+            }));
+            const reopened = openWorkflowCheckpointStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "checkpoint", accountId: seeded.accountId, runId },
+                envelope: parseWorkflowStoredContentEnvelopeV1(queued.checkpointEnvelope),
+            });
+            if (reopened.kind !== "available") throw new Error("Missing checkpoint after Continue");
+            const resumedStore = await DurableWorkflowCoordinatorStore.load({
+                ...seeded, runId, parentAttempt: claim.run.attempt, rootRecordId: rootId, revision: active.revision, storage, encryption,
+                checkpoint: { ...reopened.content, frontier: { ...reopened.content.frontier, paused: false } },
+            });
+            await expect(runCoordinator(resumedStore, false)).resolves.toMatchObject({ state: "succeeded" });
+            expect(dispatched).toEqual(["step", "following"]);
+        } finally {
+            machine.close();
+            await app.close();
+        }
+    });
+
     it("offers explicit frontier Continue after native completion without requeueing its observation", async () => {
         const seeded = await seed();
         const runId = randomUUID();

@@ -497,6 +497,7 @@ const workflowRunSummaryTargetSelect = { sourceArtifactId: true, automationId: t
 const workflowRunMutationRowSelect = {
     ...workflowRunSummaryTargetSelect,
     ...ORIGIN_DELIVERY_SIGNAL_ROW_SELECT,
+    errorCode: true,
     causeKind: true,
     workflowCustodyState: true,
     managedCreationId: true,
@@ -4305,7 +4306,8 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
     const requestsAttention = isWorkflowInvocationInAttentionV1({ lifecycle: params.lifecycle, waitDateOnly: params.waitDateOnly });
     const inputDeliverable = params.expectedLifecycle !== "admitting" && params.lifecycle === "admitting";
     const terminalAnswerRecording = params.resolution === "root_answer_recording";
-    const rootProjection = terminalAnswerRecording || params.resolution === "root_list_progress";
+    const recoveredRootProgress = params.resolution === "root_list_progress";
+    const rootProjection = terminalAnswerRecording || recoveredRootProgress;
     if (terminalAnswerRecording && (params.expectedLifecycle !== "completed" || params.lifecycle !== "completed"
         || params.cancelCleanup || params.discussionRound || params.destinationWrites?.length)) {
         throw new WorkflowRunServiceError("invalid_input");
@@ -4371,7 +4373,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             {
                 includeWatchers,
                 includeFollowDestinations: "if_terminal",
-                includeManagedWakes: (expectedAttention !== requestsAttention || inputDeliverable) ? true : "if_terminal",
+                includeManagedWakes: (expectedAttention !== requestsAttention || inputDeliverable || recoveredRootProgress) ? true : "if_terminal",
             },
         );
         const run = await tx.automationRun.findFirst({ where: parentWhere, select: workflowRunMutationRowSelect });
@@ -4488,9 +4490,16 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             contentRevision: current.contentRevision + 1n,
             updatedAt: now,
         };
-        const postUpdateRun: WorkflowRunMutationRow = frontierCommitted ? { ...run, revision: run.revision + 1 } : run;
+        const resumedRun = recoveredRootProgress && run.errorCode === "held_by_person"
+            ? await resumeAfterPersonHoldInTx(tx, { ...run, id: params.runId }, now)
+            : null;
+        const postUpdateRun: WorkflowRunMutationRow = resumedRun
+            ?? (frontierCommitted ? { ...run, revision: run.revision + 1 } : run);
         let deliveryAfter: OriginDeliverySignal;
-        if (!attentionTransition) {
+        if (resumedRun) {
+            deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, run);
+            deliveryAfter = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, resumedRun);
+        } else if (!attentionTransition) {
             // Attention membership did not change; only query attention if frontierCommitted reports attentionRequired.
             deliveryAfter = frontierCommitted
                 ? await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, postUpdateRun)
@@ -4512,16 +4521,18 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             // Input delivery still owns its existing Session hint and wake.
             finalDelivery = await reconcileWorkflowRunAttentionAndHintTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, deliveryAfter);
         } else {
-            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, {
-                summaryChanged: attentionTransition || failedStepChanged,
-                attentionChanged: wasInAttention || isInAttention || failedStepChanged,
+            const cursor = await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, {
+                summaryChanged: resumedRun !== null || attentionTransition || failedStepChanged,
+                attentionChanged: resumedRun !== null || wasInAttention || isInAttention || failedStepChanged,
             }, {
                 prefetchedRun: postUpdateRun,
                 lifecyclePoolSelections,
                 prefetchedDeliveryAfter: deliveryAfter,
-                skipLifecycleAdmission: !attentionTransition && !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === postUpdateRun.state),
+                skipLifecycleAdmission: resumedRun === null && !attentionTransition
+                    && !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === postUpdateRun.state),
                 onDeliveryReconciled: (signal) => { finalDelivery = signal; },
             });
+            if (resumedRun) await publishQueuedRunWakesInTx(tx, { accountId: params.accountId, run: resumedRun, cursor });
         }
         let rootProgressCommitted: ReturnType<typeof projectInvocation> | undefined;
         if (rootProgress && params.parentAttempt !== undefined && current.parentRecordId !== null) {
@@ -4927,10 +4938,62 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
     });
 }
 
+type WorkflowBoundaryTransition = Readonly<{
+    eligibleStates: readonly WorkflowRunState[];
+    state: WorkflowRunState;
+    clearClaim?: boolean;
+    recordResume?: boolean;
+    beforeRoot?: boolean;
+}>;
+
+const WORKFLOW_BOUNDARY_RESUME_TRANSITION: WorkflowBoundaryTransition = {
+    eligibleStates: ["paused", "interrupted"], state: "queued", clearClaim: true, recordResume: true,
+};
+
+async function applyWorkflowBoundaryTransitionInTx(tx: Tx, current: WorkflowRunFullRow,
+    transition: WorkflowBoundaryTransition, now: Date): Promise<WorkflowRunFullRow | null> {
+    const changed = await tx.automationRun.updateMany({ where: {
+        id: current.id,
+        accountId: current.accountId,
+        revision: current.revision,
+        workflowCustodyState: { not: null },
+        state: { in: [...transition.eligibleStates] },
+        workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } },
+    }, data: {
+        state: transition.state,
+        ...(current.state === "interrupted" ? { errorCode: null } : {}),
+        revision: { increment: 1 },
+        updatedAt: now,
+        workflowResumeRequestedRevision: transition.recordResume ? current.revision + 1 : null,
+        ...(transition.clearClaim ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
+    } });
+    if (changed.count !== 1) return null;
+    return {
+        ...current,
+        state: transition.state,
+        ...(current.state === "interrupted" ? { errorCode: null } : {}),
+        ...(transition.state === "queued" ? { errorCode: current.managedCreationId === null ? null : await setRunWaitForPresetComputerInTx(tx, current) } : {}),
+        revision: current.revision + 1,
+        updatedAt: now,
+        ...(transition.clearClaim ? { claimedByMachineId: null } : {}),
+    };
+}
+
+async function resumeAfterPersonHoldInTx(tx: Tx, run: WorkflowRunMutationRow & { id: string }, now: Date) {
+    // Recovery has published the settled frontier. Use the same eligibility and
+    // claim transition as the person's Continue, including its Stop fence.
+    const eligible = await readWorkflowRunFrontierContinuationsInTx(tx, [run]);
+    if (!eligible.has(run.id)) return null;
+    const current = await tx.automationRun.findFirst({
+        where: { id: run.id, accountId: run.accountId, revision: run.revision }, select: workflowRunSelect,
+    }) as WorkflowRunFullRow | null;
+    return current ? await applyWorkflowBoundaryTransitionInTx(tx, current, WORKFLOW_BOUNDARY_RESUME_TRANSITION, now) : null;
+}
+
 async function controlWorkflowRun(params: Readonly<{
     accountId: string; runId: string; expectedRevision: number;
     authentication?: SessionAccessAuthentication;
-    transitions: readonly Readonly<{ eligibleStates: readonly WorkflowRunState[]; state: WorkflowRunState; clearClaim?: boolean; recordResume?: boolean; beforeRoot?: boolean }>[];
+    transitions: readonly WorkflowBoundaryTransition[];
 }> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.expectedRevision) || params.expectedRevision < 0) throw new WorkflowRunServiceError("invalid_input");
@@ -4951,35 +5014,12 @@ async function controlWorkflowRun(params: Readonly<{
         if (transitions.length === 0) throw new WorkflowRunServiceError("ineligible_state");
         const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, ownerAccountId, params.runId, current);
         const now = new Date();
-        let matched: (typeof transitions)[number] | null = null;
+        let row: WorkflowRunFullRow | null = null;
         for (const transition of transitions) {
-            const changed = await tx.automationRun.updateMany({ where: {
-                id: params.runId,
-                accountId: ownerAccountId,
-                revision: params.expectedRevision,
-                workflowCustodyState: { not: null },
-                state: { in: [...transition.eligibleStates] },
-                workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } },
-            }, data: {
-                state: transition.state,
-                ...(current.state === "interrupted" ? { errorCode: null } : {}),
-                revision: { increment: 1 },
-                updatedAt: now,
-                workflowResumeRequestedRevision: transition.recordResume ? params.expectedRevision + 1 : null,
-                ...(transition.clearClaim ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
-            } });
-            if (changed.count === 1) { matched = transition; break; }
+            row = await applyWorkflowBoundaryTransitionInTx(tx, current, transition, now);
+            if (row) break;
         }
-        if (!matched) throw new WorkflowRunServiceError("currentness_conflict");
-        const row: WorkflowRunFullRow = {
-            ...current,
-            state: matched.state,
-            ...(current.state === "interrupted" ? { errorCode: null } : {}),
-            ...(matched.state === "queued" ? { errorCode: current.managedCreationId === null ? null : await setRunWaitForPresetComputerInTx(tx, current) } : {}),
-            revision: current.revision + 1,
-            updatedAt: now,
-            ...(matched.clearClaim ? { claimedByMachineId: null } : {}),
-        };
+        if (!row) throw new WorkflowRunServiceError("currentness_conflict");
         let reconciledDelivery = null as OriginDeliverySignal | null;
         const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined, {
             prefetchedRun: row,
@@ -5011,9 +5051,7 @@ export async function pauseWorkflowRun(params: Readonly<{ accountId: string; run
 }
 
 export async function resumeWorkflowRunBoundary(params: Readonly<{ accountId: string; runId: string; expectedRevision: number; authentication?: SessionAccessAuthentication }> & WorkflowLifecyclePoolInput) {
-    const run = await controlWorkflowRun({ ...params, transitions: [
-        { eligibleStates: ["paused", "interrupted"], state: "queued", clearClaim: true, recordResume: true },
-    ] });
+    const run = await controlWorkflowRun({ ...params, transitions: [WORKFLOW_BOUNDARY_RESUME_TRANSITION] });
     return { run, intent: "resumed" as const };
 }
 
