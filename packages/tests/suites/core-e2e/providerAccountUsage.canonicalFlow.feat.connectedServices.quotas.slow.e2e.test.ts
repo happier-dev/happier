@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import {
   ExecutionRunStartResponseSchema,
   buildProviderAccountUsageRecordId,
-  type ProviderAccountUsageSnapshotV1,
+  readProviderAccountUsageRecordIdsFromMetadata,
 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { fetchJson } from '../../src/testkit/http';
-import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
+import { createTestAuth } from '../../src/testkit/auth';
 import { type StartedServer, startServerLight } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
@@ -22,6 +23,7 @@ import {
   readFakeCodexAppServerRequestLog,
   writeFakeCodexAppServerScript,
 } from '../../src/testkit/codexAppServerRemoteHarness';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -35,11 +37,6 @@ const plainProviderUsageServerEnv: NodeJS.ProcessEnv = {
   HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'none',
 };
 
-type PlainEnvelopeResponse<T> = Readonly<{
-  content?: Readonly<{ t?: string; v?: T }>;
-  error?: unknown;
-}>;
-type FetchJsonResult<T> = Awaited<ReturnType<typeof fetchJson<T>>>;
 type SafeParseResult<T> = { success: true; data: T } | { success: false };
 type ParseSchema<T> = { safeParse: (input: unknown) => SafeParseResult<T> };
 
@@ -73,42 +70,35 @@ async function callPlainSessionRpc<TReq, TRes>(params: Readonly<{
   return parsed.data;
 }
 
-async function readProviderUsage(params: Readonly<{
-  serverBaseUrl: string;
-  auth: TestAuth;
-  recordId: string;
-}>): Promise<FetchJsonResult<PlainEnvelopeResponse<ProviderAccountUsageSnapshotV1>>> {
-  return await fetchJson<PlainEnvelopeResponse<ProviderAccountUsageSnapshotV1>>(
-    `${params.serverBaseUrl}/v3/connect/provider-account-usage/${params.recordId}`,
-    {
-      headers: { Authorization: `Bearer ${params.auth.token}` },
-      timeoutMs: 10_000,
-    },
-  );
-}
+async function writeNativeUsageReceiptPreload(testDir: string, receiptLogPath: string): Promise<string> {
+  const preloadPath = join(testDir, 'capture-native-usage-receipt.mjs');
+  // Observe the completed loopback receipt in the real client without intercepting the request.
+  await writeFile(preloadPath, `
+    import { subscribe } from 'node:diagnostics_channel';
+    import { appendFileSync } from 'node:fs';
 
-async function waitForProviderUsage(params: Readonly<{
-  serverBaseUrl: string;
-  auth: TestAuth;
-  recordId: string;
-  context: string;
-}>): Promise<ProviderAccountUsageSnapshotV1> {
-  let latestSnapshot: ProviderAccountUsageSnapshotV1 | null = null;
-  await waitFor(async () => {
-    const latest = await readProviderUsage(params);
-    if (latest.status !== 200 || latest.data?.content?.t !== 'plain') return false;
-    const snapshot = latest.data.content.v;
-    if (!snapshot || snapshot.recordId !== params.recordId) return false;
-    latestSnapshot = snapshot;
-    return true;
-  }, {
-    timeoutMs: 60_000,
-    intervalMs: 250,
-    context: params.context,
-  });
-
-  if (!latestSnapshot) throw new Error(`Expected provider account usage snapshot for ${params.recordId}`);
-  return latestSnapshot;
+    const pending = new WeakMap();
+    subscribe('undici:request:headers', ({ request, response }) => {
+      if (request.method === 'POST' && request.path === '/provider-account-usage-snapshot') {
+        pending.set(request, { status: response.statusCode, chunks: [] });
+      }
+    });
+    subscribe('undici:request:bodyChunkReceived', ({ request, chunk }) => {
+      pending.get(request)?.chunks.push(Buffer.from(chunk));
+    });
+    subscribe('undici:request:trailers', ({ request }) => {
+      const receipt = pending.get(request);
+      if (!receipt) return;
+      pending.delete(request);
+      const { ok, result, errorCode } = JSON.parse(Buffer.concat(receipt.chunks).toString('utf8'));
+      appendFileSync(${JSON.stringify(receiptLogPath)}, JSON.stringify({
+        origin: request.origin, status: receipt.status, ok, errorCode,
+        observation: result?.status, recordId: result?.recordId, persisted: result?.persisted,
+        persistenceStatus: result?.persistence?.status, persistenceReason: result?.persistence?.reason,
+      }) + '\\n');
+    });
+  `, 'utf8');
+  return pathToFileURL(preloadPath).href;
 }
 
 describe('core e2e: provider account usage canonical flow', () => {
@@ -149,6 +139,9 @@ describe('core e2e: provider account usage canonical flow', () => {
 
     const requestLogPath = resolve(join(testDir, 'fake-codex-app-server.requests.jsonl'));
     const fakeAppServer = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath });
+    const receiptLogPath = join(testDir, 'native-usage-receipts.jsonl');
+    await writeFile(receiptLogPath, '');
+    const receiptPreload = await writeNativeUsageReceiptPreload(testDir, receiptLogPath);
     const rateLimitSnapshot = {
       rateLimits: {
         planType: 'team',
@@ -163,7 +156,9 @@ describe('core e2e: provider account usage canonical flow', () => {
       HAPPIER_HOME_DIR: daemonHomeDir,
       HAPPIER_SERVER_URL: serverBaseUrl,
       HAPPIER_WEBAPP_URL: serverBaseUrl,
+      HAPPIER_CODEX_PATH: fakeAppServer,
       HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import', receiptPreload].filter(Boolean).join(' '),
       HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000',
       HAPPIER_CODEX_EXECUTION_RUN_TRANSPORT: 'appServer',
       HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
@@ -253,30 +248,43 @@ describe('core e2e: provider account usage canonical flow', () => {
         subjectKind: 'account',
         quotaScope: 'account',
       });
-      const persisted = await waitForProviderUsage({
-        serverBaseUrl,
-        auth,
+      const daemonOrigin = `http://127.0.0.1:${daemon.state.httpPort}`;
+      let receipt: unknown;
+      await waitFor(async () => {
+        const lines = (await readFile(receiptLogPath, 'utf8')).trim().split('\n').filter(Boolean);
+        receipt = lines.map((line) => JSON.parse(line)).find((entry) => entry.origin === daemonOrigin);
+        return receipt !== undefined;
+      }, {
+        timeoutMs: 60_000,
+        intervalMs: 250,
+        context: 'native Codex app-server receives the daemon usage receipt',
+      });
+      expect(receipt).toMatchObject({
+        origin: daemonOrigin,
+        status: 200,
+        ok: true,
+        observation: 'snapshot_advanced',
         recordId,
-        context: 'daemon-spawn native Codex app-server usage persists canonically',
+        persisted: false,
+        persistenceStatus: 'not_persisted',
+        persistenceReason: 'no_current_qualified_source',
       });
 
-      expect(persisted).toMatchObject({
-        recordId,
-        providerId: 'openai-codex',
-        accountSubject: { kind: 'providerSubject', id: subjectId },
-        planLabel: 'team',
-        accountLabel: 'daemon-codex@example.test',
-        state: 'loaded_data',
+      const projection = await fetchJson<{ error?: string }>(
+        `${serverBaseUrl}/v4/connect/qualified/provider-account-usage/record?recordId=${encodeURIComponent(recordId)}`,
+        { headers: { Authorization: `Bearer ${auth.token}` }, timeoutMs: 10_000 },
+      );
+      expect(projection.status).toBe(404);
+      expect(projection.data).toEqual({ error: 'provider_account_usage_not_found' });
+      const { metadata } = await readDecryptedSessionMetadataV2({
+        baseUrl: serverBaseUrl,
+        token: auth.token,
+        sessionId,
+        accountEncryptionMode: 'plain',
       });
-      expect('aliases' in persisted).toBe(false);
-      expect(persisted.meters).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          meterId: 'session',
-          utilizationPct: 66,
-        }),
-      ]));
+      expect(readProviderAccountUsageRecordIdsFromMetadata(metadata)).toEqual([]);
     } finally {
       ui.close();
     }
-  }, 180_000);
+  });
 });

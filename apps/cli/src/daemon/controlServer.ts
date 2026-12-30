@@ -450,7 +450,7 @@ function readSafeDaemonControlErrorDiagnostic(error: unknown): Readonly<{
   };
 }
 
-function isProviderAccountUsageSnapshotIntakeAccepted(result: unknown): boolean {
+function isProviderAccountUsageSnapshotIntakeAccepted(result: unknown, acceptsLocalObservation: boolean): boolean {
   if (
     !isRecord(result)
     || typeof result.recordId !== 'string'
@@ -464,7 +464,13 @@ function isProviderAccountUsageSnapshotIntakeAccepted(result: unknown): boolean 
     // producer retry budget.
     return result.persisted === false;
   }
-  return result.status !== 'session_not_found' && result.persisted === true;
+  if (result.status === 'session_not_found') return false;
+  if (result.persisted === true) return true;
+  return acceptsLocalObservation
+    && result.persisted === false
+    && isRecord(result.persistence)
+    && result.persistence.status === 'not_persisted'
+    && result.persistence.reason === 'no_current_qualified_source';
 }
 
 function isProviderAccountUsageAdoptionIntakeAccepted(result: unknown): boolean {
@@ -3180,7 +3186,13 @@ export function createDaemonControlApp({
         ...(request.body.policyDisposition ? { policyDisposition: request.body.policyDisposition } : {}),
         ...(request.body.ordinaryUsageAllowed === undefined ? {} : { ordinaryUsageAllowed: request.body.ordinaryUsageAllowed }),
       });
-      if (!isProviderAccountUsageSnapshotIntakeAccepted(result)) {
+      // A caller without a source claim can settle with a local observation.
+      // A claimed source still needs custody even if no current target resolved.
+      const acceptsLocalObservation = request.body.source === undefined
+        && request.body.deriveCredentialFingerprintFromSource === undefined
+        && request.body.credentialFingerprint === undefined
+        && request.body.sourceProviderAccountId === undefined;
+      if (!isProviderAccountUsageSnapshotIntakeAccepted(result, acceptsLocalObservation)) {
         logger.warn('[CONTROL SERVER] Provider account usage snapshot canonical intake failed', {
           sessionId: request.body.sessionId,
           observation: result,
