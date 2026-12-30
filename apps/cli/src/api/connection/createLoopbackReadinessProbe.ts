@@ -16,7 +16,7 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
-import { fetchHomeConnectionObservation, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createHomeConnectionObservationFetch, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 /** A Home that is down for a moment or limits its requests can name when to come back. */
 function isHomeRetryLaterStatus(status: number | undefined): boolean {
@@ -92,6 +92,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
   const probe = async (): Promise<ReadinessProbeResult> => {
     try {
       params.signal?.throwIfAborted();
+      const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true, { readMissingCertificateOnFirstConnection: true });
       const snapshot = await observeServerFeaturesSnapshot({
         serverUrl,
         projection: 'public',

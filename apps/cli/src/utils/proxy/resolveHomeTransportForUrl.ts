@@ -1,4 +1,6 @@
+import { get as httpsGet } from 'node:https';
 import { isIP } from 'node:net';
+import { checkServerIdentity, type TLSSocket } from 'node:tls';
 import { satisfies } from 'semver';
 import type { CreateHappierSocketParams } from '@happier-dev/sync-client';
 import { getOrganizationPolicyClientCertificateSelector } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -302,7 +304,13 @@ export function closeIdleHomeConnections(targetUrl: string): void {
   retireHomeFetchRoute(target.origin);
 }
 
-async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckManaged: boolean, fresh = false) {
+async function fetchWithSelectedHomeTransport(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+  recheckManaged: boolean,
+  observation?: 'fresh' | 'initial_readiness',
+) {
+  const fresh = observation !== undefined;
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const authorization = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization');
@@ -322,7 +330,10 @@ async function fetchWithSelectedHomeTransport(input: string | URL | Request, ini
     if ('managed' in transport) return transport.fetch(input, init);
     return transport.fetch(input, init, fresh);
   }
-  const createTransport = () => resolveHomeTransportForUrl({ targetUrl: url, env: process.env, resolution });
+  const createTransport = () => resolveHomeTransportForUrl({
+    targetUrl: url, env: process.env, resolution,
+    readMissingCertificate: observation === 'initial_readiness',
+  });
   if (origin && routeKey && !fresh && !route) {
     route = { key: routeKey, transport: createTransport() };
     activeFetchRoutes.set(origin, route);
@@ -343,8 +354,17 @@ export const fetchWithConfiguredHomeTransport: typeof fetch = (input, init) => f
 export const fetchWithRecheckedHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, true);
 
 /** A new connection must be verified even if the global Fetch pool has idle sockets from before a pause. */
-export function createHomeConnectionObservationFetch(recheckManaged: boolean): typeof fetch {
-  return (input, init) => fetchWithSelectedHomeTransport(input, init, recheckManaged, true);
+export function createHomeConnectionObservationFetch(
+  recheckManaged: boolean,
+  options: Readonly<{ readMissingCertificateOnFirstConnection?: true }> = {},
+): typeof fetch {
+  // The redirect executor calls this Fetch again for each hop, even redirects back to the same URL.
+  let readMissingCertificate = options.readMissingCertificateOnFirstConnection;
+  return (input, init) => {
+    const observation = readMissingCertificate ? 'initial_readiness' : 'fresh';
+    readMissingCertificate = undefined;
+    return fetchWithSelectedHomeTransport(input, init, recheckManaged, observation);
+  };
 }
 
 export const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true);
@@ -377,11 +397,36 @@ export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTr
   };
 }
 
+function diagnoseBunMissingClientCertificate(
+  url: URL, fingerprint256: string, signal: AbortSignal,
+): Promise<HomeClientCertificateUnavailableError | undefined> {
+  return new Promise(resolve => {
+    let matchedPeer = false;
+    let authorized = false;
+    httpsGet(url, {
+      method: 'HEAD', agent: false, signal, rejectUnauthorized: true,
+      // Native Fetch already verified its peer. The diagnostic only speaks for that same certificate.
+      checkServerIdentity(host, certificate) {
+        const error = checkServerIdentity(host, certificate)
+          ?? (certificate.fingerprint256 === fingerprint256 ? undefined : new Error('The Home TLS peer changed.'));
+        matchedPeer = !error;
+        return error;
+      },
+    }, response => {
+      response.resume();
+      resolve(undefined);
+    }).on('socket', socket => socket.once('secureConnect', () => {
+      authorized = matchedPeer && (socket as TLSSocket).authorized;
+    })).on('error', error => resolve(authorized ? readProtectedHomeConnectionFailure(error, false) : undefined));
+  });
+}
+
 export function resolveHomeTransportForUrl(params: Readonly<{
   targetUrl: string | URL;
   env: NodeJS.ProcessEnv;
   certificate?: BoundIdentity;
   resolution?: ReturnType<typeof resolveProxyForUrl>;
+  readMissingCertificate?: boolean;
 }>) {
   const target = new URL(params.targetUrl);
   if (target.protocol === 'wss:') target.protocol = 'https:';
@@ -403,9 +448,20 @@ export function resolveHomeTransportForUrl(params: Readonly<{
     : undefined;
 
   let dispatcherPromise: ReturnType<typeof createFetchDispatcher> | undefined;
-  function createFetchDispatcher() {
+  function createFetchDispatcher(verifiedErrors?: WeakSet<Error>) {
     return loadUndici().then(undici => {
       const { Agent, Pool, ProxyAgent, buildConnector } = undici;
+      if (verifiedErrors) {
+        const connect = buildConnector({});
+        return { undici, dispatcher: new Agent({ connect(destination, callback) {
+          connect(destination, (...result) => {
+            const [error, socket] = result;
+            // Undici returns a TLS socket here only after its secureConnect event.
+            if (!error && (socket as TLSSocket).authorized) socket.prependListener('error', cause => verifiedErrors.add(cause));
+            callback(...result);
+          });
+        } }) };
+      }
       if (resolution.mode !== 'proxy') return { undici, dispatcher: new Agent({ connect: targetTls }) };
       const { proxy, authorization } = resolveConnectProxyCredentials(resolution.proxyUrl);
       const needsIpConnector = proxy.protocol === 'https:' && isIP(proxy.hostname.replace(/^\[|\]$/gu, '')) !== 0;
@@ -451,19 +507,33 @@ export function resolveHomeTransportForUrl(params: Readonly<{
       const direct = resolution.mode !== 'proxy';
       if (!targetTls && resolution.mode === 'none' && !fresh) return fetch(input, init);
       const redirect = init?.redirect === 'error' ? 'error' : 'manual';
+      const observeMissingCertificate = params.readMissingCertificate && !certificate && target.protocol === 'https:'
+        && (resolution.mode === 'bypass' || (resolution.mode === 'none' && !resolution.invalidProxyConfiguration));
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const bun = typeof process.versions.bun === 'string';
+      const verifiedErrors = observeMissingCertificate && !bun ? new WeakSet<Error>() : undefined;
+      let verifiedBunPeer: string | undefined;
       try {
-        const bun = typeof process.versions.bun === 'string';
         if (bun && direct) {
           return await fetch(input, {
             ...init,
-            ...(targetTls ? { redirect, tls: targetTls } : {}),
+            ...(targetTls ? { redirect, tls: targetTls } : observeMissingCertificate ? {
+              redirect,
+              tls: {
+                checkServerIdentity(host: string, peer: Parameters<typeof checkServerIdentity>[1]) {
+                  const error = checkServerIdentity(host, peer);
+                  if (!error) verifiedBunPeer = peer.fingerprint256;
+                  return error;
+                },
+              },
+            } : {}),
             ...(resolution.mode === 'bypass' ? { proxy: false } : {}),
             ...(fresh ? { keepalive: false } : {}),
           } as RequestInit);
         }
         // Node's native fetch can also have an environment proxy. A bypass uses an explicitly direct dispatcher.
         // Start dispatch in this continuation so a retiring route can drain the request.
-        const { undici, dispatcher } = await (fresh ? createFetchDispatcher() : (dispatcherPromise ??= createFetchDispatcher()));
+        const { undici, dispatcher } = await (fresh ? createFetchDispatcher(verifiedErrors) : (dispatcherPromise ??= createFetchDispatcher()));
         try {
           // Node 22 and 24 bring an older undici, whose Fetch takes the package's dispatcher only through this wrapper.
           if (!targetTls && !bun) {
@@ -480,7 +550,20 @@ export function resolveHomeTransportForUrl(params: Readonly<{
           if (fresh) void dispatcher.close().catch(() => process.emitWarning('Failed to release a Home observation connection.'));
         }
       } catch (error) {
-        throw (certificate && readProtectedHomeConnectionFailure(error)) || error;
+        const cause = error instanceof Error ? error.cause : undefined;
+        const nativeError = cause instanceof Error ? cause : error;
+        const refusal = certificate ? readProtectedHomeConnectionFailure(error)
+          : nativeError instanceof Error && verifiedErrors?.has(nativeError) ? readProtectedHomeConnectionFailure(nativeError, false) : undefined;
+        if (refusal) throw refusal;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
+          : error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        if (verifiedBunPeer && code === 'EPROTO' && signal) {
+          signal.throwIfAborted();
+          const diagnostic = await diagnoseBunMissingClientCertificate(requestUrl, verifiedBunPeer, signal).catch(() => undefined);
+          signal.throwIfAborted();
+          if (diagnostic) throw diagnostic;
+        }
+        throw error;
       }
     },
     closeIdle(origin: string) {
