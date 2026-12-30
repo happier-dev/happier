@@ -34,6 +34,8 @@ import { resolveSessionDefaultWorkspaceAddress } from '@/agent/tools/happierTool
 import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
 import { createHappierActionIngressExecutor, refuseSessionPlanConfinement } from '@/agent/permissions/happierActionPermission';
+import { readSessionToolConfinement } from '@/agent/permissions/permissionToolIdentifier';
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
@@ -1167,6 +1169,11 @@ function createHappierMcpToolRuntime(
   });
 
   const toolDeps = {
+    ...(toolSurface === 'agent' && !client.getAgentStartRunCaller ? {
+      isUnlistedTool: (toolName: string, args: unknown) => readSessionToolConfinement(
+        client.getMetadataSnapshot?.(), formatMcpToolWireNameV1('happier', toolName), args,
+      ) === 'denied',
+    } : {}),
     changeTitle: createChangeTitleToolHandler({
       executor,
       surface: toolSurface,

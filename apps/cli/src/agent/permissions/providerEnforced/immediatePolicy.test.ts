@@ -1,7 +1,18 @@
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 import { createHappierActionIngressExecutor } from '../happierActionPermission';
+import { readSessionToolConfinement } from '../permissionToolIdentifier';
 import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, sessionGrantCountsNow } from './immediatePolicy';
 
 it('judges a read-only Run\'s Git reads from the Run\'s own folder when an earlier Session answer covers the shell', () => {
@@ -61,4 +72,71 @@ it.each([['the turn', 'yolo', 'read-only'], ['the message', 'read-only', 'yolo']
     expect(decide(call, {}, 'read-only')).toMatchObject({ decision: 'denied' });
   }
   expect(ran).toEqual([]);
+});
+
+it.each([
+  ['unlisted_tool_denied', 'tool list'],
+  ['workspace_write_denied', 'Workspace writes'],
+] as const)('presents %s at the managed Happier tool instead of leaving the Agent with a native refusal', async (errorCode, explanation) => {
+  const sessionId = 'own-session';
+  const toolName = 'action_execute';
+  const wireName = 'mcp__happier__action_execute';
+  const write = {
+    actionId: 'daemon.filesystem.writeFile',
+    input: { rootPath: '/fixture', path: 'example.txt', content: 'cWE=' },
+  };
+  const unlisted = errorCode === 'unlisted_tool_denied';
+  const metadata = createTestMetadata(unlisted
+    ? { allowedTools: ['mcp__happier__action_spec_get'], unlistedTools: 'deny' }
+    : { work: { sessionRolesV1: { roleId: 'builder', notes: '', overrides: {},
+      sessionRoles: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } } } });
+  const readWorkspaceWrites = () => readSessionWorkspaceWritesV1(metadata);
+  const readConfinement = () => readSessionToolConfinement(metadata, wireName, write);
+  const readMcpToolContext = () => ({ catalog: null, mcpServerIdentities: {}, hasManagedHappierMcp: true as const });
+  const session = { readConfinement, readWorkspaceWrites, isTitleDenied: () => false, isAlwaysAutoApproved: () => false,
+    acceptsListedToolApproval: false, readCallerSession: () => ({ sessionId, serverId: 'fixture-home' }) };
+  const decide = (context?: Parameters<typeof resolveImmediateToolPermission>[0]['context']) => resolveImmediateToolPermission({
+    toolName: wireName, toolInput: write, context, session,
+    facts: readToolPermissionFacts({ toolName: wireName, currentMode: 'yolo', context, readMcpToolContext }),
+  });
+  expect(decide()).toMatchObject({ decision: 'approved' });
+  expect(decide({ requireExplicitApproval: 'provider' })).toMatchObject({ decision: 'denied', reasonCode: errorCode });
+  expect(decide({ runToolPolicy: prepareRunToolPolicy({ permissionMode: 'yolo' }) })).toMatchObject({ decision: 'denied' });
+
+  const daemon = unlisted ? null : await createSessionDaemonAuthorityFixture({
+    sessionId,
+    agentStartPolicy: accountSettingsParse({}),
+    execute: (operation, signal) => createActionExecutor({
+      ...createCliActionDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null }),
+      filesystemActionExecute: async () => { throw new Error('A refused write must not reach the filesystem.'); },
+    }).execute(operation.actionId, operation.input, {
+      surface: 'agent', authority: 'account_automation', workspaceWrites: readWorkspaceWrites(),
+      actionCaller: operation.witness.agentStartCaller, signal,
+    }),
+  });
+  const rpcHandlerManager = new RpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId, encryptionMode: 'plain' });
+  const runtime = createHappierMcpServer({ sessionId, rpcHandlerManager, updateMetadata() {},
+    getServerBinding: () => ({ serverId: 'fixture-home', serverUrl: 'https://fixture.test' }),
+    getMetadataSnapshot: () => metadata, getPermissionMode: () => 'yolo', getCurrentWorkspaceWrites: readWorkspaceWrites,
+    getActiveTurnAdmissionWitness: () => ({ turnId: 'turn', inputId: 'message', userMessageSeq: 1, userMessageSeqs: [1],
+      agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'yolo' }),
+  }, { credentials: null, authorityScope: 'session' });
+  const client = new Client({ name: 'native-permission-client', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await runtime.mcp.connect(serverTransport);
+    await client.connect(clientTransport);
+    const result = await client.callTool({ name: toolName, arguments: write });
+    expect(result).toMatchObject({ isError: true, content: [{ type: 'text',
+      text: expect.stringContaining(errorCode) }] });
+    expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining(explanation) }]);
+    if (unlisted) {
+      await expect(client.callTool({ name: 'action_spec_get', arguments: { id: 'action.spec.get' } })).resolves
+        .toMatchObject({ isError: false });
+    }
+  } finally {
+    await client.close();
+    await runtime.mcp.close();
+    await daemon?.close();
+  }
 });

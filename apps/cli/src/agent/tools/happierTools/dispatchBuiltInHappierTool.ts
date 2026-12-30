@@ -58,6 +58,7 @@ type DispatchDeps = Readonly<{
     | null
   >;
   isActionEnabled?: (id: ActionId) => boolean;
+  isUnlistedTool?: (toolName: string, args: unknown) => boolean;
 }>;
 
 function getExecutionRunStartEquivalentActionId(args: unknown): ActionId | null {
@@ -130,6 +131,9 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
   requiredDirectActionIds?: readonly ActionId[];
   deps: DispatchDeps;
 }> & DispatchExecutionOptions): Promise<HappierBuiltInToolDispatchResult> {
+  if (params.deps.isUnlistedTool?.(params.toolName, params.args)) {
+    return err('unlisted_tool_denied', `The tool ${params.toolName} isn't in this Agent's tool list.`);
+  }
   const isActionEnabled = params.deps.isActionEnabled ?? (() => true);
   const surface = params.surface ?? 'agent';
   const readActionsSettings = () => params.getActionsSettings?.() ?? params.actionsSettings ?? null;

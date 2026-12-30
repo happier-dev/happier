@@ -31,7 +31,7 @@ import { configuration } from '@/configuration';
 import type { ApiSessionClient } from "@/api/session/sessionClient";
 import { AgentState } from "@/api/types";
 import { updateAgentStateBestEffort as updateAgentStateBestEffortShared } from "@/api/session/sessionWritesBestEffort";
-import { isToolAllowedForSession, makeToolIdentifier } from './permissionToolIdentifier';
+import { isToolAllowedForSession, makeToolIdentifier, readSessionToolConfinement } from './permissionToolIdentifier';
 import {
     applyCompletedRequestApprovalsToAllowlist,
     recordApprovedPermissionAnswer,
@@ -4565,9 +4565,7 @@ export abstract class BasePermissionHandler {
     }
 
     protected readSessionToolConfinement(toolName: string, input: unknown): 'listed' | 'denied' | undefined {
-        const metadata = this.session.getMetadataSnapshot?.();
-        if (metadata?.unlistedTools !== 'deny') return undefined;
-        return isToolAllowedForSession(metadata.allowedTools ?? [], toolName, input) ? 'listed' : 'denied';
+        return readSessionToolConfinement(this.session.getMetadataSnapshot?.(), toolName, input);
     }
 
     protected isAllowedBySessionToolPolicy(toolName: string, input: unknown): boolean {

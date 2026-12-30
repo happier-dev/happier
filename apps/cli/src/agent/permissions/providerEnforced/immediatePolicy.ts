@@ -12,8 +12,9 @@ import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAge
 
 import type { AcpPermissionCallContext, AcpPermissionCausalAuthority } from '@/agent/acp/permissions/acpPermissionHandler';
 import type { ExecutionRunPermissionInteractionMode, ExecutionRunPermissionInteractionRequestKind } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
-import { resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
+import { resolveHappierActionInvocation, resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import type { PermissionMode } from '@/api/types';
+import { MCP_WATCH_TOOL_NAME } from '@/mcp/resources/watchSubscriptions';
 import { isManagedMcpTransportTool, isMcpToolOutsideCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 
 import { applyAllowedToolsToAllowlist } from '../applyPermissionAllowlistUpdates';
@@ -213,17 +214,27 @@ export function resolveImmediateToolPermission(input: Readonly<{
   }
   if (!mcpTool && selectedTool?.appVisibility !== undefined) return native(deny(MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1));
 
+  // The Session's mounted tools can return a typed refusal where the Agent reads the tool result.
+  const canForwardHappierTool = () => session && !run && !context?.requireExplicitApproval && !selectedTool
+    && mcpContext?.hasManagedHappierMcp && toolName.startsWith(formatMcpToolWireNameV1('happier', ''));
+  const forwardHappierTool = () => native({ decision: 'approved' }, 'managed_mcp_transport');
   const listed = run?.isListed(toolName, toolInput);
   const primaryListed = detachedRun && detachedRun !== run ? detachedRun.isListed(toolName, toolInput) : listed;
   const confinement = session?.readConfinement();
   if (confinement === 'denied' || (run?.unlistedTools === 'deny' && !listed)
     || (detachedRun?.unlistedTools === 'deny' && !primaryListed)) {
-    return native(session || hostWorkspaceEffect ? deny('unlisted_tool_denied') : { decision: 'denied' });
+    const forwarded = canForwardHappierTool() && toolName !== formatMcpToolWireNameV1('happier', MCP_WATCH_TOOL_NAME)
+      ? forwardHappierTool() : null;
+    return forwarded
+      ?? native(session || hostWorkspaceEffect ? deny('unlisted_tool_denied') : { decision: 'denied' });
   }
   const cwd = run?.cwd ?? detachedRun?.cwd ?? readHostedSessionScope()?.workingDirectory;
   const workspaceWrites = run?.workspaceWrites === 'deny' || detachedRun?.workspaceWrites === 'deny'
     ? 'deny' : session?.readWorkspaceWrites();
   if (isWorkspaceWriteDeniedByRole({ workspaceWrites, toolName, toolInput, cwd, mcpEffectClass: mcpTool?.decision.effectClass })) {
+    const forwarded = canForwardHappierTool() && resolveHappierActionInvocation({ toolName, input: toolInput })
+      ? forwardHappierTool() : null;
+    if (forwarded) return forwarded;
     return native(session || hostWorkspaceEffect ? deny('workspace_write_denied') : { decision: 'denied' });
   }
   if (session?.isTitleDenied()) return native(deny('session_title_updates_disabled'));
@@ -250,13 +261,8 @@ export function resolveImmediateToolPermission(input: Readonly<{
     return native({ decision: isSharedPermissionSafeToolName(toolName) ? 'approved' : 'denied' });
   }
   if (action.decision) {
-    if (session && !run && action.decision === 'denied'
-      && facts.effective.authority === 'admittedSessionInputV1' && !context?.requireExplicitApproval
-      && toolName.startsWith(formatMcpToolWireNameV1('happier', ''))
-      && mcpContext?.hasManagedHappierMcp && !selectedTool) {
-      // The Action ingress refuses this call and says why; an Agent's own refusal often only says that a person
-      // rejected it. It knows the turn's mode only from an admitted authority, and a Run's limits not at all.
-      return native({ decision: 'approved' }, 'managed_mcp_transport');
+    if (action.decision === 'denied' && facts.effective.authority === 'admittedSessionInputV1' && canForwardHappierTool()) {
+      return forwardHappierTool();
     }
     const { actionId: _actionId, ...decision } = action;
     return native(decision, action);

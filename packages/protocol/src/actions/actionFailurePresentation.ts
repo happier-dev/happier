@@ -83,6 +83,9 @@ export function projectActionFailureForAgentV1(
   const presentation = readActionFailurePresentationV1(failure.errorCode, failure.details);
   if (!presentation) {
     if (failure.error !== failure.errorCode) return failure;
+    if (failure.errorCode === 'workspace_write_denied') {
+      return { ...failure, error: 'Workspace writes are disabled for this request.' };
+    }
     if (failure.errorCode === 'broker_signer_unavailable') {
       return { ...failure, error: DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 };
     }
