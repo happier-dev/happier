@@ -206,6 +206,21 @@ describe('apiArtifacts retry modes', () => {
         await expect(fetchArtifactRevisions({ token: 'captured-token' }, 'artifact-id', { request })).rejects.toThrow();
     });
 
+    it.each([
+        { answer: 'the version is missing', body: { error: 'Artifact not found' } },
+        { answer: 'the route is unknown', body: { error: 'Not found', path: '/v1/artifacts/document/revisions/7', method: 'GET' } },
+    ])('reads one exact version without loading the history when $answer', async ({ body }) => {
+        const { fetchArtifactBodyRevision } = await import('./apiArtifacts');
+        const paths: string[] = [];
+        const request: ServerFetch = async path => {
+            paths.push(path);
+            return path.endsWith('/revisions/7') ? Response.json(body, { status: 404 })
+                : Response.json({ revisions: [{ bodyVersion: 7, body: 'retained-body', createdAt: 100, sizeBytes: 42 }], retentionCount: 10 });
+        };
+        await expect(fetchArtifactBodyRevision({ token: 'captured-token' }, 'document', 7, { request })).resolves.toBeNull();
+        expect(paths).toEqual(['/v1/artifacts/document/revisions/7']);
+    });
+
     it.each(['artifact_access_forbidden', 'artifact_data_key_changed'] as const)('preserves the denied inventory code %s for the owning remedy', async code => {
         const { fetchArtifactListPage } = await import('./apiArtifacts');
         const readTransport = await capturedArtifactRead(async () => Response.json({ error: code }, { status: 403 }));

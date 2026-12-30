@@ -50,7 +50,6 @@ describe('decryptArtifactListItem (artifact headers)', () => {
         return response;
       }
       if (path.endsWith('/revisions/1')) {
-        if (home === 'legacy') return Response.json({ error: 'Not found', method: 'GET', path }, { status: 404 });
         if (home === 'missing') return Response.json({ error: 'artifact_not_found' }, { status: 404 });
         const response = Response.json(selected);
         reads.selectedBytes += (await response.clone().arrayBuffer()).byteLength;
@@ -109,7 +108,7 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     home = 'legacy';
     await undo();
     expect(updated).toMatchObject([{ body: 'Earlier', bodyVersion: 3, seq: 14, updatedAt: 12345 }]);
-    expect(reads).toEqual({ inventoryBytes, selectedBytes: 0, postWrite: 1 });
+    expect(reads).toEqual({ inventoryBytes: 0, selectedBytes: Buffer.byteLength(JSON.stringify(selected)), postWrite: 1 });
   });
   it.each(['plain', 'e2ee'] as const)('opens unknown stored %s envelope fields on current and socket reads and rejects substitution', async mode => {
     const artifactId = '11111111-1111-4111-8111-111111111111';
