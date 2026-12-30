@@ -206,6 +206,16 @@ export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
   )
     return true;
 
+  // The large job specimen draws its picture from fixture Tasks with inert presses, no account or
+  // machine data. Exact dev/debug route only.
+  if (
+    isDevRouteEnabled() &&
+    first === 'dev' &&
+    normalized[1] === 'big-job' &&
+    normalized.length === 2
+  )
+    return true;
+
   // The native approvals specimen draws the real approval card and answered line with fixture
   // requests and an inert responder, no account or machine data. Exact dev/debug route only.
   if (

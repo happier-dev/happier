@@ -19,11 +19,17 @@ import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/t
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRelease.js';
 
+import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
+import { TriageJobStory } from './job/useJobStory.js';
 import type {
   TriageEditTaskPlacementV1,
   TriageTaskRelationChapterV1,
 } from './taskFields.js';
 
+const NO_REFRESH: TriageDetailRefresh = async () => {};
+const NO_ACTIONS: React.ComponentProps<typeof TriageJobStory>['configuredActions'] = Object.freeze({
+  actions: [], resolveForExecution: async () => ({ status: 'unavailable' as const }),
+});
 export const TRIAGE_TASK_STORY_TEST_ID_V1 = 'triage-task-story';
 export const TRIAGE_TASK_ACTIVITY_TEST_ID_V1 = 'triage-task-activity';
 export const TRIAGE_TASK_REVIEW_TEST_ID_V1 = 'triage-task-review';
@@ -47,16 +53,42 @@ export function TriageTaskStory(
     review?: InternalTaskDetailDataV1 | null;
     /** The positive fact that released this Task's claim (its Run ended or its Machine went offline); `null` while held. */
     claimRelease?: TriageTaskClaimReleaseReasonV1 | null;
+    /** The connection this Task is read through: a Happier Task with Tasks inside opens as a job through it. */
+    sourceInstanceId?: string;
+    /** The Task stands inside another one. */
+    hasParent?: boolean;
+    /** The configured actions a job's start offers. */
+    configuredActions?: React.ComponentProps<typeof TriageJobStory>['configuredActions'];
+    /** Reads the open Task again after one of its Sub-tasks changed. */
+    onApplied?: TriageDetailRefresh;
   }>,
 ): React.ReactElement {
+  const { entryRef, sourceInstanceId } = props;
+  if (entryRef === undefined || sourceInstanceId === undefined || !isInternalTaskReferenceV1(entryRef)) return <TaskStoryBody {...props} job={null} />;
+  return (
+    <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} hasChildren={props.task.relations.subTasks !== null} hasParent={props.hasParent === true}
+      canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH} configuredActions={props.configuredActions ?? NO_ACTIONS}>
+      {job => <TaskStoryBody {...props} job={job} />}
+    </TriageJobStory>
+  );
+}
+
+function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Readonly<{
+  job: Parameters<React.ComponentProps<typeof TriageJobStory>['children']>[0];
+}>): React.ReactElement {
   const text = usePluginTranslation();
-  const { task } = props;
+  const { task, job } = props;
   const relations: Array<readonly [string, TriageTaskRelationChapterV1]> = [];
   if (task.relations.blockedBy !== null) {
     relations.push(['blockedBy', task.relations.blockedBy]);
   }
+  if (job?.then != null) {
+    relations.push(['then', { title: text('plugins.triage.tasks.job.then', 'Then can start'), list: () => <>{job.then}</> }]);
+  }
   if (task.relations.subTasks !== null) {
     relations.push(['subTasks', task.relations.subTasks]);
+  } else if (job?.subTasks != null) {
+    relations.push(['subTasks', { title: text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks'), list: () => <>{job.subTasks}</> }]);
   }
   const agent = props.renderAgentStep();
   // Ready for review (work-loop R3 detail:A): the agent's finished report leads the story, and completing the task is
@@ -100,11 +132,11 @@ export function TriageTaskStory(
       <Step
         testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:${id}`}
         title={chapter.title}
-        {...(chapter.summary === undefined ? {} : {
+        {...(chapter.summary === undefined || (id === 'subTasks' && job?.subTasks != null) ? {} : {
           trailing: <Text variant="meta" tone="secondary" value={chapter.summary} />,
         })}
       >
-        {chapter.list('chapter')}
+        {id === 'subTasks' && job?.subTasks != null ? job.subTasks : chapter.list('chapter')}
       </Step>
     )] as const),
     ...(props.entryRef === undefined || !isInternalTaskReferenceV1(props.entryRef) ? [] : [['activity', (
@@ -119,8 +151,10 @@ export function TriageTaskStory(
   ];
   return (
     <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
+      {job?.path}
       {released}
       {hero}
+      {job?.top}
       {/* A hairline between sections, each section header the shared heading rhythm away from it (16 above, 4 over
           its body; round 2, owner 2026-12-01). */}
       <Stack gap="none">

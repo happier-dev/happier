@@ -110,6 +110,7 @@ import { HappierText } from '../presentation/text/Text.js';
 import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, useHappierRowTextGrowth } from '../presentation/text/hostFontScale.js';
 import { useHappierLayoutTextAlign } from '../presentation/text/layoutTextAlign.js';
 import { CollectionCards, CollectionGroupActionButton, readCollectionLineHeight } from './CollectionCards.js';
+import { buildCollectionFlowMap, CollectionFlow, projectCollectionFlow, type CollectionFlowOptions } from './CollectionFlow.js';
 import { Dropdown } from './Overlay.js';
 import { HappierSkeletonRows, HappierSkeletonTitle } from '../presentation/feedback/Skeleton.js';
 import { HappierListSection } from '../presentation/collection/List.js';
@@ -631,13 +632,15 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    */
   titleKind?: 'page' | 'section';
   /**
-   * How the Collection rests; `table` becomes the list beside a detail and on narrow screens. `board` and `grid`
-   * keep their cards and open the detail in the page's details pane (pushed where there is none). The caller owns the
+   * How the Collection rests; `table` becomes the list beside a detail and on narrow screens. `board`, `grid` and
+   * `flow` open the detail in the page's details pane (pushed where there is none). The caller owns the
    * choice (and remembers it); switching keeps the model, the open item and its mounted detail.
    */
   presentation?: HappierCollectionPresentation;
   /** An explicit domain projection; omitted keeps the responsive column pager. */
   boardLayout?: 'columns' | 'stacked';
+  /** Map placement, dependencies and controls for `presentation: 'flow'`. Node ids are the Collection's item keys. */
+  flow?: CollectionFlowOptions<Item>;
   detail?: HappierCollectionDetailContainer;
   /**
    * A logical automatic landing previews only beside the list in the page, never as a narrow push and never in the
@@ -2846,7 +2849,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // column; the row itself owns the radio role, its checked state and the keyboard. A grid card already marks
   // the chosen card with its ring (a visual picker's one mark), so it keeps its own glyph: a radio beside the
   // ring says the same fact twice.
-  const ringMarksChoice = props.presentation === 'grid';
+  const ringMarksChoice = props.presentation === 'grid' || props.presentation === 'flow';
   // The person's Columns choice picks and orders the fields once, here; the table, the list's end columns and the
   // byline then draw the chosen fields unchanged, and the width owner still decides which of them fit.
   const { fields: shownFields, pinnedKeys, hiddenKeys: hiddenColumnKeys } = useCollectionShownFields(props.anatomy.fields, props.columns);
@@ -3293,17 +3296,22 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
 
   // ---- the rows each geometry draws: open branches in a nested presentation, owners otherwise ----
   const openBranches = model.openBranches;
-  const nestedRows = tree !== null && (rowGeometry === 'table' || props.responsiveBranches === true);
+  const nestedRows = tree !== null && presentation !== 'flow' && (rowGeometry === 'table' || props.responsiveBranches === true);
   const collapsedGroups = cards ? undefined : props.collapsedGroups;
   const drawnSections = useMemo<readonly HappierCollectionSection<Item>[]>(() => model.sections.map((section) => {
     if (section.group !== null && collapsedGroups?.has(section.group.key) === true) return { ...section, items: [] };
-    return tree === null ? section : {
+    return tree === null || presentation === 'flow' ? section : {
       ...section,
       items: section.items.filter((item) => (nestedRows
         ? resolveHappierCollectionTreeShown(tree, openBranches, model.keyOf(item))
         : (tree.get(model.keyOf(item))?.depth ?? 0) === 0)),
     };
-  }), [collapsedGroups, model.keyOf, model.sections, nestedRows, openBranches, tree]);
+  }), [collapsedGroups, model.keyOf, model.sections, nestedRows, openBranches, presentation, tree]);
+  const flowMap = useMemo(() => presentation === 'flow'
+    ? buildCollectionFlowMap(drawnSections, model.keyOf, anatomy.title, props.flow?.nodeForItem) : null,
+  [anatomy.title, drawnSections, model.keyOf, presentation, props.flow?.nodeForItem]);
+  const flowProjection = useMemo(() => flowMap === null ? null : projectCollectionFlow(flowMap, props.flow?.openGroupIds),
+    [flowMap, props.flow?.openGroupIds]);
   const drawnItemByKey = useMemo(() => {
     if (!expandable) return null;
     const byKey = new Map<string, Item>();
@@ -3650,13 +3658,26 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   }
   const multipleStore = authorMultiple?.store ?? null;
   const multipleSnapshot = useListMultiSelectionStoreSnapshot(multipleStore);
-  const navigationKeys = useMemo(() => drawnSections.flatMap(section => section.items)
-    .filter(item => props.selection?.isItemActivatable?.(item) !== false && singleChoice?.isItemSelectable?.(item) !== false).map(model.keyOf), [drawnSections, model.keyOf, props.selection?.isItemActivatable, singleChoice?.isItemSelectable]);
+  const navigationKeys = useMemo(() => {
+    if (flowMap !== null && flowProjection !== null) {
+      return flowMap.nodes.filter(node => flowProjection.visibleNodeIds.has(node.nodeId)
+        && props.selection?.isItemActivatable?.(node.item) !== false
+        && (node.group || singleChoice?.isItemSelectable?.(node.item) !== false)).map(node => node.nodeId);
+    }
+    return drawnSections.flatMap(section => section.items)
+      .filter(item => props.selection?.isItemActivatable?.(item) !== false && singleChoice?.isItemSelectable?.(item) !== false).map(model.keyOf);
+  }, [drawnSections, flowMap, flowProjection, model.keyOf, props.selection?.isItemActivatable, singleChoice?.isItemSelectable]);
   // The bulk-selection inventory exists only for its consumer, the selection store (and the selection mode it drives):
   // a Collection without one (Store Discover, DBW Tables) reads no keys for it on a drawn-content recompute.
-  const selectableKeys = useMemo(() => multipleStore === null ? NO_CELLS : drawnSections.flatMap(section => section.items)
-    .filter(item => authorMultiple?.isItemSelectable?.(item) !== false).map(model.keyOf),
-  [authorMultiple?.isItemSelectable, drawnSections, model.keyOf, multipleStore]);
+  const selectableKeys = useMemo(() => {
+    if (multipleStore === null) return NO_CELLS;
+    if (flowMap !== null) {
+      return flowMap.nodes.filter(node => !node.group && authorMultiple?.isItemSelectable?.(node.item) !== false).map(node => node.nodeId);
+    }
+    return drawnSections.flatMap(section => section.items).filter(item => authorMultiple?.isItemSelectable?.(item) !== false).map(model.keyOf);
+  }, [authorMultiple?.isItemSelectable, drawnSections, flowMap, model.keyOf, multipleStore]);
+  const visibleSelectableKeys = useMemo(() => flowProjection === null ? selectableKeys
+    : selectableKeys.filter(key => flowProjection.visibleNodeIds.has(key)), [flowProjection, selectableKeys]);
   // Right opens a closed parent or enters an open one; Left closes an open parent or returns to its parent.
   const treeNodes = useMemo<readonly HappierTreeNode[] | null>(() => (!nestedRows || tree === null ? null
     : drawnSections.flatMap(section => section.items).map((item): HappierTreeNode => {
@@ -3680,8 +3701,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   useEffect(() => {
     // One inventory for author and model stores across all presentations.
     // Retention preserves hidden rows, never overrides a present row's exclusion.
-    multipleStore?.setVisibleRows({ visibleOrderedKeys: selectableKeys, eligibleKeys });
-  }, [eligibleKeys, multipleStore, selectableKeys]);
+    multipleStore?.setVisibleRows({ visibleOrderedKeys: visibleSelectableKeys, eligibleKeys });
+  }, [eligibleKeys, multipleStore, visibleSelectableKeys]);
   // The landing detail is only a preview. Leave the row available for explicit activation.
   const navigationSelectedKey = props.detailOpenIntent === 'landing' ? null : openKey;
   const selectedKey = singleChoice === undefined ? navigationSelectedKey : singleChoice.value;
@@ -4141,7 +4162,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     ['J', 'K', translate('happier.plugin-ui.collection.hint.cards', 'cards')],
     ['↵', hint.open],
     ['esc', hint.close],
-  ] : presentation === 'grid' ? [
+  ] : presentation === 'grid' || presentation === 'flow' ? [
     ['←', '→', '↑', '↓', hint.move],
     ['↵', hint.open],
     ['esc', hint.close],
@@ -4463,7 +4484,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               )}
               {loadingNotice ? (
                 <SurfaceState kind="unavailable" size="line" title={loadingNotice.sentence} />
-              ) : cards && presentation === 'board' && loadingFirstWindow ? (
+              ) : (presentation === 'board' || presentation === 'flow') && loadingFirstWindow ? (
                 // A board that is still reading stands in the same skeleton rows as the table: nothing is
                 // known yet about its columns, and "empty" would be a lie.
                 <CollectionSkeletonRows
@@ -4474,6 +4495,30 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                   glyph={anatomy.loadingGlyph !== false}
                   {...(props.testID === undefined ? {} : { testID: props.testID })}
                 />
+              ) : flowMap !== null ? (
+                <>
+                  {rowsReleased ? (
+                    <CollectionFlow<Item>
+                      map={flowMap}
+                      options={props.flow}
+                      model={model}
+                      anatomy={anatomy}
+                      accessibilityLabel={props.accessibilityLabel}
+                      selectedKey={selectedKey ?? null}
+                      onFocusedKeyChange={onFocusedKeyChange}
+                      tabStopKey={tabStopKey}
+                      navigationKeys={navigationKeys}
+                      navigationKeyIndexByKey={navigationKeyIndexByKey}
+                      single={singleChoice}
+                      multipleStore={multipleStore}
+                      useRowItem={props.useRowItem}
+                      empty={hasRows ? null : props.empty}
+                      {...(props.testID === undefined ? {} : { testID: props.testID })}
+                    />
+                  ) : null}
+                  {pageSections ? null : props.footer}
+                  {footerLine}
+                </>
               ) : cards ? (
                 <>
                   <CollectionCards<Item>

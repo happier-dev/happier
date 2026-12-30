@@ -28,6 +28,8 @@ const MARK_MAX = 24;
 const COLUMN_MAX = 9;
 /** An empty or tiny group still has room for its name. */
 const GROUP_COLUMNS_MIN = 3;
+/** With what its label takes from the gap beside it, the room of an ordinary name ("Understand"). */
+const GROUP_NAME_PX = 72;
 const ROW_GAP = 2.5;
 const ROW_MARK_MAX = 11.5;
 const ROW_MARK_MIN = 7;
@@ -76,6 +78,17 @@ export function layoutPiecePictureMini(marks: readonly PiecePictureMark[]): Omit
   }))) };
 }
 
+/** The size of one column when no group is narrower than `room`: the wide groups give what the short ones lack. */
+function fitColumn(units: readonly number[], available: number, room: number, largest: number): number {
+  let wide = units;
+  for (;;) {
+    const unit = Math.min(largest, (available - room * (units.length - wide.length)) / Math.max(1, wide.reduce((sum, count) => sum + count, 0)));
+    const next = wide.filter(count => count * unit >= room);
+    if (next.length === wide.length || next.length === 0) return unit;
+    wide = next;
+  }
+}
+
 /** Wide: every group stands on its own ground, side by side, columns growing upwards. */
 export function layoutPiecePicture(groups: readonly Group[], width: number, openKey?: string): PiecePictureLayout {
   const columns = groups.map(group => stackPieceColumns(group.marks));
@@ -85,7 +98,9 @@ export function layoutPiecePicture(groups: readonly Group[], width: number, open
   const available = width - groupGap * Math.max(0, groups.length - 1);
   // The opened group grows out of the others' room; without one every mark has the same size.
   const largest = openKey === undefined ? MARK_MAX : OPEN_MARK_MAX;
-  const unit = Math.min((largest + GAP) / (openKey === undefined ? 1 : OPEN_WEIGHT), available / Math.max(1, units.reduce((sum, count) => sum + count, 0)));
+  // Many groups share the width before their names do: some of it always stays for the large ones.
+  const room = Math.min(GROUP_NAME_PX, available / Math.max(1, groups.length) * 0.87);
+  const unit = fitColumn(units, available, room, (largest + GAP) / (openKey === undefined ? 1 : OPEN_WEIGHT));
   const pitches = groups.map((_group, index) => unit * weight(index));
   // Give up the gap first so dense columns keep room for the mark's outline.
   const gaps = pitches.map(pitch => Math.min(GAP, Math.max(0, pitch - MARK_MIN)));
@@ -95,7 +110,7 @@ export function layoutPiecePicture(groups: readonly Group[], width: number, open
   const spans: PiecePictureSpan[] = [];
   let x = 0;
   columns.forEach((group, index) => {
-    const spanWidth = unit * units[index]!;
+    const spanWidth = Math.max(room, unit * units[index]!);
     const size = sizes[index]!;
     spans.push({ key: groups[index]!.key, x, width: spanWidth, y: 0, height });
     group.forEach((column, at) => column.forEach((mark, row) => boxes.push({

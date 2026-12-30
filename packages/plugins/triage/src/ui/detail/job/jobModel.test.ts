@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
+import type { TaskList } from '../../../internalTasks/source.js';
+import { buildTriageJob } from './jobModel.js';
+
+export const scope = { serverId: 'home', accountId: 'owner' };
+export const ref = (id: string, owner?: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
+export const task = (id: string, fields: Partial<TaskList['todos'][number]> = {}): TaskList['todos'][number] => ({
+  id, title: id, done: false, state: 'unstarted', createdAt: 1, updatedAt: 1, version: 1, readiness: { ready: true }, ...fields,
+});
+export const inventory = (todos: TaskList['todos']): TaskList => ({
+  status: 'ok', scope, todos, undoneOrder: [], completedOrder: [],
+});
+
+describe('Triage job model', () => {
+  it('projects 250 cards across six flagged phases and keeps unrelated card identities after a refresh', () => {
+    const phases = Array.from({ length: 6 }, (_, index) => task('phase-' + index, {
+      group: true, parentId: 'job', ...(index === 1 ? { blockedBy: ['phase-0'] } : {}),
+    }));
+    const rows = Array.from({ length: 250 }, (_, index) => task('piece-' + index, {
+      parentId: 'phase-' + (index % 6), ...(index >= 6 ? { blockedBy: ['piece-' + (index - 6)] } : {}),
+    }));
+    const list = inventory([task('job', { group: true }), ...phases, ...rows, task('ordinary-child', { parentId: 'piece-0' })]);
+    const before = buildTriageJob(list, ref('job'))!;
+    expect(before.phases).toHaveLength(6);
+    expect(before.phases[1]?.after).toEqual([before.phases[0]?.key]);
+    expect(before.pieces).toHaveLength(250);
+    expect(before.pieces[0]).toMatchObject({ childCount: 1, heldCount: 41, column: 0 });
+    const piece = (job: typeof before, id: number) => job.pieces.find(item => item.ref.entryId === 'piece-' + id)!;
+    expect(piece(before, 6)).toMatchObject({ after: [piece(before, 0).key], column: 1 });
+    expect(piece(before, 1).after).toEqual([]);
+    const refreshed = buildTriageJob(inventory(list.todos.map(row => ({ ...row,
+      ...(row.id === 'piece-0' ? { title: 'Revised', version: 2 } : {}),
+    }))), ref('job'), { previous: before })!;
+    expect(piece(refreshed, 0)).not.toBe(piece(before, 0));
+    expect(piece(refreshed, 1)).toBe(piece(before, 1));
+    expect(piece(refreshed, 249)).toBe(piece(before, 249));
+
+    const amended = buildTriageJob(inventory(list.todos.map(row => ({ ...row,
+      ...(row.id === 'piece-6' ? { blockedBy: [], version: 2 } : {}),
+    }))), ref('job'), { previous: refreshed })!;
+    expect(piece(amended, 0).heldCount).toBe(0);
+    expect(piece(amended, 6).column).toBe(0);
+    expect(piece(amended, 1)).toBe(piece(refreshed, 1));
+  });
+
+  it('keeps the saved order while the list arrives newest first, with finished pieces in front', () => {
+    const list = inventory([
+      task('second-b', { parentId: 'second', createdAt: 9 }), task('second-a', { parentId: 'second', createdAt: 8 }),
+      task('second', { parentId: 'job', group: true, createdAt: 3 }),
+      task('finished', { parentId: 'first', createdAt: 5, done: true, state: 'completed' }),
+      task('first-a', { parentId: 'first', createdAt: 4 }), task('first', { parentId: 'job', group: true, createdAt: 2 }),
+      task('job', { group: true }),
+    ]);
+    const job = buildTriageJob({ ...list, undoneOrder: ['job', 'first', 'second', 'first-a', 'second-a', 'second-b'], completedOrder: ['finished'] }, ref('job'))!;
+    expect(job.phases.map(phase => [phase.task?.title, phase.pieces.map(piece => piece.title)])).toEqual([
+      ['first', ['finished', 'first-a']], ['second', ['second-a', 'second-b']],
+    ]);
+  });
+
+  it('uses only authorized membership and keeps owner-qualified edges, counting a diamond once', () => {
+    const shared = { ownerAccountId: 'other', access: 'view' as const };
+    const list = inventory([
+      task('job', shared), task('a', { ...shared, parentId: 'job' }), task('a'),
+      task('b', { ...shared, parentId: 'job', blockedBy: ['a'] }),
+      task('c', { ...shared, parentId: 'job', blockedBy: ['a'] }),
+      task('d', { ...shared, parentId: 'job', blockedBy: ['b', 'c', 'missing', ref('outside', 'third')] }),
+      task('outside', { ownerAccountId: 'third' }),
+      task('hidden-parent-child', shared),
+    ]);
+    const result = buildTriageJob(list, ref('job', 'other'))!;
+    expect(result.complete).toBe(false);
+    expect(result.phases).toHaveLength(1);
+    expect(result.phases[0]?.task).toBeNull();
+    expect(result.pieces[0]).toMatchObject({ ref: ref('a', 'other'), childCount: null, heldCount: 3 });
+    expect(result.pieces[3]).toMatchObject({ column: 2, waitsFor: [
+      { kind: 'unreadable' }, { kind: 'outside', ref: ref('outside', 'third') },
+    ] });
+    expect(buildTriageJob(list, ref('a'))).toBeNull();
+  });
+});

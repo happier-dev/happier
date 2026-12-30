@@ -72,3 +72,15 @@ it('keeps the miniature dimensions and mark size stable when the same pieces cha
   expect(after.height).toBe(before.height);
   expect(after.boxes.map(box => box.size)).toEqual(before.boxes.map(box => box.size));
 });
+
+it('gives a short phase the room of its name out of the large ones, with marks of one size', () => {
+  const steps = [4, 8, 7, 7, 9, 0];
+  const groups = steps.map((count, group) => ({ key: String(group),
+    marks: Array.from({ length: count }, (_, step) => ({ key: `${group}-${step}`, state: 'waiting' as const, step })) }));
+  const layout = layoutPiecePicture(groups, 611);
+  for (const span of layout.spans) expect(span.width).toBeGreaterThanOrEqual(72);
+  expect(new Set(layout.boxes.map(box => box.size.toFixed(3))).size).toBe(1);
+  expectPlaced(layout, groups.flatMap(group => group.marks));
+  const last = layout.spans[layout.spans.length - 1]!;
+  expect(last.x + last.width).toBeLessThanOrEqual(611.001);
+});

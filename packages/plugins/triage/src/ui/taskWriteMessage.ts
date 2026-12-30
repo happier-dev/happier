@@ -25,6 +25,10 @@ export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresent
   let headline: string;
   if (isTaskVersionConflict(result)) {
     headline = text('plugins.triage.tasks.write.versionConflict', 'This task changed while you were editing.');
+  } else if (result.kind === 'refused' && result.reason === 'task_dependency_cycle') {
+    headline = text('plugins.triage.tasks.write.dependencyCycle', 'These Tasks would wait for each other, and none of them could start.');
+  } else if (result.kind === 'refused' && result.reason === 'task_blocker_added_after_start') {
+    headline = text('plugins.triage.tasks.write.blockerAfterStart', 'Work on it has begun, and it goes on. Only what hasn\u2019t begun can wait for something new.');
   } else if (result.kind === 'refused' && result.reason === 'jira/descriptionRequiresJira') {
     headline = text('plugins.triage.tasks.write.jiraRichNotes', 'Edit these Notes in Jira to preserve their formatting.');
   } else if (result.kind === 'uncertain' && context?.transitionObserved === true) {

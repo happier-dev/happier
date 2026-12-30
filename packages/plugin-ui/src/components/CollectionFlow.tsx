@@ -1,0 +1,144 @@
+import { useCallback, useMemo, type ReactElement, type ReactNode } from 'react';
+
+import { parseHappierListMultiSelectionRowSnapshot } from '../presentation/collection/multiSelection.js';
+import type { HappierCollectionSection } from '../presentation/collection/collectionModel.js';
+import type { HappierCollectionModel } from '../presentation/collection/useCollection.js';
+import type { HappierGestureResponderEvent } from '../presentation/portableTypes.js';
+import { HappierWorkMapView, type HappierWorkMapViewProps } from '../presentation/work/WorkMapView.js';
+import { buildHappierWorkMap, type HappierWorkMapNode } from '../presentation/work/workMap.js';
+import { projectWorkMapGraph } from '../presentation/work/workMapGraphLayout.js';
+import type { CollectionAnatomy, CollectionProps } from './Collection.js';
+import { activateListItem, type ListMultiSelectionStore } from './ListMultiSelection.js';
+
+type MapOptions = Pick<HappierWorkMapViewProps<HappierWorkMapNode>,
+  'edges' | 'openGroupIds' | 'onToggleGroup' | 'onConnect' | 'onDisconnect' | 'refuse' | 'removeLabel'>;
+
+export type CollectionFlowOptions<Item> = MapOptions & Readonly<{
+  /** Declare placement by Collection item key. Groups disclose their children in place. */
+  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'parentNodeId' | 'group'>>;
+  /** The quiet note below a phase header or a task's waiting reason at narrow widths. */
+  renderSubtitle?: (item: Item) => ReactNode;
+  /** Content within a group header, such as its miniature picture. */
+  renderDetail?: (item: Item) => ReactNode;
+}>;
+
+const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
+
+export function buildCollectionFlowMap<Item>(
+  sections: readonly HappierCollectionSection<Item>[],
+  keyOf: HappierCollectionModel<Item>['keyOf'],
+  title: CollectionAnatomy<Item>['title'],
+  nodeForItem: CollectionFlowOptions<Item>['nodeForItem'],
+) {
+  return buildHappierWorkMap({
+    relationships: 'authored',
+    nodes: sections.flatMap((section) => section.items.map((item) => {
+      const placement = nodeForItem?.(item);
+      return { ...placement, item, nodeId: keyOf(item), label: title(item), parentNodeId: placement?.parentNodeId ?? null };
+    })),
+  });
+}
+
+type FlowMap<Item> = ReturnType<typeof buildCollectionFlowMap<Item>>;
+type FlowNode<Item> = FlowMap<Item>['nodes'][number];
+
+export function projectCollectionFlow<Item>(map: FlowMap<Item>, openGroupIds: MapOptions['openGroupIds']) {
+  return projectWorkMapGraph(map.nodes, openGroupIds ?? NO_OPEN_GROUPS);
+}
+
+export function CollectionFlow<Item>(props: Readonly<{
+  map: FlowMap<Item>;
+  options?: CollectionFlowOptions<Item>;
+  model: HappierCollectionModel<Item>;
+  anatomy: CollectionAnatomy<Item>;
+  accessibilityLabel: string;
+  selectedKey: string | null;
+  tabStopKey: string | null;
+  navigationKeys: readonly string[];
+  navigationKeyIndexByKey: ReadonlyMap<string, number>;
+  onFocusedKeyChange: (key: string) => void;
+  single: NonNullable<CollectionProps<Item>['selection']>['single'];
+  multipleStore: ListMultiSelectionStore | null;
+  useRowItem: CollectionProps<Item>['useRowItem'];
+  empty?: ReactNode;
+  testID?: string;
+}>): ReactElement {
+  const { anatomy, map, model, multipleStore, onFocusedKeyChange, options, single, useRowItem } = props;
+  const { focusRequest, selectionStore } = model;
+  const { consumeFocusRequest, navigate, open } = model.actions;
+  const setChoice = single?.onValueChange;
+  const choice = single?.value;
+
+  const selection = useMemo(() => multipleStore === null ? undefined : {
+    isSelected: (key: string) => parseHappierListMultiSelectionRowSnapshot(multipleStore.getRowSnapshot(key)).isSelected,
+    subscribe: (key: string, listener: () => void) => multipleStore.subscribeRow?.(key, listener) ?? multipleStore.subscribe(listener),
+  }, [multipleStore]);
+  const observeFocus = useCallback((key: string) => {
+    if (multipleStore !== selectionStore) multipleStore?.setFocusedKey(key);
+    onFocusedKeyChange(key);
+  }, [multipleStore, onFocusedKeyChange, selectionStore]);
+  const choose = useCallback((key: string) => {
+    const node = map.nodesById.get(key);
+    if (key !== choice && node !== undefined && !node.group) setChoice?.(key);
+  }, [choice, map.nodesById, setChoice]);
+  const onOpen = useCallback((node: FlowNode<Item>, event: HappierGestureResponderEvent) => {
+    if (setChoice !== undefined) {
+      observeFocus(node.nodeId);
+      choose(node.nodeId);
+    } else {
+      activateListItem({ key: node.nodeId, event, store: multipleStore, focus: observeFocus, open });
+    }
+  }, [choose, multipleStore, observeFocus, open, setChoice]);
+  const onNodeKeyDown = useCallback((node: FlowNode<Item>, key: string, event: unknown) => {
+    // Let a phase's disclosure handle activation, even in a selectable Collection.
+    if (node.group && (key === 'Enter' || key === ' ' || key === 'Spacebar')) return false;
+    return navigate({
+      key, from: node.nodeId, event, presentation: 'flow', store: multipleStore, eligibleKeys: props.navigationKeys,
+      ...(setChoice === undefined ? {} : { onValueChange: choose }),
+    });
+  }, [choose, multipleStore, navigate, props.navigationKeys, setChoice]);
+
+  const { title, accessibilityLabel, glyph, titleMeta, signal } = anatomy;
+  const useNode = useCallback((node: FlowNode<Item>) => {
+    const item = useRowItem?.(node.item) ?? node.item;
+    return item === node.item ? node : { ...node, item, label: title(item) };
+  }, [title, useRowItem]);
+  const accessibilityLabelForNode = useCallback((node: FlowNode<Item>) => accessibilityLabel(node.item), [accessibilityLabel]);
+  const isNodeDisabled = useCallback((node: FlowNode<Item>) => !props.navigationKeyIndexByKey.has(node.nodeId), [props.navigationKeyIndexByKey]);
+  const renderLeading = useCallback((node: FlowNode<Item>) => glyph(node.item), [glyph]);
+  const renderStatus = useCallback((node: FlowNode<Item>) => titleMeta?.(node.item) ?? signal?.(node.item), [signal, titleMeta]);
+  const renderSubtitle = useCallback((node: FlowNode<Item>) => options?.renderSubtitle?.(node.item), [options?.renderSubtitle]);
+  const renderDetail = useCallback((node: FlowNode<Item>) => options?.renderDetail?.(node.item), [options?.renderDetail]);
+
+  if (map.nodes.length === 0) return <>{props.empty}</>;
+  return (
+    <HappierWorkMapView
+      layout="graph"
+      map={map}
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityLabelForNode={accessibilityLabelForNode}
+      testIDPrefix={props.testID === undefined ? 'collection-flow' : `${props.testID}:flow`}
+      selectedNodeId={props.selectedKey}
+      selection={selection}
+      tabStopNodeId={props.tabStopKey}
+      focusRequest={focusRequest}
+      onFocusRequestHandled={consumeFocusRequest}
+      onNodeFocus={observeFocus}
+      onNodeKeyDown={onNodeKeyDown}
+      isNodeDisabled={isNodeDisabled}
+      onOpen={onOpen}
+      useNode={useRowItem === undefined ? undefined : useNode}
+      renderLeading={renderLeading}
+      renderStatus={renderStatus}
+      renderSubtitle={renderSubtitle}
+      renderDetail={renderDetail}
+      edges={options?.edges}
+      openGroupIds={options?.openGroupIds}
+      onToggleGroup={options?.onToggleGroup}
+      onConnect={options?.onConnect}
+      onDisconnect={options?.onDisconnect}
+      refuse={options?.refuse}
+      removeLabel={options?.removeLabel}
+    />
+  );
+}

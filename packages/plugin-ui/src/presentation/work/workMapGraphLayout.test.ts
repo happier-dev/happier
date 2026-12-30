@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+
+import { layoutWorkMapGraph } from './workMapGraphLayout.js';
+
+const metrics = {
+  cardWidth: 176,
+  cardHeight: 44,
+  columnGap: 44,
+  rowGap: 6,
+  groupGap: 36,
+  groupWidth: 340,
+  groupHeight: 68,
+  groupHeaderHeight: 50,
+};
+
+const phases = [
+  { nodeId: 'decide', parentNodeId: null, group: true },
+  { nodeId: 'compare', parentNodeId: 'decide', column: 0 },
+  { nodeId: 'choose', parentNodeId: 'decide', column: 1 },
+  { nodeId: 'build', parentNodeId: null, group: true },
+  { nodeId: 'implement', parentNodeId: 'build', column: 0 },
+];
+
+const insideDecide = { from: 'compare', to: 'choose' };
+const betweenPhases = { from: 'choose', to: 'implement' };
+
+describe('layoutWorkMapGraph', () => {
+  it('centres phases in what is visible while an open phase scrolls sideways from the left edge', () => {
+    const wide = [
+      { nodeId: 'phase', parentNodeId: null, group: true },
+      ...[0, 1, 2, 3].map(column => ({ nodeId: `task-${column}`, parentNodeId: 'phase', column })),
+    ];
+    const graph = layoutWorkMapGraph(wide, [], new Set(['phase']), { ...metrics, visibleWidth: 500 });
+    expect(graph.width).toBeGreaterThan(500);
+    expect(graph.cards.find(card => card.nodeId === 'phase')?.x).toBe(80);
+    expect(graph.cards.find(card => card.nodeId === 'task-0')?.x).toBe(0);
+  });
+
+  it('stacks each column from the top and follows the preceding column while keeping equal orders stable', () => {
+    const graph = layoutWorkMapGraph([
+      { nodeId: 'first', parentNodeId: null, column: 0 },
+      { nodeId: 'second', parentNodeId: null, column: 0 },
+      { nodeId: 'late', parentNodeId: null, column: 1 },
+      { nodeId: 'early-a', parentNodeId: null, column: 1 },
+      { nodeId: 'early-b', parentNodeId: null, column: 1 },
+      { nodeId: 'end-late', parentNodeId: null, column: 2 },
+      { nodeId: 'end-early', parentNodeId: null, column: 2 },
+    ], [
+      { from: 'second', to: 'late' },
+      { from: 'first', to: 'early-a' },
+      { from: 'first', to: 'early-b' },
+      { from: 'late', to: 'end-late' },
+      { from: 'early-b', to: 'end-early' },
+    ], new Set(), metrics);
+
+    expect(graph.cards.map(({ nodeId, x, y }) => [nodeId, x, y])).toEqual([
+      ['first', 0, 0], ['second', 0, 50],
+      ['early-a', 220, 0], ['early-b', 220, 50], ['late', 220, 100],
+      ['end-early', 440, 0], ['end-late', 440, 50],
+    ]);
+    expect(graph).toMatchObject({ width: 616, height: 144 });
+    expect(graph.lines.find(({ from, to }) => from === 'first' && to === 'early-a')).toMatchObject({
+      middle: { x: 198, y: 22 },
+    });
+  });
+
+  it('places closed phases on a vertical spine and projects only the cross-phase dependency to their headers', () => {
+    const anotherCrossing = { from: 'compare', to: 'implement' };
+    const graph = layoutWorkMapGraph(phases, [insideDecide, betweenPhases, anotherCrossing], new Set(), metrics);
+
+    expect(graph.cards).toEqual([
+      { nodeId: 'decide', x: 0, y: 0, width: 340, height: 68 },
+      { nodeId: 'build', x: 0, y: 104, width: 340, height: 68 },
+    ]);
+    expect(graph.spinePath).not.toBe('');
+    expect(graph.lines).toMatchObject([
+      { edge: betweenPhases, from: 'decide', to: 'build' },
+      { edge: anotherCrossing, from: 'decide', to: 'build' },
+    ]);
+  });
+
+  it('places open phases in the same sequence and restores each dependency endpoint as its phase opens', () => {
+    const oneOpen = layoutWorkMapGraph(phases, [insideDecide, betweenPhases], new Set(['decide']), metrics);
+    expect(oneOpen.cards).toEqual([
+      { nodeId: 'decide', x: 28, y: 0, width: 340, height: 50 },
+      { nodeId: 'compare', x: 0, y: 50, width: 176, height: 44 },
+      { nodeId: 'choose', x: 220, y: 50, width: 176, height: 44 },
+      { nodeId: 'build', x: 28, y: 130, width: 340, height: 68 },
+    ]);
+    expect(oneOpen.lines).toMatchObject([
+      { edge: insideDecide, from: 'compare', to: 'choose' },
+      { edge: betweenPhases, from: 'choose', to: 'build' },
+    ]);
+
+    const bothOpen = layoutWorkMapGraph(phases, [insideDecide, betweenPhases], new Set(['decide', 'build']), metrics);
+    expect(bothOpen.cards.map(({ nodeId }) => nodeId)).toEqual(['decide', 'compare', 'choose', 'build', 'implement']);
+    expect(bothOpen.lines).toMatchObject([
+      { edge: insideDecide, from: 'compare', to: 'choose' },
+      { edge: betweenPhases, from: 'choose', to: 'implement' },
+    ]);
+  });
+
+  it('keeps ordinary descendants visible and projects a nested phase to its nearest visible group', () => {
+    const nodes = [
+      { nodeId: 'root-task', parentNodeId: null, column: 0 },
+      { nodeId: 'sub-task', parentNodeId: 'root-task', column: 1 },
+      { nodeId: 'outer', parentNodeId: null, group: true },
+      { nodeId: 'inner', parentNodeId: 'outer', group: true },
+      { nodeId: 'nested-task', parentNodeId: 'inner', column: 0 },
+    ];
+    const edge = { from: 'sub-task', to: 'nested-task' };
+    const graph = layoutWorkMapGraph(nodes, [edge], new Set(['outer']), metrics);
+
+    expect(graph.cards.map(({ nodeId }) => nodeId)).toEqual(['root-task', 'sub-task', 'outer', 'inner']);
+    expect(graph.lines).toMatchObject([{ edge, from: 'sub-task', to: 'inner' }]);
+    expect(graph.visibleIdByNodeId.get('nested-task')).toBe('inner');
+  });
+});

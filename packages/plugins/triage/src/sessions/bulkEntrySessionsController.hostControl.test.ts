@@ -7,12 +7,48 @@ import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredAct
 import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
 import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
+import { internalTaskRef } from '../internalTasks/source.js';
 const entryRef = testkitEntryRef();
 const request: TriageBulkSessionsRequestV1 = { action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!,
     destination: 'oneSessionPerEntry', entries: [{ key: 'entry-one', entryRef, workflowSubject: 'issue',
         display: { scopeLabel: 'example/repository', locator: { v: 1 } },
         sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' }, presentation: { label: 'One issue' } }], unavailableKeys: ['missing-row'] };
 describe('bulk host Action control preparation', () => {
+    it('sends each Task version to Take and continues the rest of a batch after a concurrent claim', async () => {
+        const entries = Array.from({ length: 21 }, (_, index) => {
+            const entryRef = internalTaskRef(`task-${index}`, 'account-one', 'account-one');
+            return { ...request.entries[0]!, entryRef, key: entryRef.entryId,
+                take: { expectedVersion: index + 10 } };
+        });
+        const takes: unknown[] = [];
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
+            const start = TriageStartEntrySessionInputV1Schema.parse(input);
+            takes.push([start.entryRef.entryId, start.take]);
+            if (start.entryRef.entryId === entries[1]!.key) return { v: 1, type: 'linkPending', sessionId: 'refused-session',
+                disposition: 'created', failure: { codes: ['task_version_conflict'] } };
+            return { v: 1, type: 'linked', sessionId: `session-${start.entryRef.entryId}`, disposition: 'created',
+                delivery: 'accepted', finalOpen: 'suppressed' };
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries, unavailableKeys: [], settlementForEntries: () => ({
+                executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                directory: { kind: 'path', path: '/workspaces/example' },
+            }) });
+            const snapshot = await owner.waitForSettled();
+            expect(takes).toEqual(entries.map(entry => [entry.key, entry.take]));
+            expect(snapshot.phase).toMatchObject({ kind: 'settled', results: [
+                { outcome: { start: { type: 'linked' } } },
+                { outcome: { start: { type: 'linkPending', failure: { codes: ['task_version_conflict'] } } } },
+                ...entries.slice(2).map(() => ({ outcome: { start: { type: 'linked' } } })),
+            ] });
+            expect(snapshot.retryable).toBe(false);
+        } finally { owner.dispose(); }
+    });
     it('keeps pre-handler admission refusal and the original key available for explicit recovery', async () => {
         const creationKeys: string[] = [];
         let admissionRefused = true;

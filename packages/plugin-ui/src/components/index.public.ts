@@ -2003,3 +2003,17 @@ export {
   type AlwaysOnWakeStep,
   type AlwaysOnWakeViewProps,
 } from './alwaysOn/AlwaysOnWakeView.js';
+export {
+  PiecePicture,
+  PiecePictureMini,
+  type PiecePictureGroup,
+  type PiecePictureProps,
+  type PiecePictureWords,
+} from '../presentation/work/pieces/PiecePicture.js';
+export { type PiecePictureMark } from '../presentation/work/pieces/piecePictureLayout.js';
+export {
+  PIECE_GROUP_ORDER,
+  resolvePieceGroup,
+  type PieceGroup,
+  type PieceGroupInput,
+} from '../presentation/work/pieces/pieceGroup.js';

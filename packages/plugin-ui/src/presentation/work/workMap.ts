@@ -32,6 +32,10 @@ export type HappierWorkMapNodeDeclaration = Readonly<{
   /** The name is borrowed prose (an unnamed step's first prompt line): drawn on one line, read in full. */
   labelLines?: 1;
   parentNodeId: string | null;
+  /** Horizontal dependency depth supplied by the graph producer. */
+  column?: number;
+  /** Discloses its children in the graph layout. */
+  group?: boolean;
   /** Where opening the node leads; absent for a node a read-only map only describes. */
   open?: HappierWorkMapOpenTarget;
 }>;

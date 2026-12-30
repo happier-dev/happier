@@ -1,0 +1,47 @@
+import { useMemo } from 'react';
+import { usePluginSurfaceVisible, useSessionStates } from '@happier-dev/plugin-ui';
+import { selectAgentState, type TriageListSessionReads } from '../../list/useListSessionActivity.js';
+import { readTriageEntryAgentStateV1 } from '../agentState.js';
+import type { TriageJobActivity, TriageJobModel } from './jobModel.js';
+
+export type TriageJobPieceActivity = TriageJobActivity & Readonly<{ sessionId: string; agentId?: string; brandPluginId?: string }>;
+const NO_IDS: readonly string[] = [];
+
+/** Reuse the list's admitted reads when it stays mounted beside this job. */
+export function useTriageJobActivity(model: TriageJobModel | null, listReads?: TriageListSessionReads): ReadonlyMap<string, TriageJobPieceActivity> {
+  const visible = usePluginSurfaceVisible();
+  const pieces = model?.pieces;
+  const ids = useMemo(() => {
+    if (!visible || pieces === undefined) return NO_IDS;
+    const required = new Set<string>();
+    for (const piece of pieces) {
+      for (const id of piece.linkedSessionIds) if (!listReads?.has(id)) required.add(id);
+    }
+    return [...required];
+  }, [pieces, listReads, visible]);
+  const { sessions } = useSessionStates(ids, { includeActivity: false, select: selectAgentState });
+  return useMemo(() => {
+    const activity = new Map<string, TriageJobPieceActivity>();
+    for (const piece of pieces ?? []) {
+      const firstLink = piece.linkedSessionIds[0];
+      if (firstLink === undefined) continue;
+      const states = piece.linkedSessionIds.flatMap(sessionId => {
+        const state = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state;
+        return state == null ? [] : [{ ...state, sessionId }];
+      });
+      const state = readTriageEntryAgentStateV1(states) ?? states[0];
+      const failed = state?.lifecycle === 'failed' || state?.operational === 'failed';
+      const stopped = state?.hasExplicitStopHold === true || state?.lifecycle === 'cancelled';
+      activity.set(piece.key, {
+        sessionId: state?.sessionId ?? firstLink,
+        agentId: state?.agent?.agentId,
+        brandPluginId: state?.agent?.brand?.pluginId,
+        running: state?.workStatus.bucket === 'working',
+        questionWaiting: state?.taskClaimFacts?.questionPending === true || state?.operational === 'pending_input'
+          || state?.operational === 'permission_required' || state?.operational === 'action_required',
+        lastAttempt: piece.state === 'completed' ? undefined : failed ? 'failed' : stopped ? 'stopped' : undefined,
+      });
+    }
+    return activity;
+  }, [pieces, listReads, sessions]);
+}

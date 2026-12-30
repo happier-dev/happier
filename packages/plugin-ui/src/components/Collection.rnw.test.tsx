@@ -436,6 +436,7 @@ type HarnessOptions = Readonly<{
   grouped?: boolean;
   grouping?: HappierCollectionGrouping<Entry>;
   boardLayout?: CollectionProps<Entry>['boardLayout'];
+  flow?: CollectionProps<Entry>['flow'];
   loading?: boolean;
   loadingRows?: number;
   empty?: React.ReactNode;
@@ -518,6 +519,7 @@ function Harness(props: HarnessProps): ReactElement {
       accessibilityLabel="PRs & Issues"
       presentation={props.presentation ?? 'table'}
       boardLayout={props.boardLayout}
+      flow={props.flow}
       detail={props.detail ?? 'auto'}
       {...(props.detailOpenIntent === undefined ? {} : { detailOpenIntent: props.detailOpenIntent })}
       useRowItem={props.useRowItem}
@@ -6593,6 +6595,47 @@ describe('the peek on open', () => {
 function within(container: HTMLElement | null, testID: string): boolean {
   return container?.querySelector(`[data-testid="${testID}"]`) != null;
 }
+
+describe('flow', () => {
+  it('folds a phase in place while preserving Collection focus and task details', async () => {
+    const nodeForItem = (entry: Entry) => entry.id === 'a'
+      ? { group: true }
+      : { parentNodeId: 'a', column: entry.id === 'b' ? 0 : 1 };
+    const onToggleGroup = vi.fn();
+    const flow = { nodeForItem, edges: [{ from: 'b', to: 'c' }], onToggleGroup };
+    const view = mount({ presentation: 'flow', grouped: false, flow });
+    try {
+      view.measure(1440);
+      const card = (index: number) => view.container.querySelector<HTMLElement>(
+        `[role="button"][aria-label="${entries[index]!.title}"]`,
+      );
+      const phase = card(0);
+      expect(phase?.getAttribute('aria-expanded')).toBe('false');
+      expect(card(1)).toBeNull();
+      await act(async () => { phase!.focus(); phase!.click(); });
+      expect(onToggleGroup).toHaveBeenCalledWith('a');
+      await view.update({ flow: { ...flow, openGroupIds: new Set(['a']) } });
+      expect(phase!.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(phase);
+      await act(async () => {
+        phase!.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+      });
+      const task = card(1);
+      expect(task).not.toBeNull();
+      expect(document.activeElement).toBe(task);
+      await act(async () => { task!.click(); });
+      expect(view.openChanges).toEqual(['b']);
+      await view.setOpen('b');
+      expect(view.query('detail:b')).not.toBeNull();
+      await view.setOpen(null);
+      expect(document.activeElement).toBe(card(1));
+
+      await view.update({ items: [entries[0]!, entries[2]!] });
+      expect(card(1)).toBeNull();
+      expect(card(2)).not.toBeNull();
+    } finally { view.unmount(); }
+  });
+});
 
 describe('board', () => {
   it('lets wrapItem stand an item in place of its card, so its own controls stay live (a Board widget)', () => {

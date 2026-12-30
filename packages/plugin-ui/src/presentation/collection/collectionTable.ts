@@ -8,9 +8,10 @@ import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 
 /**
  * How the Collection draws its items: one-line aligned columns (`table`), two-line rows (`list`), one column of cards
- * per group (`board`), or cards in responsive columns with optional shelves (`grid`). All four draw the one anatomy.
+ * per group (`board`), cards in responsive columns with optional shelves (`grid`), or a dependency map (`flow`).
+ * Every presentation draws the one anatomy.
  */
-export type HappierCollectionPresentation = 'table' | 'list' | 'board' | 'grid';
+export type HappierCollectionPresentation = 'table' | 'list' | 'board' | 'grid' | 'flow';
 
 /** Where an opened item goes. `auto` resolves by measured geometry, never by a device label. */
 export type HappierCollectionDetailContainer = 'auto' | 'none';
@@ -21,7 +22,7 @@ export type HappierCollectionDetailContainer = 'auto' | 'none';
  *   narrowed with the open item in the pane;
  * - `split`: the list beside the open item's detail (wide, where the host placed the page in no pane host);
  * - `list`: the list is the page (narrow, nothing open), in list geometry: a phone never shows the table;
- * - `cards`: a board or a grid, with nothing open or with the open item in the host details pane;
+ * - `cards`: a board, grid, or Flow with nothing open or with the open item in the host details pane;
  * - `detail`: the open item's detail is the page (narrow, cards without a host details pane, or a pane host whose
  *   pane is not beside the page: pushed).
  *
@@ -50,7 +51,7 @@ export function resolveHappierCollectionComposition(input: Readonly<{
   paneHost?: boolean;
   open: boolean;
 }>): HappierCollectionComposition {
-  const cards = input.presentation === 'board' || input.presentation === 'grid';
+  const cards = input.presentation === 'board' || input.presentation === 'grid' || input.presentation === 'flow';
   if (cards) {
     return input.open && input.detail !== 'none' && input.pane !== true ? 'detail' : 'cards';
   }

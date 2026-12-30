@@ -98,6 +98,7 @@ function blockerRef(blocker: NonNullable<Task['blockedBy']>[number], ownerAccoun
   return isInternalTaskReferenceV1(blocker) && blocker.collisionScope === 'personal'
     ? taskRef(blocker.entryId, ownerAccountId, viewerAccountId) : blocker;
 }
+export { taskRef as internalTaskRef, blockerRef as internalTaskBlockerRef };
 function admitsRef(ref: TriageSourceEntryLocalRefV1): boolean { return internalTaskOwnerAccountIdV1(ref, '') !== null; }
 
 function taskDueDate(task: Task): string | null {
@@ -164,6 +165,14 @@ function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<st
   return childrenByParent;
 }
 
+export function projectInternalTaskSessionDisplayV1(taskId: string, title: string) {
+  const displayTitle = title || taskId;
+  return {
+    locator: { v: 1 as const, displayPath: displayTitle, routingToken: taskId },
+    snapshot: { title: displayTitle, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1 },
+  };
+}
+
 function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: readonly Task[],
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
   const title = projectTriageDisplayTextV1(task.title);
@@ -176,10 +185,11 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: reado
   const assigneeLabel = assignee === undefined && task.assignee === undefined ? null
     : assigneeName === undefined ? undefined : projectTriageDisplayTextV1(assigneeName).value || undefined;
   const ref = (id: string) => taskRef(id, ownerAccountId, list.scope.accountId);
+  const display = projectInternalTaskSessionDisplayV1(task.id, title.value);
   return {
     kind: 'present', localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId),
-    locator: { v: 1, displayPath: title.value || task.id, routingToken: task.id },
-    snapshot: { v: 1, title: title.value || task.id, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
+    locator: display.locator,
+    snapshot: { v: 1, ...display.snapshot, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
       scopeUnitId: ownerAccountId === list.scope.accountId ? INTERNAL_TASK_OWNERSHIP_SCOPE_V1.mine : INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared,
       state: internalTaskStateV1(task.state), createdAtMs: task.createdAt, facts: [],
       ...(task.labels === undefined ? {} : { labels: task.labels }),
@@ -504,27 +514,29 @@ export function projectInternalTaskSessionLinks(input: { localRef?: TriageSource
     const ownerAccountId = ownerOf(task, list);
     if (input.localRef !== undefined && (input.localRef.entryId !== task.id
       || internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId) !== ownerAccountId)) continue;
-    const seen = new Set<string>();
-    const appendLink = (sessionId: string, linkedAtMs: number) => {
-      if ((input.sessionIds !== undefined && !input.sessionIds.has(sessionId)) || seen.has(sessionId)) return;
-      seen.add(sessionId);
+    for (const [sessionId, linkedAtMs] of internalTaskSessionLinks(task, list.scope)) {
+      if (input.sessionIds !== undefined && !input.sessionIds.has(sessionId)) continue;
       links.push({ localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId), sessionId, linkedAtMs,
         displayPath: projectTriageDisplayTextV1(task.title).value || task.id });
-    };
-    for (const [key, link] of Object.entries(task.linkedSessions ?? {})) {
-      // A shared task carries its author's qualified links. Session access is
-      // decided by the Session owner when read/opened, not by the linking Account.
-      if (link.session !== undefined && link.session.serverId !== list.scope.serverId) continue;
-      if (link.session === undefined && ownerAccountId !== list.scope.accountId) continue;
-      appendLink(link.session?.sessionId ?? key, link.linkedAt);
-    }
-    // Take binds the Session independently of any manual link. A retained Run
-    // from an earlier attempt is history and does not establish current work.
-    if (task.attemptBinding !== undefined && task.claimedAt !== undefined) {
-      appendLink(task.attemptBinding.sessionId, task.claimedAt);
     }
   }
   const unavailableRefs = list.unavailableTasks?.map(task => internalTaskLocalRefV1(task.taskId,
     task.ownerAccountId === list.scope.accountId ? undefined : task.ownerAccountId)) ?? [];
   return unavailableRefs.length === 0 ? { kind: 'complete', links } : { kind: 'partial', links, unavailableRefs };
+}
+
+export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): ReadonlyMap<string, number> {
+  const links = new Map<string, number>();
+  const ownerAccountId = task.ownerAccountId ?? scope.accountId;
+  for (const [key, link] of Object.entries(task.linkedSessions ?? {})) {
+    // The Session owner decides access. A legacy bare link only names a Session in the Task owner's Home.
+    if (link.session !== undefined ? link.session.serverId !== scope.serverId : ownerAccountId !== scope.accountId) continue;
+    const id = link.session?.sessionId ?? key;
+    if (!links.has(id)) links.set(id, link.linkedAt);
+  }
+  // Take also binds a Session. An earlier Run by itself is history.
+  if (task.attemptBinding !== undefined && task.claimedAt !== undefined && !links.has(task.attemptBinding.sessionId)) {
+    links.set(task.attemptBinding.sessionId, task.claimedAt);
+  }
+  return links;
 }

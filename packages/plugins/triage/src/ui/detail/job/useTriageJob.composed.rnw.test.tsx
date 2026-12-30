@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { expect, it } from 'vitest';
+import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
+import { INTERNAL_TASK_DRAFT_V1, getInternalTask, type TaskList } from '../../../internalTasks/source.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
+import type { TriageDataActionContext } from '../../../actions/dataContext.js';
+import { useTriageJob } from './useTriageJob.js';
+import { useTriageJobEdits } from './useTriageJobEdits.js';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+it('uses the real source child evidence, reads once on presentation, and retains the graph until a pushed refresh settles', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('phase') };
+  const sourceInstanceId = '6a741117-c35d-47ee-9060-efb56c6ea275';
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } as const;
+  const phase = { ...root, id: 'phase', parentId: 'job', group: true as const };
+  const sibling = { ...phase, id: 'sibling' };
+  const links = { session: { title: 'Linked', linkedAt: 1 } };
+  const piece = { ...root, id: 'piece', parentId: 'phase', title: 'Before', version: 3, linkedSessions: links };
+  const completed = { ...piece, id: 'completed', done: true, state: 'completed' as const };
+  const list: TaskList = { status: 'ok', scope, todos: [{ ...root, group: true }, phase, sibling, piece, completed], undoneOrder: [], completedOrder: [] };
+  const source = await getInternalTask({
+    v: 1, instance: { ...INTERNAL_TASK_DRAFT_V1, v: 1, instance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId } },
+    localRef: entryRef,
+  }, {
+    accountScope: scope, signal: new AbortController().signal,
+    services: { actions: { execute: async (id: string) => id === 'tasks.internal.read'
+      ? { status: 'applied', scope, todo: phase } : { ...list, todos: [piece] } } },
+  } as unknown as TriageDataActionContext);
+  if (source.kind !== 'present') throw new Error('Expected the real Task source to find the job');
+  const hasChildren = Boolean(source.snapshot.relations?.children?.entries?.length);
+  expect(hasChildren).toBe(true);
+
+  let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+  let current: ReturnType<typeof useTriageJob>;
+  let edits: ReturnType<typeof useTriageJobEdits>;
+  const refused = { kind: 'refused', reason: 'task_version_conflict' } as const;
+  let resolveRefresh!: (value: TaskList) => void;
+  let reads = 0;
+  const sessionReads: string[] = [];
+  let setOpen!: (open: boolean) => void;
+  let setPresented!: (open: boolean) => void;
+  function Probe() {
+    const [open, changeOpen] = React.useState(false);
+    const [presented, changePresented] = React.useState(true);
+    setOpen = changeOpen;
+    setPresented = changePresented;
+    current = useTriageJob({ entryRef, hasChildren: open && hasChildren, presented });
+    edits = useTriageJobEdits(current.parent, sourceInstanceId, async () => {});
+    return null;
+  }
+  const dataClient = { async watchAccountData(selection, next) {
+    expect(selection).toEqual({ kind: 'internalTasks' });
+    listener = next;
+    return { dispose() { listener = undefined; } };
+  } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
+  const surface = defineUiSurface(() => <Probe />);
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-composed' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => React.cloneElement(surface({ ...renderContext, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient: dataClient as PluginUiDataClient }),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { readSession({ sessionId }) {
+      sessionReads.push(sessionId);
+      return { sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'failed',
+        runtime: 'idle', operational: 'failed', workStatus: { state: 'failed', bucket: 'needs_you', tone: 'danger',
+          attentionType: null, word: 'Failed' }, pendingPermissions: [] };
+    }, async executeAction({ action, input }) {
+      if (action === 'tasks/edit-v1') {
+        expect(input).toMatchObject({ entryRef: { entryId: 'piece' }, expectedVersion: 3, fields: { parent: { entryId: 'sibling' } } });
+        return refused;
+      }
+      expect(action).toBe('tasks.internal.list');
+      reads += 1;
+      return reads === 1 ? list : await new Promise<TaskList>(resolve => { resolveRefresh = resolve; });
+    } },
+  }); });
+  try {
+    expect(reads).toBe(0);
+    await act(async () => { setOpen(true); });
+    expect(reads).toBe(1);
+    const before = current!.model;
+    expect(before?.pieces[0]?.title).toBe('Before');
+    expect(sessionReads).toEqual(['session']);
+    expect(current!.activity.get(before!.pieces[0]!.key)).toMatchObject({ sessionId: 'session', agentId: 'codex', lastAttempt: 'failed' });
+    expect(current!.activity.get(before!.pieces[1]!.key)?.lastAttempt).toBeUndefined();
+    expect(before!.pieces[0]!.group).toBe('stopped');
+    expect(before!.pieces[1]!.group).toBe('done');
+    expect(current!.parent?.phases.map(item => item.task?.ref.entryId)).toEqual(['phase', 'sibling']);
+    expect(current!.path.map(item => item.ref.entryId)).toEqual(['job']);
+    await act(async () => {
+      expect(await edits!.movePiece(before!.pieces[0]!, current!.parent!.phases[1]!.task!)).toEqual(refused);
+    });
+    await act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); });
+    expect(reads).toBe(2);
+    expect(current!.model).toBe(before);
+    await act(async () => { resolveRefresh({ ...list, todos: list.todos.map(task => task.id === piece.id ? { ...piece, title: 'After' } : task) }); });
+    expect(current!.model?.pieces[0]?.title).toBe('After');
+    await act(async () => { setPresented(false); });
+    expect(listener).toBeUndefined();
+    expect(reads).toBe(2);
+  } finally {
+    await act(async () => { await fixture.dispose(); });
+  }
+});

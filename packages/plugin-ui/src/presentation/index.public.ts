@@ -1873,3 +1873,4 @@ export * from './content/CodeEditor.js';
 
 export { resolveHappierBarFit } from './navigation/barFit.js';
 export { HappierDraftComparison } from './content/DraftComparison.js';
+export { type PiecePictureMark } from './work/pieces/piecePictureLayout.js';

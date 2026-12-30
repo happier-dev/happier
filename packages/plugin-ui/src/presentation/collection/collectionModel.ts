@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { resolveHappierRovingSelection } from './semantics.js';
+import type { HappierCollectionPresentation } from './collectionTable.js';
 import type { HappierWorkStatusTone } from '../work/workStatus.js';
 import type { DropTargetProps } from '../../components/EntityDragDrop.js';
 
@@ -45,7 +46,7 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
   /** Viewport position supplied by the active presentation; navigation eligibility stays here. */
   pageTargetKey?: string;
   sections: readonly (readonly string[])[];
-  presentation: 'table' | 'list' | 'board' | 'grid';
+  presentation: HappierCollectionPresentation;
   columns?: number;
   /** The grid's drawn rows ({@link resolveHappierCollectionGridRows}); else rows of `columns`. */
   gridRows?: readonly (readonly string[])[];
@@ -58,6 +59,8 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
   const enabled = (key: string) => input.eligibleKeys === undefined || input.eligibleKeys.has(key);
   const index = keys.indexOf(input.from);
   if (index < 0) return null;
+  // Flow's arrows follow the rendered graph's geometry. Range selection is resolved before this.
+  if (input.presentation === 'flow' && input.key.startsWith('Arrow')) return null;
   if (input.presentation === 'board') {
     const column = input.sections.findIndex(section => section.includes(input.from));
     const row = input.sections[column]!.indexOf(input.from);

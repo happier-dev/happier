@@ -9,7 +9,7 @@ import { planTriageListPreviewDemand, TriageListPreviewBadges } from '../list/pr
 import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { CurrentUiCommandDeclarationV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import type { TriageSourceWorkflowSubjectV1, TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageActionEditorLaunchInputV1, formatTriageTimestampV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageActionEditorLaunchInputV1 } from '@happier-dev/triage-protocol/v1';
 import { openTriageActionEditorV1 } from '../actions/openActionEditor.js';
 import {
@@ -125,6 +125,8 @@ import { readTriageBulkSelectionScopeKeyV1 } from '../list/bulkSelectionScope.js
 import type { TriageBulkSessionDestinationV1 } from '../list/bulkSessionPlan.js';
 import {
   readTriageBulkDestinationUnavailableReasonV1,
+  readTriageBulkWorkflowSubjectsV1,
+  runTriageConfiguredBulkStartV1,
   useTriageBulkEntrySessions,
   isTriageBulkSessionsPhaseRunningV1,
   canRetryTriageBulkSessionsForSelectionV1,
@@ -1661,16 +1663,19 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * offers with this and the press refuses per entry with the same fact, so a
    * control that is offered is a control at least one selected entry can run.
    */
-  const selectedBulkWorkflowSubjects = React.useCallback((
-    keys: readonly string[],
-  ): readonly TriageSourceWorkflowSubjectV1[] => {
-    const subjects: TriageSourceWorkflowSubjectV1[] = [];
-    for (const entry of readSelectedBulkEntries(keys).entries) {
-      const subject = projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId);
-      if (subject !== null && !subjects.includes(subject)) subjects.push(subject);
-    }
-    return subjects;
+  const readBulkEntriesWithSubjects = React.useCallback((keys: readonly string[]) => {
+    const selected = readSelectedBulkEntries(keys);
+    return {
+      ...selected,
+      entries: selected.entries.map((entry) => ({
+        ...entry,
+        workflowSubject: projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId),
+      })),
+    };
   }, [readSelectedBulkEntries, readSourceDescriptor]);
+
+  const selectedBulkWorkflowSubjects = React.useCallback((keys: readonly string[]) =>
+    readTriageBulkWorkflowSubjectsV1(readBulkEntriesWithSubjects(keys).entries), [readBulkEntriesWithSubjects]);
 
   /** The Ready row whose Take is the running, or the last, bulk press. */
   const takePress = React.useRef<string | null>(null);
@@ -1680,56 +1685,41 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     keys: readonly string[];
     take?: TriageTakeTaskV1;
   }>) => {
-    takePress.current = input.take === undefined ? null : input.keys[0] ?? null;
-    void (async () => {
-      const executable = await configuredActions.resolveForExecution(
-        input.action.actionId,
-        selectedBulkWorkflowSubjects(input.keys),
-      );
-      if (executable.status !== 'resolved') return;
-      const selected = readSelectedBulkEntries(input.keys);
-      bulkSessions.run({
-        action: executable.action,
-        destination: input.destination,
-        entries: selected.entries.map((entry) => {
-          const configured = configuredSources.sources.find(
-            (candidate) => candidate.sourceInstanceId === entry.sourceInstance.sourceInstanceId,
-          )?.configured;
-          const operation = resolveTriageSourcePrepareReviewWorkspaceOperationV1(
-            surfaceContext.targetedContributions,
-            entry.entryRef.source,
-          );
-          return {
-            ...entry,
-            workflowSubject: projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId),
-            ...(configured === undefined
-              || operation === undefined
-              || entry.reviewWorkspacePreparation === undefined
-              ? {}
-              : {
-                  reviewWorkspace: {
+    const takeKey = input.take === undefined ? null : input.keys[0] ?? null;
+    takePress.current = takeKey;
+    void runTriageConfiguredBulkStartV1({
+      configuredActions,
+      bulk: bulkSessions,
+      action: input.action,
+      destination: input.destination,
+      subjects: selectedBulkWorkflowSubjects(input.keys),
+      readSelection: () => {
+        const selected = readBulkEntriesWithSubjects(input.keys);
+        return {
+          ...selected,
+          entries: selected.entries.map((entry) => {
+            const configured = configuredSources.sources.find(
+              (candidate) => candidate.sourceInstanceId === entry.sourceInstance.sourceInstanceId,
+            )?.configured;
+            const operation = resolveTriageSourcePrepareReviewWorkspaceOperationV1(
+              surfaceContext.targetedContributions,
+              entry.entryRef.source,
+            );
+            return {
+              ...entry,
+              ...(input.take !== undefined && entry.key === takeKey ? { take: input.take } : {}),
+              ...(configured === undefined || operation === undefined || entry.reviewWorkspacePreparation === undefined
+                ? {}
+                : { reviewWorkspace: {
                     operation,
-                    preparation: {
-                      ...entry.reviewWorkspacePreparation,
-                      instance: configured,
-                    },
-                  },
-                }),
-          };
-        }),
-        unavailableKeys: selected.unavailableKeys,
-        ...(input.take === undefined ? {} : { take: input.take }),
-      });
-    })();
-  }, [
-    bulkSessions,
-    configuredActions,
-    configuredSources.sources,
-    readSelectedBulkEntries,
-    readSourceDescriptor,
-    selectedBulkWorkflowSubjects,
-    surfaceContext.targetedContributions,
-  ]);
+                    preparation: { ...entry.reviewWorkspacePreparation, instance: configured },
+                  } }),
+            };
+          }),
+        };
+      },
+    });
+  }, [bulkSessions, configuredActions, configuredSources.sources, readBulkEntriesWithSubjects, selectedBulkWorkflowSubjects, surfaceContext.targetedContributions]);
 
   const readBulkDestinationUnavailableReason = React.useCallback((input: Readonly<{
     action: TriageActionV1;
@@ -1738,11 +1728,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }>) => readTriageBulkDestinationUnavailableReasonV1({
     action: input.action,
     destination: input.destination,
-    entries: readSelectedBulkEntries(input.keys).entries.map((entry) => ({
-      ...entry,
-      workflowSubject: projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.entryRef.source), entry.entryRef.kindId),
-    })),
-  }), [readSelectedBulkEntries, readSourceDescriptor]);
+    entries: readBulkEntriesWithSubjects(input.keys).entries,
+  }), [readBulkEntriesWithSubjects]);
 
   const dismissBulkSelection = React.useCallback(() => {
     bulkSessions.reset();

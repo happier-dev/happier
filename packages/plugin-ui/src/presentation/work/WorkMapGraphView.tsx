@@ -1,0 +1,374 @@
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { Path } from 'react-native-svg';
+
+import { useHappierCollectionRowFocus } from '../collection/rowFocus.js';
+import { HappierDisclosureChevron } from '../collection/DisclosureChevron.js';
+import { resolveHappierTreeConnector } from '../collection/treeConnector.js';
+import { HappierDecorativeSvg } from '../content/DecorativeSvg.js';
+import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
+import type { HappierFocusable, HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
+import { createMapSelection, type MapSelection } from './mapSelection.js';
+import type { HappierWorkMapNode } from './workMap.js';
+import { layoutWorkMapGraph } from './workMapGraphLayout.js';
+import { useWorkMapGraphEditing } from './useWorkMapGraphEditing.js';
+import { WorkMapItem } from './WorkMapItem.js';
+import type { HappierWorkMapViewProps, WorkMapStyles } from './WorkMapView.js';
+import { resolveHappierWorkStatusWordColor } from './workStatus.js';
+import type { HappierWorkHost, HappierWorkTheme } from './workTheme.js';
+
+const NO_GROUPS: ReadonlySet<string> = new Set();
+const NO_EDGES = [] as const;
+const EMPTY_NODE_PROJECTION = <TNode extends HappierWorkMapNode>(node: TNode) => node;
+const CARD_WIDTH = 176;
+const CARD_HEIGHT = 44;
+const WINDOWED_CARD_COUNT = 60;
+const GRAPH_INSET = 8;
+
+type GraphLayout = ReturnType<typeof layoutWorkMapGraph>;
+type CardGeometry = GraphLayout['cards'][number];
+type MapFocusRequest = NonNullable<HappierWorkMapViewProps<HappierWorkMapNode>['focusRequest']>;
+type CardInteraction<TNode extends HappierWorkMapNode> = Readonly<{
+  focus: (nodeId: string, focused: boolean) => void;
+  hover: (nodeId: string, hovered: boolean) => void;
+  register: (nodeId: string, target: HappierFocusable | null) => void;
+  keyDown: (node: TNode, key: string, event: unknown) => boolean;
+}>;
+
+function useCurrent<T>(value: T) {
+  const ref = useRef(value);
+  useLayoutEffect(() => { ref.current = value; }, [value]);
+  return ref;
+}
+
+const Card = memo(WorkMapGraphCard) as typeof WorkMapGraphCard;
+
+function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
+  geometry: CardGeometry;
+  node: TNode;
+  expanded: boolean | undefined;
+  narrow: boolean;
+  view: HappierWorkMapViewProps<TNode>;
+  selection: Pick<MapSelection, 'isSelected' | 'subscribe'>;
+  interaction: CardInteraction<TNode>;
+  styles: WorkMapStyles;
+  theme: HappierWorkTheme;
+  Text: HappierWorkHost['Text'];
+  tabStop: boolean;
+  targetColor: string | undefined;
+  renderConnectionHandle: (nodeId: string) => ReactNode;
+}>): ReactElement {
+  const { geometry, expanded, narrow, view, theme, Text, interaction, node: sourceNode } = props;
+  const useNode = view.useNode ?? EMPTY_NODE_PROJECTION<TNode>;
+  const node = useNode(sourceNode);
+  const group = expanded !== undefined;
+  const status = view.nodeStatus?.get(node.nodeId);
+  const grammar = view.presentNode?.(node);
+  const label = view.accessibilityLabelForNode(node);
+  const onOpen = (item: TNode, event: HappierGestureResponderEvent) => {
+    if (group) view.onToggleGroup?.(item.nodeId);
+    else view.onOpen?.(item, event);
+  };
+  const button = group ? view.onToggleGroup !== undefined : view.onOpen !== undefined;
+  const slot = (content: ReactNode) => {
+    if (typeof content !== 'string' && typeof content !== 'number') return content;
+    return <Text role="mapDetailCompact" numberOfLines={1} style={{ color: theme.colors.secondaryText }}>{content}</Text>;
+  };
+  const trailing = status === undefined ? slot(view.renderStatus?.(node)) : (
+    <Text role="mapDetailCompact" style={{ color: resolveHappierWorkStatusWordColor(status.tone ?? 'neutral', theme.colors) ?? theme.colors.secondaryText }}>
+      {status.label}
+    </Text>
+  );
+  const picture = group ? slot(view.renderDetail?.(node)) : null;
+  const note = group || narrow ? slot(view.renderSubtitle?.(node)) : null;
+  return (
+    <View style={{ position: 'absolute', left: geometry.x, top: geometry.y, width: geometry.width, height: geometry.height }}>
+      <WorkMapItem
+        node={node}
+        presentation={{ ...grammar, appearance: 'card', tone: status?.tone ?? grammar?.tone }}
+        selection={props.selection}
+        readOnly={!button}
+        disabled={view.isNodeDisabled?.(node) === true}
+        accessibilityLabel={status === undefined ? label : `${label}, ${status.label}`}
+        onOpen={onOpen}
+        theme={theme}
+        Text={Text}
+        styles={props.styles}
+        testIDPrefix={view.testIDPrefix}
+        compact
+        inLane={false}
+        compressed={false}
+        copyRoom={null}
+        leadingGap={0}
+        leadingMinWidth={0}
+        copyFloor={0}
+        framePadding={0}
+        scale={1}
+        rootSequencePosition={undefined}
+        leading={view.renderLeading?.(node) ?? (group && button
+          ? <HappierDisclosureChevron expanded={expanded} color={theme.colors.secondaryText} size={12} /> : null)}
+        rowDecoration={view.renderRowDecoration?.(node)}
+        controls={null}
+        controlsOnHover={false}
+        detailBelow={false}
+        subtitle={note}
+        status={picture == null ? trailing : <>{trailing}{picture}</>}
+        detail={null}
+        children={null}
+        graph={{
+          height: geometry.height,
+          expanded,
+          tabIndex: props.tabStop ? 0 : -1,
+          targetColor: props.targetColor,
+          onFocusChange: (focused) => interaction.focus(node.nodeId, focused),
+          onHoverChange: (hovered) => interaction.hover(node.nodeId, hovered),
+          controlRef: (target) => interaction.register(node.nodeId, target),
+        }}
+        onNodeKeyDown={interaction.keyDown}
+      />
+      {group ? null : props.renderConnectionHandle(node.nodeId)}
+    </View>
+  );
+}
+
+export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, styles, theme, Text }: Readonly<{
+  view: HappierWorkMapViewProps<TNode>;
+  styles: WorkMapStyles;
+  theme: HappierWorkTheme;
+  Text: HappierWorkHost['Text'];
+}>): ReactElement {
+  const { map, testIDPrefix } = view;
+  const openGroups = view.openGroupIds ?? NO_GROUPS;
+  const window = useWindowDimensions();
+  const [measuredWidth, setMeasuredWidth] = useState<number>();
+  const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.width);
+    if (next > 0) setMeasuredWidth(next);
+  }, []);
+  const frameWidth = measuredWidth ?? window.width;
+  const web = Platform.OS === 'web';
+  const narrow = !web || (window.width || frameWidth) < 2 * CARD_WIDTH + 56;
+  const precisePointer = useHappierPrecisePointer();
+  const edges = view.edges ?? NO_EDGES;
+  const cardWidth = narrow ? Math.max(CARD_WIDTH, frameWidth - 2 * GRAPH_INSET) : CARD_WIDTH;
+  const layout = useMemo(() => layoutWorkMapGraph(
+    narrow ? map.nodes.map((node) => ({ ...node, column: 0 })) : map.nodes,
+    narrow ? NO_EDGES : edges,
+    openGroups,
+    {
+      cardWidth,
+      cardHeight: narrow ? 64 : CARD_HEIGHT,
+      columnGap: 44,
+      rowGap: narrow ? 6 : 8,
+      groupGap: 22,
+      groupWidth: narrow ? cardWidth : 344,
+      groupHeight: 72,
+      groupHeaderHeight: 64,
+      groupBodyGap: 12,
+      visibleWidth: Math.max(cardWidth, frameWidth - 2 * GRAPH_INSET),
+    },
+  ), [cardWidth, edges, frameWidth, map.nodes, narrow, openGroups]);
+  // Phases already stand in order on their spine. A line that ends at a phase card says only that something in it
+  // is waited for, so it shows with the card that is pointed at and never crosses the open phase at rest.
+  const taskLines = useMemo(() => layout.lines.filter(({ from, to }) =>
+    !map.nodesById.get(from)?.group && !map.nodesById.get(to)?.group), [layout.lines, map.nodesById]);
+  const cardsById = useMemo(() => new Map(layout.cards.map((card) => [card.nodeId, card])), [layout.cards]);
+  const [ownedSelection] = useState(() => createMapSelection(view.selectedNodeId));
+  useLayoutEffect(() => ownedSelection.select(view.selectedNodeId), [ownedSelection, view.selectedNodeId]);
+  const externalSelection = view.selection;
+  const selection = useMemo(() => externalSelection === undefined ? ownedSelection : {
+    isSelected: (nodeId: string) => ownedSelection.isSelected(nodeId) || externalSelection.isSelected(nodeId),
+    subscribe(nodeId: string, listener: () => void) {
+      const stopOwned = ownedSelection.subscribe(nodeId, listener);
+      const stopExternal = externalSelection.subscribe(nodeId, listener);
+      return () => { stopOwned(); stopExternal(); };
+    },
+  }, [ownedSelection, externalSelection]);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [pendingFocus, setPendingFocus] = useState<string | null>(null);
+  const rowFocus = useHappierCollectionRowFocus();
+  const canvasRef = useRef<HTMLElement | null>(null);
+  const handledRequest = useRef<MapFocusRequest | null>(null);
+  const viewRef = useCurrent(view);
+  const [offset, setOffset] = useState({ left: 0, top: 0 });
+
+  const nearestVisibleId = useCallback((id: string | null | undefined) =>
+    id == null ? null : layout.visibleIdByNodeId.get(id) ?? null, [layout.visibleIdByNodeId]);
+  const focusCard = useCallback((nodeId: string) => {
+    rowFocus.request(nodeId, () => {
+      if (rowFocus.targetForKey(nodeId) === undefined) setPendingFocus(nodeId);
+    });
+  }, [rowFocus]);
+  const focusRequest = view.focusRequest ?? null;
+  const requestedId = nearestVisibleId(focusRequest?.key);
+  useLayoutEffect(() => {
+    const recovery = focusedId === null || cardsById.has(focusedId) ? null : nearestVisibleId(focusedId);
+    const requested = focusRequest !== null && handledRequest.current !== focusRequest ? requestedId : null;
+    const target = requested ?? recovery ?? pendingFocus;
+    if (target === null || !cardsById.has(target)) return;
+    focusCard(target);
+    if (pendingFocus !== null && rowFocus.targetForKey(target) !== undefined) setPendingFocus(null);
+    if (requested === target && focusRequest !== null && rowFocus.targetForKey(target) !== undefined) {
+      handledRequest.current = focusRequest;
+      viewRef.current.onFocusRequestHandled?.(focusRequest);
+    }
+  }, [cardsById, focusCard, focusedId, focusRequest, nearestVisibleId, pendingFocus, requestedId, rowFocus, viewRef]);
+
+  const { stroke } = resolveHappierTreeConnector(theme.colors.border);
+  const enabledCards = useMemo(() => layout.cards.filter(({ nodeId }) => {
+    const node = map.nodesById.get(nodeId);
+    return node !== undefined && !view.isNodeDisabled?.(node);
+  }), [layout.cards, map.nodesById, view.isNodeDisabled]);
+  const editorCards = useMemo(() => enabledCards.filter(({ nodeId }) => !map.nodesById.get(nodeId)?.group),
+    [enabledCards, map.nodesById]);
+  const { accessibilityLabelForNode } = view;
+  const labelForNode = useCallback((nodeId: string) => {
+    const node = map.nodesById.get(nodeId);
+    return node === undefined ? undefined : accessibilityLabelForNode(node);
+  }, [map.nodesById, accessibilityLabelForNode]);
+  const editor = useWorkMapGraphEditing({
+    cards: editorCards,
+    allCards: enabledCards,
+    lines: taskLines,
+    canvasRef,
+    canvasSize: layout,
+    precisePointer: precisePointer && !narrow,
+    testIDPrefix,
+    connectorColor: theme.colors.secondaryText,
+    theme,
+    labelForNode,
+    ...(web && !narrow && view.onConnect !== undefined ? { onConnect: view.onConnect } : {}),
+    ...(web && !narrow && view.onDisconnect !== undefined ? { onDisconnect: view.onDisconnect } : {}),
+    ...(view.refuse === undefined ? {} : { refuse: view.refuse }),
+    ...(view.removeLabel === undefined ? {} : { removeLabel: view.removeLabel }),
+    focusCard,
+  });
+  const editorRef = useCurrent(editor);
+  const interaction = useMemo<CardInteraction<TNode>>(() => ({
+    focus(nodeId, focused) {
+      setFocusedId((current) => focused ? nodeId : current === nodeId ? null : current);
+      if (focused) viewRef.current.onNodeFocus?.(nodeId);
+    },
+    hover(nodeId, hovered) {
+      setHoveredId((current) => hovered ? nodeId : current === nodeId ? null : current);
+    },
+    register: rowFocus.register,
+    keyDown(node, key, event) {
+      return editorRef.current.onCardKeyDown(node.nodeId, key)
+        || viewRef.current.onNodeKeyDown?.(node, key, event) === true
+        || editorRef.current.moveFocusFrom(node.nodeId, key);
+    },
+  }), [editorRef, rowFocus, viewRef]);
+
+  const hovered = nearestVisibleId(hoveredId);
+  const focused = nearestVisibleId(focusedId);
+  const allLines = useMemo(() => taskLines.map((line) => line.path).join(' '), [taskLines]);
+  const activeLines = useMemo(() => hovered === null && focused === null ? '' : layout.lines
+    .filter(({ from, to }) => from === hovered || from === focused || to === hovered || to === focused)
+    .map((line) => line.path).join(' '), [focused, hovered, layout.lines]);
+  // One two-dimensional window. Pins keep the actual focused card and its
+  // requested destination mounted when a keyboard move crosses the window.
+  const cards = useMemo(() => {
+    if (layout.cards.length <= WINDOWED_CARD_COUNT) return layout.cards;
+    const extraX = CARD_WIDTH;
+    const extraY = CARD_HEIGHT * 2;
+    return layout.cards.filter((card) =>
+      card.nodeId === focusedId || card.nodeId === pendingFocus || card.nodeId === requestedId
+      || (card.x + card.width >= offset.left - extraX && card.x <= offset.left + frameWidth + extraX
+        && card.y + card.height >= offset.top - extraY && card.y <= offset.top + window.height + extraY));
+  }, [focusedId, frameWidth, layout.cards, offset, pendingFocus, requestedId, window.height]);
+
+  const enabledIds = useMemo(() => new Set(enabledCards.map(({ nodeId }) => nodeId)), [enabledCards]);
+  const preferredTabStop = nearestVisibleId(view.tabStopNodeId ?? focusedId ?? view.selectedNodeId);
+  const tabStop = preferredTabStop !== null && enabledIds.has(preferredTabStop)
+    && cards.some(({ nodeId }) => nodeId === preferredTabStop) ? preferredTabStop
+    : cards.find(({ nodeId }) => enabledIds.has(nodeId))?.nodeId;
+
+  const setScrollOffset = (left: number, top: number) => {
+    setOffset((current) => current.left === left && current.top === top ? current : { left, top });
+  };
+  const renderCards = cards.map((geometry) => {
+    const node = map.nodesById.get(geometry.nodeId);
+    if (node === undefined) return null;
+    return (
+      <Card
+        key={node.nodeId}
+        node={node}
+        geometry={geometry}
+        expanded={node.group === true ? openGroups.has(node.nodeId) : undefined}
+        narrow={narrow}
+        view={view}
+        selection={selection}
+        interaction={interaction}
+        styles={styles}
+        theme={theme}
+        Text={Text}
+        tabStop={tabStop === node.nodeId}
+        targetColor={editor.target?.nodeId === node.nodeId
+          ? editor.target.reason === null ? theme.colors.text : theme.colors.danger.foreground : undefined}
+        renderConnectionHandle={editor.renderConnectionHandle}
+      />
+    );
+  });
+
+  return (
+    <View testID={testIDPrefix} onLayout={onLayout} style={[styles.container, localStyles.frame]}
+      accessibilityLabel={view.accessibilityLabel}
+      {...{ dataSet: { mode: view.mode ?? 'view', layout: 'graph' } }}>
+      {view.header}
+      {web ? (
+        <div
+          data-testid={`${testIDPrefix}-graph-scroll`}
+          style={{ overflow: 'auto', maxHeight: window.height, minWidth: 0, padding: GRAPH_INSET }}
+          onScroll={(event) => setScrollOffset(event.currentTarget.scrollLeft, event.currentTarget.scrollTop)}
+        >
+          <div
+            ref={(element) => { canvasRef.current = element; }}
+            data-testid={`${testIDPrefix}-graph-canvas`}
+            role="list"
+            style={{ position: 'relative', width: layout.width, height: layout.height, marginInline: 'auto' }}
+            {...editor.canvasPointerProps}
+          >
+            <svg width={layout.width} height={layout.height} focusable="false"
+              style={{ position: 'absolute', inset: 0, overflow: 'visible', pointerEvents: 'none' }}>
+              <g aria-hidden="true" fill="none" stroke={theme.colors.border} strokeWidth={stroke}>
+                <path d={layout.spinePath} />
+                <path d={allLines} stroke={theme.colors.secondaryText} opacity={hovered === null && focused === null ? 0.4 : 0.2} />
+                {activeLines !== '' ? <path d={activeLines} stroke={theme.colors.secondaryText} /> : null}
+                {editor.selectedEdgePath === null ? null : <path d={editor.selectedEdgePath} stroke={theme.colors.text} />}
+                {editor.livePath}
+              </g>
+              {editor.edgeHitPaths}
+            </svg>
+            {renderCards}
+            {editor.edgeRemoveControl}
+          </div>
+        </div>
+      ) : (
+        <ScrollView
+          nestedScrollEnabled
+          style={{ maxHeight: window.height }}
+          contentContainerStyle={localStyles.scrollContent}
+          onScroll={(event: NativeSyntheticEvent<NativeScrollEvent>) => setScrollOffset(0, event.nativeEvent.contentOffset.y)}
+          scrollEventThrottle={16}
+        >
+          <View testID={`${testIDPrefix}-graph-canvas`} accessibilityRole="list" style={{ width: layout.width, height: layout.height }}>
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <HappierDecorativeSvg width={layout.width} height={layout.height}>
+                <Path d={layout.spinePath} fill="none" stroke={theme.colors.border} strokeWidth={stroke} />
+              </HappierDecorativeSvg>
+            </View>
+            {renderCards}
+          </View>
+        </ScrollView>
+      )}
+      {view.footer}
+    </View>
+  );
+}
+
+const localStyles = StyleSheet.create({
+  frame: { minWidth: 0, alignSelf: 'stretch' },
+  scrollContent: { padding: GRAPH_INSET, alignItems: 'center' },
+});

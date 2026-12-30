@@ -250,14 +250,14 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
       </GroupTarget>;
     }) : null}
     {props.named ? <View style={{ height: layout.spans.length === 0 ? 0 : 58, marginTop: 8 }}>
-      {layout.spans.map(span => {
+      {layout.spans.map((span, index) => {
         const group = groupByKey.get(span.key)!;
         const current = props.openGroupKey === group.key;
         const strong = current || (props.openGroupKey === undefined && group.progress === 'now');
         return <View key={span.key} style={{ position: 'absolute', left: span.x, width: span.width }}>
           <View style={{ height: EDGE, backgroundColor: theme.colors.text, opacity: strong ? 0.86 : group.progress === 'done' ? 0.5 : 0.16 }} />
           <GroupTarget theme={theme} group={group} current={current} onOpen={onOpenGroup}
-            style={{ marginTop: 6, marginLeft: -8, paddingLeft: 8, marginRight: -14, paddingRight: 2, paddingVertical: 5, borderRadius: theme.radii.control }}>
+            style={{ marginTop: 6, marginLeft: -8, paddingLeft: 8, marginRight: index === layout.spans.length - 1 ? 0 : -14, paddingRight: 2, paddingVertical: 5, borderRadius: theme.radii.control }}>
             <GroupWords theme={theme} group={group} strong={strong} />
           </GroupTarget>
         </View>;
@@ -267,7 +267,8 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
       const group = groupByKey.get(span.key)!;
       // Beside an opened group the others are too small to carry a day; it stands on their own page.
       const day = props.openGroupKey === undefined || props.openGroupKey === group.key ? group.day : undefined;
-      if (day === undefined && group.marks.length > 0) return null;
+      // Among the others the word under an empty group says it; the note would run into its neighbour.
+      if (day === undefined && (group.marks.length > 0 || props.openGroupKey !== group.key)) return null;
       const highest = Math.min(layout.height, ...layout.boxes.filter(box => box.x < span.x + 110 && box.x >= span.x).map(box => box.y));
       return <View key={`${span.key}:note`} pointerEvents="none" style={{ position: 'absolute', left: span.x, bottom: undefined, top: Math.max(0, highest - 44) }}>
         {day === undefined ? <GroupText role="rowDescription" color={theme.colors.secondaryText}>{props.emptyLabel}</GroupText>

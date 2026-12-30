@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { usePluginHostApi, useSessionStates, usePluginUiEphemeralSharedScope, type PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, useSessionStates, usePluginUiEphemeralSharedScope, type PluginUiEphemeralSharedScope, type SessionStateReadV1 } from '@happier-dev/plugin-ui';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
@@ -88,15 +88,17 @@ function projectLinkRead(previous: LinkRead, owner: LinkRead['owner'], links: Li
     ? previous : { owner, links: value, status, linkedReadFailed };
 }
 
-type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'taskClaimFacts'>;
+type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'taskClaimFacts' | 'hasExplicitStopHold'>;
+export type TriageListSessionReads = ReadonlyMap<string, SessionStateReadV1<AgentStateWithTaskFacts>>;
 
-function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts {
+export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts {
   return {
     lifecycle: state.lifecycle,
     operational: state.operational,
     workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.taskClaimFacts === undefined ? {} : { taskClaimFacts: state.taskClaimFacts }),
+    ...(state.hasExplicitStopHold === undefined ? {} : { hasExplicitStopHold: state.hasExplicitStopHold }),
   };
 }
 
@@ -133,6 +135,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   agentStates: ReadonlyMap<string, readonly TriageAgentStateV1[]>;
   /** Relationship truth survives unreadable or stopped Session activity. */
   linkedSessions: LinksByEntry;
+  sessionReads: TriageListSessionReads;
   releasedClaims: ReadonlyMap<string, TriageReleasedTaskClaimV1>;
   linksStatus: LinkRead['status'];
   incomplete: boolean;
@@ -518,11 +521,12 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   return useMemo(() => ({
     agentStates,
     linkedSessions: currentRead.links,
+    sessionReads: sessions,
     releasedClaims,
     linksStatus: currentRead.status,
     incomplete,
     unavailable,
     unreachable,
     retry,
-  }), [agentStates, incomplete, currentRead.links, currentRead.status, releasedClaims, unavailable, unreachable, retry]);
+  }), [agentStates, incomplete, currentRead.links, currentRead.status, releasedClaims, sessions, unavailable, unreachable, retry]);
 }

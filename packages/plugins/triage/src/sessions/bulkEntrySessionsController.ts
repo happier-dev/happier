@@ -6,7 +6,7 @@ import { isReviewTriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { isHostCancellation } from '../hostCancellation.js';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
-import type { TriageStartEntrySessionInputV1, TriageStartEntrySessionResultV1, TriageTakeTaskV1 } from '../actions/entrySessionProtocol.js';
+import type { TriageStartEntrySessionInputV1, TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
 import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
 import { TriageRunConfiguredActionInputV1Schema, TriageRunConfiguredActionResultV1Schema, type TriageRunConfiguredActionInputV1, type TriageRunConfiguredActionResultV1 as TriagePublicConfiguredResultV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1 } from '../actions/configuredActionRunProtocol.js';
@@ -234,8 +234,6 @@ export type TriageBulkSessionsRequestV1 = Readonly<{
     entries: readonly (TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'>)[];
     /** Selected keys the window could not answer for; reported, never hidden. */
     unavailableKeys?: readonly string[];
-    /** A Take from one Ready row: the started Session claims that Task before anything is sent. */
-    take?: TriageTakeTaskV1;
 }>;
 
 const IDLE: TriageBulkSessionsPhaseV1 = Object.freeze({ kind: 'idle' });
@@ -808,7 +806,7 @@ export function createTriageBulkEntrySessionsController(
                                     entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId,
                                     ...(entry.lastKnownLocator === undefined ? {} : { lastKnownLocator: entry.lastKnownLocator }),
                                 }, targetedContributions, controller.signal);
-                                return [entry.key, facts ?? entry] as const;
+                                return [entry.key, { ...entry, ...facts }] as const;
                             }));
                             for (const [key, value] of fetched) complete.set(key, value);
                         }
@@ -968,12 +966,13 @@ export function createTriageBulkEntrySessionsController(
                         setPhase(unavailable('newSessionUnavailable'));
                         return;
                     }
+                    const take = request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.take : undefined;
                     inputs.push(Object.freeze({
                         creationKey: unit.creationKey,
                         input: projectTriageBulkEntrySessionStartInputV1({ action, unit,
                             destination: request.destination as Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>,
                             sessionDestination: admitted.destination, promptText,
-                            ...(request.take === undefined ? {} : { take: request.take }) }),
+                            ...(take === undefined ? {} : { take }) }),
                     }));
                 }
 

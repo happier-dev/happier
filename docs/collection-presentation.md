@@ -13,7 +13,15 @@ native mask rendering, phone-sheet placement and identity content. `RegistryShel
 its Add control and `RegistrySourcesUnavailable` share presentation and polite
 acknowledgement; callers retain catalog acquisition, held facts and admitted Actions.
 
-A Collection presents keyed items through one headless model, shared list/table/board/grid anatomy and responsive detail composition. The caller owns the data, route, actions and view preference. The presentation layer owns how those facts fit together.
+A Collection presents keyed items through one headless model, shared anatomy and responsive detail composition. The caller owns the data, route, actions and view preference. The presentation layer owns how those facts fit together.
+
+In 0.3 development source, `presentation="flow"` draws the Collection's items in
+the shared Work Map. The caller can supply `flow.nodeForItem` for columns and phase
+membership, `flow.edges` for dependencies between item keys, and
+`flow.openGroupIds` with `flow.onToggleGroup` for phase disclosure. The existing
+anatomy supplies the title, leading glyph and trailing status. Work Map owns the
+drawing, its narrow layout and optional dependency editing controls. Collection
+owns the filtered rows, selection and task details.
 
 For a Collection with its own scroller, viewport offsets normally live with
 the mounted model. Sibling plugin pages that represent the same logical list

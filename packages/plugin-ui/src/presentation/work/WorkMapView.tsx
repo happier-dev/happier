@@ -2,8 +2,10 @@ import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { resolveHappierTreeConnector } from '../collection/treeConnector.js';
+import { WorkMapGraphView } from './WorkMapGraphView.js';
+import type { HappierWorkMapGraphEdge } from './workMapGraphLayout.js';
 import { WorkMapItem } from './WorkMapItem.js';
-import { createMapSelection } from './mapSelection.js';
+import { createMapSelection, type MapSelection } from './mapSelection.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import { formatHappierWorkMapNodeName, type HappierWorkMap, type HappierWorkMapNode } from './workMap.js';
 import { createWorkMapSpineMeasure, WORK_MAP_SPINE, type WorkMapSpineExtent } from './workMapSpine.js';
@@ -103,7 +105,24 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   mode?: HappierWorkMapMode;
   /** Force lanes into a vertically ordered list when the host uses a phone layout. */
   /** The spine keeps its drawing width inside an authoring camera. Other maps fit their column. */
-  layout?: 'map' | 'list' | 'intrinsic-spine';
+  layout?: 'map' | 'list' | 'intrinsic-spine' | 'graph';
+  /** Graph dependencies by declared node identity. Horizontal placement comes from the caller's columns. */
+  edges?: readonly HappierWorkMapGraphEdge[];
+  openGroupIds?: ReadonlySet<string>;
+  onToggleGroup?: (nodeId: string) => void;
+  onConnect?: (from: string, to: string) => void;
+  onDisconnect?: (from: string, to: string) => void;
+  refuse?: (from: string, to: string) => string | null;
+  removeLabel?: string;
+  /** Graph hosts can share their per-row selection and focus instead of creating parallel state. */
+  selection?: Pick<MapSelection, 'isSelected' | 'subscribe'>;
+  tabStopNodeId?: string | null;
+  focusRequest?: Readonly<{ key: string }> | null;
+  onFocusRequestHandled?: (request: Readonly<{ key: string }>) => void;
+  onNodeFocus?: (nodeId: string) => void;
+  accessibilityLabel?: string;
+  /** A mounted graph card can subscribe to its caller's live row by node identity. */
+  useNode?: (node: TNode) => TNode;
   /** Comparisons and other hosts supply status words keyed by the node's stable identity. */
   nodeStatus?: ReadonlyMap<string, HappierWorkMapNodeStatus>;
   selectedNodeId: string | null;
@@ -137,8 +156,8 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
    * hover reveals them; a finger sees them at rest.
    */
   renderControls?: (node: TNode) => ReactNode;
-  /** `edit` only: handle a key on a focused node. Return true to consume it. */
-  onNodeKeyDown?: (node: TNode, key: string) => boolean;
+  /** Handle a key on a focused graph or editable spine node. Return true to consume it. */
+  onNodeKeyDown?: (node: TNode, key: string, event: unknown) => boolean;
   isNodeDisabled?: (node: TNode) => boolean;
   /**
    * Opening forwards the node (and its open target); the press event lets callers restore focus.
@@ -362,6 +381,17 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
 export type WorkMapStyles = ReturnType<typeof createWorkMapStyles>;
 
 export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
+  return props.layout === 'graph' ? <GraphWorkMapView {...props} /> : <StructuredWorkMapView {...props} />;
+}
+
+function GraphWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
+  const theme = useHappierWorkTheme(props.theme);
+  const { Text } = resolveHappierWorkHost(props.host);
+  const styles = useMemo(() => createWorkMapStyles(theme, 'compact'), [theme]);
+  return <WorkMapGraphView view={props} styles={styles} theme={theme} Text={Text} />;
+}
+
+function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
   const { testIDPrefix } = props;
   const theme = useHappierWorkTheme(props.theme);
   const host = resolveHappierWorkHost(props.host);

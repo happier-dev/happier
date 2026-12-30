@@ -1,0 +1,94 @@
+import * as React from 'react';
+import { Item, ItemGroup, Row, Stack, TaskStatusGlyph, Text } from '@happier-dev/plugin-ui';
+import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
+import { TriageJobPicture } from './JobPicture.js';
+import { TriageJobStartButton, TriageJobStartResults } from './JobStart.js';
+import type { useTriageJobStart } from './useTriageJobStart.js';
+import { triageJobPhaseTally, type TriageJobWords } from './jobWords.js';
+
+export const TRIAGE_JOB_TOP_TEST_ID_V1 = 'triage-job-top';
+/** What can start is named here, and the rest one press away. */
+const SHOWN = 4;
+
+export type TriageJobTopProps = Readonly<{
+  model: TriageJobModel;
+  words: TriageJobWords;
+  /** The job around an open phase: its other phases stay beside it. */
+  around?: TriageJobModel | null;
+  onOpen: (task: TriageJobTask) => void;
+  onSeeCanStart: () => void;
+  /** `null` where this person may not start work. */
+  start: ReturnType<typeof useTriageJobStart>;
+  /** Who does it: a face or an Agent's mark. */
+  renderWho: (piece: TriageJobPiece) => React.ReactNode;
+}>;
+
+function Rows(props: Readonly<{
+  title: string;
+  total: number;
+  pieces: readonly TriageJobPiece[];
+  model: TriageJobModel;
+  words: TriageJobWords;
+  onOpen: (task: TriageJobTask) => void;
+  onSeeAll?: () => void;
+  renderWho: TriageJobTopProps['renderWho'];
+}>): React.ReactElement {
+  const { words } = props;
+  const phases = new Map(props.model.phases.map(phase => [phase.key, words.phaseTitle(phase)]));
+  return (
+    <Stack grow gap="none" style={COLUMN}>
+      <ItemGroup title={props.title} count={props.total} surface="none">
+        {props.pieces.map(piece => {
+          const detail = [phases.get(piece.phaseKey), words.pieceReason(piece)].filter(part => part !== undefined && part !== '').join(' · ');
+          return <Item key={piece.key} title={piece.title} {...(detail === '' ? {} : { subtitle: detail })}
+            icon={<TaskStatusGlyph category="unstarted" />} accessory={props.renderWho(piece)}
+            onPress={() => props.onOpen(piece)} />;
+        })}
+        {props.onSeeAll === undefined ? null
+          : <Item title={words.text('plugins.triage.tasks.job.seeAll', 'See all {count}', { count: props.total })} tone="muted" onPress={props.onSeeAll} />}
+      </ItemGroup>
+    </Stack>
+  );
+}
+
+const COLUMN = Object.freeze({ flexBasis: 320, minWidth: 0 });
+
+/** A job at a glance: how far it is, every Task as one mark, what holds the most up, and what can start. */
+export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
+  const { model, words, around } = props;
+  const { text, count } = words;
+  const { done, total } = triageJobPhaseTally(model.pieces, model.complete);
+  const head = model.complete
+    ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
+    // Somebody who sees only part of the job never reads a total that would tell how much is hidden.
+    : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });
+  const now = words.phaseNow({ key: model.root.key, task: null, pieces: model.pieces, after: [], before: [], waitsFor: [] });
+  const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
+    .sort((left, right) => right.heldCount - left.heldCount);
+  const asks = byHeld('needs_you');
+  const free = byHeld('can_start');
+  return (
+    <Stack gap="large" testID={TRIAGE_JOB_TOP_TEST_ID_V1}>
+      <Row gap="small" align="center" justify="space-between" wrap>
+        <Stack gap="xsmall">
+          <Text value={now === '' ? head : `${head} · ${now}`} />
+          {model.complete ? null : <Text variant="meta" tone="secondary"
+            value={text('plugins.triage.tasks.job.partSeen', 'You see the Tasks that are shared with you.')} />}
+        </Stack>
+        {props.start === null ? null : <TriageJobStartButton start={props.start} words={words} />}
+      </Row>
+      {props.start === null ? null : <TriageJobStartResults start={props.start} model={model} words={words} onOpen={props.onOpen} />}
+      <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head}
+        {...(around == null ? {} : { openPhaseKey: model.root.key })} onOpen={props.onOpen} />
+      {asks.length + free.length === 0 ? null : (
+        <Row gap="large" align="stretch" wrap>
+          {asks.length === 0 ? null : <Rows title={words.group.needs_you} total={asks.length} pieces={asks.slice(0, SHOWN)}
+            model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} />}
+          {free.length === 0 ? null : <Rows title={words.group.can_start} total={free.length} pieces={free.slice(0, SHOWN)}
+            model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho}
+            {...(free.length > SHOWN ? { onSeeAll: props.onSeeCanStart } : {})} />}
+        </Row>
+      )}
+    </Stack>
+  );
+}

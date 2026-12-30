@@ -399,6 +399,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   reviewPreparation: TriageReviewPreparationV1;
   review?: TriageEntryActionControlsPropsV1['review'];
   agentAtWork: boolean;
+  startsParts: boolean;
   comparisonRead?: Readonly<{
     operation: PluginUiTargetedContributionOperationV1;
     instance: TriageDetailSurfaceInputV1['instance'];
@@ -721,6 +722,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         reviewPreparation={props.reviewPreparation}
         {...(props.review === undefined ? {} : { review: props.review })}
         agentAtWork={props.agentAtWork}
+        startsParts={props.startsParts}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
           taskDraft: { title: props.presentation.label, originError: { entryRef: props.target.entryRef,
             display: { title: props.presentation.label, scopeLabel: props.display.scopeLabel } },
@@ -1493,6 +1495,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         task={task}
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{discussionLink}{notes}</Stack>}
         entryRef={row.entryRef}
+        {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
+        hasParent={snapshot?.relations?.parent != null}
+        onApplied={completePostMutation}
+        configuredActions={props.actions}
         review={taskReview}
         claimRelease={claimRelease}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
@@ -1842,6 +1848,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(admittedReview === undefined ? {} : { review: { ...admittedReview,
             ...(snapshot?.reviewRevision?.headSha === undefined ? {} : { observedHead: snapshot.reviewRevision.headSha }) } })}
           agentAtWork={agentAtWork}
+          startsParts={isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}

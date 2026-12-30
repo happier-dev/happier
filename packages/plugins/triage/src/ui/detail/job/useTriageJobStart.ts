@@ -1,0 +1,147 @@
+import * as React from 'react';
+import { usePluginTranslation } from '@happier-dev/plugin-ui';
+import { buildTriageEntryAttachmentPresentation } from '../../../composer/mutationPlan.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../../internalTasks/contribution.js';
+import { projectInternalTaskSessionDisplayV1 } from '../../../internalTasks/source.js';
+import { projectTriageEntrySessionLinkDisplay } from '../../../sessions/entrySessionLinks.js';
+import type { TriageActionV1 } from '../../../settings/actions.js';
+import type { TriageMountedActionsV1 } from '../../actions/useTriageActions.js';
+import { describeTriageEntrySessionPhaseV1 } from '../../header/sessionStartOutcome.js';
+import { planTriageBulkOfferedActionsV1, useTriageBulkCounts } from '../../list/BulkActionBar.js';
+import {
+  isTriageBulkEntryOutcomeIncompleteV1, TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1,
+  wasTriageTaskTakenFirstV1,
+} from '../../list/bulkSessionOutcome.js';
+import {
+  isTriageBulkSessionsPhaseRunningV1, readTriageBulkDestinationUnavailableReasonV1, readTriageBulkWorkflowSubjectsV1,
+  runTriageConfiguredBulkStartV1, useTriageBulkEntrySessions, type TriageBulkSessionsRequestV1,
+} from '../../list/useBulkEntrySessions.js';
+import { projectTriageSourceWorkflowSubjectV1 } from '../sourceSurface.js';
+import type { TriageJobModel } from './jobModel.js';
+
+type JobStartResult = Readonly<{
+  status: 'started' | 'takenFirst' | 'unconfirmed' | 'notStarted' | 'incomplete';
+  sentence: string;
+}>;
+type JobStartPress = Readonly<{
+  entries: TriageBulkSessionsRequestV1['entries'];
+  rootKey: string;
+  configuration?: 'preparing' | 'unavailable' | 'missing';
+}>;
+const DESTINATION = 'oneSessionPerEntry';
+
+export function useTriageJobStart(input: Readonly<{
+  model: TriageJobModel | null;
+  sourceInstanceId: string;
+  canStart: boolean;
+  configuredActions: Pick<TriageMountedActionsV1, 'actions' | 'resolveForExecution'>;
+}>) {
+  const { model, sourceInstanceId, canStart, configuredActions } = input;
+  const bulk = useTriageBulkEntrySessions();
+  const text = usePluginTranslation();
+  const counts = useTriageBulkCounts();
+  const [press, setPress] = React.useState<JobStartPress | null>(null);
+  const configuring = React.useRef<JobStartPress | null>(null);
+  const entries = React.useMemo<TriageBulkSessionsRequestV1['entries']>(() => {
+    if (!canStart || model === null) return [];
+    return model.pieces.flatMap(piece => {
+      if (piece.group !== 'can_start' || piece.version === undefined || piece.access === 'view') return [];
+      const { ref, title, version } = piece;
+      const display = projectInternalTaskSessionDisplayV1(ref.entryId, title);
+      return [{
+        key: piece.key,
+        entryRef: ref,
+        sourceInstance: { source: ref.source, sourceInstanceId },
+        display: projectTriageEntrySessionLinkDisplay(display),
+        presentation: buildTriageEntryAttachmentPresentation(display.snapshot),
+        lastKnownLocator: display.locator,
+        workflowSubject: projectTriageSourceWorkflowSubjectV1(INTERNAL_TASK_DESCRIPTOR_V1, ref.kindId),
+        take: { expectedVersion: version },
+      }];
+    });
+  }, [canStart, model, sourceInstanceId]);
+  const actions = React.useMemo(() => entries.length === 0 ? []
+    : planTriageBulkOfferedActionsV1(configuredActions.actions, readTriageBulkWorkflowSubjectsV1(entries))
+      .filter(action => readTriageBulkDestinationUnavailableReasonV1({ action, destination: DESTINATION, entries }) === null),
+  [configuredActions.actions, entries]);
+  if (!canStart || model === null) return null;
+
+  const { phase } = bulk;
+  const current = press?.rootKey === model.root.key ? press : null;
+  const running = current?.configuration === 'preparing' || phase.kind === 'resolving' || phase.kind === 'choosing'
+    ? { started: 0, total: current?.entries.length ?? 0 }
+    : phase.kind === 'starting' ? { started: phase.started, total: phase.total } : null;
+  const results: Record<string, JobStartResult> = {};
+  if (current?.configuration === 'unavailable' || current?.configuration === 'missing') {
+    const sentence = current.configuration === 'missing'
+      ? text('plugins.triage.surface.session.handoffUnavailable.configuredActionUnavailable', 'This configured action is no longer available.')
+      : text('plugins.triage.surface.actions.startUnavailable',
+        'Happier cannot reach your account right now, so this action cannot start. Try again in a moment.');
+    for (const entry of current.entries) results[entry.key] = { status: 'notStarted', sentence };
+  } else if (current !== null && current.configuration === undefined && phase.kind === 'unavailable') {
+    const copy = TRIAGE_BULK_UNAVAILABLE_COPY_V1[phase.reason];
+    for (const entry of current.entries) results[entry.key] = { status: 'notStarted', sentence: text(copy.key, copy.fallback) };
+  } else if (current !== null && current.configuration === undefined && phase.kind === 'settled') {
+    const byKey = new Map(phase.results.flatMap(result => result.unit.entries.map(entry => [entry.key, result] as const)));
+    for (const entry of current.entries) {
+      const result = byKey.get(entry.key);
+      if (result === undefined || result.status === 'notStarted') {
+        results[entry.key] = { status: 'notStarted', sentence: counts({ notStarted: 1 }) };
+      } else if (result.status === 'unknownOutcome') {
+        results[entry.key] = { status: 'unconfirmed', sentence: counts({ unknown: 1 }) };
+      } else {
+        const { start } = result.outcome;
+        if (wasTriageTaskTakenFirstV1(start)) {
+          const copy = TRIAGE_TASK_TAKEN_FIRST_COPY_V1;
+          results[entry.key] = { status: 'takenFirst', sentence: text(copy.key, copy.fallback) };
+          continue;
+        }
+        if ((start.type === 'linked' || start.type === 'opened') && !result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) {
+          results[entry.key] = {
+            status: 'started',
+            sentence: text('plugins.triage.surface.bulk.settled.startedTitled', 'Started · {title}', { title: entry.presentation.label }),
+          };
+          continue;
+        }
+        const notice = describeTriageEntrySessionPhaseV1({ kind: 'settled', result: start });
+        const status = start.type === 'creationPending' ? 'unconfirmed'
+          : start.type === 'creationFailed' || start.type === 'rejected' || start.type === 'workspacePreparationFailed' ? 'notStarted'
+            : 'incomplete';
+        results[entry.key] = { status, sentence: notice === null ? counts({ left: 1 })
+          : text(notice.labelKey, notice.label, notice.labelParams) };
+      }
+    }
+  }
+
+  return {
+    actions,
+    /** What this person can start now. */
+    count: entries.length,
+    start(action: TriageActionV1) {
+      if (configuring.current !== null || isTriageBulkSessionsPhaseRunningV1(phase)
+        || !actions.some(offered => offered.actionId === action.actionId)) return;
+      const submitted = { rootKey: model.root.key, entries, configuration: 'preparing' } as const;
+      configuring.current = submitted;
+      setPress(submitted);
+      void runTriageConfiguredBulkStartV1({
+        configuredActions, bulk, action, destination: DESTINATION,
+        subjects: readTriageBulkWorkflowSubjectsV1(entries),
+        readSelection: () => configuring.current === submitted ? { entries } : null,
+      }).then(status => {
+        if (configuring.current !== submitted || status === 'cancelled') return;
+        configuring.current = null;
+        setPress(status === 'resolved' ? { rootKey: submitted.rootKey, entries } : { ...submitted, configuration: status });
+      });
+    },
+    running,
+    results,
+    retry: current !== null && current.configuration === undefined && bulk.retryable ? bulk.retry : null,
+    cancel() {
+      if (configuring.current !== null) {
+        configuring.current = null;
+        setPress(null);
+      }
+      return bulk.cancel();
+    },
+  };
+}
