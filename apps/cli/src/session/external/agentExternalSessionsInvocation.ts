@@ -203,7 +203,8 @@ export type BoundedAgentExternalSessionsContribution = Readonly<{
 }> & Readonly<{
     localHistory?: BoundedAgentLocalHistoryContribution;
     supportsCandidateHydration: boolean;
-    hydrateCandidates(request: WithoutHostStampedInvocationServices<AgentExternalSessionsHydrateCandidatesRequest>): Promise<AgentExternalSessionsResult<AgentExternalSessionsHydrateCandidatesResult>>;
+    hydrateCandidates(request: WithoutHostStampedInvocationServices<AgentExternalSessionsHydrateCandidatesRequest>
+        & Readonly<{ localHistory?: true }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsHydrateCandidatesResult>>;
     supportsAccounting: boolean;
     supportsTranscriptMedia: boolean;
     readAccounting(request: WithoutHostStampedInvocationServices<AgentExternalSessionsReadAccountingRequest>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
@@ -1728,7 +1729,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const source = parseSource(request.source);
             const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
             if (!source || maxSerializedBytes === null || !Array.isArray(request.candidates)
-                || request.candidates.length > EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS) return invalidRequest();
+                || (!request.localHistory && request.candidates.length > EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS)) return invalidRequest();
             const candidates: AgentExternalSessionCandidate[] = [];
             for (const value of request.candidates) {
                 const candidate = parseCandidate(value, source);

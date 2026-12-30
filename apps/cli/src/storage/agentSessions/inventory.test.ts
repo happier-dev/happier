@@ -142,12 +142,13 @@ describe('local history inventory', () => {
         const { createThreadListingExec } = await import('../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/nativeHistoryExec.test-support');
         const home = await mkdtemp(join(tmpdir(), 'happier-history-codex-'));
         const hydrated: string[] = [];
-        const ids = ['first', 'second'];
+        const ids = ['first', 'second', ...Array.from({ length: 60 }, (_, index) => `extra-${index}`)];
+        let launches = 0;
         const codexSource = { kind: 'codexHome', home: 'user', homePath: home } as const;
         const codex = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
         const exec = createThreadListingExec([], ids.map(id => ({
             id, name: `Title for ${id}`, cwd: `/work/${id}`, createdAt: 0, updatedAt: 0,
-        })), { items: [], onThreadRead: id => { hydrated.push(id); } });
+        })), { items: [], onLaunch: () => { launches += 1; }, onThreadRead: id => { hydrated.push(id); } });
         const source: LocalHistorySource = {
             key: { agentId: 'codex', sourceKey: 'native' }, label: 'Codex', storage: 'files',
             async listMetadata() { return ids.map(remoteSessionId => ({ remoteSessionId, updatedAtMs: 100 })); },
@@ -179,9 +180,11 @@ describe('local history inventory', () => {
             const [shown] = (await inventory.list({ source: source.key, pageSize: 1 })).rows;
             expect(shown?.title).toBe('Title for first');
             hydrated.length = 0;
+            launches = 0;
             await expect(inventory.list({ search: shown!.title!.toUpperCase() })).resolves.toMatchObject({
                 rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1 });
-            expect(hydrated).toEqual(['second']);
+            expect(hydrated.sort()).toEqual(ids.slice(1).sort());
+            expect(launches).toBe(1);
             hydrated.length = 0;
             await expect(inventory.list({ project: 'SECOND' })).resolves.toMatchObject({
                 rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1 });
@@ -190,7 +193,7 @@ describe('local history inventory', () => {
             await expect(inventory.list({ search: 'title for second' })).resolves.toMatchObject({
                 rows: [{ remoteSessionId: 'second', title: 'Title for second' }], totalCount: 1,
             });
-            expect(hydrated.sort()).toEqual(ids);
+            expect(hydrated.sort()).toEqual([...ids].sort());
         } finally {
             release();
             await rm(home, { recursive: true, force: true });

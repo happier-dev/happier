@@ -171,7 +171,7 @@ async function resolveAntigravityCandidateSourceGeneration(brainDir: string): Pr
   }
 }
 
-const ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY = 16;
+export const ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY = 16;
 
 export async function readAntigravityConversationFacts(params: Readonly<{
   brainDir: string;

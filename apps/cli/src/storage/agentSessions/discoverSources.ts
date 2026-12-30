@@ -164,6 +164,7 @@ export async function discoverLocalHistorySources(
                                     ...(logFacts.relatedPaths && { relatedPaths: logFacts.relatedPaths }),
                                 } }),
                             })), signal,
+                            localHistory: true, maxBytes: Number.MAX_SAFE_INTEGER,
                         });
                     },
                 }),

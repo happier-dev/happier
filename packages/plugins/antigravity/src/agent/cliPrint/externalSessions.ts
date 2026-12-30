@@ -1,5 +1,6 @@
 import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import type { JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -41,6 +42,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import {
+  ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY,
   AntigravityCandidateSourceChangedError,
   authorizeAntigravityConversationTranscriptFile,
   isSafeAntigravityConversationId,
@@ -975,13 +977,13 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       const validation = await validateSource({ source: request.source, env: readEnv() });
       if (!validation.ok) return boundedResult(request, validation);
       const { brainDir } = validation.value;
-      const candidates = await Promise.all(request.candidates.map(async candidate => {
+      const candidates = await mapWithConcurrency(request.candidates, ANTIGRAVITY_CANDIDATE_RESOLVE_CONCURRENCY, async candidate => {
         if (!candidate.logFacts) return candidate;
         const enriched = await resolveAntigravityConversationCandidate({
           brainDir, canonicalBrainDir: brainDir, conversationId: candidate.remoteSessionId,
         });
         return enriched?.title ? { ...candidate, title: enriched.title } : candidate;
-      }));
+      }, { signal: request.signal });
       return getAgentExternalSessionsInvocationFailure(request) ?? boundedResult(request, ok({ candidates }));
     },
     async resolveSource(request) {

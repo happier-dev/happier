@@ -340,12 +340,10 @@ export function createAgentSessionsInventory(deps: Readonly<{
     ): Promise<void> {
         const unread = entries.filter(({ source, candidate }) => source.hydrate && !censusDetails.has(candidate));
         await Promise.all([...bySource(unread)].map(async ([source, rows]) => {
-            for (let offset = 0; offset < rows.length; offset += pageLimit) {
-                signal?.throwIfAborted();
-                const candidates = rows.slice(offset, offset + pageLimit).map(row => row.candidate);
-                const outcome = await readLocalHistorySource(source, () => readCensusDetails(source, candidates, signal), signal);
-                if ('failure' in outcome) return onSourceFailure(outcome);
-            }
+            signal?.throwIfAborted();
+            const candidates = rows.map(row => row.candidate);
+            const outcome = await readLocalHistorySource(source, () => readCensusDetails(source, candidates, signal), signal);
+            if ('failure' in outcome) onSourceFailure(outcome);
         }));
     }
 

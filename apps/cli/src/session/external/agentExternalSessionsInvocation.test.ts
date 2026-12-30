@@ -2757,6 +2757,18 @@ describe('bounded selected-page candidate hydration', () => {
         expect(calls).toBe(0);
     });
 
+    it('hydrates a daemon-local census without applying the Browse page size', async () => {
+        const census = Array.from({ length: EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxItems + 1 },
+            (_, index) => ({ remoteSessionId: `remote-${index}`, updatedAtMs: index }));
+        const wrapped = createWrapper({ contribution: withHydration(input => ({ ok: true, value: {
+            candidates: input.candidates.map(candidate => ({ ...candidate, title: candidate.remoteSessionId })),
+        } })) });
+        const localRequest = { ...request(), candidates: census, localHistory: true as const };
+        await expect(wrapped.hydrateCandidates(localRequest)).resolves.toEqual({ ok: true, value: {
+            candidates: census.map(candidate => ({ ...candidate, title: candidate.remoteSessionId })),
+        } });
+    });
+
     it('inherits the caller deadline, byte budget and host execution services', async () => {
         const deadlineAtMs = Date.now() + 10_000;
         const wrapped = createWrapper({ contribution: withHydration(input => {
