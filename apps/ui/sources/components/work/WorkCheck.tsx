@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { useWorkTheme } from '@/components/work/workTheme';
@@ -14,7 +14,7 @@ export function WorkCheck(props: Readonly<{
     const size = props.size ?? 20;
     return (
         <HappierPressable accessibilityRole="checkbox" accessibilityState={{ checked: props.checked }} accessibilityLabel={t('stepIn.selectNamed', { name: props.name })}
-            onPress={props.onPress} onFocusChange={props.onFocusChange} testID={props.testID} hitSlop={9} style={[styles.check, { width: size, height: size }, props.checked ? styles.checked : null]}>
+            onPress={props.onPress} onFocusChange={props.onFocusChange} testID={props.testID} hitSlop={9} style={[styles.check, { width: size, height: size }, props.checked ? styles.checked : null] as HappierStyleProp}>
             {props.checked ? <Icon name="check" size={12} color={theme.colors.surface} /> : null}
         </HappierPressable>
     );

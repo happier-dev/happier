@@ -1,12 +1,13 @@
 import type { CollectionGroupRollup } from '@happier-dev/plugin-ui/components';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readWorkStatusPresentationRank } from '@/components/work/status/workStatusRank';
+import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { isSessionListPrimaryHeaderKind } from '@/components/sessions/shell/sessionListPrimaryHeader';
 import { areSessionListGroupRollupsEqual, areSessionListIndexItemsEqual, type SessionListIndexItem } from './sessionListIndex';
 import { buildSessionListIndexEntityId, buildSessionListIndexNodeId } from './sessionListIndexIdentity';
 
 export type SessionListGroupSubject = Readonly<{
-    status: CollectionGroupRollup['status'];
+    status: WorkStatusPresentation | null;
     coverage: CollectionGroupRollup['coverage'];
 }>;
 
