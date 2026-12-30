@@ -83,6 +83,10 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
     runId?: string;
     /** Several helpers wait: which one this is, and the way to the next. */
     pager?: Readonly<{ position: number; total: number; onNext: () => void }>;
+    /** On a page that scrolls by itself the questions take their whole height; above the message field they scroll. */
+    onPage?: boolean;
+    /** Folded until the person opens it: one of several that wait on a page. */
+    startsFolded?: boolean;
   }> & SessionAddress,
 ) {
   const { theme } = useUnistyles();
@@ -90,7 +94,8 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
   const { item, onOpen, pager } = props;
   // Beside a name, a phone has room for the way to its chat, not for its words; they stay its spoken name.
   const phone = useDeviceType() === 'phone';
-  const [folded, setFolded] = React.useState(false);
+  const [chosenFold, setChosenFold] = React.useState<boolean | null>(null);
+  const folded = chosenFold ?? props.startsFolded === true;
   const maxPromptsHeight = Math.round(useWindowDimensions().height * PROMPTS_WINDOW_SHARE);
   const address = React.useMemo<SessionAddress>(
     () => ({ serverId: props.serverId, sessionId: props.sessionId }),
@@ -126,7 +131,7 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
             testID={`session-work-needs-you-fold:${item.key}`}
             accessibilityLabel={joinHappierFacts(item.title, asks || item.status.word)}
             accessibilityState={{ expanded: !folded }}
-            onPress={() => setFolded((current) => !current)}
+            onPress={() => setChosenFold(!folded)}
             style={styles.heading}
           >
             <View style={styles.name}>
@@ -185,7 +190,7 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
       >
         {session && prompts ? (
           // Folded keeps the prompts mounted: an answer begun in them is still there when it opens again.
-          <ScrollView style={{ maxHeight: maxPromptsHeight, display: folded ? 'none' : 'flex' }} keyboardShouldPersistTaps="handled">
+          <ScrollView scrollEnabled={!props.onPage} style={{ maxHeight: props.onPage ? undefined : maxPromptsHeight, display: folded ? 'none' : 'flex' }} keyboardShouldPersistTaps="handled">
           <QuestionGroupAsker.Provider value={item.title}>
             <WorkerPendingPrompts
               testID={`session-work-needs-you-prompts:${item.key}`}

@@ -643,6 +643,7 @@ export function useChatListRootState(props: ChatListProps) {
             jumpToMessageId: props.jumpToMessageId ?? null,
             followBottomIntentKey: props.followBottomIntentKey ?? null,
             onJumpLanded: props.onJumpLanded,
+            onFirstPaintRevealed: props.onFirstPaintRevealed,
             onViewportChange: props.onViewportChange,
             onEditPendingMessage: props.onEditPendingMessage,
             onDismissExternalSessionOperation,

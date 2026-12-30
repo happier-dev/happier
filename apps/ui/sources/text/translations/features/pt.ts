@@ -18229,6 +18229,7 @@ const sessionCompanionTranslations = { pt: {
             onTheBoard: ({ source }) => `${source} · no quadro`,
         },
         drop: { keepBesideChat: 'Manter ao lado do chat' },
+        overview: { didntWork: 'Não deu certo', cameBack: 'Voltou' },
         sections: { environment: 'Ambiente', running: 'Em execução', usage: 'Uso', links: 'Links', noLinks: 'Ainda não há links', noEnvironment: 'Ainda não há pasta nem branch', commit: 'Commit',
             pullRequest: "Pull request", pullRequestOpen: ({ number }) => `#${number} · Aberta`, agentsCount: ({ count }) => (count === 1 ? "1 agente" : `${count} agentes`), servicesCount: ({ count }) => (count === 1 ? "1 serviço nesta máquina" : `${count} serviços nesta máquina`), filesCount: ({ count }) => (count === 1 ? '1 arquivo' : `${count} arquivos`), more: ({ count }) => `mais ${count}`, context: 'Contexto', machineFolderA11y: ({ machine, folder }) => `${machine}, ${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} está offline`, sessionDisconnected: "A sessão não está ligada", waitingForUpdates: "À espera de notícias da sessão" },

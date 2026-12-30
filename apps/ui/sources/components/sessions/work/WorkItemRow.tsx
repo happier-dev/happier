@@ -246,6 +246,8 @@ export const WorkRowShell = React.memo((props: Readonly<{
 });
 
 type WorkItemRowProps = Readonly<{
+    /** In a list by outcome a child stands without its parent, so its place in the tree isn't drawn. */
+    flat?: boolean;
     item: WorkItem;
     /**
      * Where the title's distinguishing end starts when sibling rows share its first words
@@ -373,7 +375,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                 testID={`session-work-row:${item.key}`}
                 accessibilityLabel={presentation.accessibilityLabel}
                 selected={props.selected}
-                level={item.level}
+                level={props.flat ? 0 : item.level}
                 trailingAccessory={end}
                 onPress={onPress}
                 onLongPress={props.onLongPress}

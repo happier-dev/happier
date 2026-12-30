@@ -1,10 +1,10 @@
 import { readSessionWorkStateGroupV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
-import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { shallow } from 'zustand/shallow';
 
 import {
+    isWorkStatusNeedsYou,
     resolveWorkStatusTone,
     type WorkStatusBucket,
     type WorkStatusPresentation,
@@ -157,6 +157,8 @@ export type WorkItem = Readonly<{
     facts: readonly string[];
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
     atMs?: number | null;
+    /** The time this work settled, when the owner supplied it. */
+    outcomeAtMs?: number | null;
     /** The provider's recovery for this Session's interruption. */
     usageLimit?: SessionWorkStatusFacts['usageLimit'];
     /** The nearest visible item this belongs under (archived Session intermediates are presented separately). */
@@ -318,10 +320,6 @@ function isOutstanding(bucket: WorkBucket): boolean {
     return bucket === 'working' || bucket === 'needs_you' || bucket === 'offline';
 }
 
-function isWorkNeedsYouStatus(status: WorkStatus): boolean {
-    return status.bucket === 'needs_you' && status.attentionType !== null && inboxItemViewV1(status.attentionType) === 'needs_you';
-}
-
 /**
  * A report Session is outstanding while it works, needs the person, or is stalled (the owner's fact).
  * An offline lead that only waits on its own reports is not settled, but it is not extra work either:
@@ -401,6 +399,7 @@ function projectReportSessions(input: WorkProjectionInput, recordWorking: (runId
                 facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
                 ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
                 atMs: source.atMs ?? null,
+                ...(status.failedOutcome ? { outcomeAtMs: source.statusFacts.latestWorkerUpdate?.createdAt } : {}),
                 ...(usageLimit ? { usageLimit } : {}),
                 parentKey,
                 level,
@@ -478,6 +477,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             title: source.title,
             agentId: null,
             facts: [...(source.time ? [source.time] : []), ...progressFacts(progress, input.describeProgress)],
+            outcomeAtMs: source.run.finishedAt ? Date.parse(source.run.finishedAt) : null,
             parentKey: null,
             level: 0,
             status: classifyManagedRun(source),
@@ -508,6 +508,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
                 title: entry.title,
                 agentId: null,
                 facts: progressFacts(progress, input.describeProgress),
+                outcomeAtMs: entry.endedAtMs,
                 parentKey: null,
                 level: 0,
                 status,
@@ -527,6 +528,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             title: entry.title,
             agentId: null,
             facts: entry.metaDetail ? [entry.metaDetail] : [],
+            outcomeAtMs: entry.endedAtMs,
             parentKey: entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null
                 ? `agent:${entry.parentId}` : null,
             level: 0,
@@ -561,6 +563,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         const item: WorkItem = {
             key, kind: 'project_command', title: snapshot.title, agentId: null,
             facts: [attachment.cwd], parentKey, level: parentKey ? 1 : 0,
+            outcomeAtMs: snapshot.settledAt,
             status: resolveWorkStatusTone({ kind: 'action_operation', facts: {
                 state: snapshot.state, observation: resolveActionOperationObservation(snapshot, operation.observation),
                 setupReview: snapshot.setupReview,
@@ -592,12 +595,12 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
     let stalled = 0;
     for (const item of [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands]) {
         const runRow = readOwnRunRow(item);
-        if (runRow && (isWorkNeedsYouStatus(runRow.status) || !isWorkNeedsYouStatus(item.status))) continue;
+        if (runRow && (isWorkStatusNeedsYou(runRow.status) || !isWorkStatusNeedsYou(item.status))) continue;
         const itemStalled = item.kind === 'session' ? stalledKeys.has(item.key) : item.status.bucket === 'offline';
-        if (item.status.bucket === 'needs_you' && !isWorkNeedsYouStatus(item.status)) continue;
+        if (item.status.bucket === 'needs_you' && !isWorkStatusNeedsYou(item.status)) continue;
         if (item.kind === 'session' ? !isOutstandingSession(item.status.bucket, itemStalled) : !isOutstanding(item.status.bucket)) continue;
         outstanding += 1;
-        if (isWorkNeedsYouStatus(item.status)) {
+        if (isWorkStatusNeedsYou(item.status)) {
             needsYou += 1;
             if (item.status.attentionType === 'decision') questions += 1;
         }
@@ -645,6 +648,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
         if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
             && (item.atMs ?? null) === (old.atMs ?? null)
+            && item.outcomeAtMs === old.outcomeAtMs
             && shallow(item.usageLimit, old.usageLimit)
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
             && shallow(item.open, old.open) && projectCommands === old.projectCommands) return old;
@@ -703,7 +707,7 @@ export function groupWorkByState(projection: WorkProjection, previous?: WorkStat
     const placed = new Map<string, Readonly<{ group: LiveWorkStateGroupKey; level: number }>>();
     const runHelpersByParent = new Map<string, WorkItem[]>();
     for (const item of [...projection.sessions, ...projection.backgroundRuns, ...projection.workflows, ...projection.agents, ...projection.projectCommands]) {
-        const group = item.status.bucket === 'needs_you' && !isWorkNeedsYouStatus(item.status)
+        const group = item.status.bucket === 'needs_you' && !isWorkStatusNeedsYou(item.status)
             ? 'recent' : readSessionWorkStateGroupV1(item.status.bucket);
         const parent = item.parentKey ? placed.get(item.parentKey) : undefined;
         if (item.kind === 'agent' && item.parentKey && parent) {

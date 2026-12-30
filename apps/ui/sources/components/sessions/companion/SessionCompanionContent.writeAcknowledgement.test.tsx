@@ -8,6 +8,7 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -40,6 +41,12 @@ const initial = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreGlobals: (() => void) | undefined;
 let restoreSyncLoader: (() => void) | undefined;
+
+function CompanionTestHost({ children }: React.PropsWithChildren) {
+    return <InjectedAuthProvider credentials={connection?.credentials ?? null}>
+        <AppPaneProvider>{children}</AppPaneProvider>
+    </InjectedAuthProvider>;
+}
 
 afterEach(async () => {
     standardCleanup();
@@ -110,7 +117,7 @@ describe('Companion widget write acknowledgement', () => {
             companion = controller;
             return <><PresentationOwner serverId={serverId} sessionId={session.id} /><SessionCompanionContent {...unmountedBoardProps} session={session} serverId={serverId} controller={controller} boardBinding={null} onRevealBoardItem={() => {}} /></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await act(async () => { companion!.addItem({ kind: 'instance', instance: { v: 1, id: 'existing', definition: { kind: 'builtin', id: 'agent_plan' }, bindings: {} } }); });
         await flushHookEffects({ cycles: 3 });
         const controls: SessionCompanionInstanceControls = screen.root.findAll(node => node.props.instanceControls?.instance.id === 'existing')[0]!.props.instanceControls;
@@ -160,7 +167,7 @@ describe('Companion widget write acknowledgement', () => {
             return <><PresentationOwner serverId={serverId} sessionId={session.id} /><SessionCompanionContent {...unmountedBoardProps} session={session} serverId={serverId}
                 controller={companion} boardBinding={null} onRevealBoardItem={() => {}} /></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await act(async () => { companion!.setCollapsed(true); });
         await setActionEnabled(boundary, false, 'session.presentation.apply');
         const before = storage.getState().localSettings.sessionCompanionPreferencesBySessionV1;
@@ -197,7 +204,7 @@ describe('Companion widget write acknowledgement', () => {
                 <PaneHeaderSlotScope slotKey="companion"><SessionCompanionScreen {...unmountedBoardProps} sessionId={session.id} address={{ serverId, sessionId: session.id }}
                     onRequestClose={close} onRevealBoardItem={() => {}} /></PaneHeaderSlotScope></PaneHeaderSlotProvider></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await act(async () => { companion!.show({ kind: 'builtin', id: 'session_summary' }); companion!.addItem({ kind: 'builtin', id: 'agent_plan' }); });
         const press = (testID: string, actionId: string) => screen.root.findAll(node => node.props.overflowTriggerTestID === testID
             && Array.isArray(node.props.actions))[0]!.props.actions.find((action: { id: string }) => action.id === actionId).onPress();
@@ -311,7 +318,7 @@ describe('Companion widget write acknowledgement', () => {
                     companionHeaderIntent={{ operation: 'hide', accessibility: 'hide', itemCount: 5, expanded: true, checked: true }} />
             </SessionCompanionRevealOwner></>;
         }
-        const screen = await renderScreen(<AppPaneProvider><Probe /></AppPaneProvider>);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         const dropdown = screen.findByType(DropdownMenu);
         await act(async () => {
             current.pane!.openRight({ tabId: 'companion' });
@@ -343,7 +350,7 @@ describe('Companion widget write acknowledgement', () => {
                 boardBinding={null} onRevealBoardItem={() => {}}
                 addBinding={{ pluginProjection: null }} /></>;
         }
-        const screen = await renderScreen(<Probe />);
+        const screen = await renderScreen(<CompanionTestHost><Probe /></CompanionTestHost>);
         await flushHookEffects({ cycles: 3 });
         const binding: SessionCompanionAddBinding = screen.root.findByType(SessionCompanionAddControl).props.binding;
         const candidate = { key: 'builtin:agent_plan', definition: { kind: 'builtin' as const, id: 'agent_plan' as const }, title: 'Plan', pluginName: 'Happier', sharedPluginName: false, icon: 'list-checks' as const, homeDefault: 'available' as const, target: 'session' as const,

@@ -1207,13 +1207,13 @@ describe('app transcript source', () => {
                 sessionId: session.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
                 payload: expect.objectContaining({ id: 'permission', turnId: 'standalone-turn', approved: true }),
             }));
-            // The standalone root observes the same real Session projection.
-            expect(screen.findByTestId('session-companion-content-summary-ask')).not.toBeNull();
+            // The standalone page shows the projected ask above the personal items until the Session withdraws it.
+            expect(screen.findByTestId('session-companion-content-overview-ask')).not.toBeNull();
             await act(async () => { storage.getState().applySessions([{
                 ...session, agentState: { requests: {} }, agentStateVersion: session.agentStateVersion + 1,
                 updatedAt: session.updatedAt + 1,
             }]); });
-            expect(screen.findByTestId('session-companion-content-summary-ask')).toBeNull();
+            expect(screen.findByTestId('session-companion-content-overview-ask')).toBeNull();
             expect(screen.findByTestId('permission-prompt-card')).toBeNull();
             await screen.unmount();
         } finally { storage.setState(previous); }

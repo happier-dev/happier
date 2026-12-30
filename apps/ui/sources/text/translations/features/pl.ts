@@ -18266,6 +18266,7 @@ const sessionCompanionTranslations = { pl: {
             onTheBoard: ({ source }) => `${source} · na tablicy`,
         },
         drop: { keepBesideChat: 'Trzymaj obok czatu' },
+        overview: { didntWork: 'Nie udało się', cameBack: 'Wróciło' },
         sections: { environment: 'Środowisko', running: 'Uruchomione', usage: 'Użycie', links: 'Linki', noLinks: 'Nie ma jeszcze linków', noEnvironment: 'Nie ma jeszcze folderu ani gałęzi', commit: 'Zatwierdź',
             pullRequest: "Pull request", pullRequestOpen: ({ number }) => `#${number} · Otwarty`, agentsCount: ({ count }) => count === 1 ? '1 agent' : `${count} ${Shared_workflowTranslations.pluralPl(count, 'agent', 'agenci', 'agentów')}`, servicesCount: ({ count }) => (count === 1 ? "1 usługa na tej maszynie" : `Usługi na tej maszynie: ${count}`), filesCount: ({ count }) => (count === 1 ? '1 plik' : `Pliki: ${count}`), more: ({ count }) => `Jeszcze ${count}`, context: 'Kontekst', machineFolderA11y: ({ machine, folder }) => `${machine}, ${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} jest offline`, sessionDisconnected: "Sesja nie jest połączona", waitingForUpdates: "Czekam na sygnał z sesji" },

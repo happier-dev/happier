@@ -2,6 +2,8 @@ import * as React from 'react';
 import { applySessionCompanionHumanIntent, showSessionCompanionItem } from './presentation/sessionCompanionHumanAction';
 import { buildSessionPresentationNoticeKeyPrefix } from './presentation/sessionCompanionPresentationAdapter';
 import { useSessionVisualPresentationActive } from '@/components/sessions/board/useSessionVisualPresentationActive';
+import { useSessionOverviewDemand } from './overview/useSessionOverviewDemand';
+import { SessionOverviewGroups } from './overview/SessionOverviewGroups';
 import { Dimensions, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -270,6 +272,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     const { controller } = props;
     const contentAddress = React.useMemo(() => normalizeSessionAddress(props.serverId ?? null, props.session.id), [props.serverId, props.session.id]);
     const acquireBoardContent = useMountedSessionBoardController(contentAddress)?.acquireContent;
+    const readEnabled = useSessionOverviewDemand(contentAddress) && !props.measurementOnly;
     const presented = useSessionVisualPresentationActive();
     const needsBoardItems = presented && !props.measurementOnly && controller.preference.items.some(item => item.kind === 'widget');
     React.useEffect(() => {
@@ -359,6 +362,8 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     const summary = useSessionSummaryModel({ session: props.session, serverId: props.serverId ?? null });
     const sessionId = props.session.id;
     const summaryExact = summary.scope === 'exact' && summary.availability !== 'locked';
+    // The page leads with what happened; the narrow column beside the chat keeps only the person's own items.
+    const overview = full && summaryExact && !props.measurementOnly;
     const planActivity: SessionAgentPlanActivity = summary.needsYou
         ? 'held'
         : summary.status?.state === 'thinking' ? 'working' : 'idle';
@@ -499,6 +504,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                     body={{ kind: 'content', children: (
                 <SessionSummaryCard
                     statusInFrame
+                    needsYouAbove={overview}
                     model={summary}
                     session={props.session}
                     serverId={props.serverId}
@@ -526,6 +532,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
                     headerAccessory={headerAccessory}
                     {...(instanceView ? { instanceView } : {})}
                     bodyPresented={bodyPresented}
+                    workAbove={overview}
                     measurementOnly={props.measurementOnly === true}
                     testID={`${testID}-glance-${companionItemMeasurementKey(entry)}`}
                 />
@@ -735,6 +742,10 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
             {summaryExact && summary.stale ? (
                 <SessionSummaryFreshnessLine model={summary} session={props.session} serverId={props.serverId ?? null}
                     machineName={machineName} presentation="chip" testID={`${testID}-freshness`} />
+            ) : null}
+            {overview && contentAddress ? (
+                <SessionOverviewGroups address={contentAddress} session={props.session} summary={summary}
+                    {...(summaryDestinations ? { summaryDestinations } : {})} demanded={readEnabled} testID={`${testID}-overview`} />
             ) : null}
             {items.length === 0 ? (
                 <SurfaceStateCard

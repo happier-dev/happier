@@ -58,6 +58,7 @@ vi.mock('@/components/sessions/board/SessionBoardControllerProvider', () => ({
 // derivation runs on top of these incumbent-owner facts.
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
     useAppPaneScope: () => ({ scopeId: 'session:s1', scopeState: null }),
+    useOptionalDetailsTabOpener: () => null,
 }));
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScopeLayout', () => ({
     useOptionalAppPaneScopeLayout: () => ({
@@ -86,6 +87,7 @@ const storedPreference = { value: undefined as unknown };
 const mutate = vi.fn();
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
+    useAccountSettingsScope: () => null,
     useSessionCompanionPreferenceSlot: () => ({
         stored: storedPreference.value,
         storageKey: JSON.stringify(['server-a', 'account-a', 'session-1']),

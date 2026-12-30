@@ -77,6 +77,7 @@ export type ChatListProps = Readonly<{
     jumpToMessageId?: string | null;
     followBottomIntentKey?: string | number | null;
     onJumpLanded?: (result: Extract<TranscriptJumpResult, { status: 'scrolled' | 'window-rendered' }>) => void;
+    onFirstPaintRevealed?: () => void;
     onViewportChange?: (state: TranscriptViewportChangeState) => void;
     onEditPendingMessage?: PendingMessageEditHandler;
     isWarmKeepAliveInstance?: boolean;
@@ -121,6 +122,7 @@ export type ChatListInternalProps = Readonly<{
     jumpToMessageId?: string | null;
     followBottomIntentKey?: string | number | null;
     onJumpLanded?: (result: Extract<TranscriptJumpResult, { status: 'scrolled' | 'window-rendered' }>) => void;
+    onFirstPaintRevealed?: () => void;
     onViewportChange?: (state: TranscriptViewportChangeState) => void;
     onEditPendingMessage?: PendingMessageEditHandler;
     onDismissExternalSessionOperation: (actionRef: ExternalSessionOperationActionRef) => void;

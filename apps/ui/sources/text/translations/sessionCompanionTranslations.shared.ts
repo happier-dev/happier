@@ -36,6 +36,8 @@ export type SessionCompanionTranslations = Readonly<{
         onTheBoard: (params: Readonly<{ source: string }>) => string;
     }>;
     drop: Readonly<{ keepBesideChat: string }>;
+    /** Overview's groups; Needs you and In progress keep the words Work has for them. */
+    overview: Readonly<{ didntWork: string; cameBack: string }>;
     sections: Readonly<{
         environment: string; running: string; usage: string; links: string; noLinks: string; noEnvironment: string; commit: string;
         pullRequest: string;
@@ -88,6 +90,7 @@ export const sessionCompanionTranslationsEnglish = { en: {
             onTheBoard: ({ source }) => `${source} · on the board`,
         },
         drop: { keepBesideChat: 'Keep beside your chat' },
+        overview: { didntWork: 'Didn’t work', cameBack: 'Came back' },
         sections: { environment: 'Environment', running: 'Running', usage: 'Usage', links: 'Links', noLinks: 'No links yet', noEnvironment: 'No folder or branch yet', commit: 'Commit',
             pullRequest: "Pull request", pullRequestOpen: ({ number }) => `#${number} · Open`, agentsCount: ({ count }) => (count === 1 ? "1 agent" : `${count} agents`), servicesCount: ({ count }) => (count === 1 ? "1 service on this Machine" : `${count} services on this Machine`), filesCount: ({ count }) => (count === 1 ? '1 file' : `${count} files`), more: ({ count }) => `${count} more`, context: 'Context', machineFolderA11y: ({ machine, folder }) => `${machine}, ${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} is offline`, sessionDisconnected: "The session isn’t connected", waitingForUpdates: "Waiting for the session to check in" },

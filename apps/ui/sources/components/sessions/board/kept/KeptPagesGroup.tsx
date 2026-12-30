@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ResultRow, ResultSheet } from '@/components/results/WhatCameBack';
@@ -28,13 +30,13 @@ export const KeptPagesGroup = React.memo(function KeptPagesGroup(props: Readonly
     const { entries } = useKeptPages(props);
     if (entries.length === 0) return null;
     return (
-        <WorkSection testID={props.testID} title={t('keptPages.title')} count={entries.length} countMode="quiet">
+        <View style={styles.group}><WorkSection testID={props.testID} title={t('keptPages.title')} count={entries.length} countMode="quiet">
             <ResultSheet>
                 {entries.map((page, index) => (
                     <KeptPageRow key={page.id} page={page} divided={index > 0} testID={`${props.testID}:${page.itemId}`} />
                 ))}
             </ResultSheet>
-        </WorkSection>
+        </WorkSection></View>
     );
 });
 
@@ -67,3 +69,7 @@ function TakeOutUnopenablePage({ page, testID }: Readonly<{ page: KeptPage; test
         });
     }} />;
 }
+
+const styles = StyleSheet.create(theme => ({
+    group: { paddingBottom: theme.space.s8 },
+}));

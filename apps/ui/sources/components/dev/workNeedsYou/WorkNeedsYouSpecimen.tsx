@@ -30,6 +30,7 @@ import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWork
 import {
   createSessionFixture,
   createSessionListRenderableSessionFixture,
+  createSessionViewerFixture,
 } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -190,6 +191,9 @@ export function workReport(
               pendingRequestObservedAt: NOW,
             }
           : { latestTurnStatus: turn, latestTurnStatusObservedAt: NOW }),
+        ...(turn === 'failed' ? { viewer: createSessionViewerFixture({
+          attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' },
+        }) } : {}),
       }),
       NOW,
     ),

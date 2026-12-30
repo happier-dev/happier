@@ -61,6 +61,8 @@ export function SessionCompanionGlance(props: Readonly<{
     instanceView?: SessionCompanionInstanceView;
     /** False until the item is first in view: a plugin's executable body waits for it. */
     bodyPresented?: boolean;
+    /** Overview's groups above already list the agents at work; Running keeps the plan and the services. */
+    workAbove?: boolean;
     measurementOnly: boolean;
     testID: string;
 }>): React.ReactElement | null {
@@ -76,7 +78,7 @@ export function SessionCompanionGlance(props: Readonly<{
         case 'changes': return <ChangesGlance {...common} />;
         case 'local_services': return <LocalServicesGlance {...common} />;
         case 'environment': return <EnvironmentGlance {...common} session={props.session} />;
-        case 'running': return <RunningGlance {...common} session={props.session} />;
+        case 'running': return <RunningGlance {...common} session={props.session} workAbove={props.workAbove} />;
         case 'usage': return <UsageGlance {...common} session={props.session} />;
         case 'links': return <LinksGlance {...common} />;
         case 'pane': return <PaneLinkRow {...common} paneId={props.entry.ref.paneId} />;

@@ -43,12 +43,39 @@ export type SessionSurfacePresenceSignal = Readonly<{
 }>;
 const SessionSurfacePresenceSignalContext = React.createContext<SessionSurfacePresenceSignal | null>(null);
 
+function createTranscriptPresentation(addressKey: string) {
+    let presented = false;
+    const listeners = new Set<() => void>();
+    return {
+        addressKey,
+        get: () => presented,
+        subscribe: (listener: () => void) => {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        publish: () => {
+            if (presented) return;
+            presented = true;
+            for (const listener of listeners) listener();
+        },
+    };
+}
+
+const SessionTranscriptPresentationContext = React.createContext<ReturnType<typeof createTranscriptPresentation> | null>(null);
+
+export function useSessionTranscriptPresentation() {
+    return React.useContext(SessionTranscriptPresentationContext);
+}
+
 /** A presence that never changes, for a composer hosted outside a Session view (tests, previews). */
 export function createConstantSessionSurfacePresenceSignal(presence: SessionSurfacePresence): SessionSurfacePresenceSignal {
     return Object.freeze({ get: () => presence, subscribe: () => () => {} });
 }
 
-export function SessionSurfacePresenceProvider(props: Readonly<SessionSurfaceHostPresence & { children: React.ReactNode }>): React.ReactElement {
+export function SessionSurfacePresenceProvider(props: Readonly<SessionSurfaceHostPresence & {
+    transcriptAddressKey?: string;
+    children: React.ReactNode;
+}>): React.ReactElement {
     const { sessionId, focusedOverride, visibleOverride, sceneActive, routeAnchorOverride, presentedWhileVisible } = props;
     const value = React.useMemo<SessionSurfaceHostPresence>(() => ({
         sessionId, focusedOverride, visibleOverride, sceneActive, routeAnchorOverride, presentedWhileVisible,
@@ -69,9 +96,14 @@ export function SessionSurfacePresenceProvider(props: Readonly<SessionSurfaceHos
             },
         };
     });
+    const { transcriptAddressKey } = props;
+    const transcript = React.useMemo(() => transcriptAddressKey ? createTranscriptPresentation(transcriptAddressKey) : null,
+        [transcriptAddressKey]);
     React.useLayoutEffect(() => signal.set(presence), [presence, signal]);
     return <SessionSurfaceHostPresenceContext.Provider value={value}>
-        <SessionSurfacePresenceSignalContext.Provider value={signal}>{props.children}</SessionSurfacePresenceSignalContext.Provider>
+        <SessionSurfacePresenceSignalContext.Provider value={signal}>
+            <SessionTranscriptPresentationContext.Provider value={transcript}>{props.children}</SessionTranscriptPresentationContext.Provider>
+        </SessionSurfacePresenceSignalContext.Provider>
     </SessionSurfaceHostPresenceContext.Provider>;
 }
 

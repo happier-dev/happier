@@ -1541,6 +1541,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         nativeMountSettleStable,
         nativeViewportPaintObserved,
         nativeViewportPaintObservedRef,
+        onFirstPaintRevealed: props.onFirstPaintRevealed,
         pinThresholdPx,
         platformOS: Platform.OS,
         routeHydrationPending: props.routeHydrationPending === true,

@@ -1,0 +1,391 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+    buildKeptPageInstanceV1, buildKeptPagesSurfaceV1, buildWidgetSurfaceArtifactHeaderV1,
+    buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema,
+} from '@happier-dev/protocol/widgets';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import {
+    SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY,
+    SessionAgentActivityHeadlineV1Schema,
+} from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
+
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { storage, useSession } from '@/sync/domains/state/storage';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { t } from '@/text';
+
+import { SessionCompanionContent } from '../SessionCompanionContent';
+import { useSessionCompanionController, type SessionCompanionController } from '../state/useSessionCompanionController';
+import { SESSION_SUMMARY_COMPANION_ITEM } from '../state/sessionCompanionPreference';
+import { SessionOverviewGroups } from './SessionOverviewGroups';
+import type { SessionSummaryCardModel } from '../summary/sessionSummaryProjection';
+
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('expo-router', async () => {
+    const boundary = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
+    router.push = boundary.spies.push;
+    return boundary.module;
+});
+vi.mock('react-native', async () => {
+    const native = await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock();
+    const dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 };
+    return { ...native, Dimensions: { ...native.Dimensions, get: () => dimensions }, useWindowDimensions: () => dimensions };
+});
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
+const leadId = 'overview-lead';
+const machineId = 'overview-machine';
+const returnedId = '11111111-1111-4111-8111-111111111117';
+const accountId = 'account-a';
+const inventoryReads: URL[] = [];
+const answers: { targetId: string; input: unknown }[] = [];
+let inventoryStatus = 200;
+let runListStatus = 200;
+let runListReads = 0;
+let returned: DecryptedArtifact | null;
+let keptLayout: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | null;
+const runtime = installSessionPaneRuntimeTestHarness({
+    sessionId: leadId,
+    credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+    features: () => createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }),
+    request: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname === '/v3/automations/runs/workflow-storage' && init?.body) {
+            const body = JSON.parse(String(init.body));
+            if (body.operation === 'list') {
+                runListReads++;
+                return runListStatus === 200 ? Response.json({
+                    projection: body.request?.projection, runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+                })
+                    : Response.json({ error: 'Forbidden' }, { status: runListStatus });
+            }
+        }
+        if (keptLayout && (url.pathname === '/v1/artifacts/read'
+            || url.pathname === `/v1/artifacts/${keptLayout.artifactId}`
+            || url.pathname === `/v1/artifacts/${keptLayout.artifactId}/access/grants`)) {
+            return keptLayout.request(url, init);
+        }
+        if (url.pathname !== '/v1/artifacts' || url.searchParams.get('browserListed') !== 'true') return null;
+        inventoryReads.push(url);
+        if (inventoryStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: inventoryStatus });
+        return createArtifactListHttpResponse(url, returned ? [createPlainArtifactHttpFixture(returned, accountId)] : []);
+    },
+    rpc: async (method, input, targetId) => {
+        if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
+            answers.push({ targetId, input });
+            return { ok: true };
+        }
+        throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
+    },
+});
+
+beforeEach(() => {
+    inventoryReads.length = 0;
+    inventoryStatus = 200;
+    runListStatus = 200;
+    runListReads = 0;
+    returned = null;
+    keptLayout = null;
+    answers.length = 0;
+    router.push.mockClear();
+});
+
+const summary = {
+    scope: 'exact', title: 'Overview lead', agentLabel: 'Claude', agentId: null,
+    status: null, stale: false, availability: 'complete', encryption: 'plain',
+    identityDestination: 'sessionInfo', rows: [], needsYou: null, sinceMs: null, plan: null, facts: [],
+} satisfies SessionSummaryCardModel;
+const openFullSurface = () => {};
+const overviewId = 'session-companion-content-overview';
+const runningId = 'session-companion-content-glance-builtin:running.agent';
+let controller: SessionCompanionController;
+
+function Groups({ demanded = false, foreign = false, sessionId = leadId, onSources }: {
+    demanded?: boolean; foreign?: boolean; sessionId?: string; onSources?: (sources: SessionWorkSources) => void;
+}) {
+    const lead = useSession(sessionId, runtime.serverId)!;
+    const activity = useSessionAgentActivity({ sessionId: lead.id, serverId: runtime.serverId, session: lead });
+    const sources = useSessionWorkSourcesOwner({
+        sessionId: lead.id, serverId: runtime.serverId, ownerMetadata: lead.metadata, agentActivity: activity,
+    });
+    React.useEffect(() => { onSources?.(sources); }, [onSources, sources]);
+    const address = { sessionId: lead.id, serverId: foreign ? 'another-home' : runtime.serverId };
+    return <SessionWorkSourcesProvider value={sources}>
+        <SessionOverviewGroups address={address} session={lead} summary={summary} demanded={demanded} testID="overview" />
+    </SessionWorkSourcesProvider>;
+}
+
+function Content({ presentation }: { presentation: 'full' | 'rail' }) {
+    const lead = useSession(leadId, runtime.serverId)!;
+    const activity = useSessionAgentActivity({ sessionId: lead.id, serverId: runtime.serverId, session: lead });
+    const sources = useSessionWorkSourcesOwner({
+        sessionId: lead.id, serverId: runtime.serverId, ownerMetadata: lead.metadata, agentActivity: activity,
+    });
+    controller = useSessionCompanionController({ sessionId: lead.id, serverId: runtime.serverId, openFullSurface });
+    return <SessionWorkSourcesProvider value={sources}>
+        <SessionCompanionContent session={lead} serverId={runtime.serverId} controller={controller}
+            boardBinding={null} presentation={presentation} />
+    </SessionWorkSourcesProvider>;
+}
+
+function session(id: string, overrides: Parameters<typeof createSessionFixture>[0] = {}) {
+    const now = Date.now();
+    const base = createSessionFixture();
+    return createSessionFixture({
+        id, serverId: runtime.serverId, active: true, activeAt: now, presence: 'online', encryptionMode: 'plain',
+        metadata: { ...base.metadata!, name: id, machineId },
+        ...(id === leadId ? {} : { manager: { sessionId: leadId } }),
+        ...overrides,
+    });
+}
+
+function heldReturn(sessionId = leadId) {
+    returned = {
+        id: returnedId, title: 'Kept document', isDecrypted: true, sourceServerId: runtime.serverId,
+        headerVersion: 1, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 2,
+        rawHeader: { kind: 'markdown', title: 'Kept document', returned: { v: 1, at: 2, by: { kind: 'session', id: sessionId } } },
+    };
+    storage.getState().addArtifact(returned);
+}
+
+function workerUpdate(ownerState: 'failed' | 'settled', seq: number) {
+    storage.getState().applyMessages(leadId, [{
+        id: `worker-update-${seq}`, seq, localId: null, createdAt: Date.now() + seq, role: 'event', isSidechain: false,
+        content: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: 'failed-helper',
+            ownerState, wake: ownerState === 'failed' ? 'needs_you' : 'finished', headline: 'Helper outcome', canInspect: true } },
+    }]);
+}
+
+function testIdsInOrder(screen: Awaited<ReturnType<typeof renderScreen>>, ids: string[]) {
+    return screen.findAll(node => typeof node.type === 'string' && ids.includes(node.props.testID))
+        .map(node => node.props.testID);
+}
+
+describe('Session Overview groups', () => {
+    it('orders the groups and drops a helper failure when the lead receives its later settlement', async () => {
+        const now = Date.now();
+        storage.getState().applySessions([
+            session(leadId),
+            session('blocked-helper', { viewer: createSessionViewerFixture(), active: false, activeAt: now - 60_000,
+                presence: undefined, pendingCount: 1, pendingFromOthersCount: 1,
+                metadata: { path: '/repo', host: 'devbox', lifecycleState: 'stopped', lifecycleStateSince: now - 1_000 } }),
+            session('branch', { active: false, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now }),
+            session('failed-helper', { manager: { sessionId: 'branch' }, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now }),
+            session('working-helper', { thinking: true, thinkingAt: now }),
+        ]);
+        workerUpdate('failed', 1);
+        heldReturn();
+        const surface = buildKeptPagesSurfaceV1({ serverId: runtime.serverId, accountId });
+        const layout = WidgetAreaLayoutV1Schema.parse({
+            v: 1, surface, name: 'Kept pages', items: [{
+                kind: 'widget', instance: buildKeptPageInstanceV1({ serverId: runtime.serverId, sessionId: leadId, itemId: 'live-page' }),
+            }],
+        });
+        keptLayout = createLayoutArtifactHttpBoundary(accountId, {
+            artifactId: buildWidgetSurfaceArtifactIdV1(surface),
+            kind: 'widget-area-layout.v1',
+            defaultLayout: layout,
+            parseLayout: input => WidgetAreaLayoutV1Schema.parse(input),
+            buildHeader: buildWidgetSurfaceArtifactHeaderV1,
+        });
+        keptLayout.seed(layout);
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            const ids = ['overview-needs-you', 'overview-didnt-work', 'overview-kept', 'overview-came-back', 'overview-in-progress'];
+            await vi.waitFor(() => expect(testIdsInOrder(screen, ids)).toEqual(ids));
+            const failureRow = 'session-work-row:session:failed-helper';
+            const olderReturnRow = `overview-came-back:${returnedId}`;
+            expect(testIdsInOrder(screen, [failureRow, olderReturnRow])).toEqual([failureRow, olderReturnRow]);
+            await screen.pressByTestIdAsync('session-work-row:session:blocked-helper');
+            expect(router.push).toHaveBeenCalledWith(buildScopedSessionRouteHref({ sessionId: 'blocked-helper', serverId: runtime.serverId }));
+            await act(async () => { workerUpdate('settled', 2); });
+            expect(testIdsInOrder(screen, ids)).toEqual(ids.filter(id => id !== 'overview-didnt-work'));
+        } finally { await screen.unmount(); }
+    });
+
+    it('answers a helper question through the helper Session', async () => {
+        const now = Date.now();
+        const machine = createHydratedPlainMachineFixture({ id: machineId, accountId });
+        const state = storage.getState();
+        state.applyMachines([machine], true, { sourceServerId: runtime.serverId, sourceAccountId: accountId });
+        state.markMachineListSettled(runtime.serverId);
+        const question = 'Which branch should the helper use?';
+        const helper = session('question-helper', { agentState: { requests: {
+            helperQuestion: { kind: 'user_action', tool: 'AskUserQuestion', createdAt: now,
+                arguments: { questions: [{ question, header: 'Branch', multiSelect: false, options: [
+                    { label: 'Keep', description: 'Keep this branch' },
+                    { label: 'Switch', description: 'Use a different branch' },
+                ] }] } },
+        } } });
+        state.applySessions([session(leadId), helper, session('second-helper', {
+            manager: { sessionId: helper.id },
+            agentState: helper.agentState,
+        })]);
+        const screen = await renderScreen(<runtime.Wrapper><Groups /></runtime.Wrapper>);
+        try {
+            const first = 'session-work-needs-you-fold:session:question-helper';
+            const second = 'session-work-needs-you-fold:session:second-helper';
+            const helperCard = screen.findByTestId('session-work-needs-you:session:question-helper')!;
+            const secondCard = screen.findByTestId('session-work-needs-you:session:second-helper')!;
+            const promptScroller = (card: typeof helperCard) => card.findAll(node =>
+                node.props.scrollEnabled === false && typeof node.props.style?.display === 'string').at(0);
+            expect(screen.findByTestId(first)).not.toBeNull();
+            expect(promptScroller(helperCard)?.props.style.display).toBe('flex');
+            expect(promptScroller(secondCard)?.props.style.display).toBe('none');
+            await screen.pressByTestIdAsync(second);
+            expect(promptScroller(secondCard)?.props.style.display).toBe('flex');
+            await act(async () => {
+                state.applySessions([session('second-helper', {
+                    manager: { sessionId: helper.id },
+                    agentState: { requests: {} },
+                })]);
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('session-work-needs-you:session:second-helper')).toBeNull());
+            await vi.dynamicImportSettled();
+            await vi.waitFor(() => expect(screen.getTextContent(helperCard)).toContain(question));
+            await screen.pressByTestIdAsync('ask-user-question.option:0:0');
+            await screen.pressByTestIdAsync('question-group-send');
+            await vi.waitFor(() => expect(answers).toEqual([{ targetId: 'question-helper', input: expect.objectContaining({
+                id: 'helperQuestion', answers: { [question]: ['Keep'] },
+            }) }]));
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps held returns without a read and opens the returned version after later edits, then offers Retry on a failed inventory read', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        heldReturn();
+        const frame = (demanded: boolean, foreign = false) => <runtime.Wrapper><Groups demanded={demanded} foreign={foreign} /></runtime.Wrapper>;
+        const screen = await renderScreen(frame(false));
+        try {
+            await flushHookEffects();
+            expect(inventoryReads).toHaveLength(0);
+            await screen.pressByTestIdAsync(`overview-came-back:${returnedId}`);
+            expect(router.push).toHaveBeenCalledWith(artifactViewRoute(returnedId, { serverId: runtime.serverId, bodyVersion: 1 }));
+
+            await screen.update(frame(true, true));
+            await flushHookEffects();
+            expect(screen.findHostByTestId('overview-came-back')).toBeNull();
+            expect(inventoryReads).toHaveLength(0);
+
+            inventoryStatus = 403;
+            await screen.update(frame(true));
+            await vi.waitFor(() => expect(inventoryReads).toHaveLength(1));
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back-failed-action')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('sessionWork.allResults.failedTitle'));
+            expect(screen.findByTestId(`overview-came-back:${returnedId}`)).not.toBeNull();
+            inventoryStatus = 200;
+            await screen.pressByTestIdAsync('overview-came-back-failed-action');
+            await vi.waitFor(() => {
+                expect(inventoryReads).toHaveLength(2);
+                expect(screen.findByTestId('overview-came-back-failed-action')).toBeNull();
+            });
+            expect(screen.findByTestId(`overview-came-back:${returnedId}`)).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['first read', 'refresh'] as const)('offers Retry after a failed managed-run %s without hiding the other groups', async (stage) => {
+        const sessionId = `run-${stage.replace(' ', '-')}`;
+        storage.getState().applySessions([session(sessionId, { manager: undefined })]);
+        heldReturn(sessionId);
+        runListStatus = stage === 'first read' ? 403 : 200;
+        let observed: SessionWorkSources | undefined;
+        const screen = await renderScreen(<runtime.Wrapper><Groups sessionId={sessionId} onSources={value => { observed = value; }} /></runtime.Wrapper>);
+        try {
+            if (stage === 'refresh') {
+                await vi.waitFor(() => expect(observed?.managedRuns.phase).toBe('loaded'));
+                await act(async () => {
+                    runListStatus = 403;
+                    publishHomeAccountChange(runtime.serverId, ['workflow-run:requested-run']);
+                });
+            }
+            await vi.waitFor(() => expect(observed?.managedRuns.refreshFailed).toBe(true));
+            await vi.waitFor(() => expect(screen.findByTestId('overview-runs-unavailable-action')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('common.unavailable'));
+            expect(runListReads).toBeGreaterThan(0);
+            expect(screen.findByTestId('overview-came-back')).not.toBeNull();
+            const beforeRetry = runListReads;
+            runListStatus = 200;
+            await screen.pressByTestIdAsync('overview-runs-unavailable-action');
+            await vi.waitFor(() => {
+                expect(runListReads).toBeGreaterThan(beforeRetry);
+                expect(observed?.managedRuns.refreshFailed).toBe(false);
+                expect(screen.findByTestId('overview-runs-unavailable-action')).toBeNull();
+            });
+            expect(screen.findByTestId('overview-came-back')).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('leaves an empty Overview visually empty and displays the person’s Summary item', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        const screen = await renderScreen(<runtime.Wrapper><Content presentation="full" /></runtime.Wrapper>);
+        try {
+            await act(async () => { controller.show(SESSION_SUMMARY_COMPANION_ITEM); });
+            await vi.waitFor(() => expect(screen.findByTestId(overviewId)
+                ?.findAll(node => node.type === 'Text')
+                .flatMap(node => node.children.filter(child => typeof child === 'string'))).toEqual([]));
+            expect(testIdsInOrder(screen, [overviewId, 'session-companion-content-summary']))
+                .toEqual([overviewId, 'session-companion-content-summary']);
+        } finally { await screen.unmount(); }
+    });
+
+    it('moves the lead ask and approvals above its items and lists agents once, while retaining the rail cues', async () => {
+        const lead = session(leadId);
+        const now = Date.now();
+        storage.getState().applySessions([{ ...lead,
+            agentState: { requests: { ownAsk: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: now } } },
+            metadata: { ...lead.metadata!, [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: SessionAgentActivityHeadlineV1Schema.parse({
+                v: 1, backendId: 'claude', updatedAt: now, activeEntries: [
+                    { entryId: 'subagent:agent-run', kind: 'subagent', title: 'Investigate receipt',
+                        status: 'running', updatedAt: now },
+                ],
+            }) },
+        }]);
+        const approval = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: leadId },
+            requestedSurface: 'agent', actionId: 'session.capabilities.set',
+            actionArgs: { sessionId: leadId, kind: 'skill', id: 'skill-1', state: 'on' }, summary: 'Change capabilities',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+                sessionId: leadId, serverId: runtime.serverId, actionId: 'session.capabilities.set', requestId: 'request' },
+        });
+        storage.getState().applyArtifacts([{ id: returnedId, isDecrypted: true,
+            header: buildApprovalRequestArtifactHeaderV1(approval), sourceServerId: runtime.serverId,
+            sessions: [leadId], body: JSON.stringify(approval),
+            title: approval.summary, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }]);
+
+        const frame = (presentation: 'full' | 'rail') => <runtime.Wrapper><Content presentation={presentation} /></runtime.Wrapper>;
+        const screen = await renderScreen(frame('full'));
+        try {
+            await act(async () => { controller.show(SESSION_SUMMARY_COMPANION_ITEM); });
+            await act(async () => { controller.addItem({ kind: 'builtin', id: 'running' }); });
+            expect(screen.findByTestId(`${overviewId}-ask`)).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${overviewId}-row-approvals`)).not.toBeNull());
+            expect(screen.findByTestId('session-companion-content-summary-ask')).toBeNull();
+            expect(screen.findByTestId('session-companion-content-summary-row-approvals')).toBeNull();
+            expect(screen.getTextContent()).toContain('Investigate receipt');
+            expect(screen.findByTestId(runningId)).toBeNull();
+            await screen.update(frame('rail'));
+            expect(screen.findByTestId(overviewId)).toBeNull();
+            expect(screen.findByTestId('session-companion-content-summary-ask')).not.toBeNull();
+            expect(screen.findByTestId('session-companion-content-summary-row-approvals')).not.toBeNull();
+            expect(screen.findByTestId(runningId)).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+});

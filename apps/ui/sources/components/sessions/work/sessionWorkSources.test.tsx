@@ -36,7 +36,8 @@ installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
 const { t } = await import('@/text');
 // Load the real Work graph at collection so the test budget measures the journey.
-const { useSessionWorkSourcesOwner, toWorkReportSessionSource } = await import('./sessionWorkSources');
+const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, toWorkReportSessionSource } = await import('./sessionWorkSources');
+const { useSessionOverviewGroups } = await import('@/components/sessions/companion/overview/sessionOverviewGroups');
 const { useSessionLineage } = await import('./sessionLineage');
 const { resolveSessionInstructionsPolicy, useSessionInstructionsDetail } = await import('./useSessionInstructionsSource');
 const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
@@ -470,6 +471,32 @@ describe('the Session Work operation source', () => {
                 manager: { sessionId: 'lead' }, metadata: { ...session.metadata!, name: 'Hydrated fallback' } });
             await act(async () => { storage.getState().applySessions([fallback]); });
             expect(hook.getCurrent().projection.sessions.map(item => item.title)).toContain('Hydrated fallback');
+            const overview = await renderHook((home: string) => useSessionOverviewGroups({ serverId: home, sessionId: 'lead' }), {
+                initialProps: serverId,
+                wrapper: ({ children }) => <SessionWorkSourcesProvider value={hook.getCurrent()}>{children}</SessionWorkSourcesProvider>,
+            });
+            const initialGroups = overview.getCurrent();
+            expect(initialGroups.needsYou.map(item => item.key)).toEqual(['session:report']);
+            const deliverUpdate = async (seq: number, ownerState: 'failed' | 'settled') => {
+                await act(async () => { storage.getState().applyMessages('lead', [{
+                    id: `worker-update-${seq}`, seq, localId: null, createdAt: now + seq, role: 'event', isSidechain: false,
+                    content: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: fallback.id,
+                        ownerState, wake: ownerState === 'failed' ? 'needs_you' : 'finished',
+                        headline: '24 of 24 checked, 2 failed', canInspect: true,
+                    } },
+                }]); });
+                return overview.rerender();
+            };
+            const delivered = await deliverUpdate(4, 'failed');
+            expect(delivered.didntWork).toMatchObject([{ key: 'session:fallback', outcomeAtMs: now + 4 }]);
+            expect(delivered.needsYou).toBe(initialGroups.needsYou);
+            expect(delivered.ongoing).toBe(initialGroups.ongoing);
+            expect(await overview.rerender()).toBe(delivered);
+            const otherHome = await overview.rerender('other-home');
+            expect(otherHome).toEqual({ needsYou: [], didntWork: [], ongoing: [] });
+            await overview.rerender(serverId);
+            expect((await deliverUpdate(5, 'settled')).didntWork).toEqual([]);
+            await overview.unmount();
             const row = buildSessionListRenderableFromSession(fallback);
             await act(async () => { storage.getState().applyServerScopedSessionListRows(serverId,
                 [{ ...row, manager: null }], { source: 'rowOnly', mode: 'append' }); });

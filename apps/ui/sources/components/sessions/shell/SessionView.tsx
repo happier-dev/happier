@@ -149,7 +149,7 @@ import { useSessionAddressForSessionId, useSessionPluginRuntime, type SessionPlu
 import { createSessionPaneScopeId } from "@/components/sessions/panes/sessionPaneScopeId";
 import { SessionBoardControllerProvider, useMountedSessionBoardController } from "@/components/sessions/board/SessionBoardControllerProvider";
 import { SessionScreenTestIdsProvider } from "./sessionScreenTestIds";
-import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal } from "./sessionSurfacePresence";
+import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
 import { useSessionSurfaceActivation } from "./view/useSessionSurfaceActivation";
 import { useVisibleSessionTranscriptRefresh } from './view/useVisibleSessionTranscriptRefresh';
 import { resolveMultiPaneDeviceType } from "@/components/appShell/panes/layout/resolveMultiPaneDeviceType";
@@ -628,6 +628,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
     routeHydrationPending,
 }: SessionTranscriptContentProps) {
     const transcriptSource = useSessionTranscriptSource();
+    const transcriptPresentation = useSessionTranscriptPresentation();
     const openToTranscriptTelemetryRef = React.useRef<{
         recorded: boolean;
         sessionId: string;
@@ -728,6 +729,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
                     onViewportChange={onViewportChange}
                     onEditPendingMessage={onEditPendingMessage}
                     onJumpLanded={handleTranscriptJumpLanded}
+                    onFirstPaintRevealed={transcriptPresentation?.publish}
                     routeHydrationPending={routeHydrationPending}
                 />
             ) : null}
@@ -1007,11 +1009,17 @@ const SessionTranscriptPlaceholder = React.memo(function SessionTranscriptPlaceh
     // "No messages yet" is a settled fact only once queued input has been read too: a cold open reads
     // the queue after the committed transcript, and a queued-only Session was flashing empty first.
     return isLoaded && pendingMessagesSettled ? (
-        <EmptyMessages session={session} />
+        <PresentedEmptyTranscript session={session} />
     ) : (
         <ActivitySpinner size="small" color={activityColor} />
     );
 });
+
+function PresentedEmptyTranscript({ session }: Readonly<{ session: Session }>) {
+    const publish = useSessionTranscriptPresentation()?.publish;
+    React.useEffect(() => { publish?.(); }, [publish]);
+    return <EmptyMessages session={session} />;
+}
 
 export const SessionView = React.memo((props: SessionViewProps) => {
     const sessionId = normalizeSessionId(props.id);
@@ -1063,6 +1071,8 @@ export const SessionView = React.memo((props: SessionViewProps) => {
     return (
         <SessionSurfacePresenceProvider
             sessionId={sessionId}
+            // A page in Chat's place (the phone's Overview) has no transcript to wait for.
+            transcriptAddressKey={props.contentOverride == null ? sessionSurfaceKey : undefined}
             focusedOverride={typeof props.surfaceFocusedOverride === 'boolean' ? props.surfaceFocusedOverride : null}
             visibleOverride={typeof props.surfaceVisibleOverride === 'boolean' ? props.surfaceVisibleOverride : null}
             sceneActive={typeof props.surfaceSceneActive === 'boolean' ? props.surfaceSceneActive : null}

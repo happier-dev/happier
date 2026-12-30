@@ -810,6 +810,7 @@ export type TranscriptFirstPaintStateDeps = Readonly<{
     nativeMountSettleStable: boolean;
     nativeViewportPaintObserved: boolean;
     nativeViewportPaintObservedRef: Ref<boolean>;
+    onFirstPaintRevealed?: () => void;
     pinThresholdPx: number;
     platformOS: string;
     routeHydrationPending: boolean;
@@ -1026,6 +1027,7 @@ export function useTranscriptFirstPaintState(deps: TranscriptFirstPaintStateDeps
         const record = revealedPaintedContentRef.current;
         if (record.revealed || record.generation !== renderedRevealRecordGeneration) return;
         revealedPaintedContentRef.current = { ...record, revealed: true };
+        deps.onFirstPaintRevealed?.();
     });
     const canCloseInitialRichContentDiscovery =
         platformOS === 'web' &&
