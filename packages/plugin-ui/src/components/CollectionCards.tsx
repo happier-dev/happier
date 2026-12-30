@@ -358,6 +358,10 @@ const boardMarkStyle: HappierPortableStyle = { justifyContent: 'center', flexShr
 const footerControlStyle: HappierPortableStyle = { marginLeft: 'auto', flexShrink: 0 };
 const passiveBodyStyle: HappierPortableStyle = { flexGrow: 1, minWidth: 0 };
 
+/** A title's ink on a row and on a dense card. */
+export const titleTone = <Item,>(anatomy: Readonly<{ titleQuiet?: boolean | ((item: Item) => boolean) }>, item: Item): 'secondary' | 'neutral' =>
+  (typeof anatomy.titleQuiet === 'function' ? anatomy.titleQuiet(item) : anatomy.titleQuiet === true) ? 'secondary' : 'neutral';
+
 /** A dense Board's card: its title with the time at the end, and one quiet line of what is going on beneath. */
 function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; selected: boolean; minHeight?: number }>): ReactElement {
   const { item, anatomy } = props;
@@ -376,7 +380,7 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
       props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
     <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : null]}>
       {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
-      <HappierText variant="body" emphasis="medium" tone="neutral" numberOfLines={4} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>
+      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={4} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>
       {!present(age) ? null : <View style={[boardMarkStyle, { height: text.description }]}>
         {actionsCorner === null ? <Slot value={age} /> : <ListItemTrailingValue><Slot value={age} /></ListItemTrailingValue>}
       </View>}

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Button, Collection, Icon, Row, Stack, Text, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { HappierFilterChip, PieceMark } from '@happier-dev/plugin-ui/components';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
-import type { TriageJobWords } from './jobWords.js';
+import type { TriageJobDoer, TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_ROW_MARK_PX = 16;
 /** The mark stands on the page's own edge, in the middle of its row's two lines. */
@@ -13,6 +13,8 @@ type RowsProps = Readonly<{
   words: TriageJobWords;
   /** Who does it: a face or an Agent's mark. */
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
+  /** The same by name, once it is read. */
+  doerOf?: (piece: TriageJobPiece) => TriageJobDoer | undefined;
 }>;
 
 /** What a Task that waits for the person offers in its row or on its card: its own page, where the answer is given. */
@@ -26,11 +28,11 @@ export function TriageJobPieceStep(props: Readonly<{ piece: TriageJobPiece; word
 const LINE = Object.freeze({ flexShrink: 1, minWidth: 0 });
 
 /** A Task of a job in every list of its page and on its Board: its mark and title, and under them who does it and why it stands there. */
-export function useTriageJobPieceAnatomy({ model, words, renderWho, onOpen }: RowsProps & Readonly<{ onOpen: (task: TriageJobTask) => void }>): CollectionAnatomy<TriageJobPiece> {
+export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOpen }: RowsProps & Readonly<{ onOpen: (task: TriageJobTask) => void }>): CollectionAnatomy<TriageJobPiece> {
   const { text } = words;
   const phases = React.useMemo(() => new Map(model.phases.map(phase => [phase.key, phase.task?.title])), [model]);
   return React.useMemo(() => {
-    const line = (piece: TriageJobPiece) => [phases.get(piece.phaseKey), words.pieceReason(piece) ?? (piece.group === 'can_start' ? words.group.can_start : undefined)]
+    const line = (piece: TriageJobPiece) => [phases.get(piece.phaseKey), words.pieceLine(piece, doerOf?.(piece))]
       .filter(part => part !== undefined && part !== '').join(' · ');
     const facts = (piece: TriageJobPiece, lines: number) => {
       const who = renderWho(piece);
@@ -47,13 +49,14 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, onOpen }: Ro
       glyphPicture: TRIAGE_JOB_ROW_MARK,
       columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
       title: piece => piece.title,
+      titleQuiet: piece => piece.group === 'done' || piece.group === 'canceled',
       byline: piece => facts(piece, 1),
       card: { dense: true, emptyNarrow: true, facts: piece => facts(piece, 2), footer: { heightAtNormalText: 28,
         render: piece => piece.group === 'ready_for_review' || piece.group === 'needs_you' ? <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> : null } },
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
       accessibilityLabel: piece => [piece.title, words.group[piece.group], line(piece)].filter(part => part !== '').join(', '),
     };
-  }, [onOpen, phases, renderWho, text, words]);
+  }, [doerOf, onOpen, phases, renderWho, text, words]);
 }
 
 /** Some Tasks of a job, named once above them, with the rest one press away. */
@@ -89,9 +92,10 @@ export function TriageJobRows(props: RowsProps & Readonly<{
 const QUIET_ROW = Object.freeze({ borderColor: 'transparent', paddingHorizontal: 0, alignSelf: 'flex-start' as const });
 
 /** One quiet step under a job's rows, on their edge: add one, or see the rest. */
-export function TriageJobQuietRow(props: Readonly<{ title: string; add?: boolean; onPress: () => void }>): React.ReactElement {
+export function TriageJobQuietRow(props: Readonly<{ title: string; add?: boolean; mark?: React.ReactNode; onPress: () => void }>): React.ReactElement {
   return (
     <HappierFilterChip gap={10} accessibilityRole="button" accessibilityLabel={props.title} onPress={props.onPress} style={QUIET_ROW}>
+      {props.mark}
       {props.add === true ? <Icon name="add" size="small" tone="secondary" /> : null}
       <Text variant="body" tone="secondary" value={props.title} />
     </HappierFilterChip>

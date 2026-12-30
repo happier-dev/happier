@@ -80,15 +80,15 @@ it('stands independent pieces of each part four high while the width allows it, 
   expect(linesOf(500)).toBeGreaterThan(4);
 });
 
-it('reads a large step in one order where it is drawn in lines: finished first, what waits last', () => {
+it('reads a large step in one order on a phone: finished first, what waits last', () => {
   const states = ['done', 'working', 'waiting'] as const;
   const marks: PiecePictureMark[] = Array.from({ length: 60 }, (_, index) => ({ key: String(index), state: states[index % 3]!, step: 0 }));
   const inOrder = [...states.flatMap(state => Array.from({ length: 20 }, () => state))];
   const group = { key: 'items', marks };
-  const read = (boxes: PiecePictureLayout['boxes'], lines: 'rows' | 'columns') => [...boxes]
-    .sort((a, b) => lines === 'rows' ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y).map(box => box.mark.state);
-  expect(read(layoutPiecePictureOpen(group, 360).boxes, 'rows')).toEqual(inOrder);
-  expect(read(layoutPiecePictureRows([group], 360).boxes, 'columns')).toEqual(inOrder);
+  const read = (boxes: PiecePictureLayout['boxes'], upwards = false) => [...boxes]
+    .sort((a, b) => a.x - b.x || (upwards ? b.y - a.y : a.y - b.y)).map(box => box.mark.state);
+  expect(read(layoutPiecePictureOpen(group, 360).boxes, true)).toEqual(inOrder);
+  expect(read(layoutPiecePictureRows([group], 360).boxes)).toEqual(inOrder);
 });
 
 it('lays the items of one step along the width and stacks only what does not fit there', () => {

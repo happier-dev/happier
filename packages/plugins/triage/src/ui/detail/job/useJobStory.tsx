@@ -14,7 +14,7 @@ import { TriageJobQuietRow } from './JobRows.js';
 import { TriageJobTop } from './JobTop.js';
 import type { TriageJobRead } from './useTriageJob.js';
 import { useTriageJobStartHere } from './JobStart.js';
-import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, useTriageJobWords } from './jobWords.js';
+import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, useTriageJobWords, type TriageJobDoer } from './jobWords.js';
 
 export const TRIAGE_JOB_THEN_TEST_ID_V1 = 'triage-job-then';
 
@@ -101,6 +101,12 @@ function JobStory(props: StoryProps & Readonly<{
     const brand = activity?.get(piece.key)?.brandPluginId;
     return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
   }, [activity, nameOf]);
+  const viewer = accountScope?.accountId;
+  const doerOf = React.useCallback((piece: TriageJobPiece): TriageJobDoer | undefined => {
+    const person = piece.assignee?.kind === 'person' ? piece.assignee.accountId : undefined;
+    const name = (person === undefined ? undefined : nameOf(person)) ?? activity?.get(piece.key)?.agentName;
+    return name === undefined ? undefined : { name, you: person !== undefined && person === viewer };
+  }, [activity, nameOf, viewer]);
   const questionSessionId = React.useCallback((piece: TriageJobPiece) => activity?.get(piece.key)?.sessionId, [activity]);
   const start = useTriageJobStartHere();
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
@@ -155,11 +161,11 @@ function JobStory(props: StoryProps & Readonly<{
       ...(phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total - phaseTally.done !== 1 ? {} : { lastOf: phase.task.title }),
     },
     top: model === null ? null
-      : <TriageJobTop narrow={narrow} model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho}
+      : <TriageJobTop narrow={narrow} model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho} doerOf={doerOf}
         questionSessionId={questionSessionId} accept={props.canEdit ? editing.accept : null} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
-        nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,
+        nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,
     subTasksView: model === null || narrow ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
     order: !inOrder ? null : {
       needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),

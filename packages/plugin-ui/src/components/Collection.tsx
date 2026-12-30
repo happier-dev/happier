@@ -109,7 +109,7 @@ import type { HappierLayoutChangeEvent, HappierPortableStyle } from '../presenta
 import { HappierText } from '../presentation/text/Text.js';
 import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, useHappierRowTextGrowth } from '../presentation/text/hostFontScale.js';
 import { useHappierLayoutTextAlign } from '../presentation/text/layoutTextAlign.js';
-import { CollectionCards, CollectionGroupActionButton, readCollectionLineHeight } from './CollectionCards.js';
+import { CollectionCards, CollectionGroupActionButton, readCollectionLineHeight, titleTone } from './CollectionCards.js';
 import { buildCollectionFlowMap, CollectionFlow, projectCollectionFlow, type CollectionFlowOptions } from './CollectionFlow.js';
 import { Dropdown } from './Overlay.js';
 import { HappierSkeletonRows, HappierSkeletonTitle } from '../presentation/feedback/Skeleton.js';
@@ -328,8 +328,11 @@ export type CollectionAnatomy<Item> = Readonly<{
    * function decides per item.
    */
   titleTruncates?: boolean | ((item: Item) => boolean);
-  /** The rows are a last-known answer, not a current one (a computer that stopped answering): the titles go quiet with their figures. */
-  titleQuiet?: boolean;
+  /**
+   * The rows are a last-known answer, not a current one (a computer that stopped answering): the titles go quiet with
+   * their figures. A function decides per item (what is finished steps back).
+   */
+  titleQuiet?: boolean | ((item: Item) => boolean);
   /**
    * The item's name is still arriving (its record is still decrypting): the title's place holds the loading rows'
    * title bar instead of a word like "Loading…", in every geometry, while the rest of the row stays live. `title`
@@ -1636,7 +1639,6 @@ const lineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'cen
 const singleLineRowContentStyle: HappierPortableStyle = { paddingTop: 0, paddingBottom: 0, alignItems: 'center' };
 /** A page row whose second line is empty this time keeps the page row's padding and centres its name with its columns. */
 const oneLinePageRowContentStyle: HappierPortableStyle = { alignItems: 'center' };
-const titleTone = (anatomy: Readonly<{ titleQuiet?: boolean }>): 'secondary' | 'neutral' => anatomy.titleQuiet === true ? 'secondary' : 'neutral';
 const isEmptySlot = (value: ReactNode): boolean => value === null || value === undefined || value === false || value === '';
 /**
  * The resting list (a phone, a narrow page) sits on the page's own edges (DESIGN.md: title, sections and sheets
@@ -1982,7 +1984,7 @@ function TableTitle<Item>(props: Readonly<{
       <View pointerEvents={layer?.content} style={titleWithLineStyle}>
         <View pointerEvents={layer?.leaf} style={empty ? titleTextStyle : titleBeforeLineStyle}>
           {pending ? <CollectionPendingTitle item={item} anatomy={anatomy} />
-            : <HappierText variant="label" tone={titleTone(anatomy)} {...titleLine} style={[stepStyle, align]}>{titleText}</HappierText>}
+            : <HappierText variant="label" tone={titleTone(anatomy, item)} {...titleLine} style={[stepStyle, align]}>{titleText}</HappierText>}
         </View>
         {empty ? null : (
           <View pointerEvents={layer?.leaf} style={titleLineStyle}>
@@ -1997,7 +1999,7 @@ function TableTitle<Item>(props: Readonly<{
   }
   const inline = suffix !== null && suffix !== false && typeof suffix !== 'string' && typeof suffix !== 'number';
   const title = pending ? <CollectionPendingTitle item={item} anatomy={anatomy} /> : (
-    <HappierText variant="label" tone={titleTone(anatomy)} {...titleLine} style={[inline ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
+    <HappierText variant="label" tone={titleTone(anatomy, item)} {...titleLine} style={[inline ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
       {titleText}
     </HappierText>
   );
@@ -2297,7 +2299,7 @@ function ListCells<Item>(props: Readonly<{
               <TableTitle item={item} anatomy={anatomy} list hideControls titleStyle={resolveHappierTextStepStyle(listTitleStep, typography)} />
             </View>
           ) : anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
-          <HappierText variant="label" tone={titleTone(anatomy)} {...(titleWraps ? {} : resolveCollectionTitleLine(item, anatomy, true))}
+          <HappierText variant="label" tone={titleTone(anatomy, item)} {...(titleWraps ? {} : resolveCollectionTitleLine(item, anatomy, true))}
             style={[titleTextStyle, catalog ? null : controlsOnTitle ? titleBesideControlsStyle : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
               titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
             <CollectionTitleText item={item} anatomy={anatomy} list oneLine={!titleWraps} />

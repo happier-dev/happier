@@ -23,6 +23,8 @@ export type TriageJobTask = Readonly<{
   acceptance?: ReturnType<typeof readTodoReturnAcceptanceV1>;
   /** What came back, in the agent's own words. */
   report?: string;
+  /** When it was finished. */
+  completedAt?: number;
   blockers: readonly TriageEntryRefV1[];
 }>;
 function isUnfinished(state: Task['state']): boolean {
@@ -111,6 +113,7 @@ function projectTask(row: Row, blockers: readonly TriageEntryRefV1[]): TriageJob
   return { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id, state: task.state,
     readiness: task.readiness, dueAt: task.dueAt, version: task.version, access: task.access, groupTask: row.group, blockers,
     ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), report: task.report?.trim() || undefined } : {}),
+    ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
     assignee: task.assignee ?? (task.owner === undefined ? undefined : { kind: 'person', accountId: task.owner }) };
 }
 

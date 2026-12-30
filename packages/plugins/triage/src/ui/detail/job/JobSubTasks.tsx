@@ -8,7 +8,7 @@ import { isShortTriageJob, phaseNeighbours, type TriageJobModel, type TriageJobP
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy } from './JobRows.js';
-import { triageJobPhaseMark, triageJobPhaseMarks, type TriageJobWords } from './jobWords.js';
+import { triageJobPhaseMark, triageJobPhaseMarks, triageJobPhaseTally, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_SUB_TASKS_TEST_ID_V1 = 'triage-job-sub-tasks';
 
@@ -28,6 +28,7 @@ export type TriageJobSubTasksProps = Readonly<{
   onFilterChange: (filter: TriageJobFilterV1) => void;
   onOpen: (task: TriageJobTask) => void;
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
+  doerOf?: (piece: TriageJobPiece) => TriageJobDoer | undefined;
   /** This is a phase of a job: phases stand side by side, never inside each other. */
   isPhase: boolean;
   /** The page is a phone's column: each control takes a line of its own. */
@@ -181,6 +182,7 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
     wrapItem: (phase, content) => wrapJobRow(at, phase.key, <PieceMark state={triageJobPhaseMark(phase.pieces, model.complete)} size={TRIAGE_JOB_ROW_MARK_PX} />, content),
     columnTitles: { title: text('plugins.triage.tasks.job.phase', 'Phase') },
     title: words.phaseTitle,
+    titleQuiet: phase => triageJobPhaseTally(phase.pieces, model.complete).status === 'completed',
     byline: phase => {
       const now = words.phaseNow(phase);
       return now === '' ? null : <Text variant="meta" tone="secondary" value={now} />;
@@ -264,11 +266,42 @@ function stepWord(key: StepKey, { text, group }: TriageJobWords): string {
   }
 }
 
+/** So many of a group stand at once; the rest is one press away. One or two more than that are simply shown. */
+const LISTED: Partial<Record<PieceGroup, number>> = { done: 4, waiting: 8 };
+const LISTED_ELSE = 12;
+const ON_BOARD = 5;
+
+/** What holds the most up comes first, and of what is finished the latest. */
+function byWeight(left: TriageJobPiece, right: TriageJobPiece): number {
+  if (left.group !== right.group) return 0;
+  if (left.group === 'done') return (right.completedAt ?? 0) - (left.completedAt ?? 0);
+  return left.group === 'can_start' || left.group === 'needs_you' ? right.heldCount - left.heldCount : 0;
+}
+
 function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   pieces: readonly TriageJobPiece[];
 }>): React.ReactElement {
-  const { model, words, onOpen, pieces, view, narrow = false } = props;
+  const { model, words, onOpen, view, narrow = false } = props;
   const { text } = words;
+  const [unfolded, setUnfolded] = React.useState<ReadonlySet<PieceGroup>>(() => new Set());
+  const pieces = React.useMemo(() => view === 'flow' ? props.pieces : [...props.pieces].sort(byWeight), [props.pieces, view]);
+  // A long group shows its first Tasks and says under the last of them how many more there are.
+  const { shown, totals, rest } = React.useMemo(() => {
+    const totals = new Map<PieceGroup, number>();
+    for (const piece of pieces) totals.set(piece.group, (totals.get(piece.group) ?? 0) + 1);
+    const rest = new Map<string, Readonly<{ group: PieceGroup; count: number }>>();
+    const seen = new Map<PieceGroup, number>();
+    const shown = view === 'flow' ? pieces : pieces.filter(piece => {
+      const total = totals.get(piece.group)!;
+      const most = view === 'board' ? ON_BOARD : LISTED[piece.group] ?? LISTED_ELSE;
+      const at = (seen.get(piece.group) ?? 0) + 1;
+      seen.set(piece.group, at);
+      if (total <= most + 1 || unfolded.has(piece.group)) return true;
+      if (at === most) rest.set(piece.key, { group: piece.group, count: total - most });
+      return at <= most;
+    });
+    return { shown, totals, rest };
+  }, [pieces, unfolded, view]);
   // A phone has no room for lines between boxes: what can go on now stands first, then what comes after that.
   const steps = React.useMemo(() => view === 'flow' ? stepsAhead(pieces) : null, [pieces, view]);
   const groups = React.useMemo<HappierCollectionGrouping<TriageJobPiece>>(() => steps !== null ? {
@@ -276,15 +309,15 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     groupOf: piece => steps.get(piece.key)!,
     retainEmpty: false,
   } : ({
-    axis: PIECE_GROUP_ORDER.filter(group => STANDING.has(group) && view === 'board' || pieces.some(piece => piece.group === group))
-      .map(group => ({ key: group, title: words.group[group], mark: <PieceMark state={group} size={TRIAGE_JOB_ROW_MARK_PX} />,
+    axis: PIECE_GROUP_ORDER.filter(group => STANDING.has(group) && view === 'board' && !(narrow && group === 'needs_you') || pieces.some(piece => piece.group === group))
+      .map(group => ({ key: group, title: words.group[group], count: totals.get(group) ?? 0, mark: <PieceMark state={group} size={TRIAGE_JOB_ROW_MARK_PX} />,
         ...(view === 'board' ? { emptyStatement: text('plugins.triage.tasks.job.nothingHere', 'Nothing here') } : {}),
         ...(ATTENTION.has(group) ? { tone: 'attention' as const } : {}) })),
     groupOf: piece => piece.group,
     retainEmpty: view === 'board',
-  }), [pieces, steps, text, view, words]);
+  }), [narrow, pieces, steps, text, totals, view, words]);
   const collection = useHappierCollection<TriageJobPiece>({
-    items: pieces, keyOf, groups, openKey: null, expandable: false,
+    items: shown, keyOf, groups, openKey: null, expandable: false,
     onOpenChange: key => {
       const piece = model.pieces.find(candidate => candidate.key === key);
       if (piece !== undefined) onOpen(piece);
@@ -294,7 +327,13 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   const at = view === 'list' ? editing?.at ?? null : null;
   const row = useTriageJobPieceAnatomy(props);
   const anatomy = React.useMemo<CollectionAnatomy<TriageJobPiece>>(() => ({ ...row,
-    wrapItem: (piece, content) => wrapJobRow(at, piece.key, <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />, content) }), [at, row]);
+    wrapItem: (piece, content) => {
+      const drawn = wrapJobRow(at, piece.key, <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />, content);
+      const more = rest.get(piece.key);
+      return more === undefined ? drawn : <Stack gap="xsmall">{drawn}<TriageJobQuietRow
+        title={text('plugins.triage.widget.more', '{count} more', { count: more.count })}
+        onPress={() => setUnfolded(open => new Set([...open, more.group]))} /></Stack>;
+    } }), [at, rest, row, text]);
   const useRowActions = React.useCallback((piece: TriageJobPiece): CollectionRowActions => {
     // A row says its step at its end; a card carries it under its facts, and a phone's row is pressed itself.
     const step = view === 'list' && !narrow && (piece.group === 'ready_for_review' || piece.group === 'needs_you')

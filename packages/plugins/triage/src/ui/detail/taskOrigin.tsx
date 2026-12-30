@@ -1,6 +1,6 @@
 const TASK_ORIGIN_UTF8_DECODER = new TextDecoder();
 import * as React from 'react';
-import { Button, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Button, Row, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, TriageTaskOriginResourceResultV1Schema,
   type TriageTaskOriginErrorV1Schema } from '../../actions/taskOriginProtocol.js';
@@ -74,8 +74,8 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
       });
     return () => controller.abort();
   }, [host, key, props.refreshGeneration, retry]);
-  if (failed) return <Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Retry origin link')}
-    onPress={() => setRetry(value => value + 1)} />;
+  if (failed) return <Row><Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Retry origin link')}
+    onPress={() => setRetry(value => value + 1)} /></Row>;
   if (origin === null && originReview === null) return null;
   return <Stack gap="small" align="flex-start">
     {origin === null ? null : <TriageTaskOriginLink origin={origin} />}

@@ -132,6 +132,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       if (action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
         const request = TriageTransitionTaskActionInputV1Schema.parse(input);
         const { source: _source, ...localRef } = request.entryRef;
+        if (offline) return { kind: 'failed', failure: { class: 'transient', code: 'server_unreachable' } };
         return transitionInternalTask({ v: 1, instance, localRef, transitionId: request.transitionId, claim: request.claim, expectedVersion: request.expectedVersion }, { accountScope: scope, signal: new AbortController().signal,
           services: { actions: { execute: async (id: string, input: { taskId: string; state?: Task['state']; claim?: { returnVersion: number }; expectedVersion?: number }) => {
             expect(id).toBe('tasks.internal.transition');
@@ -255,6 +256,7 @@ it('keeps the counts and the choice of List, Board and Flow with the Tasks on a 
     expect(section('triage-job-top').textContent).not.toMatch(/done\s*·/);
     await pressLabel('Board');
     expect(section('triage-job-sub-tasks').textContent).toMatch(/Can start.*Working.*Done/s);
+    expect(section('triage-job-sub-tasks').textContent).not.toContain('Needs you');
     expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
   } finally { await ui.dispose(); }
 });
@@ -270,6 +272,12 @@ it('accepts work that came back from its phase, and says on the card what stoppe
     await pressLabel('Accept');
     expect(section('triage-task-review').textContent).toMatch(/changed/i);
     ui.refuseAccept(false);
+    ui.goOffline();
+    const reads = ui.listReads();
+    await pressLabel('Accept');
+    expect(section('triage-task-review').textContent).toContain('Can’t reach this Home');
+    expect(ui.listReads()).toBe(reads);
+    ui.comeBack();
     await pressLabel('Accept');
     expect(document.querySelector('[data-testid="triage-task-review"]')).toBeNull();
     expect(top()).toMatch(/1 of 2 done/);
@@ -289,6 +297,20 @@ it('opens work that came back from its row and from its card on the Board, where
     await pressLabel(`Look at it, ${review.title}`);
     expect(list.opens).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
   } finally { await list.dispose(); }
+});
+
+it('says under each finished Task when that was, the latest first, and folds a long row of them', async () => {
+  const finished = Array.from({ length: 7 }, (_, index) => task(`done-${index + 1}`, `Finished ${index + 1}`,
+    { parentId: build.id, state: 'completed', done: true, completedAt: Date.UTC(2026, 2, 11 + index, 12) }));
+  const ui = await openStory(build, [job, build, ...finished]);
+  const tasks = () => section('triage-job-sub-tasks').textContent;
+  try {
+    expect(tasks()).toMatch(/Done\s*7.*Finished 7(?:March 17|17 March).*Finished 6.*Finished 5.*Finished 4.*3 more/s);
+    expect(tasks()).not.toContain('Finished 3');
+    await pressLabel('3 more');
+    expect(tasks()).toContain('Finished 1');
+    expect(tasks()).not.toContain('more');
+  } finally { await ui.dispose(); }
 });
 
 it('puts finished Tasks aside in Flow until they are asked for', async () => {

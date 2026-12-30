@@ -4,7 +4,7 @@ import { selectAgentState, type TriageListSessionReads } from '../../list/useLis
 import { readTriageEntryAgentStateV1 } from '../agentState.js';
 import type { TriageJobActivity, TriageJobModel } from './jobModel.js';
 
-export type TriageJobPieceActivity = TriageJobActivity & Readonly<{ sessionId: string; agentId?: string; brandPluginId?: string }>;
+export type TriageJobPieceActivity = TriageJobActivity & Readonly<{ sessionId: string; agentId?: string; agentName?: string; brandPluginId?: string }>;
 const NO_IDS: readonly string[] = [];
 
 /** Reuse the list's admitted reads when it stays mounted beside this job. */
@@ -30,7 +30,7 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
         const sessionId = piece.assignedSessionId;
         if (sessionId === undefined) continue;
         const agent = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state?.agent;
-        activity.set(piece.key, { sessionId, agentId: agent?.agentId, brandPluginId: agent?.brand?.pluginId });
+        activity.set(piece.key, { sessionId, agentId: agent?.agentId, agentName: agent?.displayName, brandPluginId: agent?.brand?.pluginId });
         continue;
       }
       const states = piece.linkedSessionIds.flatMap(sessionId => {
@@ -47,6 +47,7 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
       activity.set(piece.key, {
         sessionId: state?.sessionId ?? firstLink,
         agentId: state?.agent?.agentId,
+        agentName: state?.agent?.displayName,
         brandPluginId: state?.agent?.brand?.pluginId,
         running: states.some(({ pieceFacts }) => pieceFacts.running === true),
         resting: taken?.resting,

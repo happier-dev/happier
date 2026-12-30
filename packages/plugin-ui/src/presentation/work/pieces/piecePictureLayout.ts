@@ -230,11 +230,13 @@ export function layoutPiecePictureOpen(group: Group, width: number): PiecePictur
   const gap = OPEN_GAP * OPEN_COLUMNS / columns;
   const size = Math.min(OPEN_MARK_MAX, (width - gap * (columns - 1)) / columns);
   const ordered = sortPieceSteps(group.marks).flat();
+  // Column by column from the ground up, as the wide picture stands.
+  const high = Math.max(1, Math.ceil(ordered.length / columns));
   const boxes = ordered.map((mark, index) => ({
     key: mark.key, mark, size,
-    x: (index % columns) * (size + gap), y: Math.floor(index / columns) * (size + gap),
+    x: Math.floor(index / high) * (size + gap), y: (high - 1 - index % high) * (size + gap),
   }));
-  const height = Math.max(1, Math.ceil(ordered.length / columns)) * (size + gap) - gap;
+  const height = high * (size + gap) - gap;
   return { width, height, boxes, spans: [{ key: group.key, x: 0, width, y: 0, height }] };
 }
 

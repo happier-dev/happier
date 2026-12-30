@@ -1190,6 +1190,8 @@ export function TriageEditTaskScope(props: Readonly<{
   relationRowsLoading?: boolean;
   taskInventory?: TriageTaskInventory;
   readParentKeys?: (() => ReadonlySet<string>) | null;
+  /** The page already names what the Task stands inside: its parent waits behind the properties' menu. */
+  parentNamed?: boolean;
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
   const context = useSurfaceContext();
@@ -1429,7 +1431,9 @@ export function TriageEditTaskScope(props: Readonly<{
   // check 29): the same pickers and commits wherever the detail is opened from.
   // A source without a Status control still says the task's state, as the read-only pill a pull request wears: the
   // detail's title draws no state mark beside it (round 2, decision 21).
-  const pills = status === null ? [...statePill, ...properties] : properties;
+  const listed = props.parentNamed !== true ? properties
+    : properties.map(property => property.id === 'parent' ? { ...property, behindMore: 'always' as const } : property);
+  const pills = status === null ? [...statePill, ...listed] : listed;
   const linkedDiscussion = values?.discussion;
   const reportDetail = props.reportDetail;
   const moreAction = currentCategory === 'completed' && !editing && reportDetail !== undefined

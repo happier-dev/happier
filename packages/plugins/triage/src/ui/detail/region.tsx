@@ -2005,7 +2005,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
-      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys}
+      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       const inJobStart = (page: React.ReactNode) => (

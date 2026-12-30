@@ -39,6 +39,12 @@ export function TriageJobFlow(props: Readonly<{
       ...pieces.map(task => ({ kind: 'piece' as const, task })),
     ];
   }), [model, showDone, visible]);
+  // A column whose Tasks all stepped aside leaves no gap.
+  const columns = React.useMemo(() => {
+    const byPhase = new Map<string, Set<number>>();
+    for (const { kind, task } of items) if (kind === 'piece') byPhase.set(task.phaseKey, (byPhase.get(task.phaseKey) ?? new Set()).add(task.column));
+    return new Map([...byPhase].map(([key, used]) => [key, [...used].sort((left, right) => left - right)]));
+  }, [items]);
   const tasks = React.useMemo(() => new Map(items.map(item => [keyOf(item), item])), [items]);
   const edges = React.useMemo(() => items.flatMap((item): Edge[] => {
     const { after } = item.kind === 'phase' ? item.phase : item.task;
@@ -64,7 +70,8 @@ export function TriageJobFlow(props: Readonly<{
   const connect = editing?.connect;
   const flow = React.useMemo<NonNullable<CollectionProps<FlowItem>['flow']>>(() => ({
     nodeForItem: item => item.kind === 'phase' ? { group: true, foot: words.phaseNeed(item.phase) !== null }
-      : { column: item.task.column, ...(tasks.has(item.task.phaseKey) ? { parentNodeId: item.task.phaseKey } : {}) },
+      : { column: columns.get(item.task.phaseKey)?.indexOf(item.task.column) ?? 0, ...(tasks.has(item.task.phaseKey) ? { parentNodeId: item.task.phaseKey } : {}) },
+    toneOf: item => item.kind === 'phase' ? 'neutral' : item.task.group === 'needs_you' ? 'attention' : item.task.group === 'failed' ? 'danger' : 'neutral',
     edges,
     openGroupIds: openGroups,
     onToggleGroup: key => setOpenGroups(current => {
@@ -92,7 +99,7 @@ export function TriageJobFlow(props: Readonly<{
       },
       removeLabel: text('plugins.triage.tasks.job.removeLine', 'Remove this line'),
     }),
-  }), [connect, edges, model, openGroups, tasks, text, words]);
+  }), [columns, connect, edges, model, openGroups, tasks, text, words]);
   const closed = openGroups.size === 0 && items.some(item => item.kind === 'phase');
   // Finished Tasks step aside while others are open: they wait for nothing, and what waited for them can go on.
   const aside = closed ? 0 : model.phases.filter(phase => (phase.task === null || openGroups.has(phase.key)) && phase.pieces.some(piece => !FINISHED.has(piece.group)))
@@ -102,7 +109,7 @@ export function TriageJobFlow(props: Readonly<{
       value={text('plugins.triage.tasks.job.flowHint', 'Press a phase to see its Tasks, and what waits for what.')} />
       : connect === undefined || narrow ? null : <Text tone="secondary"
         value={text('plugins.triage.tasks.job.flowDraw', 'Drag from the dot of one Task to another, and the other one waits for it. Press a line to take it away.')} />}
-    {aside === 0 ? null : <TriageJobQuietRow onPress={() => setShowDone(!showDone)} title={showDone
+    {aside === 0 ? null : <TriageJobQuietRow mark={<PieceMark state="done" size={TRIAGE_JOB_ROW_MARK_PX} />} onPress={() => setShowDone(!showDone)} title={showDone
       ? count('tasks.job.doneHide', aside, { one: 'Hide the {count} that is done', other: 'Hide the {count} that are done' })
       : count('tasks.job.doneBefore', aside, { one: '{count} done before this', other: '{count} done before this' })} />}
     <Collection model={collection} anatomy={anatomy} accessibilityLabel={text('plugins.triage.tasks.job.viewFlow', 'Flow')}

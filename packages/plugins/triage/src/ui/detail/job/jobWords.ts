@@ -1,8 +1,12 @@
 import * as React from 'react';
 import type { PieceGroup, PiecePictureMark } from '@happier-dev/plugin-ui/components';
-import { usePluginTranslation, type TaskStatusCategory } from '@happier-dev/plugin-ui';
+import { usePluginTranslation, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
+import { formatTriageDateTime } from '../../triageIntlCache.js';
 import { useTriagePluralCount, type TriagePluralCountV1 } from '../../pluralCount.js';
 import type { TriageJobModel, TriageJobPhase, TriageJobPiece } from './jobModel.js';
+
+/** Who has a Task, as its rows name them. */
+export type TriageJobDoer = Readonly<{ name: string; you: boolean }>;
 
 /** Everything a job's page says about its pieces, once for the picture, the rows, the Board and Flow. */
 export type TriageJobWords = Readonly<{
@@ -22,6 +26,8 @@ export type TriageJobWords = Readonly<{
   phaseNeed: (phase: TriageJobPhase) => Readonly<{ group: PieceGroup; words: string }> | null;
   /** Why it stands where it stands: what it waits for, or how many wait for it. */
   pieceReason: (piece: TriageJobPiece) => string | undefined;
+  /** What stands under a Task's name in a row or on a card: always a reason, and who does it by name. */
+  pieceLine: (piece: TriageJobPiece, doer?: TriageJobDoer) => string | undefined;
 }>;
 
 /** The Task's own status mark: a piece's group says more in words, never in a second mark. */
@@ -30,6 +36,8 @@ export const TRIAGE_JOB_GROUP_STATUS: Readonly<Record<PieceGroup, TaskStatusCate
   can_start: 'unstarted', waiting: 'unstarted', done: 'completed', canceled: 'canceled',
 });
 
+/** A finished Task says its day where the reader is. */
+const DONE_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
 const NOW_ORDER = ['ready_for_review', 'working', 'can_start', 'stopped', 'failed', 'needs_you'] as const satisfies readonly PieceGroup[];
 const FINISHED: ReadonlySet<PieceGroup> = new Set(['done', 'canceled']);
 
@@ -70,6 +78,7 @@ export function triageJobPhaseMarks(phase: TriageJobPhase): readonly PiecePictur
 export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
   const text = usePluginTranslation();
   const count = useTriagePluralCount();
+  const { locale } = useSurfaceContext();
   return React.useMemo(() => {
     const titles = new Map<string, string>();
     for (const phase of model.phases) if (phase.task !== null) titles.set(phase.key, phase.task.title);
@@ -98,6 +107,22 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), 0);
       return value === 0 ? [] : [some[key](value)];
     }).join(' · ');
+    const pieceReason: TriageJobWords['pieceReason'] = piece => {
+      if (piece.group === 'waiting') {
+        const names = piece.after.flatMap(key => open.has(key) ? [titles.get(key) ?? ''] : []).filter(name => name !== '');
+        if (names.length > 0) {
+          return names.length === 1
+            ? text('plugins.triage.tasks.job.waitsFor', 'After “{name}”', { name: names[0]! })
+            : count('tasks.job.waitsForMore', names.length - 1, { one: 'After “{name}” and {count} more', other: 'After “{name}” and {count} more' }, { name: names[0]! });
+        }
+        if (piece.waitsFor.some(wait => wait.kind === 'unreadable')) {
+          return text('plugins.triage.tasks.job.waitsUnseen', 'Waits for something you can’t see here');
+        }
+        return undefined;
+      }
+      return FINISHED.has(piece.group) || piece.heldCount === 0 ? undefined
+        : count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' });
+    };
     const share = (done: number, total: number) => text('plugins.triage.tasks.job.tally', '{done} of {total}', { done, total });
     return {
       text, count, group,
@@ -129,22 +154,21 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
         }
         return null;
       },
-      pieceReason: piece => {
-        if (piece.group === 'waiting') {
-          const names = piece.after.flatMap(key => open.has(key) ? [titles.get(key) ?? ''] : []).filter(name => name !== '');
-          if (names.length > 0) {
-            return names.length === 1
-              ? text('plugins.triage.tasks.job.waitsFor', 'After “{name}”', { name: names[0]! })
-              : count('tasks.job.waitsForMore', names.length - 1, { one: 'After “{name}” and {count} more', other: 'After “{name}” and {count} more' }, { name: names[0]! });
-          }
-          if (piece.waitsFor.some(wait => wait.kind === 'unreadable')) {
-            return text('plugins.triage.tasks.job.waitsUnseen', 'Waits for something you can’t see here');
-          }
-          return undefined;
+      pieceReason,
+      pieceLine: (piece, doer) => {
+        switch (piece.group) {
+          case 'needs_you': return text('plugins.triage.tasks.job.waitsForAnswer', 'Waits for your answer');
+          case 'ready_for_review': return group.ready_for_review;
+          case 'working': return doer === undefined ? undefined : doer.you ? text('plugins.triage.tasks.job.youWork', 'You’re on it')
+            : text('plugins.triage.tasks.job.works', '{name} works on it', { name: doer.name });
+          case 'can_start': return pieceReason(piece) ?? group.can_start;
+          case 'waiting': return pieceReason(piece);
+          default: return [
+            ...(doer === undefined ? [] : [doer.you ? text('plugins.triage.surface.row.you', 'You') : doer.name]),
+            ...(piece.completedAt === undefined ? [] : [formatTriageDateTime(locale, 'day-month', DONE_DAY, piece.completedAt)]),
+          ].join(' · ') || undefined;
         }
-        return FINISHED.has(piece.group) || piece.heldCount === 0 ? undefined
-          : count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' });
       },
     };
-  }, [count, model, text]);
+  }, [count, locale, model, text]);
 }

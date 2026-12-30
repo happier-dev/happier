@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
+import { Button, PinnedLeadAction, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
 import { SessionQuestion } from '@happier-dev/plugin-ui/components';
 import { TriageReturnedCard } from '../taskReturned.js';
 import type { TriageJobEditing } from './JobEditing.js';
@@ -8,16 +8,19 @@ import { TriageJobPicture } from './JobPicture.js';
 import { TriageJobRows } from './JobRows.js';
 import { TriageJobStartResults } from './JobStart.js';
 import type { useTriageJobStart } from './useTriageJobStart.js';
-import { triageJobPhaseTally, type TriageJobWords } from './jobWords.js';
+import { triageJobPhaseTally, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_TOP_TEST_ID_V1 = 'triage-job-top';
 /** What can start is named here, and the rest one press away; beside a question it leaves the question its height. */
 const SHOWN = 5;
+/** The count stands clear of the Task's properties above it. */
+const AIR = Object.freeze({ paddingTop: 10 });
 const COLUMNS = Object.freeze({ columnGap: 40, rowGap: 22 });
 const COLUMN = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 280, minWidth: 0 });
 const COUNTS = Object.freeze({ flexShrink: 1, minWidth: 0, columnGap: 6 });
 /** Under the words beside the ring. */
 const COUNTS_BELOW = Object.freeze({ paddingLeft: 24 });
+const SHARE = Object.freeze({ flexBasis: 0 });
 const HIDDEN = Object.freeze({ display: 'none' as const });
 
 export type TriageJobTopProps = Readonly<{
@@ -35,6 +38,7 @@ export type TriageJobTopProps = Readonly<{
   narrow?: boolean;
   /** Who does it: a face or an Agent's mark. */
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
+  doerOf?: (piece: TriageJobPiece) => TriageJobDoer | undefined;
   /** `null` where the person may only look. */
   accept?: TriageJobEditing['accept'] | null;
 }>;
@@ -51,14 +55,17 @@ function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; l
   const { text } = words;
   // Where the merge alone finishes it, or the yes is given and the merge is still to come, nobody is asked again.
   const { acceptance } = piece;
+  // In a phone's column the steps share its width.
+  const step = (button: React.ReactElement | null) => button === null || props.narrow !== true ? button
+    : <Stack grow style={SHARE}><PinnedLeadAction>{button}</PinnedLeadAction></Stack>;
   return (
     <TriageReturnedCard title={piece.title} waits={words.pieceReason(piece)} said={[text('plugins.triage.tasks.returned.back', 'It came back.'),
       ...(props.last ? [text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: model.root.title })] : []),
       ...(acceptance?.pullRequest === 'open' && acceptance.asked !== true ? [text('plugins.triage.tasks.returned.waitsForMerge', 'It’s done once the pull request is merged.')] : [])].join(' ')}
       actions={<>
-        {accept == null || piece.access === 'view' || (acceptance !== undefined && acceptance.asked !== true) ? null : <Button variant="primary" title={text('plugins.triage.tasks.returned.accept', 'Accept')}
-          disabled={accept.busy} onPress={() => accept.press(piece)} />}
-        <Button variant="secondary" title={text('plugins.triage.tasks.returned.look', 'Look at it')} onPress={() => onOpen(piece)} />
+        {step(accept == null || piece.access === 'view' || (acceptance !== undefined && acceptance.asked !== true) ? null : <Button variant="primary" title={text('plugins.triage.tasks.returned.accept', 'Accept')}
+          disabled={accept.busy} onPress={() => accept.press(piece)} />)}
+        {step(<Button variant="secondary" title={text('plugins.triage.tasks.returned.look', 'Look at it')} onPress={() => onOpen(piece)} />)}
       </>}>
       {piece.report === undefined ? null : <Text value={piece.report} numberOfLines={2} />}
       {accept?.notice}
@@ -86,7 +93,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
     if (sessionId === undefined || seenSessions.has(sessionId)) return [];
     seenSessions.add(sessionId);
     return [{ sessionId, detail: <Shown onShown={setAsked}><TriageJobRows title={words.group.needs_you} total={1} pieces={[piece]}
-      model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} /></Shown> }];
+      model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf} /></Shown> }];
   });
   const free = byHeld('can_start');
   const returned = byHeld('ready_for_review');
@@ -98,10 +105,10 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   const next = phase || isShortTriageJob(model) || (free.length === 0 && returned.length === 0 && !nothingFree) ? null : (
     <Stack gap="medium">
       {returned.length === 0 ? null : <TriageJobRows title={words.group.ready_for_review} total={returned.length} pieces={returned}
-        model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} />}
+        model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf} />}
       {free.length > 0 ? (
         <TriageJobRows title={words.group.can_start} total={free.length} pieces={free.slice(0, shown)}
-          model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho}
+          model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf}
           {...(free.length > shown ? { onSeeAll: props.onSeeCanStart } : {})} />
       ) : nothingFree ? (
         <Text tone="secondary" value={text('plugins.triage.tasks.job.nothingFree',
@@ -110,7 +117,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
     </Stack>
   );
   return (
-    <Stack gap="large" testID={TRIAGE_JOB_TOP_TEST_ID_V1}>
+    <Stack gap="xlarge" style={narrow ? undefined : AIR} testID={TRIAGE_JOB_TOP_TEST_ID_V1}>
       {/* The empty list below already says that nothing is in it. */}
       {empty ? null : <Stack gap="xsmall">
         <Row gap="small" align="center">

@@ -39,8 +39,9 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
       { ...buildTriageTaskTransitionV1({ entryRef: task.ref, sourceInstanceId }, 'completed'),
         ...(task.version === undefined ? {} : { expectedVersion: task.version }),
         ...(task.acceptance?.asked !== true ? {} : { claim: { kind: 'accept', returnVersion: task.acceptance.returnVersion } }) }));
-    // Also after a refusal: the card then stands for what is there now.
-    refresh();
+    // Also after a refusal: the card then stands for what is there now. A Home out of reach has nothing newer to read,
+    // and a read that fails too would take the page away.
+    if (result.kind !== 'failed') refresh();
     return result;
   }
   async function remove(task: TriageJobTask) {
