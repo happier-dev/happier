@@ -57,7 +57,12 @@ export function useWorkflowFlowChildren(
         return subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)) return;
             const recovering = event.source === 'connected' || event.source === 'snapshot';
-            const changedIds = event.changedWorkflowDefinitionIds === undefined && !recovering ? []
+            const held = readRef.current;
+            // The primary Home's feed names the definitions changed during the gap.
+            // Reconnect still recovers an unsettled preview and refreshes Machine sources.
+            const feedCoversHeldDefinitions = event.source === 'connected' && event.changesCatchUp === true
+                && held?.referenceKey === referenceKey && held.scopeKey === scopeKey && held.problem === null && held.isCurrent();
+            const changedIds = event.changedWorkflowDefinitionIds === undefined && (!recovering || feedCoversHeldDefinitions) ? []
                 : references.definitionIds.filter(id => affectsSelectedWorkflowDefinition(event, lifetime, id));
             // Only explicit source changes and recovery refresh Machine contributions.
             // A coarse unrelated wake and saved-record edits supply no such evidence.
@@ -70,7 +75,7 @@ export function useWorkflowFlowChildren(
                 pluginSourcesChanged: pluginSourcesChanged || pending?.pluginSourcesChanged === true };
             wakeRead();
         }, { reconnect: 'refresh' });
-    }, [enabled, hasReferences, lifetime, references, scope]);
+    }, [enabled, hasReferences, lifetime, referenceKey, references, scope, scopeKey]);
     React.useEffect(() => {
         if (!enabled) {
             // The next presentation catches up changes missed while unsubscribed.
