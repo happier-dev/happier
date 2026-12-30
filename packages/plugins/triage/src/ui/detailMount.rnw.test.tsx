@@ -5259,7 +5259,7 @@ async function pressGraphMenu(shell: PluginUiTestkit, label: string) {
     await pressGraphChoice(label);
 }
 
-it.each([false, true])('discloses a separately shared grandchild only while the pause form is open (%s)', async shared => {
+it.each([false, true])('says after the pause that a separately shared grandchild can still be started (%s)', async shared => {
     const graph = await graphFixture({ taskGrants: id => shared && id === 'nested' ? [{
         principal: { kind: 'team', teamId: 'team' }, accessLevel: 'edit',
         createdByAccountId: 'account', createdAt: 1, display: { name: 'Another team' },
@@ -5286,7 +5286,8 @@ it.each([false, true])('discloses a separately shared grandchild only while the 
         ]));
         if (shared) await vi.waitFor(() => expect(document.body.textContent).toContain(sentence));
         else expect(document.body.textContent).not.toContain(sentence);
-        await pressGraphButton(job, 'Cancel');
+        await pressGraphButton(job, 'Allow new work');
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain('New work paused'));
         expect(document.body.textContent).not.toContain(sentence);
     } finally { await graph.kit.dispose(); }
 });
@@ -5296,7 +5297,6 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
     try {
         const job = await openGraphPage(graph, 'other');
         await pressGraphMenu(job, 'Pause new work');
-        await pressGraphButton(job, 'Pause new work');
         await vi.waitFor(() => expect(graph.readStored('other').hold).toBeDefined());
         mounted.splice(mounted.indexOf(job), 1);
         await act(async () => { await job.dispose(); });

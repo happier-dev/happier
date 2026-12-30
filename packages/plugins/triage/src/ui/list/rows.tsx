@@ -38,7 +38,7 @@ import {
 import { readTriageTaskBlockerNameV1, type TriageListGroupIdV1, type TriageListItemV1, type TriageListRowSignalV1, type TriageListTaskFactsV1 } from './sections.js';
 import { TriageTaskRowStatusControl, TriageTaskStatusDropEditor, useTriageTaskStatusLabel } from '../detail/taskFields.js';
 import { useTriageTaskPause } from '../detail/useTaskPause.js';
-import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, useTriageTaskDeletion } from '../detail/useTaskLifecycle.js';
+import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle, useTriageTaskDeletion } from '../detail/useTaskLifecycle.js';
 import { taskWriteMessage } from '../taskWriteMessage.js';
 import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { createTriageTaskColumnsV1, createTriageTaskListFactV1 } from './taskColumns.js';
@@ -367,7 +367,8 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
         ? text('plugins.triage.surface.row.unpinShort', 'Unpin')
         : text('plugins.triage.surface.row.pinShort', 'Pin'),
       pinDisabled: disabled,
-    }), ...(pauseAction === null ? [] : [{ id: pauseAction, label: taskLifecycleLabel(text, pauseAction), disabled: taskPause.busy }]),
+    }), ...(pauseAction === null ? [] : [{ id: pauseAction, label: taskLifecycleLabel(text, pauseAction), disabled: taskPause.busy,
+      ...(pauseAction === TASK_PAUSE_ACTION ? { subtitle: taskPauseSubtitle(text) } : {}) }]),
       ...(!owner || onTaskDeleted === undefined ? [] : [{ id: TASK_DELETE_ACTION,
         label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy, destructive: true }])],
     // Kept as an explicit override: plugin-ui's default resolves against the MOUNTED plugin's catalog, which

@@ -7,7 +7,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { afterEach, expect, it } from 'vitest';
 
 import { createTaskActionControlTestkit } from './taskActionControl.test-support.js';
-import { TriageTaskPauseBanner, TriageTaskPauseForm } from './taskPause.js';
+import { TriageTaskPauseBanner } from './taskPause.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,22 +50,20 @@ it('names the job an inherited pause comes from, and offers a reader nothing to 
   expect(await fixture.queryByRole('button', { name: 'Allow new work' })).toBeUndefined();
 });
 
-it('says before pausing whom the pause does not reach', async () => {
-  await mount('form', <TriageTaskPauseForm sharedInside pause={reason => writing({ hold: reason === '' ? {} : { reason } })} onCancel={() => {}} />);
-  expect(document.body.textContent).toContain('People you gave only one task can still start it.');
-  await mount('nobody', <TriageTaskPauseForm sharedInside={false} pause={() => writing({ hold: {} })} onCancel={() => {}} />);
-  expect(document.body.textContent!.split('People you gave only one task')).toHaveLength(2);
-});
-
-it('takes the cursor when it opens, and Escape closes only the field', async () => {
-  let closed = 0;
-  let outside = 0;
-  const listen = () => { outside += 1; };
-  document.addEventListener('keydown', listen);
-  await mount('keys', <TriageTaskPauseForm sharedInside={false} pause={() => writing({ hold: {} })} onCancel={() => { closed += 1; }} />);
-  const field = document.querySelector('input, textarea') as HTMLElement;
-  expect(document.activeElement).toBe(field);
-  await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
-  document.removeEventListener('keydown', listen);
-  expect([closed, outside]).toEqual([1, 0]);
+it('takes the reason beside "Allow new work" and keeps the words when they were not saved', async () => {
+  const said: string[] = [];
+  let saves = false;
+  await mount('why', <TriageTaskPauseBanner at={Date.now()} working={0} allow={writing({ hold: null })}
+    onSayWhy={async reason => { said.push(reason); return saves; }} />);
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Say why"]')!;
+  const leave = () => act(async () => { field.focus(); field.blur(); });
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Until Sam has read it');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await leave();
+  expect(field.value).toBe('Until Sam has read it');
+  saves = true;
+  await leave();
+  expect(said).toEqual(['Until Sam has read it', 'Until Sam has read it']);
 });

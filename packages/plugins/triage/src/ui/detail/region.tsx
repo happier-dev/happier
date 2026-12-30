@@ -138,9 +138,9 @@ import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTr
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageTaskStory } from './taskStory.js';
-import { TriageTaskPauseBanner, TriageTaskPauseFormWithShareHint } from './taskPause.js';
+import { TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
 import { useTriageTaskPause } from './useTaskPause.js';
-import { useTriageTaskDeletion, TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel } from './useTaskLifecycle.js';
+import { useTriageTaskDeletion, TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from './useTaskLifecycle.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
@@ -453,7 +453,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   /** Opens the task's title-and-notes editor from the row's ⋯ (where no Notes chapter offers it). */
   editTask?: TriageEditTaskPlacementV1['edit'];
   pauseTaskId?: typeof TASK_ALLOW_ACTION | typeof TASK_PAUSE_ACTION;
-  pauseTask?: { label: string; disabled: boolean; onPress(): void };
+  pauseTask?: { label: string; subtitle?: string; disabled: boolean; onPress(): void };
   deleteTask?: { label: string; disabled: boolean; onPress(): void };
   /** Publishes the row's agent Start/Send for the story's agent chapter (one start controller, two places). */
   onAgentEntry?: (entry: TriageAgentEntryV1 | null) => void;
@@ -1407,7 +1407,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     : pause?.by.kind === 'session' ? linkedSessionStates.get(pause.by.sessionId)?.state?.agent?.displayName : undefined;
   const startDisabledReason = snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'on_hold'
     ? text('plugins.triage.tasks.hold.startDisabled', 'New work is paused') : undefined;
-  const [pauseFormKey, setPauseFormKey] = React.useState<string | null>(null);
+  const [pausedHereKey, setPausedHereKey] = React.useState<string | null>(null);
   const ownsTask = taskReview !== null && (taskReview.access === 'owner'
     || isPersonalTaskReferenceV1(row.entryRef, context.accountScope?.accountId));
   const canWriteTask = ownsTask || taskReview?.access === 'edit' || taskReview?.access === 'admin';
@@ -1418,10 +1418,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const taskPause = useTriageTaskPause({
     entryRef: row.entryRef, taskId: pause?.taskId ?? row.entryRef.entryId,
     ...(snapshot?.version === undefined ? {} : { version: snapshot.version }),
-    onApplied: async () => {
-      setPauseFormKey(null);
-      await Promise.all([completePostMutation(), props.onTaskGraphChanged?.()]);
-    },
+    onApplied: async () => { await Promise.all([completePostMutation(), props.onTaskGraphChanged?.()]); },
   });
   const taskDeletion = useTriageTaskDeletion(row.entryRef, async parent => {
     const opened = parent !== undefined
@@ -1429,26 +1426,25 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     if (!opened) props.onClose?.();
     await props.onTaskGraphChanged?.();
   });
-  const pauseControl = (hold: { reason?: string } | null) => ({
+  const allowControl = {
     action: taskPause.action, disabled: taskPause.busy,
     controller: {
-      prepare: () => taskPause.prepare({ hold }),
+      prepare: () => taskPause.prepare({ hold: null }),
       onSettled: taskPause.onSettled,
     },
-  });
+  };
   const pauseContent = taskReview === null ? undefined : (workingInside: number) => (
     <>
-      {pause === undefined
-        ? (pauseFormKey === rowKey && canWriteTask && !terminalTask ? <TriageTaskPauseFormWithShareHint
-          ownsTask={taskReview.access === 'owner'}
-          unfinishedDescendantIds={props.taskInventory?.failed || props.taskInventory?.list === undefined ? undefined : job.unfinishedDescendantIds}
-          onCancel={() => setPauseFormKey(null)}
-          pause={reason => pauseControl(reason === '' ? {} : { reason })} /> : null)
+      {pause === undefined ? null
         : <TriageTaskPauseBanner at={pause.at} working={workingInside}
           {...(pauseByName == null ? {} : { byName: pauseByName })}
           {...(pause.reason === undefined ? {} : { reason: pause.reason })}
           {...(pause.taskId === row.entryRef.entryId ? {} : { inheritedFrom: pause.title ?? null })}
-          {...(canAllowTask ? { allow: pauseControl(null) } : {})} />}
+          {...(canWriteTask && pause.taskId === row.entryRef.entryId ? { onSayWhy: async (reason: string) =>
+            await taskPause.apply({ hold: reason === '' ? {} : { reason } }) === null } : {})}
+          {...(canAllowTask ? { allow: allowControl } : {})} />}
+      {pause !== undefined && pausedHereKey === rowKey && taskReview.access === 'owner' ? <TriageTaskPauseShareHint
+        unfinishedDescendantIds={props.taskInventory?.failed || props.taskInventory?.list === undefined ? undefined : job.unfinishedDescendantIds} /> : null}
       <TaskWriteNotice result={taskPause.failure ?? taskDeletion.failure} />
     </>
   );
@@ -2008,8 +2004,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           withoutRepository={isTask && repository === undefined}
           editTask={isTask && composition.kind === 'whole' ? null : task.edit}
           {...(pause === undefined
-            ? canWriteTask && !terminalTask ? { pauseTask: { label: taskLifecycleLabel(text, TASK_PAUSE_ACTION), disabled: taskPause.busy,
-              onPress: () => setPauseFormKey(rowKey) } } : {}
+            ? canWriteTask && !terminalTask ? { pauseTask: { label: taskLifecycleLabel(text, TASK_PAUSE_ACTION), subtitle: taskPauseSubtitle(text), disabled: taskPause.busy,
+              onPress: () => { setPausedHereKey(rowKey); void taskPause.apply({ hold: {} }); } } } : {}
             : canAllowTask ? { pauseTaskId: TASK_ALLOW_ACTION,
               pauseTask: { label: taskLifecycleLabel(text, TASK_ALLOW_ACTION), disabled: taskPause.busy,
                 onPress: () => { void taskPause.apply({ hold: null }); } } } : {})}

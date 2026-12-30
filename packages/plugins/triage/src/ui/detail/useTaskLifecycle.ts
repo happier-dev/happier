@@ -14,6 +14,11 @@ export function taskLifecycleLabel(text: PluginTranslate, action: typeof TASK_PA
   return `${text('plugins.triage.text.deleteTask', 'Delete task')}…`;
 }
 
+/** The second line of "Pause new work". */
+export function taskPauseSubtitle(text: PluginTranslate) {
+  return text('plugins.triage.tasks.hold.running', 'Agents already working will finish.');
+}
+
 type DeletedTaskParent = Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>['parent'];
 
 export function useTriageTaskDeletion(entryRef: TriageEntryRefV1, onDeleted: (parent: DeletedTaskParent) => void | Promise<void>) {

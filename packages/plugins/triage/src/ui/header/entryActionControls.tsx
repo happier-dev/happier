@@ -97,6 +97,8 @@ export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
 export type TriageEntryOverflowItemV1 = Readonly<{
   id: string;
   label: string;
+  /** What the press leaves as it is, or why it can't be pressed. */
+  subtitle?: string;
   disabled?: boolean;
   onPress: () => void;
 }>;
@@ -618,6 +620,7 @@ export function TriageEntryActionControls(
     ...extraItems.map((item) => ({
       id: `${EXTRA_ITEM_PREFIX}${item.id}`,
       label: item.label,
+      ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
       ...(item.disabled === true ? { disabled: true } : {}),
     })),
     ...(mergeChoices === null ? [] : mergeChoices.items),
