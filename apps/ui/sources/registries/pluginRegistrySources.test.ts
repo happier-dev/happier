@@ -83,6 +83,9 @@ it('the registry wait ends on a user starter source and keeps waiting past a dis
     const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { registerStorageStateReader } = await import('@/sync/domains/state/storageStateReaderBridge');
     const { waitForRegistrySourcesOfKind } = await import('./pluginRegistrySources');
+    const { selectRegistrySources } = await import('./registrySourceSelection');
+    const bundledStarterIds = selectRegistrySources({ record: null, recordLoading: false, pluginSources: [],
+        pluginsResolving: false, kind: 'starter' }).matching.map(source => source.id);
     // The active Account, as the app shell holds it once a Home is applied.
     const previousApplied = applied.getAppliedActiveServerSnapshot();
     const previousAvailable = applied.isAppliedActiveServerRuntimeAvailable();
@@ -106,13 +109,15 @@ it('the registry wait ends on a user starter source and keeps waiting past a dis
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected the active Account scope');
         // A user-added starter source is known to the selection, so a Machine still owing its sources holds nothing up.
-        applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
+        applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: { v: 2, disabledSourceIds: bundledStarterIds, sources: [{
             id: 'user-starters', title: 'My starters', format: 'happier-catalog', kinds: ['starter'],
             url: 'https://mine.test/catalog.json', enabled: true, addedAt: 1 }] } }, 5, true);
         expect(await settledNow(waitForRegistrySourcesOfKind('starter'))).toBe(true);
         // The plugin's starter source is disabled, so the selection still has none: the wait holds for the Machine.
         projection = { ...EMPTY_PLUGIN_UI_PROJECTION, registrySourcesById: { [starters.id]: starters } };
-        applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: { v: 2, disabledSourceIds: projectPluginRegistrySources(projection).map(source => source.id),
+        applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: { v: 2, disabledSourceIds: [
+            ...bundledStarterIds, ...projectPluginRegistrySources(projection).map(source => source.id),
+        ],
             sources: [] } }, 6, true);
         const held = waitForRegistrySourcesOfKind('starter');
         expect(await settledNow(held)).toBe(false);
