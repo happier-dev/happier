@@ -305,7 +305,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ? SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: launchConfiguration.model.updatedAtMs,
         ref: { agentTargetKey: buildBackendTargetKeyV2(launch.agentTarget), providerConnectionId: null,
           modelId: launchConfiguration.model.value } }) : undefined;
-    const chosenSelection: Omit<WorkflowStepExecutionSelection, 'conversation' | 'workspace'> = launch ? {
+    const chosenSelection: typeof authoredSelection = launch ? {
       agentTarget: launch.agentTarget,
       ...(launch.projectContext ? { projectContext: launch.projectContext } : {}),
       ...(launch.modelSelection ?? configuredModelSelection

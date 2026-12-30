@@ -721,7 +721,7 @@ export async function prepareWorkflowDetachedExecutionRunStep(
     ...(toolFree ? { allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const } : {}),
   });
   const retainedConversation = await resolveRetainedConversation(deps, params, conversation, runtimeSelection);
-  const startedReport = retainedConversation?.runtimeSelection.helperQuietReport;
+  const startedReport = retainedConversation?.runtimeSelection?.helperQuietReport;
   return {
     kind: 'workflow_detached_execution_run',
     retainedConversation,
