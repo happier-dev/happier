@@ -62,6 +62,9 @@ const UNSUPPORTED_LAYOUT_VERSION: SessionOwnerMetadataViewRead = Object.freeze({
 const ownerViewPreferencesReadSchema = createStoredReadSchema(
   SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.viewPreferences,
 );
+const ownerStartProvenanceReadSchema = createStoredReadSchema(
+  SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.sessionStartProvenanceV1,
+);
 
 function readMetadataView(value: unknown): SessionOwnerMetadataViewRead {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -92,13 +95,22 @@ export function readSessionOwnerMetadataView(
   return read.kind === 'available' ? read.metadata : null;
 }
 
+function readOwnerWorkField(metadata: unknown, key: keyof NonNullable<SessionOwnerMetadataV1['work']>): unknown {
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
+  const work: unknown = Reflect.get(metadata, 'work');
+  if (work === null || typeof work !== 'object' || Array.isArray(work)) return undefined;
+  return Reflect.get(work, key);
+}
+
 /** Read only the canonical preference leaf; retained plugin work remains untouched. */
 export function readSessionOwnerMetadataViewPreferences(
   metadata: unknown,
 ): NonNullable<NonNullable<SessionOwnerMetadataV1['work']>['viewPreferences']> | null {
-  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
-  const work: unknown = Reflect.get(metadata, 'work');
-  if (work === null || typeof work !== 'object' || Array.isArray(work)) return null;
-  const parsed = ownerViewPreferencesReadSchema.safeParse(Reflect.get(work, 'viewPreferences'));
+  const parsed = ownerViewPreferencesReadSchema.safeParse(readOwnerWorkField(metadata, 'viewPreferences'));
+  return parsed.success ? parsed.data ?? null : null;
+}
+
+export function readSessionOwnerMetadataStartProvenance(metadata: unknown) {
+  const parsed = ownerStartProvenanceReadSchema.safeParse(readOwnerWorkField(metadata, 'sessionStartProvenanceV1'));
   return parsed.success ? parsed.data ?? null : null;
 }

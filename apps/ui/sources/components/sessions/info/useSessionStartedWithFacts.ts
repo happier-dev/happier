@@ -5,7 +5,7 @@ import { buildSessionStartFacts } from '@/components/sessions/new/startAs/sessio
 import type { StartAsFact } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { getPermissionModeLabel, getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
-import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataStartProvenance, type readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
@@ -32,7 +32,7 @@ export function useSessionStartedWithFacts(params: Readonly<{
   const machine = useServerScopedMachine(params.serverId, machineId);
   if (!birth || !machineId) return NONE;
   const modelId = birth.modelSelection?.ref.modelId ?? null;
-  const provenance = metadata?.work?.sessionStartProvenanceV1;
+  const provenance = readSessionOwnerMetadataStartProvenance(metadata);
   // Nobody set one: the Agent's own default applied, as the composer said before Send.
   const permission = parsePermissionIntentAlias(birth.requestedPermissionMode) ?? (provenance?.permission === 'none' ? 'default' : null);
   const { directory } = birth.execution;

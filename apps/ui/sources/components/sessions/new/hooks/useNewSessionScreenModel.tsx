@@ -118,6 +118,7 @@ import {
 } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
 import { readExactActiveParentTurn, type ExactTurnAutomationPrefill } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { type PermissionMode, type ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import {
     getProfileEnvironmentVariables,
@@ -6032,7 +6033,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composer: {
                 target: authoredBackendTarget ? target : undefined,
                 modelSelection: modelSelectionForPersistence,
-                permissionMode: permissionModeExplicit ? permissionMode : undefined,
+                permissionMode: permissionModeExplicit ? parsePermissionIntentAlias(permissionMode) ?? undefined : undefined,
                 directory: authoredDirectoryIntent ?? undefined,
                 placement: chosenPlace && localSessionPlacement && localSessionPlacement.kind !== 'managed' ? localSessionPlacement : undefined,
                 executionTarget: chosenPlace && targetServerId && selectedMachineId ? { serverId: targetServerId, machineId: selectedMachineId } : undefined,
