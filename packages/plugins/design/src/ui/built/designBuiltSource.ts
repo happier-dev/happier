@@ -2,6 +2,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod/v4';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
@@ -134,6 +135,7 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
 const isConflict = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === 'artifact_design_build_decisions_conflict';
 
 type SourceInput = Readonly<{
+    initialNumber?: number;
     actions: DesignBuiltActions;
     work: () => DesignWorkV1;
     /** The discussions about pictures, of every build. */
@@ -186,6 +188,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     let controls: DesignBuiltControls | undefined;
     const known = new Map<number, Pick<DesignBuiltVersion, 'designVersion' | 'added'> & Readonly<{ author: Author }>>();
     let highest = 0;
+    let requested = input.initialNumber;
     /** The Sessions that built, read once somebody looks at what was built. */
     let builders: readonly string[] = [];
     /** The newest build's records, and the Sessions they name. */
@@ -327,6 +330,16 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         },
         async refresh() {
             const listed = await actions.list(signal);
+            const number = requested;
+            requested = undefined;
+            // The kept list can omit the last build. Its exact read tells a deleted link from a number that never existed.
+            if (number !== undefined && number > highest && !listed.some(build => build.number >= number)) {
+                try {
+                    await actions.read(number, signal);
+                } catch (error) {
+                    if (isPluginError(error) && error.code === 'artifact_design_build_deleted') highest = Math.max(highest, number);
+                }
+            }
             builders = listed.flatMap(({ author }) => author?.sessionId ?? []);
             for (const { number, author, pictureBy } of listed) if (author) known.set(number, { ...known.get(number), author, ...(pictureBy ? { added: true } : {}) });
             if (asking && listed[0] && listed[0].number !== controls?.versions[0]?.number) asking = undefined;

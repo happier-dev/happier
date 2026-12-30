@@ -5173,6 +5173,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const answered = canEdit && interactive ? artifact : undefined;
     const commentable = interactive && 'artifactId' in opened && (opened.canComment ?? canEdit) ? artifact : undefined;
     const source = builtSource = createDesignBuiltSource({
+      initialNumber: input.editorOptions?.initialBuilt,
       actions: designBuiltActions(input.executeAction, builtRef, {
         mayDelete: input.mayDeleteBuilt === true, mayAnswer: answered !== undefined,
         ...(watchBuildHistory ? { async readList(signal) {

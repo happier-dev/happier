@@ -1415,10 +1415,14 @@ export async function mountDesignPage(context: RenderContext) {
     } else if (widget && sessionId && (launch?.panelRunId !== undefined || !artifactId)) {
         await openPanel(sessionId);
     } else if (route?.kind === 'work') {
+        if (route.built && route.built.serverId !== serverId) {
+            unavailable(new PluginError({ code: 'artifact_not_found' }), undefined);
+            return;
+        }
         const round = DesignImprovementRoundIdentitySchema.safeParse(launch?.round).data;
         const visitorImprovement = readDesignStudioVisitorImprovement(launchInput);
         await open(route.artifactId, {
-            proposal: readDesignStudioProposal(launchInput), round, built: readDesignStudioBuilt(launchInput),
+            proposal: readDesignStudioProposal(launchInput), round, built: route.built ?? readDesignStudioBuilt(launchInput),
             ...(visitorImprovement ? { visitorImprovement, revision: visitorImprovement.revision, frameId: visitorImprovement.frameId } : {}),
         });
     } else if (route?.kind === 'repo-work') {

@@ -103,6 +103,105 @@ it.each([
     }
 });
 
+function builtHistorySummary(numbers: readonly number[]) {
+    const readResource: PluginUiHostApi['readResource'] = async resource => {
+        expect(resource).toEqual({ hostRead: 'artifact.get', input: { artifactId: 'work', includeDesignBuilds: true } });
+        const builds = numbers.map(number => ({ number, createdAt: number, bytes: 42, author: { kind: 'person', accountId: 'owner' } }));
+        return { bytes: new TextEncoder().encode(JSON.stringify({ builds })), contentType: 'application/json', digest: 'sha256:test' };
+    };
+    return vi.fn(readResource);
+}
+
+it.each([
+    { subPath: 'work/work/built/5/home/phone', launchInput: { built: { number: 8 } }, number: 5, viewId: 'phone' },
+    { subPath: 'work/work', launchInput: { built: { number: 8 } }, number: 8, viewId: 'desktop' },
+])('opens the same saved Built and its two pictures from $subPath', async ({ subPath, launchInput, number, viewId }) => {
+    const { root, artifact, context, discussions, work } = studioFixture(1440);
+    const frameId = Object.keys(work.frames)[0]!;
+    const reads: unknown[] = [];
+    const readResource = builtHistorySummary([8, 5]);
+    const picture = { mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900 };
+    await act(() => mountDesignPageFixture({
+        ...context,
+        subPath, launchInput,
+        hostApi: {
+            openSurface: async () => {},
+            readResource,
+            async executeAction(id: string, input: { number: number; picture?: { viewId: string; kind: string } }) {
+                if (id === 'artifact.get') return { artifact };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                if (id !== DESIGN_ACTION_IDS.builtRead) throw new Error(id);
+                reads.push([input.number, input.picture]);
+                if (input.picture) return { picture: { data: 'AA==', mime: 'image/png' } };
+                return { number: input.number, manifest: {
+                    v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'person', accountId: 'owner' },
+                    selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, source: { workFolder: '/work/shop' },
+                    views: ['desktop', 'phone'].map(id => ({
+                        id, frameId, viewportId: id, modeId: 'light', label: id,
+                        reference: { ...picture, blobId: crypto.randomUUID() },
+                        built: { ...picture, blobId: crypto.randomUUID(), capture: { kind: 'browser' } },
+                    })),
+                } };
+            },
+        },
+    }));
+    await act(async () => vi.waitFor(() => {
+        expect(root.querySelector(`section[aria-label="Built ${number}"]`)).not.toBeNull();
+        expect(readResource).toHaveBeenCalledTimes(1);
+        expect(reads).toEqual([
+            [number, undefined], [number, { viewId, kind: 'reference' }], [number, { viewId, kind: 'built' }],
+        ]);
+    }));
+});
+
+it.each(['missing-design', 'deleted-build', 'deleted-newest', 'wrong-home'] as const)('opens a saved Built location: %s', async state => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    const calls: string[] = [];
+    const exactBuiltReads: unknown[] = [];
+    const readResource = builtHistorySummary(state === 'deleted-newest' ? [1] : [3]);
+    await act(() => mountDesignPageFixture({
+        ...context,
+        subPath: state === 'wrong-home' ? 'work/work/built/2/other-home' : 'work/work/built/2/home',
+        hostApi: {
+            openSurface: async () => {},
+            readResource,
+            async executeAction(id: string, input: unknown) {
+                calls.push(id);
+                if (id === 'artifact.get') return { artifact: state === 'missing-design' ? null : artifact };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                if (id === DESIGN_ACTION_IDS.builtRead) {
+                    exactBuiltReads.push(input);
+                    if (state === 'deleted-newest') throw new PluginError({ code: 'artifact_design_build_deleted' });
+                }
+                throw new Error(id);
+            },
+        },
+    }));
+    if (state === 'wrong-home') {
+        expect(calls).toEqual([]);
+        expect(readResource).not.toHaveBeenCalled();
+        expect(root.querySelector('#work')?.textContent).toBe('');
+        expect(root.querySelector('img')).toBeNull();
+        return;
+    }
+    expect(calls).toContain('artifact.get');
+    if (state === 'missing-design') {
+        expect(root.querySelector('#status')?.textContent).toContain('This design could not be found');
+        expect(root.querySelector('#work')?.textContent).toBe('');
+        expect(root.querySelector('img')).toBeNull();
+        expect(readResource).not.toHaveBeenCalled();
+        expect(exactBuiltReads).toEqual([]);
+    } else {
+        await vi.waitFor(() => expect(root.textContent).toContain('Built 2 was deleted'));
+        expect(readResource).toHaveBeenCalledTimes(1);
+        expect(exactBuiltReads).toEqual(state === 'deleted-newest'
+            ? [{ designArtifactRef: { kind: 'artifact', serverId: 'home', artifactId: 'work' }, number: 2 }]
+            : []);
+    }
+});
+
 it.each(['comment', 'view', 'edit'] as const)('shows the effective Studio controls for %s access', async access => {
     const { root, artifact, context, discussions } = studioFixture(1440);
     await act(() => mountDesignPageFixture({

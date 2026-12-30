@@ -29,8 +29,10 @@ export type PublishedDesignSystemScope = Readonly<{
   revision: Pick<ArtifactRevisionV1, 'bodyVersion'>;
 }>;
 
+type DesignStudioBuiltLocation = DesignStudioBuilt & Readonly<{ serverId: string }>;
+
 export type DesignStudioRoute =
-  | Readonly<{ kind: 'work'; artifactId: string }>
+  | Readonly<{ kind: 'work'; artifactId: string; built?: DesignStudioBuiltLocation }>
   | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
   | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope; comment?: DesignStudioProposal }>
   | Readonly<{ kind: 'import' }>
@@ -53,8 +55,12 @@ export function openDesignStudio(
   return hostApi.openSurface(DESIGN_STUDIO_ID, launch as JsonValue | undefined, { subPath, ...(signal ? { signal } : {}) });
 }
 
-export const designStudioWorkPath = (artifactId: string) =>
-  `work/${encodeURIComponent(artifactId)}`;
+export function designStudioWorkPath(artifactId: string, built?: DesignStudioBuiltLocation): string {
+  const path = `work/${encodeURIComponent(artifactId)}`;
+  if (!built) return path;
+  const view = built.viewId === undefined ? '' : `/${encodeURIComponent(built.viewId)}`;
+  return `${path}/built/${built.number}/${encodeURIComponent(built.serverId)}${view}`;
+}
 export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: DesignRepoRef) =>
   // The file path stays plain segments: the host decodes a location, so an escaped slash would not survive a reload.
   `repo-work/${encodeURIComponent(workspaceId)}/${encodeURIComponent(machineId)}/${path}`;
@@ -67,8 +73,8 @@ export function designStudioSystemCommentPath(artifactId: string, comment: Desig
     comment.discussion.serverId, comment.discussion.discussionId, comment.messageId,
   ].map(encodeURIComponent)].join('/');
 }
-export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string): string | null {
-  if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId);
+export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string, built?: DesignStudioBuiltLocation): string | null {
+  if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId, built);
   if (kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) return designStudioSystemPath(artifactId);
   return null;
 }
@@ -114,9 +120,21 @@ export function readDesignStudioRoute(
       return null;
     }
   }
+  if (head === 'work' && value) {
+    try {
+      const artifactId = decodeURIComponent(value);
+      if (!rest.length) return { kind: 'work', artifactId };
+      const [kind, number, home, view] = rest;
+      if (kind !== 'built' || !number || !/^[1-9]\d*$/u.test(number) || !home || rest.length > 4 || view === '') return null;
+      const built = DesignStudioBuiltSchema.safeParse({
+        number: Number(number), ...(view === undefined ? {} : { viewId: decodeURIComponent(view) }),
+      });
+      return built.success ? { kind: 'work', artifactId, built: { ...built.data, serverId: decodeURIComponent(home) } } : null;
+    } catch {
+      return null;
+    }
+  }
   if (rest.length) return null;
-  if (head === 'work' && value)
-    return { kind: 'work', artifactId: decodeURIComponent(value) };
   if (head === DESIGN_STUDIO_IMPORT_PATH && value === undefined)
     return { kind: 'import' };
   if (head === 'systems' && (value === 'create' || value === 'registry'))
