@@ -1,5 +1,6 @@
 import type { WorkWentOnRow } from '@/components/sessions/stayInCharge/WorkWentOn';
 import type { WorkProjection } from '@/components/sessions/work/workProjection';
+import { t } from '@/text';
 
 import { isUsageLimitedWorkItem } from './usageLimitHelpers';
 
@@ -37,10 +38,11 @@ export function observeUsageLimitWentOn(input: Readonly<{
         if (!now) return row;
         if (now.limited) {
             const before = input.before.interruptedAtMs.get(row.key);
-            return now.interruptedAtMs !== null && before !== undefined && now.interruptedAtMs > before ? { ...row, wentOn: 'not_seen' } : row;
+            return now.interruptedAtMs !== null && before !== undefined && now.interruptedAtMs > before
+                ? { ...row, line: item?.status.word ?? row.line, wentOn: 'not_seen' } : row;
         }
         const turn = input.turns.get(row.key) ?? null;
         if (turn === null || turn === (input.before.turns.get(row.key) ?? null)) return row;
-        return { ...row, line: item?.facts[0] ?? item?.status.word ?? row.line, wentOn: 'seen' };
+        return { ...row, line: item?.facts[0] ?? item?.status.word ?? t('stayInCharge.atWorkAgain'), wentOn: 'seen' };
     });
 }

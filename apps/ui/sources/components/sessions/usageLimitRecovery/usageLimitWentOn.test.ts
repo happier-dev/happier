@@ -34,4 +34,14 @@ describe('observeUsageLimitWentOn', () => {
             ? { ...item, usageLimit: { ...item.usageLimit, interruptedAtMs: item.usageLimit.interruptedAtMs + 1 } } : item) };
         expect(wentOn(again)).toEqual(['not_seen', 'pending']);
     });
+
+    it('never leaves "Not yet" beside what was seen, for the lead and for each helper', () => {
+        const notYet: readonly WorkWentOnRow[] = ['lead', held[0]!.key].map(key => ({ key, title: key, agentId: null, line: 'Not yet', changed: 'done', wentOn: 'pending' }));
+        const lines = (projection: typeof limited) => observeUsageLimitWentOn({ rows: notYet, projection, turns: new Map([...turns('continued'), ['lead', 'continued']]), before, lead })
+            .map(row => row.line);
+        expect(lines(free)).not.toContain('Not yet');
+        const again = { ...limited, sessions: limited.sessions.map(item => item.usageLimit
+            ? { ...item, usageLimit: { ...item.usageLimit, interruptedAtMs: item.usageLimit.interruptedAtMs + 1 } } : item) };
+        expect(lines(again)[1]).toBe(again.sessions.find(item => item.key === held[0]!.key)!.status.word);
+    });
 });
