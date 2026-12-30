@@ -883,7 +883,7 @@ export function readSessionTurnHaltCause(issue: Pick<Partial<SessionRuntimeIssue
 /** Whether a runtime issue is a usage limit: the one rule the failure line and a failed task's route choice share. */
 export function isUsageLimitedRuntimeIssue<Issue extends Readonly<{ code?: string | null; source?: string | null }>>(
     issue: Issue | null | undefined,
-): issue is Issue {
+): issue is Issue & (Readonly<{ source: 'usage_limit' }> | Readonly<{ code: 'usage_limit' }>) {
     return issue?.source === 'usage_limit' || issue?.code === 'usage_limit';
 }
 

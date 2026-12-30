@@ -86,7 +86,12 @@ async function openDraftTab() {
         records: { list: () => listBrowserRecords(SESSION_DRAFT_STORAGE_PREFIX), read: readBrowserRecord, updateMany: updateBrowserRecords },
     });
     await storage.prepare();
-    return createSessionDraftRepository({ storage, scope, syncEnabled: false });
+    return createSessionDraftRepository({
+        storage,
+        scope,
+        syncEnabled: false,
+        cipher: { seal: async () => { throw new Error('Unexpected draft network encryption'); }, open: async () => null },
+    });
 }
 
 describe('deleting picked files from a Session draft', () => {

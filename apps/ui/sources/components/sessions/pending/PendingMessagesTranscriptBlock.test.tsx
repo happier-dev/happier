@@ -2095,11 +2095,11 @@ describe('PendingMessagesTranscriptBlock', () => {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             sessionValue = { active: true, presence: 'online', thinking: false };
             const notSent = (id: string, at: number) => createDiscardedPendingMessageFixture({ ...queuedMessage(id, at),
-                discardedAt: at, discardedReason: 'session_input_unauthorized',
+                discardedAt: at, discardedReason: 'model_not_granted',
                 accountActor: { v: 1, serverId: homeA, accountId: 'account-a', profile: null } });
             const screen = await renderScreen(<PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA} pendingMessages={[]}
                 discardedMessages={[notSent('n1', 1), notSent('n2', 2)]} onEditPendingMessage={async () => undefined} />);
-            const why = t('session.pendingMessages.admissionRejected.unauthorized');
+            const why = t('session.pendingMessages.admissionRejected.modelNotGranted');
             expect(screen.getTextContent().split(why)).toHaveLength(2);
             expect(screen.getTextContent().split(t('session.pendingMessages.actions.sendAgain'))).toHaveLength(3);
             for (const quiet of ['copy', 'edit', 'remove']) expect(shows(screen, `discarded.${quiet}`, 'n1'), quiet).toBe(false);
@@ -2121,9 +2121,9 @@ describe('PendingMessagesTranscriptBlock', () => {
                 <PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA} pendingMessages={[queued]} discardedMessages={[notSent]} />
             </VisibleUsageLimitFailureContext.Provider>;
             const screen = await renderScreen(render(null));
-            for (const part of [['blockedDeliveryReason', 'p1'], ['discarded.reason', 'n1']] as const) expect(shows(screen, ...part), part[0]).toBe(true);
+            for (const [part, id] of [['blockedDeliveryReason', 'p1'], ['discarded.reason', 'n1']] as const) expect(shows(screen, part, id), part).toBe(true);
             await screen.update(render('usage-limit:claude:turn:1'));
-            for (const part of [['blockedDeliveryReason', 'p1'], ['discarded.reason', 'n1']] as const) expect(shows(screen, ...part), part[0]).toBe(false);
+            for (const [part, id] of [['blockedDeliveryReason', 'p1'], ['discarded.reason', 'n1']] as const) expect(shows(screen, part, id), part).toBe(false);
             // The step and the other actions stay.
             expect(shows(screen, 'more', 'p1')).toBe(true);
             expect(shows(screen, 'discarded.requeue', 'n1')).toBe(true);
