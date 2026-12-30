@@ -390,7 +390,9 @@ function useDiscussionDraftView(params: DiscussionDraftViewParams) {
             const next = readDiscussionComposerSnapshot(scope, address);
             const rawDoc = getSessionDraftSnapshot(scope, address)?.document ?? null;
             if (view !== undefined && next === source && rawDoc === sourceRawDoc) return view;
-            const status = next?.status ?? 'clean';
+            // A queued save presents the same way as a clean draft on the page without composer fields.
+            const saveStatus = next?.status ?? 'clean';
+            const status = !includeComposer && saveStatus === 'pending' ? 'clean' : saveStatus;
             const conflict = next?.conflict ?? null;
             const attempt = next?.localSupplement.discussionMutationAttempt ?? null;
             const nonComposerUnchanged = cachedNonComposer !== undefined && sameNonComposerDocumentFields(rawDoc, sourceRawDoc);
