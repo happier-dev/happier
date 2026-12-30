@@ -11792,6 +11792,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.firstRun.trackers.description'
     | 'plugins.triage.tasks.firstRun.trackers.title'
     | 'plugins.triage.tasks.firstRun.trustLive'
+    | 'plugins.triage.tasks.fromDiscussion'
     | 'plugins.triage.tasks.hideDone'
     | 'plugins.triage.tasks.hold.allow'
     | 'plugins.triage.tasks.hold.pause'
@@ -11806,6 +11807,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.initialStatus.default'
     | 'plugins.triage.tasks.invalidField'
     | 'plugins.triage.tasks.job.add'
+    | 'plugins.triage.tasks.job.addNeed'
+    | 'plugins.triage.tasks.job.addNext'
     | 'plugins.triage.tasks.job.addPhase'
     | 'plugins.triage.tasks.job.addTask'
     | 'plugins.triage.tasks.job.canStart'
@@ -11821,8 +11824,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.countReview.other'
     | 'plugins.triage.tasks.job.countStopped.one'
     | 'plugins.triage.tasks.job.countStopped.other'
-    | 'plugins.triage.tasks.job.countWaiting.one'
-    | 'plugins.triage.tasks.job.countWaiting.other'
     | 'plugins.triage.tasks.job.countWorking.one'
     | 'plugins.triage.tasks.job.countWorking.other'
     | 'plugins.triage.tasks.job.daySet'
@@ -11837,16 +11838,21 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.filterAgents'
     | 'plugins.triage.tasks.job.filterAll'
     | 'plugins.triage.tasks.job.filterMine'
+    | 'plugins.triage.tasks.job.filterPerson'
     | 'plugins.triage.tasks.job.find'
+    | 'plugins.triage.tasks.job.flowHint'
     | 'plugins.triage.tasks.job.heldBy.one'
     | 'plugins.triage.tasks.job.heldBy.other'
     | 'plugins.triage.tasks.job.moreFor'
     | 'plugins.triage.tasks.job.moveTo'
+    | 'plugins.triage.tasks.job.needs'
+    | 'plugins.triage.tasks.job.needsNothing'
     | 'plugins.triage.tasks.job.needsYou'
     | 'plugins.triage.tasks.job.newName'
     | 'plugins.triage.tasks.job.noPhase'
     | 'plugins.triage.tasks.job.noneFound'
     | 'plugins.triage.tasks.job.notStarted'
+    | 'plugins.triage.tasks.job.nothingFree'
     | 'plugins.triage.tasks.job.partSeen'
     | 'plugins.triage.tasks.job.path'
     | 'plugins.triage.tasks.job.phase'
@@ -11857,7 +11863,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.rename'
     | 'plugins.triage.tasks.job.save'
     | 'plugins.triage.tasks.job.seeAll'
-    | 'plugins.triage.tasks.job.show'
+    | 'plugins.triage.tasks.job.startPhase'
     | 'plugins.triage.tasks.job.startTasks.one'
     | 'plugins.triage.tasks.job.startTasks.other'
     | 'plugins.triage.tasks.job.stopped'
@@ -11865,6 +11871,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.task'
     | 'plugins.triage.tasks.job.taskName'
     | 'plugins.triage.tasks.job.then'
+    | 'plugins.triage.tasks.job.thenNothing'
     | 'plugins.triage.tasks.job.view'
     | 'plugins.triage.tasks.job.viewBoard'
     | 'plugins.triage.tasks.job.viewFlow'
@@ -11884,7 +11891,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.linkToDiscussion'
     | 'plugins.triage.tasks.links'
     | 'plugins.triage.tasks.make'
-    | 'plugins.triage.tasks.markCompleted'
     | 'plugins.triage.tasks.mine'
     | 'plugins.triage.tasks.move.canStart'
     | 'plugins.triage.tasks.move.children.one'
@@ -11895,8 +11901,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.new'
     | 'plugins.triage.tasks.newTaskHint'
     | 'plugins.triage.tasks.noCreateSource'
-    | 'plugins.triage.tasks.openADiscussion'
-    | 'plugins.triage.tasks.openDiscussion'
     | 'plugins.triage.tasks.order.after'
     | 'plugins.triage.tasks.order.before'
     | 'plugins.triage.tasks.order.external'
@@ -11941,6 +11945,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.reorder'
     | 'plugins.triage.tasks.reportBack'
     | 'plugins.triage.tasks.reportBackToADiscussion'
+    | 'plugins.triage.tasks.returned.accept'
+    | 'plugins.triage.tasks.returned.by'
+    | 'plugins.triage.tasks.returned.last'
     | 'plugins.triage.tasks.review.addedAtSave'
     | 'plugins.triage.tasks.review.findings.one'
     | 'plugins.triage.tasks.review.findings.other'
@@ -24069,6 +24076,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.firstRun.trackers.description",
   "plugins.triage.tasks.firstRun.trackers.title",
   "plugins.triage.tasks.firstRun.trustLive",
+  "plugins.triage.tasks.fromDiscussion",
   "plugins.triage.tasks.hideDone",
   "plugins.triage.tasks.hold.allow",
   "plugins.triage.tasks.hold.pause",
@@ -24083,6 +24091,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.initialStatus.default",
   "plugins.triage.tasks.invalidField",
   "plugins.triage.tasks.job.add",
+  "plugins.triage.tasks.job.addNeed",
+  "plugins.triage.tasks.job.addNext",
   "plugins.triage.tasks.job.addPhase",
   "plugins.triage.tasks.job.addTask",
   "plugins.triage.tasks.job.canStart",
@@ -24098,8 +24108,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.countReview.other",
   "plugins.triage.tasks.job.countStopped.one",
   "plugins.triage.tasks.job.countStopped.other",
-  "plugins.triage.tasks.job.countWaiting.one",
-  "plugins.triage.tasks.job.countWaiting.other",
   "plugins.triage.tasks.job.countWorking.one",
   "plugins.triage.tasks.job.countWorking.other",
   "plugins.triage.tasks.job.daySet",
@@ -24114,16 +24122,21 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.filterAgents",
   "plugins.triage.tasks.job.filterAll",
   "plugins.triage.tasks.job.filterMine",
+  "plugins.triage.tasks.job.filterPerson",
   "plugins.triage.tasks.job.find",
+  "plugins.triage.tasks.job.flowHint",
   "plugins.triage.tasks.job.heldBy.one",
   "plugins.triage.tasks.job.heldBy.other",
   "plugins.triage.tasks.job.moreFor",
   "plugins.triage.tasks.job.moveTo",
+  "plugins.triage.tasks.job.needs",
+  "plugins.triage.tasks.job.needsNothing",
   "plugins.triage.tasks.job.needsYou",
   "plugins.triage.tasks.job.newName",
   "plugins.triage.tasks.job.noPhase",
   "plugins.triage.tasks.job.noneFound",
   "plugins.triage.tasks.job.notStarted",
+  "plugins.triage.tasks.job.nothingFree",
   "plugins.triage.tasks.job.partSeen",
   "plugins.triage.tasks.job.path",
   "plugins.triage.tasks.job.phase",
@@ -24134,7 +24147,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.rename",
   "plugins.triage.tasks.job.save",
   "plugins.triage.tasks.job.seeAll",
-  "plugins.triage.tasks.job.show",
+  "plugins.triage.tasks.job.startPhase",
   "plugins.triage.tasks.job.startTasks.one",
   "plugins.triage.tasks.job.startTasks.other",
   "plugins.triage.tasks.job.stopped",
@@ -24142,6 +24155,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.task",
   "plugins.triage.tasks.job.taskName",
   "plugins.triage.tasks.job.then",
+  "plugins.triage.tasks.job.thenNothing",
   "plugins.triage.tasks.job.view",
   "plugins.triage.tasks.job.viewBoard",
   "plugins.triage.tasks.job.viewFlow",
@@ -24161,7 +24175,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.linkToDiscussion",
   "plugins.triage.tasks.links",
   "plugins.triage.tasks.make",
-  "plugins.triage.tasks.markCompleted",
   "plugins.triage.tasks.mine",
   "plugins.triage.tasks.move.canStart",
   "plugins.triage.tasks.move.children.one",
@@ -24172,8 +24185,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.new",
   "plugins.triage.tasks.newTaskHint",
   "plugins.triage.tasks.noCreateSource",
-  "plugins.triage.tasks.openADiscussion",
-  "plugins.triage.tasks.openDiscussion",
   "plugins.triage.tasks.order.after",
   "plugins.triage.tasks.order.before",
   "plugins.triage.tasks.order.external",
@@ -24218,6 +24229,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.reorder",
   "plugins.triage.tasks.reportBack",
   "plugins.triage.tasks.reportBackToADiscussion",
+  "plugins.triage.tasks.returned.accept",
+  "plugins.triage.tasks.returned.by",
+  "plugins.triage.tasks.returned.last",
   "plugins.triage.tasks.review.addedAtSave",
   "plugins.triage.tasks.review.findings.one",
   "plugins.triage.tasks.review.findings.other",

@@ -3261,6 +3261,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent': () => require('@happier-dev/protocol/sessions/messages/sessionStoredMessageContent'),
     '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1': () => require('@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1'),
     '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits': () => require('@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits'),
+    '@happier-dev/protocol/sessions/messages/sessionWorkEventV1': () => require('@happier-dev/protocol/sessions/messages/sessionWorkEventV1'),
     '@happier-dev/protocol/sessions/messages/spawnedFirstTurn': () => require('@happier-dev/protocol/sessions/messages/spawnedFirstTurn'),
     '@happier-dev/protocol/sessions/messages/special-commands': () => require('@happier-dev/protocol/sessions/messages/special-commands'),
     '@happier-dev/protocol/sessions/messages/specialCommands': () => require('@happier-dev/protocol/sessions/messages/specialCommands'),
