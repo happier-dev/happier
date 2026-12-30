@@ -58,6 +58,9 @@ import type { RpcHandlerMap } from '@/api/rpc/types';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
@@ -108,7 +111,7 @@ import { resolveSessionRoutePresentation } from '../../../../ui/sources/provider
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { settingsParse } from '../../../../ui/sources/sync/domains/settings/settings';
 import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
-import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionInputV2, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ConnectedAccountCatalogRowReadResponseV1Schema, emptyConnectedAccountCatalogRecordV1, sealConnectedAccountCatalogContentV1 }
   from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -122,7 +125,7 @@ import { activatePendingInactiveSession } from '../sessions/activatePendingInact
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { awaitTrackedRunnerAgentSessionOpen, recordTrackedRunnerAgentSessionOpenAttestation } from '../agentRuntime/runnerAgentSessionOpenAttestation';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionByIdCompat, fetchSessionListPage } from '@/session/transport/http/sessionsHttp';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { trackedSessionForSingleSessionProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -1654,6 +1657,83 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId } })).toEqual(expect.arrayContaining([
             expect.objectContaining({ slotKind: 'provider_model:brokered', resourceId: resource.id, resourceRevision: resource.revision }),
           ]));
+          if (uiAuthoring === true) {
+            phase = 'agent-helper:withdrawn-source';
+            const leadMessage = await db.sessionMessage.create({ data: { sessionId, seq: 1,
+              content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Lead task already in the transcript' } } },
+            } });
+            const metadata = { machineId: worker.machineId, path: directory, workDepth: 0 };
+            const roles = createSessionRoleContext({ readMetadata: () => metadata,
+              readOrganization: async () => ({ manager: null, origin: null }),
+              readRoleSources: createRoleSourceReader({ accountId: recipient.id, readRawAccountSettings: async () => ({}) }),
+              readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+              readAppliedChildSelection: () => ({ status: 'applied', backendTarget: agentTarget, connectedServices: null,
+                modelId: offered.selection.modelId, teamCredentialModel: {
+                  kind: 'team_credential_provider_model', teamId: offered.selection.teamId, resourceId: offered.selection.resourceId,
+                  expectedResourceRevision: offered.selection.expectedResourceRevision, deliveryMode: offered.selection.deliveryMode,
+                  agentTargetKey: offered.selection.agentTargetKey, modelId: offered.selection.modelId,
+                } }),
+            });
+            const leadExecutor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials, sessionId,
+              mode: 'plain', ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl: origin,
+              getCurrentSessionMetadata: () => metadata, getCurrentSessionBackendTarget: () => agentTarget,
+              getCurrentSessionWorkDepth: () => 0, getCurrentTurnWorkDepth: () => 0, getSessionRoleContext: () => roles,
+              sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({ machineId: worker.machineId,
+                spawnLifecycleHandler: handler }) }));
+            const lead = createActionToolExecutorBridge({ surface: 'agent', defaultSessionMachineId: worker.machineId,
+              resolveCallerPermissionMode: () => 'default', resolveActiveTurnPermissionWitness: () => ({ turnId: 'lead-turn',
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } }),
+              executor: { execute: (id, value, context) => leadExecutor.execute(id, value, { ...context,
+                serverId: configuration.activeServerId, runtimeAccountId: recipient.id,
+                actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+              }) } });
+            const startHelper = (creationKey: string, modelSelection?: SessionSpawnNewInputV2['modelSelection']) =>
+              lead.executeActionByToolName('action_execute', {
+                actionId: 'session.spawn_new', input: { creationKey, directory: { kind: 'path', path: directory },
+                  initialInput: { text: 'Write the helper report' }, ...(modelSelection ? { modelSelection } : {}) },
+              }, sessionId);
+            const listSessionRows = () => db.session.findMany({ where: { accountId: recipient.id }, orderBy: { id: 'asc' },
+              select: { id: true, archivedAt: true } });
+            const listVisibleSessionIds = async () => {
+              const { sessions } = await fetchSessionListPage({ token: credentials.token });
+              return sessions.map(({ id }) => id);
+            };
+            const sessionsBefore = await listSessionRows();
+            const visibleBefore = await listVisibleSessionIds();
+            expect(visibleBefore).toContain(sessionId);
+            const pendingBefore = await db.sessionPendingMessage.count();
+            const processesBefore = os.observed.length;
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: false } });
+            try {
+              const refused = await startHelper('lead-helper-after-withdrawal');
+              expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false,
+                errorCode: 'session_team_credential_binding_rejected',
+                details: { type: 'error', code: 'session_team_credential_binding_rejected', reason: 'access_removed', retryable: false },
+              });
+              expect(await listSessionRows()).toEqual(sessionsBefore);
+              expect(await listVisibleSessionIds()).toEqual(visibleBefore);
+              expect(await db.sessionMessage.findUnique({ where: { id: leadMessage.id } })).toEqual(leadMessage);
+              expect(await db.sessionPendingMessage.count()).toBe(pendingBefore);
+              expect(os.observed).toHaveLength(processesBefore);
+            } finally {
+              await db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: true } });
+            }
+            phase = 'agent-helper:signed-out-native-source';
+            const signedOut = await startHelper('lead-helper-signed-out', {
+              v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: launchAgentTargetKey, modelId: 'default' },
+            });
+            expect(signedOut, JSON.stringify(signedOut)).toMatchObject({ ok: false, errorCode: 'agent_signed_out',
+              details: { type: 'error', code: 'agent_signed_out', agentId: worker.agentId, retryable: false,
+                launchError: { failureCause: { phase: 'authentication', failureReason: 'authentication_required' } } },
+            });
+            const sessionsAfter = await listSessionRows();
+            expect(await listVisibleSessionIds()).toEqual(visibleBefore);
+            expect(sessionsAfter.filter(row => row.id !== sessionId)).toEqual([
+              { id: expect.any(String), archivedAt: expect.any(Date) },
+            ]);
+            expect(await db.sessionMessage.findUnique({ where: { id: leadMessage.id } })).toEqual(leadMessage);
+            expect(await db.sessionPendingMessage.count()).toBe(pendingBefore);
+          }
           if (surface === 'cli') {
             await closePublisher?.(); closePublisher = undefined;
             await closeControlledRunner();
