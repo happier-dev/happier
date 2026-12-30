@@ -33,16 +33,17 @@ describe('createTmuxTerminalHostAdapter', () => {
   });
 
   describe('captureInputState multi-line fidelity (R-E1)', () => {
-    it('returns the FULL pane so multi-line steer vetoes (permission prompt above the bottom line) fire on tmux', async () => {
-      // Live-shaped capture-pane output: a permission dialog sits ABOVE the bottom composer line.
+    it('returns the full pane so Claude can veto steering while a permission dialog owns input', async () => {
+      // The 2.1.325 permission layout focuses a choice above the cancellation footer.
       const fullPane = [
         '● Reading file src/index.ts',
+        '────────────────────────',
+        ' Bash command',
+        ' Do you want to proceed?',
+        ' ❯ 1. Yes',
+        '   2. No',
         '',
-        'Do you want to proceed?',
-        '❯ 1. Yes',
-        '  2. No',
-        '',
-        '│ > │',
+        ' Esc to cancel · Tab to amend',
       ].join('\n');
       const tmux = new TmuxUtilities();
       vi.spyOn(tmux, 'executeTmuxCommand').mockImplementation(async (args) => ({
@@ -50,7 +51,7 @@ describe('createTmuxTerminalHostAdapter', () => {
         stdout: args[0] === 'capture-pane'
           ? `${fullPane}\n`
           : args[0] === 'display-message'
-            ? '4\t6\n'
+            ? '1\t4\n'
             : '',
         stderr: '',
         command: [...args],
@@ -58,11 +59,9 @@ describe('createTmuxTerminalHostAdapter', () => {
       const adapter = createTmuxTerminalHostAdapter({ tmux });
 
       const inputState = await adapter.captureInputState?.(TMUX_HANDLE);
-      expect(inputState).toBeDefined();
-      expect(inputState?.cursor).toEqual({ x: 4, y: 6 });
+      expect(inputState).toMatchObject({ currentInput: `${fullPane}\n`, cursor: { x: 1, y: 4 } });
 
       const screen = parseClaudeScreenState(inputState!.currentInput, { cursor: inputState!.cursor });
-      // The permission prompt is several lines above the bottom; a last-line-only capture cannot see it.
       expect(screen.permissionPromptVisible).toBe(true);
       expect(resolveClaudeScreenInFlightSteerVeto(screen)).toBe('permission_prompt');
     });
