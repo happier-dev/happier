@@ -4,7 +4,7 @@ import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import type { PluginUiActionExecutionOptions, PluginUiActionInputFor, PluginUiActionReference, PluginUiActionResultFor, PluginUiHeldAction } from '@happier-dev/plugin-sdk/ui';
 import { PluginError, PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/plugin-sdk/errors';
-import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -18,7 +18,10 @@ import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDe
 import { TriageTaskStory } from '../taskStory.js';
 import { TriageJobNoticeSeat } from './JobNotice.js';
 import { TriageJobPath } from './JobPath.js';
-import { useTriageJob } from './useTriageJob.js';
+import { useTriageJob, type TriageJobRead } from './useTriageJob.js';
+import { useTriageJobEdits } from './useTriageJobEdits.js';
+import { readTriageJobYes, type TriageJobYes } from './jobYes.js';
+import { TriageTaskYesNotice } from './TaskYesNotice.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,6 +38,20 @@ const empty = task('empty', 'Empty phase', { group: true, parentId: job.id });
 function task(id: string, title: string, fields: Partial<Task> = {}): Task {
   return { id, title, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, ...fields };
 }
+
+/** The Task's own page says yes through its status control; here the same write stands behind one button. */
+function TaskPageYes({ job }: { job: TriageJobRead }) {
+  const text = usePluginTranslation();
+  const [yes, setYes] = React.useState<TriageJobYes | null>(null);
+  const edits = useTriageJobEdits(job.job, sourceInstanceId, async () => undefined);
+  const piece = job.job?.pieces.find(({ key }) => key === job.key);
+  if (job.job === null || piece === undefined) return null;
+  const given = readTriageJobYes(text, job.job, piece);
+  return <><TriageTaskYesNotice entryKey={piece.key} job={job.job} yes={yes} lastRead={job.lastRead} sourceInstanceId={sourceInstanceId} onApplied={async () => undefined} />
+    <Button title="Yes on its own page" onPress={() => { void edits.accept(piece).then(() => setYes(given)); }} /></>;
+}
+
+const waitsForAnother: Task['readiness'] = { ready: false, reason: 'blocker_not_terminal' };
 
 async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, failFirstList = false, narrow = false) {
   const scope = { serverId: 'home', accountId: viewer };
@@ -104,7 +121,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageJobNoticeSeat foot={null}><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
+    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} /><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
@@ -190,8 +207,11 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
             accepts.push(input);
             if (refuseAccept) return { status: 'refused', reason: 'task_version_conflict' };
             const entry = todos.find(item => item.id === input.taskId)!;
-            const todo = { ...entry, state: 'completed' as const, done: true };
-            todos = todos.map(item => item === entry ? todo : item);
+            const state = input.state ?? 'completed';
+            const todo = { ...entry, state, done: state === 'completed' };
+            // As the Home answers it: what waited for this Task alone is ready once it is done.
+            todos = todos.map(item => item === entry ? todo : item.blockedBy?.[0] === entry.id
+              ? { ...item, readiness: todo.done ? { ready: true } : waitsForAnother } : item);
             return { status: 'applied', scope, todo };
           } } } } as unknown as TriageDataActionContext);
       }
@@ -338,6 +358,49 @@ it('accepts work that came back from its phase, and says on the card what stoppe
     await pressLabel('Accept');
     expect(document.querySelector('[data-testid="triage-task-review"]')).toBeNull();
     expect(top()).toMatch(/1 of 2 done/);
+  } finally { await ui.dispose(); }
+});
+
+it('says that a phase is done after its last yes, what can start now, and takes the yes back', async () => {
+  const next = task('next', 'Buy a cup and return it', { parentId: empty.id, blockedBy: [review.id], readiness: waitsForAnother });
+  const ui = await openStory(build, [job, build, review, empty, next]);
+  const notice = () => section('triage-job-notice').textContent;
+  try {
+    await pressLabel('Accept');
+    expect(notice()).toContain('Build phase is done');
+    expect(notice()).toContain('“Buy a cup and return it” in Empty phase can start now.');
+    await pressLabel('Undo');
+    expect(ui.accepts.at(-1)).toEqual({ taskId: review.id, state: 'ready_for_review' });
+    expect(section('triage-task-review').textContent).toContain(review.title);
+    expect(document.querySelector('[data-testid="triage-job-notice"]')).toBeNull();
+  } finally { await ui.dispose(); }
+
+  const more = await openStory(build, [job, build, review, task('other', 'Write the help', { parentId: build.id })]);
+  try {
+    await pressLabel('Accept');
+    expect(notice()).toContain('You accepted “Check the build”');
+    expect(notice()).not.toContain('is done');
+  } finally { await more.dispose(); }
+
+  // Somebody who sees only part of the job reads no claim about the whole phase.
+  const shared = [job, build, review].map(item => ({ ...item, ownerAccountId: 'owner', access: 'edit' as const }));
+  const guest = await openStory(shared[1]!, shared, 'guest');
+  try {
+    await pressLabel('Accept');
+    expect(notice()).toContain('You accepted “Check the build”');
+  } finally { await guest.dispose(); }
+});
+
+it('says the same on the Task’s own page after its yes, and says when the way back was refused', async () => {
+  const ui = await openStory(review, [job, build, review, empty]);
+  const notice = () => section('triage-job-notice').textContent;
+  try {
+    await pressLabel('Yes on its own page');
+    expect(notice()).toContain('Build phase is done');
+    ui.refuseAccept(true);
+    await pressLabel('Undo');
+    expect(ui.accepts.at(-1)).toEqual({ taskId: review.id, state: 'ready_for_review' });
+    expect(notice()).toContain('“Check the build” stays done');
   } finally { await ui.dispose(); }
 });
 

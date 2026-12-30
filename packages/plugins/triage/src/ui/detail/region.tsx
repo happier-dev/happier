@@ -155,6 +155,8 @@ import { TriageJobLead, TriageJobStartScope } from './job/JobStart.js';
 import { useTriageJob } from './job/useTriageJob.js';
 import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
 import { TriageJobNoticeSeat } from './job/JobNotice.js';
+import { readTriageJobYes, type TriageJobYes } from './job/jobYes.js';
+import { TriageTaskYesNotice } from './job/TaskYesNotice.js';
 import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
 import { useHostTaskOwnWork, useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
@@ -1325,6 +1327,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, pullRequestStatus, row, sourceDescriptor, statusOffered, statusReading, text]);
 
   const completePostMutation = props.completePostMutation;
+  const onTaskGraphChanged = props.onTaskGraphChanged;
+  const refreshTask = React.useCallback(async () => { await Promise.all([completePostMutation(), onTaskGraphChanged?.()]); },
+    [completePostMutation, onTaskGraphChanged]);
   const refreshLinkedSessions = detail?.kind === 'ready' ? detail.refreshLinkedSessions : undefined;
   const rereadLinkedSessions = React.useCallback(() => { refreshLinkedSessions?.(); }, [refreshLinkedSessions]);
 
@@ -1360,6 +1365,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const snapshot = observation?.snapshot;
   const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
     inventory: props.taskInventory });
+  // The yes given on this page, with what the job looked like then: its card says what it did there.
+  const [yes, setYes] = React.useState<TriageJobYes | null>(null);
+  const accepted = () => {
+    const piece = job.job?.pieces.find(({ key }) => key === job.key);
+    if (job.job !== null && piece !== undefined) setYes(readTriageJobYes(text, job.job, piece));
+  };
   const locator = observation?.locator;
   // Which tabs this entry's kind declares, joined with its linked fix PR's
   // (r0.42). The link is owned by `useTriageFixPullRequests`; an issue or error
@@ -1460,7 +1471,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     before: () => settleJobDeletion.current(),
     entryRef: row.entryRef, taskId: pause?.taskId ?? row.entryRef.entryId,
     ...(snapshot?.version === undefined ? {} : { version: snapshot.version }),
-    onApplied: async () => { await Promise.all([completePostMutation(), props.onTaskGraphChanged?.()]); },
+    onApplied: refreshTask,
   });
   const taskDeletion = useTriageTaskDeletion(row.entryRef, snapshot?.title ?? '', async parent => {
     const opened = parent !== undefined
@@ -1976,6 +1987,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   ) : (
     <Stack style={DETAIL_FILL_STYLE_V1}>
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
+    {job.job === null || job.key === null || selected === null ? null : <TriageTaskYesNotice key={job.key} entryKey={job.key} job={job.job} yes={yes?.task.key === job.key ? yes : null}
+      lastRead={job.lastRead} sourceInstanceId={selected.sourceInstanceId} onApplied={refreshTask} />}
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={DETAIL_FILL_STYLE_V1}>
       {headerInStory || headerInTask ? null : (
@@ -2014,7 +2027,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
-      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0}
+      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} onAccepted={accepted}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       const inJobStart = (page: React.ReactNode) => (

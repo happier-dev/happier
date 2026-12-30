@@ -7,7 +7,7 @@ export const TRIAGE_JOB_NOTICE_TEST_ID_V1 = 'triage-job-notice';
 
 type Stopped = Exclude<TaskWritePresentationResult, { kind: 'applied' }>;
 /** What a change of the job did, or what did not happen and why, with the one press that answers it. */
-export type TriageJobNotice = Readonly<{ title: string; detail?: string; /** Stands until it is closed. */ persistent?: true; stopped?: Stopped; press?: Readonly<{ kind: 'undo' | 'again'; run: () => void }> }>;
+export type TriageJobNotice = Readonly<{ title: string; detail?: string; /** Stands until it is closed. */ persistent?: true; /** A person's yes has landed. */ accepted?: true; stopped?: Stopped; press?: Readonly<{ kind: 'undo' | 'again'; run: () => void }> }>;
 
 type Seat = (notice: React.ReactNode) => void;
 const SeatContext = React.createContext<Seat | null>(null);
@@ -38,6 +38,7 @@ export function TriageJobNoticeCard(props: Readonly<{ text: PluginTranslate; not
   const detail = stopped === undefined ? notice.detail : reason;
   return <Surface onNoticeInteraction={engagement} announce={stopped === undefined ? 'status' : 'alert'} materialRole="floating" floatingRole="panel" padding="small" testID={TRIAGE_JOB_NOTICE_TEST_ID_V1}>
     <Row gap="medium" align="center">
+      {notice.accepted === undefined ? null : <Icon name="check" tone="success" size="small" />}
       <Stack grow gap="none" style={WORDS_STYLE}>
         <Text variant="label" value={notice.title} />
         {detail === undefined ? null : <Text variant="meta" tone="secondary" value={detail} />}

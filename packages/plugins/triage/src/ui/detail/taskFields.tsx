@@ -1219,6 +1219,8 @@ export function TriageEditTaskScope(props: Readonly<{
   readParentKeys?: (() => ReadonlySet<string>) | null;
   /** The page already names what the Task stands inside: its parent waits behind the properties' menu. */
   parentNamed?: boolean;
+  /** The person's yes to the work that came back has landed. */
+  onAccepted?: () => void;
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
   const context = useSurfaceContext();
@@ -1589,7 +1591,9 @@ export function TriageEditTaskScope(props: Readonly<{
         });
       },
       onSettled: (execution: PluginUiActionControlExecution) => {
-        if (!isTaskVersionConflict(write.settle(execution) ?? null)) return;
+        const result = write.settle(execution) ?? null;
+        if (result?.kind === 'applied') props.onAccepted?.();
+        if (!isTaskVersionConflict(result)) return;
         // Nothing was accepted: show what is there now, and let the person say yes to that.
         setChangedSincePress(true);
         write.dismissConflict();

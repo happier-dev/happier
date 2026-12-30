@@ -10,6 +10,7 @@ import { TaskWriteNotice } from '../TaskWriteNotice.js';
 import { canMoveTriageJobPiece, TriageJobMoveWindow, type TriageJobMoveSelection } from './JobMove.js';
 import { TriageJobNoticeCard, useTriageJobNoticeSeat, type TriageJobNotice } from './JobNotice.js';
 import { countJobTaskWaiters, jobInventoryTaskKey, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { readTriageJobYes, triageJobStartsNow, type TriageJobYes } from './jobYes.js';
 import type { useTriageJobEdits } from './useTriageJobEdits.js';
 import type { TriageJobWords } from './jobWords.js';
 
@@ -32,6 +33,8 @@ export type TriageJobEditing = Readonly<{
   settleDeletion: () => Promise<unknown>;
   /** The yes to work that came back, and what stopped it, which stands with the card it was given on. */
   accept: Readonly<{ press: (task: TriageJobTask) => void; busy: boolean; notice: React.ReactNode }>;
+  /** Says what a yes that has landed did to the job, with the way back. */
+  accepted: (yes: TriageJobYes) => void;
   /** Makes a Task or phase wait for another one, or no longer. */
   connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean) => void;
   /** The name field of something new is open, in place of the rows that add. */
@@ -76,7 +79,7 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
   }, [entryKey, visible]);
   const [naming, setNaming] = React.useState<Naming | null>(null);
   const [moving, setMoving] = React.useState<TriageJobMoveSelection | null>(null);
-  const [notice, setNotice] = React.useState<TriageJobNotice | null>(null);
+  const [notice, setNotice] = React.useState<TriageJobNotice & Readonly<{ yes?: TriageJobYes }> | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<Stopped | null>(null);
   const [accepting, setAccepting] = React.useState(false);
@@ -182,8 +185,14 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
       return remaining.length === keys.length ? keys : remaining;
     });
   }, [lastRead, setRemoved]);
-  const card = React.useMemo(() => notice === null ? null
-    : <TriageJobNoticeCard text={text} notice={notice} busy={busy} onClose={retireNotice} />, [busy, notice, retireNotice, text]);
+  const accepted = (yes: TriageJobYes) => setNotice({
+    yes, accepted: true, title: yes.title, press: { kind: 'undo', run: () => press(() => edits.takeBackAccept(yes.task),
+      text('plugins.triage.tasks.job.staysDone', '“{name}” stays done', { name: yes.task.title })) },
+  });
+  const freed = notice?.yes === undefined ? undefined : triageJobStartsNow(text, job, notice.yes);
+  const shown = React.useMemo(() => notice === null || freed === undefined ? notice : { ...notice, detail: freed }, [freed, notice]);
+  const card = React.useMemo(() => shown === null ? null
+    : <TriageJobNoticeCard text={text} notice={shown} busy={busy} onClose={retireNotice} />, [busy, retireNotice, shown, text]);
   useTriageJobNoticeSeat(card);
   const notMoved = (name: string) => text('plugins.triage.tasks.job.notMoved', '“{name}” didn’t move', { name });
   const start = (next: Naming) => { retireNotice(); setFailure(null); setNaming(next); };
@@ -219,7 +228,13 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
       text('plugins.triage.tasks.job.nothingChanged', 'Nothing changed for “{name}”', { name: task.title })),
     remove,
     settleDeletion,
-    accept: { press: task => run(() => edits.accept(task), undefined, true), busy: accepting && busy,
+    accepted,
+    accept: { press: task => {
+      const yes = readTriageJobYes(text, job, task);
+      // A later change has the card.
+      run(() => edits.accept(task), () => { if (changes.current === change) accepted(yes); }, true);
+      const change = changes.current;
+    }, busy: accepting && busy,
       notice: accepting && failure !== null ? <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} /> : null },
     adding: naming !== null && naming.kind !== 'rename',
     at: naming?.kind === 'rename' ? { key: naming.task.key, content: field } : null,

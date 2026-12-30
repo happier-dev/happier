@@ -44,6 +44,13 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     if (result.kind !== 'failed') refresh();
     return result;
   }
+  /** Takes the yes back: the Task waits for it again, with the work that came back still there. */
+  async function takeBackAccept(task: TriageJobTask) {
+    const result = TriageTaskWriteResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
+      buildTriageTaskTransitionV1({ entryRef: task.ref, sourceInstanceId }, 'ready_for_review')));
+    if (result.kind !== 'failed') refresh();
+    return result;
+  }
   async function remove(task: TriageJobTask, onHeld: OnTriageTaskDeletionHeld) {
     const result = await deleteTriageTask(host, task.ref, onHeld);
     if (result.kind === 'deleted' || result.kind === 'uncertain') refresh();
@@ -71,6 +78,7 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
       blockedBy: [...task.blockers.filter(ref => triageEntryRowKey(ref) !== blocker.key), ...(wait ? [blocker.ref] : [])],
     }, signal),
     accept,
+    takeBackAccept,
     remove,
   };
 }
