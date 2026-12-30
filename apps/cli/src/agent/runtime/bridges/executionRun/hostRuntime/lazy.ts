@@ -50,6 +50,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
   onProvisionRuntime?: (runtimeId: string) => Promise<void>;
   /** Exact materialization recovery; only a proven, unaccepted initial input reaches it. */
   recoverRejectedStart?: (error: ExecutionRunRejectedStartError) => Promise<boolean>;
+  resetResolvedRuntime?: () => void;
 }>): ExecutionRunHostRuntime {
   const handlers = new Set<ExecutionRunHostRuntimeMessageHandler>();
   const unsubscribeByHandler = new Map<ExecutionRunHostRuntimeMessageHandler, () => void>();
@@ -123,6 +124,24 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     permissionCapability = runtime.permissionCapability ?? permissionCapability;
   };
 
+  const retireUnacceptedRuntime = async (): Promise<void> => {
+    // Retire subscriptions before disposing the native occurrence: its own
+    // lifetime ends, while the unaccepted Run remains live for the next member.
+    unsubscribeLifetime?.();
+    unsubscribeLifetime = null;
+    for (const unsubscribe of unsubscribeByHandler.values()) unsubscribe();
+    unsubscribeByHandler.clear();
+    for (const unsubscribe of unsubscribeRuntimeEvents.values()) unsubscribe();
+    unsubscribeRuntimeEvents.clear();
+    await resolvedRuntime?.dispose();
+    lifetime.signal.throwIfAborted();
+    params.resetResolvedRuntime?.();
+    resolvedRuntime = null;
+    resolvedRuntimePromise = null;
+    permissionCapability = null;
+    activeRuntimeId = null;
+  };
+
   const recoverRejectedStart = async (error: unknown): Promise<boolean> => {
     if (!(error instanceof ExecutionRunRejectedStartError) || initialInputAccepted || resumed
       || !params.recoverRejectedStart) return false;
@@ -131,20 +150,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
       lifetime.signal.throwIfAborted();
       if (!await params.recoverRejectedStart(error)) return false;
       lifetime.signal.throwIfAborted();
-      // Retire subscriptions before disposing this rejected occurrence: its own
-      // lifetime ends, while the unaccepted Run remains live for the next member.
-      unsubscribeLifetime?.();
-      unsubscribeLifetime = null;
-      for (const unsubscribe of unsubscribeByHandler.values()) unsubscribe();
-      unsubscribeByHandler.clear();
-      for (const unsubscribe of unsubscribeRuntimeEvents.values()) unsubscribe();
-      unsubscribeRuntimeEvents.clear();
-      await resolvedRuntime?.dispose();
-      lifetime.signal.throwIfAborted();
-      resolvedRuntime = null;
-      resolvedRuntimePromise = null;
-      permissionCapability = null;
-      activeRuntimeId = null;
+      await retireUnacceptedRuntime();
       return true;
     } finally {
       startupRecoveryActive = false;
@@ -205,10 +211,19 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     async provisionRuntime(opts) {
       resumed = Boolean(opts?.resumeRuntimeId);
       const provisionPromise = (async () => {
+        if (opts?.refreshConnectedServices) {
+          startupRecoveryActive = true;
+          try {
+            lifetime.signal.throwIfAborted();
+            await retireUnacceptedRuntime();
+          } finally {
+            startupRecoveryActive = false;
+          }
+        }
         for (;;) {
           const runtime = await resolveRuntime();
           let started: Awaited<ReturnType<ExecutionRunHostRuntime['provisionRuntime']>>;
-          try { started = await runtime.provisionRuntime(opts); }
+          try { started = await runtime.provisionRuntime(opts?.refreshConnectedServices ? undefined : opts); }
           catch (error) {
             if (await recoverRejectedStart(error)) continue;
             throw error;

@@ -6056,7 +6056,10 @@ existing qualified Account-scoped coordinator and shared group lease. The Run
 materializes the committed generation into its own activation independently of
 the parent Session's native generation application. The parent Session retains
 its own turn and application owner. Requester currentness, purpose authority and
-Run generation admission continue through their existing checks.
+Run generation admission continue through their existing checks. If the pool moves
+before the first input of a fresh detached long-lived Run, startup retires the
+unused activation, materializes the pool again and attempts admission once more.
+A second change is returned as the generation refusal before input is sent.
 
 In 0.3 development source, [`ExecutionRunHostBridge`](../apps/cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge.ts)
 supplies attachment context to [`startExecutionRun`](../apps/cli/src/agent/runtime/bridges/executionRun/startExecutionRun.ts).

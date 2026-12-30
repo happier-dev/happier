@@ -1088,9 +1088,10 @@ async function createScenario() {
         })),
       });
     },
-    advanceGroupGeneration() {
+    advanceGroupGeneration(activeConnectedAccountId = currentGroup.activeConnectedAccountId) {
       currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
         ...currentGroup,
+        activeConnectedAccountId,
         generation: currentGroup.generation + 1,
       });
     },
@@ -1178,6 +1179,7 @@ describe('composed finite Run model recovery', () => {
         recordInitialRollout(): Promise<void>;
       }>,
     ) => Promise<void>,
+    beforeGenerationCheck?: (materializationIndex: number) => void,
   ) {
     const processes: Awaited<ReturnType<typeof createCodexProcessBoundary>>[] = [];
     const materializations: Materialization[] = [];
@@ -1250,6 +1252,7 @@ describe('composed finite Run model recovery', () => {
           scenario.runtimeTargetRegistry.getRunTargetByRunKey(runId);
         if (!target || target.pid !== runnerPid)
           return { ok: true, current: false };
+        beforeGenerationCheck?.(materializations.length - 1);
         const group = scenario.group();
         const projection = parseConnectedServiceProjectionSnapshot({
           connectedServicesV2: [
@@ -1377,6 +1380,27 @@ describe('composed finite Run model recovery', () => {
       },
     });
   }
+
+  it.each([false, true])('admits a detached Run after a pool change (moves again: %s)', async (movesAgain) => {
+    await withDetachedCodexOwner(async ({ owner, processes, materializations, firstInput }) => {
+      const { runId } = await startDetachedCodex(owner);
+      const outcome = await Promise.race([
+        firstInput.then(() => 'sent'),
+        owner.waitForTerminal(runId).then(() => owner.get(runId)?.error?.code),
+      ]);
+      expect(outcome).toBe(movesAgain ? 'execution_run_connected_service_generation_refresh_required' : 'sent');
+      expect(materializations).toHaveLength(2);
+      const sendingProcesses = processes.filter(({ rpcRequests }) => rpcRequests.some(({ method }) => method === 'turn/start'));
+      expect(sendingProcesses.flatMap(({ rpcRequests }) => rpcRequests.filter(({ method }) => method === 'turn/start')))
+        .toHaveLength(movesAgain ? 0 : 1);
+      expect(sendingProcesses.map(({ rpcRequests }) =>
+        rpcRequests.find(({ method }) => method === 'account/login/start')?.params))
+        .toEqual(movesAgain ? [] : [expect.objectContaining({ chatgptAccountId: 'test-account-second' })]);
+    }, (materializationIndex) => {
+      if (materializationIndex === 0) scenario.advanceGroupGeneration('second');
+      if (materializationIndex === 1 && movesAgain) scenario.advanceGroupGeneration('third');
+    });
+  });
 
   it('resumes the same Codex Run with the backup login after an App Server account limit', async () => {
     await withDetachedCodexOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {

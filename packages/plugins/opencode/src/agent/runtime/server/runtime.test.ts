@@ -9157,6 +9157,61 @@ describe('createOpenCodeServerRuntime', () => {
       };
     }
 
+    it('preserves a classified provider refusal when OpenCode exits during retry cleanup', async () => {
+      const client = createClientFixture();
+      const abortRequested = Promise.withResolvers<void>();
+      const abortResponse = Promise.withResolvers<void>();
+      vi.mocked(client.sessionAbort).mockImplementationOnce(async () => {
+        abortRequested.resolve();
+        return await abortResponse.promise;
+      });
+      const executionRunId = 'retry-exit-run';
+      let snapshot = managedServiceSnapshot();
+      const operations = await createStartedRuntime({
+        client, executionRunId, readManagedServiceSnapshot: () => snapshot,
+      });
+      await operations.handleProviderEvent({ type: 'server.connected', properties: {} });
+      const run = createOpenCodeExecutionRunConversation({
+        operations, executionRunId, disposeOperations: () => operations.resetOrDisposeRuntime(),
+      });
+      const events: AgentExecutionRunConversationEventV1[] = [];
+      run.watch(event => events.push(event));
+      let retry: Promise<unknown> | undefined;
+      try {
+        await expect(run.send({ inputIds: ['retry-input'], input: { text: 'Do the work' },
+          delivery: { kind: 'newTurn', turnId: 'retry-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+        const [message] = await client.sessionMessages({ sessionId: 'ses-1' });
+        const user = asRecord(message);
+        client.setMessages([{ ...user, info: { ...asRecord(user?.info), model: { providerID: 'openai', modelID: 'native-model' } } }]);
+        const resetAtMs = Date.now() + 210_000;
+        retry = operations.handleProviderEvent({ type: 'session.status', properties: {
+          sessionID: 'ses-1', status: { type: 'retry', attempt: 2, message: 'HTTP 429: Rate limit exceeded', next: resetAtMs },
+        } }).catch(error => error);
+        await Promise.race([abortRequested.promise, retry.then(() => {
+          throw new Error('OpenCode did not stop the native retry');
+        })]);
+        snapshot = managedServiceSnapshot({
+          state: 'unhealthy',
+          diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error' }],
+        });
+        await operations.observeManagedServiceSnapshot({ snapshot });
+        expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'runtime-ended')).toEqual([
+          expect.objectContaining({ kind: 'turn-failed', turnId: 'retry-turn', diagnostic: expect.objectContaining({
+            code: 'opencode_session_retry',
+            details: expect.objectContaining({ nativeProviderFailure: { providerId: 'openai' },
+              usageLimit: expect.objectContaining({ resetAtMs }) }),
+          }) }),
+          expect.objectContaining({ kind: 'runtime-ended', diagnostic: expect.objectContaining({
+            code: 'opencode_managed_server_unhealthy',
+          }) }),
+        ]);
+      } finally {
+        abortResponse.resolve();
+        await retry;
+        await run.dispose();
+      }
+    });
+
     it('fails the active turn exactly once when the managed service is lost with unreconciled tool work', async () => {
       const { ctx, harness, runtimeEvents } = createContextFixture();
       const client = createClientFixture();

@@ -76,7 +76,8 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
   });
   params.state.currentTurnObservedMessageIds.clear();
   params.state.currentTurnObservedToolCallKeys.clear();
-  await params.stopNativeRetry();
+  // The managed process can exit while the abort request is still in flight.
+  const retryStopped = params.stopNativeRetry();
   await publishOpenCodeTurnFailed({
     publishRuntimeEvent: params.publishRuntimeEvent,
     scope: params.scope,
@@ -84,5 +85,6 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
     issue,
     emittedAtMs: issue.occurredAt,
   });
+  await retryStopped;
   throw retryError;
 }

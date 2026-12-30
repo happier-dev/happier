@@ -227,6 +227,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
 }>): LazyExecutionRunRuntimeShellConfig {
+    const admittedOptions = opts;
     let resolvedBackendPromise: Promise<ExecutionRunHostRuntime> | null = null;
     let activeConnectedServicesEnv: Awaited<ReturnType<typeof resolveExecutionRunConnectedServicesEnv>> = null;
     // Retain the incumbent per-attempt launch scopes before preparation can
@@ -237,6 +238,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
         signal.throwIfAborted();
         if (resolvedBackendPromise) return await resolvedBackendPromise;
         resolvedBackendPromise = (async () => {
+            let opts = admittedOptions;
             if (opts.resolvePoolTeamAccount) opts = { ...opts, ...await opts.resolvePoolTeamAccount(signal) };
             assertExecutionRunProviderLaunchPlacement({ scope: opts.scope,
                 selection: opts.modelSelection, teamCredentialModel: opts.teamCredentialModel,
@@ -991,9 +993,11 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             await providerResources.retire();
         },
         async recoverRejectedStart(error) {
-            const retry = await activeConnectedServicesEnv?.recoverRejectedStart(error.classification) ?? false;
-            if (retry) resolvedBackendPromise = null;
-            return retry;
+            return await activeConnectedServicesEnv?.recoverRejectedStart(error.classification) ?? false;
+        },
+        resetResolvedRuntime() {
+            resolvedBackendPromise = null;
+            activeConnectedServicesEnv = null;
         },
     };
 }

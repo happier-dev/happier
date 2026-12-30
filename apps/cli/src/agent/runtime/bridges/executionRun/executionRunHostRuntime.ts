@@ -76,6 +76,8 @@ export type ExecutionRunRuntimeProvisionOptions = Readonly<{
     initialPrompt?: string;
     resumeRuntimeId?: string;
     captureReplay?: boolean;
+    /** The initial input was refused before dispatch because its pool moved. */
+    refreshConnectedServices?: true;
 }>;
 
 export type ExecutionRunRuntimeProvisionResult = Readonly<{

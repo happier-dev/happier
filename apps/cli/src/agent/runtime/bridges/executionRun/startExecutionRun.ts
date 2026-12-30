@@ -115,7 +115,7 @@ import { isExecutionRunControllerCurrent, settleExecutionRunController } from '.
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
 import { executionRunChildSelectionNeedsAppliedParent, isExecutionRunNativeAutomaticModelSelection, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
-import { createExecutionRunCodedError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
+import { createExecutionRunCodedError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
 import { readChosenTeamCredentialModel } from './resolveExecutionRunResumeBackendOptions';
@@ -1886,19 +1886,22 @@ async function startAdmittedExecutionRunInWorkspace(
         }
 
         if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
-        const existing = args.runs.get(runId);
-        const providerSessionId = readBackendResumableRuntimeId(ctrl, existing?.resumeHandle);
-        if (existing && args.params.retentionPolicy === 'resumable' && backendSupportsResume && providerSessionId) {
-          args.runs.set(runId, {
-            ...existing,
-            resumeHandle: {
-              kind: 'provider_session.v1',
-              backendTarget: readBackendTargetRefV2(args.params.backendTarget),
-              providerSessionId,
-            },
-          });
-          await args.writeActivityMarker(runId, args.getNowMs(), { force: true }).catch(() => {});
-        }
+        const publishResumeHandle = async () => {
+          const existing = args.runs.get(runId);
+          const providerSessionId = readBackendResumableRuntimeId(ctrl, existing?.resumeHandle);
+          if (existing && args.params.retentionPolicy === 'resumable' && backendSupportsResume && providerSessionId) {
+            args.runs.set(runId, {
+              ...existing,
+              resumeHandle: {
+                kind: 'provider_session.v1',
+                backendTarget: readBackendTargetRefV2(args.params.backendTarget),
+                providerSessionId,
+              },
+            });
+            await args.writeActivityMarker(runId, args.getNowMs(), { force: true }).catch(() => {});
+          }
+        };
+        await publishResumeHandle();
         if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
         args.onPublicStateUpdated?.(runId);
 
@@ -1921,7 +1924,7 @@ async function startAdmittedExecutionRunInWorkspace(
             ioMode: args.params.ioMode,
             startedAtMs,
           } as const;
-          const result = await args.send(runId, {
+          const initialInput = {
             message: profile.buildPrompt({ ...start, resultContract: undefined }),
             ...(args.params.localInputId ? { localInputId: args.params.localInputId } : {}),
             ...(args.params.resultContract ? { resultContract: args.params.resultContract } : {}),
@@ -1930,7 +1933,25 @@ async function startAdmittedExecutionRunInWorkspace(
               ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
               : {}),
             ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
-          });
+          };
+          let result = await args.send(runId, initialInput);
+          const bindings = args.runs.get(runId)?.launch?.connectedServicesRegistration?.connectedServicesBindings;
+          if (!result.ok && result.errorCode === EXECUTION_RUN_ACCOUNTS_CHANGED
+            && args.params.sessionId === null && !resumeRuntimeId
+            && Object.values(bindings?.bindingsByServiceId ?? {}).some(binding =>
+              binding.source === 'connected' && binding.selection === 'group')
+            && isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) {
+            // No input reached this occurrence. The startup owns one fresh materialization and admission.
+            ctrl.runtimeId = null;
+            const { runtimeId } = await backend.provisionRuntime({ refreshConnectedServices: true });
+            if (await retireProvisionedRuntimeWithoutDispatch({
+              runId, runtimeId, controller: ctrl, controllers: args.controllers,
+            })) return;
+            ctrl.runtimeId = runtimeId;
+            await publishResumeHandle();
+            if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
+            result = await args.send(runId, initialInput);
+          }
           // The first answer can finish and the bridge can release this Run while send drains its checkpoint.
           if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
           if (!result.ok) {
