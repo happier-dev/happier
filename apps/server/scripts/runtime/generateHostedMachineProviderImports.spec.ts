@@ -10,7 +10,9 @@ async function createProviderImportFixture(dependencies: Record<string, string>)
     const generator = join(root, 'apps/server/scripts/runtime/generateHostedMachineProviderImports.mjs');
     const generated = join(root, 'apps/server/sources/app/workers/hostedMachineProviderImports.ts');
     const broker = join(root, 'apps/server/sources/app/plugins/hostedBrokerPluginImports.ts');
+    const declarations = join(root, 'packages/protocol/src/broker/hostedBrokerPluginDeclarations.generated.ts');
     try {
+        await mkdir(dirname(declarations), { recursive: true });
         await mkdir(dirname(generator), { recursive: true });
         await mkdir(dirname(generated), { recursive: true });
         await mkdir(dirname(broker), { recursive: true });
@@ -20,7 +22,7 @@ async function createProviderImportFixture(dependencies: Record<string, string>)
             ['machine-hosted', { hostedMachineProvisioners: { example: { networkAccess: 'native-api' } } }],
             ['machine-local', {}],
             ['broker', { hostedBroker: { pluginId: 'test.broker', entry: './hosted',
-                actions: { describe: 'read' }, oauth: { fixture: ['oauth'] } } }],
+                actions: { describe: { effect: 'read', authenticationModeIds: { fixture: ['oauth'] } } }, oauth: { fixture: ['oauth'] } } }],
         ] as const) {
             const directory = join(root, 'packages/plugins', id);
             await mkdir(directory, { recursive: true });
@@ -34,6 +36,7 @@ async function createProviderImportFixture(dependencies: Record<string, string>)
         generate: () => execFileSync(process.execPath, [generator], { stdio: 'pipe' }),
         readImports: () => readFile(generated, 'utf8'),
         readBrokerImports: () => readFile(broker, 'utf8'),
+        readBrokerDeclarations: () => readFile(declarations, 'utf8'),
         dispose: () => rm(root, { force: true, recursive: true }),
     };
 }
@@ -49,10 +52,10 @@ it('registers a newly declared hosted plugin without importing machine dependenc
         const imports = await fixture.readImports();
         expect(imports).toContain("load: () => import('@happier-dev/plugins-machine-hosted')");
         expect(imports).not.toContain('@happier-dev/plugins-machine-local');
-        expect(await fixture.readBrokerImports()).toContain([
-            '    "test.broker": {', '        actions: {"describe":"read"},', '        oauth: {"fixture":["oauth"]},',
-            '        load: () => import("@happier-dev/plugins-broker/hosted"),', '    },',
-        ].join('\n'));
+        expect(await fixture.readBrokerImports()).toContain('load: () => import("@happier-dev/plugins-broker/hosted")');
+        expect(await fixture.readBrokerDeclarations()).toContain(
+            '"test.broker": {"actions":{"describe":{"effect":"read","authenticationModeIds":{"fixture":["oauth"]}}},"oauth":{"fixture":["oauth"]}}',
+        );
     } finally {
         await fixture.dispose();
     }

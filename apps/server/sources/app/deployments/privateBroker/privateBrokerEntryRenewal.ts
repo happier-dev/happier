@@ -98,7 +98,10 @@ export function createBrokerEntryRenewal(
             });
             if (settlement.status === 'outcome_unknown') return brokerUnavailable();
             if (settlement.status === 'not_connected') {
-                if (settlement.result.status !== 'reconnectRequired') return brokerUnavailable();
+                if (settlement.result.status !== 'reconnectRequired') {
+                    await store.releaseEntryRenewal(digest, version, ownerId);
+                    return brokerUnavailable();
+                }
                 const saved = await store.settleEntryRenewal(digest, version, ownerId, { reauthRequired: true });
                 return saved ? brokerFailure('reauth_required') : brokerUnavailable();
             }

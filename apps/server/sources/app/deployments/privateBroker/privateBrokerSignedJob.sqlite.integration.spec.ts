@@ -9,7 +9,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
-import { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerConnectedAccountCredentialV1Schema, readBrokerEntryHeaderV1, BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthSealedCompletionAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -32,7 +32,7 @@ import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/
 import { installLocalStorageMock } from '../../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests as createAppTokenFixture } from '../../../../../ui/sources/dev/testkit/fixtures/accountToken';
 import {
-    prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof,
+    prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof, verifyInstalledBrokerWithdrawalReceipt,
     type SelectedBrokerEntry,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 
@@ -408,10 +408,12 @@ describe('signed Broker jobs', () => {
                     expect(JSON.parse(providerRequests[3]?.body ?? '')).toEqual({ text: 'Must wait for the starter' });
                     const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
                         brokerId, proofLifetimeMs: configuredProofLifetimeMs, entry: pending,
+                        wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                     });
                     if (!withdrawal) throw new Error('Expected the App to sign withdrawal');
                     const withdrawn = await postThroughHome(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal);
-                    expect(withdrawn.json()).toEqual({ ok: true, entryDigest: pending.entryDigest });
+                    expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                    expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal, withdrawn.json())).toBe(true);
                     const refused = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
                     expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
                     expect(providerRequests).toHaveLength(4);
@@ -526,6 +528,12 @@ describe('signed Broker jobs', () => {
                     if (renewalForms.at(-1)?.get('refresh_token') === 'unknown-refresh') {
                         throw new Error('Connection lost after request dispatch');
                     }
+                    if (form.get('refresh_token') === 'rate-limited-refresh') {
+                        if (renewalForms.filter(attempt => attempt.get('refresh_token') === 'rate-limited-refresh').length === 1) {
+                            return Response.json({ error: 'temporarily_unavailable' }, { status: 429 });
+                        }
+                        return Response.json({ access_token: 'saved-access-token', refresh_token: 'saved-refresh-token', expires_in: 3600 });
+                    }
                     if (renewalForms.length > 1) return Response.json({ error: 'invalid_grant' }, { status: 400 });
                     exchangeStarted.resolve();
                     return exchangeAnswer.promise;
@@ -604,6 +612,17 @@ describe('signed Broker jobs', () => {
                 expect(posts).toHaveLength(3);
                 expect(renewalForms).toHaveLength(3);
             }
+
+            const rateLimited = await prepare('rate-limited-refresh');
+            if (!rateLimited) throw new Error('Expected App enrollment for the rate-limited exchange');
+            await activate(rateLimited);
+            expect((await send(BROKER_JOBS_PATH_V1, await press('Rate-limited post', rateLimited))).json())
+                .toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+            expect(posts).toHaveLength(3);
+            expect((await send(BROKER_JOBS_PATH_V1, await press('Post after rate limit', rateLimited))).json())
+                .toMatchObject({ ok: true });
+            expect(posts).toHaveLength(4);
+            expect(renewalForms).toHaveLength(5);
         } finally {
             exchangeAnswer.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
             await Promise.allSettled(pending);
@@ -742,7 +761,10 @@ describe('signed Broker jobs', () => {
             expect(providerPosts).toEqual(pins.map((pin, index) => ({ pin, authorization: `Bearer ${grants[index]}` })));
         }
         async function signDisconnect(entry: Entry) {
-            const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { entry, brokerId, proofLifetimeMs });
+            const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+                entry, brokerId, proofLifetimeMs,
+                wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+            });
             if (!withdrawal) throw new Error('Expected a signed Disconnect');
             return withdrawal;
         }
@@ -919,11 +941,11 @@ describe('signed Broker jobs', () => {
             const send = (url: string, payload: object) => broker.app.inject({
                 method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload,
             });
-            const makeEntry = async (label = 'fixture-grant') => {
+            const makeEntry = async (label = 'fixture-grant', replaces?: string) => {
                 const entry = await prepareInstalledBrokerEntry(authority, {
                     brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                     entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token', destination: null, settings: {},
-                        ref: { service: { pluginId, localId: 'fixture' }, accountId: 'fixture-ref' } },
+                        ref: { service: { pluginId, localId: 'fixture' }, accountId: 'fixture-ref' }, ...(replaces ? { replaces } : {}) },
                     secret: { credentialValues: { label }, configurationValues: {} },
                 });
                 if (!entry) throw new Error('Expected App enrollment');
@@ -1237,7 +1259,10 @@ describe('signed Broker jobs', () => {
                     brokerId, proofLifetimeMs, entries: [entry], actionId, input: { text: 'Original approval' },
                 });
                 if (!beforeRestore) throw new Error('Expected the original App press');
-                const withdrawn = await prepareInstalledBrokerWithdrawal(authority, { brokerId, proofLifetimeMs, entry });
+                const withdrawn = await prepareInstalledBrokerWithdrawal(authority, {
+                    brokerId, proofLifetimeMs, entry,
+                    wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                });
                 if (!withdrawn) throw new Error('Expected the App to sign withdrawal after the backup');
                 expect((await send(BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawn)).statusCode).toBe(200);
                 await broker.close();
@@ -1263,6 +1288,37 @@ describe('signed Broker jobs', () => {
                     ok: true, result: { text: 'Fresh approval', labels: ['fixture-grant'] },
                 });
                 expect.soft(runs).toEqual(['Approved text', 'Fresh approval']);
+
+                const original = entries[1]!;
+                const foreign = await prepareInstalledBrokerEntry(authority, {
+                    brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                    entry: { ...readBrokerEntryHeaderV1(original.signedEntry.entry), entryId: randomUUID(), replaces: original.entryDigest,
+                        ref: { service: { pluginId, localId: 'fixture' }, accountId: 'other-fixture-ref' } },
+                    secret: { credentialValues: { label: 'other-grant' }, configurationValues: {} },
+                });
+                if (!foreign) throw new Error('Expected App enrollment');
+                expect((await send(BROKER_ENTRIES_PATH_V1, foreign.enrollment)).statusCode).toBe(403);
+
+                const replacement = await makeEntry('replacement-grant', original.entryDigest);
+                expect((await send(BROKER_ENTRIES_PATH_V1, replacement.enrollment)).json()).toEqual({
+                    ok: true, entryDigest: replacement.entryDigest,
+                });
+                const kept = BrokerConnectedAccountCredentialV1Schema.parse({
+                    v: 1, entryDigest: replacement.entryDigest,
+                    signedEntry: { entry: replacement.enrollment.entry, signature: replacement.enrollment.signature },
+                });
+                expect(kept.completion).toBeUndefined();
+                const stale = await prepareInstalledBrokerPress(authority, {
+                    brokerId, proofLifetimeMs, entries: [original], actionId: readId, input: { text: 'Old entry' },
+                });
+                const current = await prepareInstalledBrokerPress(authority, {
+                    brokerId, proofLifetimeMs, entries: [replacement], actionId: readId, input: { text: 'Current entry' },
+                });
+                if (!stale || !current) throw new Error('Expected App presses');
+                expect((await send(BROKER_JOBS_PATH_V1, stale)).statusCode).toBe(403);
+                expect((await send(BROKER_JOBS_PATH_V1, current)).json()).toEqual({
+                    ok: true, result: { text: 'Current entry', labels: ['replacement-grant'] },
+                });
             } finally {
                 clock.mockRestore();
             }
@@ -1347,7 +1403,10 @@ describe('signed Broker jobs', () => {
                     installedAuthority(secret), { brokerId, proofLifetimeMs: configuredProofLifetimeMs, entries: [entry], actionId, input },
                 );
                 const withdrawSelected = (entry: SelectedBrokerEntry = enrolled) => prepareInstalledBrokerWithdrawal(
-                    installedAuthority(recoverySecret), { brokerId, proofLifetimeMs: configuredProofLifetimeMs, entry },
+                    installedAuthority(recoverySecret), {
+                        brokerId, proofLifetimeMs: configuredProofLifetimeMs, entry,
+                        wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                    },
                 );
                 const swapped = { signedEntry: otherEntry.signedEntry, entryDigest: enrolled.entryDigest };
                 expect(await pressSelected(swapped)).toBeNull();
@@ -1473,8 +1532,25 @@ describe('signed Broker jobs', () => {
                     }
                     const withdrawal = await withdrawSelected();
                     if (!withdrawal) throw new Error('Expected App to sign withdrawal');
+                    const { answerKey: _answerKey, ...legacy } = withdrawal.request;
+                    const legacyReply = await fromHome(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, {
+                        request: legacy, signature: await sign({ domain: 'happier:broker:withdrawal:v1', request: legacy }),
+                    });
+                    expect(legacyReply.statusCode, legacyReply.body).toBe(403);
+                    expect(legacyReply.json()).toMatchObject({ ok: false, errorCode: 'client_update_required' });
+                    expect((await brokerDb.database.query('SELECT withdrawn FROM broker_credential_binding WHERE entry_digest = $1',
+                        [enrolled.entryDigest])).rows).toEqual([{ withdrawn: false }]);
+
                     const withdrawn = await fromHome(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal);
                     expect.soft(withdrawn.statusCode, 'signed withdrawal').toBe(200);
+                    const application = installedAuthority(recoverySecret);
+                    expect(await verifyInstalledBrokerWithdrawalReceipt(application, withdrawal, withdrawn.json())).toBe(true);
+                    const replayed = await fromHome(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal);
+                    expect(replayed.statusCode, replayed.body).toBe(200);
+                    expect(replayed.json()).toEqual(withdrawn.json());
+                    const another = await withdrawSelected();
+                    if (!another) throw new Error('Expected App to sign another withdrawal');
+                    expect(await verifyInstalledBrokerWithdrawalReceipt(application, another, replayed.json())).toBe(false);
                     const newPress = await pressSelected();
                     if (!newPress) throw new Error('Expected a new App press');
                     const afterWithdrawal = await fromHome(HOME_BROKER_JOBS_PATH_V1, newPress);

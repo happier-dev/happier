@@ -4,7 +4,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { SavedSecretBrokerWithdrawalRefused } from '@/app/account/savedSecrets/savedSecretBrokerWithdrawal';
 
-import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretUpdateOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { AccountSettingsUpgradeInputV1Schema, AccountSettingsUpgradeOutputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
@@ -465,7 +465,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         schema: {
             body: SharedSavedSecretUpdateInputV1Schema,
             response: {
-                200: SharedSavedSecretMutationOutputV1Schema,
+                200: SharedSavedSecretUpdateOutputV1Schema,
                 400: SavedSecretResourceActionErrorV1Schema,
                 403: z.union([PresentUserRequiredResponseSchema, SavedSecretResourceActionErrorV1Schema, ActionExecuteFailureSchema]),
                 404: SavedSecretResourceActionErrorV1Schema,

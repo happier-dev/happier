@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
+import { SignedBrokerWithdrawalV1Schema } from '../../broker/brokerJobV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
 import { SavedSecretResourceRecipientEnvelopeV1Schema } from './savedSecretCatalogV1.js';
 import { SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
@@ -41,6 +41,6 @@ export const SavedSecretContentUpdateInputV1Schema = lazyZodSchema(() => z.stric
 ).check(requirePlainDisplayName));
 export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...savedSecretUpdateShape(),
-  brokerWithdrawal: z.optional(BrokerJobV1Schema),
+  brokerWithdrawal: z.optional(SignedBrokerWithdrawalV1Schema),
 }).check(requirePlainDisplayName));
 export type SharedSavedSecretUpdateInputV1 = z.infer<typeof SharedSavedSecretUpdateInputV1Schema>;

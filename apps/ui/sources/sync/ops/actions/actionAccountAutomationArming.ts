@@ -10,7 +10,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accou
 import type { BrokerRentalCloseSigningProjectionV1 } from '@happier-dev/protocol/broker/brokerRentalCloseV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import type { BrokerConnectedAccountCredentialV1, BrokerEntryHeaderV1, BrokerEntryV1, BrokerJobV1, BrokerPressV1, BrokerSealedSecretV1, BrokerScopedEntryHeaderV1, BrokerScopedEntryV1, SignedBrokerEntryV1,
-    SignedBrokerWithdrawalV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+    SignedBrokerWithdrawalV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof,
     signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -24,7 +24,7 @@ import type { DeploymentTargetClaimV1 } from '@happier-dev/protocol/plugins/cont
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountSigningSeedV2, deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -192,6 +192,7 @@ type InstalledBrokerEntryInput = Readonly<{
     brokerId: string;
     wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
     entry: Omit<BrokerEntryHeaderV1, 'v' | 'brokerId' | 'homeId' | 'accountId' | 'ownerSigningPublicKey'>;
+    previousOwnerSigningPublicKey?: string;
 }>;
 
 export async function prepareInstalledBrokerEntry(authority: InstalledBrokerJobAuthority,
@@ -203,10 +204,11 @@ async function prepareSignedInstalledBrokerEntry(authority: InstalledBrokerJobAu
     secret: JsonValue, completion?: BrokerEntryV1['completion']): Promise<PreparedBrokerEntry | null> {
     if (!decodeCanonicalBase64UrlFixedLength(input.wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES)) return null;
     const { BrokerEntryHeaderV1Schema } = await import('@happier-dev/protocol/broker/brokerJobV1');
-    return withInstalledBrokerJobSigningSeed(authority, true, async (homeId, seed) => {
+    return withInstalledBrokerJobSigningSeed(authority, input.previousOwnerSigningPublicKey === undefined, async (homeId, seed) => {
+        const ownerSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+        if (input.previousOwnerSigningPublicKey !== undefined && ownerSigningPublicKey !== input.previousOwnerSigningPublicKey) return null;
         const parsed = BrokerEntryHeaderV1Schema.safeParse({
-            ...input.entry, v: 1, brokerId: input.brokerId, homeId, accountId: authority.accountId,
-            ownerSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+            ...input.entry, v: 1, brokerId: input.brokerId, homeId, accountId: authority.accountId, ownerSigningPublicKey,
         });
         if (!parsed.success) return null;
         return sealAndSignInstalledBrokerEntry(parsed.data, input.wrappingKey, secret, seed, completion);
@@ -501,9 +503,16 @@ export async function prepareInstalledBrokerWithdrawal(authority: InstalledBroke
     brokerId: string;
     entry: SelectedBrokerEntry;
     proofLifetimeMs: number;
-}>): Promise<ReturnType<typeof SignedBrokerWithdrawalV1Schema.parse> | null> {
-    const { BrokerWithdrawalV1Schema, createBrokerWithdrawalSigningInputV1 }
-        = await import('@happier-dev/protocol/broker/brokerJobV1');
+    wrappingKey: InstalledBrokerEntryInput['wrappingKey'];
+    replacementEntryDigest?: string;
+    retry?: Readonly<{ previous: SignedBrokerWithdrawalV1; sealedAnswer: string }>;
+}>): Promise<SignedBrokerWithdrawalV1 | null> {
+    const { keyId, publicKey: wrappingPublicKey } = input.wrappingKey;
+    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(wrappingPublicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+    if (!recipientPublicKey) return null;
+    const { BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1, BrokerWithdrawalReplacementV1Schema, BrokerWithdrawalV1Schema,
+        createBrokerWithdrawalSealContextV1, createBrokerWithdrawalSigningInputV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
         const { brokerId } = input;
         const accountId = authority.accountId;
@@ -511,17 +520,75 @@ export async function prepareInstalledBrokerWithdrawal(authority: InstalledBroke
         const verified = await verifySelectedBrokerEntry(input.entry, { brokerId, homeId, accountId }, publicKey);
         if (!verified) return null;
         const { entry, entryDigest } = verified;
+        let target = { entryId: entry.entryId, entryDigest, entryVersion: entry.entryVersion };
+        if (input.retry) {
+            const { previous, sealedAnswer } = input.retry;
+            if (previous.request.entryDigest !== entryDigest || 'savedSecret' in entry.ref) return null;
+            const replacement = await openInstalledBrokerWithdrawalAnswer(seed, previous, BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1,
+                sealedAnswer, BrokerWithdrawalReplacementV1Schema);
+            if (!replacement || replacement.entryDigest === entryDigest) return null;
+            target = replacement;
+        }
         const issuedAt = Date.now();
-        const request = BrokerWithdrawalV1Schema.parse({
-            v: 1, brokerId, homeId, accountId, entryId: entry.entryId, entryDigest, entryVersion: entry.entryVersion,
+        const scope = BrokerWithdrawalV1Schema.parse({
+            v: 1, brokerId, homeId, accountId, ...target,
             issuedAt, expiresAt: issuedAt + input.proofLifetimeMs,
+            ...('savedSecret' in entry.ref ? { savedSecret: entry.ref } : {}),
+            ...(input.replacementEntryDigest ? { replacementEntryDigest: input.replacementEntryDigest } : {}),
         });
+        const context = createBrokerWithdrawalSealContextV1(scope, keyId);
+        const kem = await loadXWingDraft11();
+        const key = deriveWithdrawalAnswerKey(seed, context);
+        const plaintext = new TextEncoder().encode(JSON.stringify(encodeBase64(key, 'base64url')));
+        let ciphertext: string;
+        try {
+            ciphertext = encodeBase64(sealXWingBoxV1({ plaintext, recipientPublicKey, purpose: 'private-deployment-broker',
+                context, kem, randomBytes: getRandomBytes }), 'base64url');
+        } finally {
+            key.fill(0);
+            plaintext.fill(0);
+        }
+        const request = { ...scope, answerKey: { keyId, ciphertext } };
         const signature = encodeBase64(await signAccountMlDsa65(createBrokerWithdrawalSigningInputV1(request), seed, getRandomBytes), 'base64url');
         if (Date.now() >= request.expiresAt) {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' });
         }
         return { request, signature };
     });
+}
+
+function deriveWithdrawalAnswerKey(seed: Uint8Array, context: Uint8Array): Uint8Array {
+    return deriveKey(seed, 'Happier Broker Withdrawal Answer v1', [encodeBase64(context, 'base64url')]);
+}
+
+async function openInstalledBrokerWithdrawalAnswer<T>(seed: Uint8Array, withdrawal: SignedBrokerWithdrawalV1,
+    kind: string, sealedAnswer: string, schema: { safeParse: (input: unknown) => { success: true; data: T } | { success: false } },
+): Promise<T | null> {
+    const { request } = withdrawal;
+    if (!request.answerKey) return null;
+    const { computeSignedBrokerWithdrawalDigestV1, createBrokerWithdrawalSealContextV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { openBrokerAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+    const key = deriveWithdrawalAnswerKey(seed, createBrokerWithdrawalSealContextV1(request, request.answerKey.keyId));
+    try {
+        return openBrokerAnswerV1(key, computeSignedBrokerWithdrawalDigestV1(withdrawal), kind, sealedAnswer, schema);
+    } finally {
+        key.fill(0);
+    }
+}
+
+export async function verifyInstalledBrokerWithdrawalReceipt(authority: InstalledBrokerJobAuthority,
+    withdrawal: SignedBrokerWithdrawalV1, receipt: unknown): Promise<boolean> {
+    const { BrokerWithdrawalReceiptV1Schema, BrokerWithdrawalAnswerV1Schema, BROKER_WITHDRAWAL_ANSWER_KIND_V1 }
+        = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { request } = withdrawal;
+    const parsed = BrokerWithdrawalReceiptV1Schema.safeParse(receipt);
+    if (!parsed.success || parsed.data.entryDigest !== request.entryDigest || !request.answerKey
+        || request.homeId !== authority.homeId || request.accountId !== authority.accountId) return false;
+    return await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => {
+        const answer = await openInstalledBrokerWithdrawalAnswer(seed, withdrawal, BROKER_WITHDRAWAL_ANSWER_KIND_V1,
+            parsed.data.sealedAnswer, BrokerWithdrawalAnswerV1Schema);
+        return answer?.entryDigest === request.entryDigest;
+    }) === true;
 }
 
 export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId'>

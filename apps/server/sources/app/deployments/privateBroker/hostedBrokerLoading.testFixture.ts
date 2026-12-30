@@ -1,19 +1,18 @@
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
-import type { HostedBrokerContribution } from './privateBrokerJobs';
+import type { BundledHostedBrokerContribution } from '@/app/plugins/readHostedBrokerContributions';
 
 export const fixturePluginId = 'test.bundled-broker';
 export const fixtureAction = 'describe';
 export const fixtureActionId = formatQualifiedPluginActionId({ pluginId: fixturePluginId, localId: fixtureAction });
 export const fixtureProviderOrigin = 'https://bundled-provider.example.test';
 
-export const hostedBrokerContribution: HostedBrokerContribution = {
+export const hostedBrokerContribution: BundledHostedBrokerContribution = {
     pluginId: fixturePluginId,
     operations: [{
         id: fixtureAction,
         actionId: fixtureActionId,
         effect: 'read',
-        authenticationModeIds: { fixture: ['oauth', 'token'] },
         prepare(input) {
             if (input === 'approved') return async ({ credentials }) => ({ grant: credentials[0]?.grant });
         },

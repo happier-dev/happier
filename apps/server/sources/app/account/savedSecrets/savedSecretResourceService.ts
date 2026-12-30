@@ -1,3 +1,4 @@
+import type { BrokerWithdrawalReceiptV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { isAutomationArmingSecretAllowedV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
@@ -807,7 +808,7 @@ export type SavedSecretResourceServiceResult<T, Error extends SavedSecretResourc
     | Readonly<{ ok: false; error: Error }>;
 
 export type SavedSecretResourceDeleteResult =
-    | SavedSecretResourceServiceResult<{ resourceId: string }>
+    | SavedSecretResourceServiceResult<{ resourceId: string; brokerWithdrawalReceipt?: BrokerWithdrawalReceiptV1 }>
     | Readonly<{ ok: false; error: "managed_resources_review_required"; resources: readonly ManagedResourceDependencyV1[] }>;
 
 /**
@@ -3111,7 +3112,7 @@ type SavedSecretAccountModeTransition = Readonly<{
  * mismatch stays rejected in every arm.
  */
 export type SavedSecretResourceUpdateResult =
-    | SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>
+    | SavedSecretResourceServiceResult<{ resourceId: string; revision: number; brokerWithdrawalReceipt?: BrokerWithdrawalReceiptV1 }>
     | Readonly<SavedSecretBackupRekeyRequiredV1 & { ok: false }>;
 
 async function readSavedSecretBackupReplacementRefusalInTx(tx: Tx, input: UpdateSavedSecretResourceInput): Promise<
@@ -3283,19 +3284,20 @@ async function readSavedSecretUpdateInTx(
 export async function updateSavedSecretResource(
     input: UpdateSavedSecretResourceInput & SavedSecretBrokerWithdrawal,
 ): Promise<SavedSecretResourceUpdateResult> {
-    let acknowledgedDigest: string | null = null;
+    let brokerWithdrawalReceipt: BrokerWithdrawalReceiptV1 | null = null;
     if (input.brokerWithdrawal) {
         const admitted = await inReadSnapshot(tx => readSavedSecretUpdateInTx(tx, input, true));
         if (!admitted.ok) return admitted;
-        acknowledgedDigest = await settleSavedSecretBrokerWithdrawal({
+        brokerWithdrawalReceipt = await settleSavedSecretBrokerWithdrawal({
             ...input, entryDigest: admitted.value.endingBrokerDigest,
             replacementEntryDigest: admitted.value.storedContent.broker?.entryDigest,
         });
     }
-    return await inTx(tx => updateSavedSecretResourceInTx(tx, input, acknowledgedDigest), {
+    const result = await inTx(tx => updateSavedSecretResourceInTx(tx, input, brokerWithdrawalReceipt?.entryDigest ?? null), {
         // Refresh the PostgreSQL census after serializing the Account audience.
         isolationLevel: getDbProviderFromEnv(process.env, 'postgres') === 'postgres' ? 'ReadCommitted' : 'Serializable',
     });
+    return result.ok && brokerWithdrawalReceipt ? { ok: true, value: { ...result.value, brokerWithdrawalReceipt } } : result;
 }
 
 export async function updateSavedSecretResourceInTx(
@@ -3820,7 +3822,7 @@ async function checkSavedSecretDeletionReferencesInTx(tx: Tx, input: DeleteSaved
 export async function deleteSavedSecretResource(
     input: DeleteSavedSecretResourceInput & SavedSecretBrokerWithdrawal,
 ): Promise<SavedSecretResourceDeleteResult> {
-    let acknowledgedDigest: string | null = null;
+    let brokerWithdrawalReceipt: BrokerWithdrawalReceiptV1 | null = null;
     if (input.brokerWithdrawal) {
         // The reference census uses the Account's existing transition fence.
         // Release it before contacting the Broker and reacquire it for deletion.
@@ -3832,9 +3834,11 @@ export async function deleteSavedSecretResource(
             return { ok: true as const, entryDigest: readStoredContent(input.resourceId, target.value.storedContent)?.broker?.entryDigest };
         }, { isolationLevel: 'Serializable' });
         if (!admitted.ok) return admitted;
-        acknowledgedDigest = await settleSavedSecretBrokerWithdrawal({ ...input, entryDigest: admitted.entryDigest });
+        brokerWithdrawalReceipt = await settleSavedSecretBrokerWithdrawal({ ...input, entryDigest: admitted.entryDigest });
     }
-    return await inTx(tx => deleteSavedSecretResourceInTx(tx, input, acknowledgedDigest), { isolationLevel: 'Serializable' });
+    const result = await inTx(tx => deleteSavedSecretResourceInTx(tx, input, brokerWithdrawalReceipt?.entryDigest ?? null),
+        { isolationLevel: 'Serializable' });
+    return result.ok && brokerWithdrawalReceipt ? { ok: true, value: { ...result.value, brokerWithdrawalReceipt } } : result;
 }
 
 export async function deleteSavedSecretResourceInTx(

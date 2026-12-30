@@ -654,8 +654,8 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         }>): Promise<ProviderResult>;
     }>;
     settlement: Readonly<{
-        settle(request: ConnectedAccountAttemptSettlementRequest): Promise<ConnectedAccountAttemptSettlementResult>;
-        reconcile?(request: ConnectedAccountAttemptSettlementRequest): Promise<ConnectedAccountAttemptSettlementResult>;
+        settle(request: ConnectedAccountAttemptSettlementRequest, configuration?: ActiveStoredAttempt['configuration']): Promise<ConnectedAccountAttemptSettlementResult>;
+        reconcile?(request: ConnectedAccountAttemptSettlementRequest, configuration?: ActiveStoredAttempt['configuration']): Promise<ConnectedAccountAttemptSettlementResult>;
     }>;
 }>): Readonly<{
     selectResumableAttempts(attempts: readonly PendingConnectedAccountAttemptTransaction[]): Promise<
@@ -1906,7 +1906,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         try {
             settlement = await operation(attempt.completionObservation
                 ? { ...request, completionObservation: attempt.completionObservation }
-                : request);
+                : request, attempt.configuration);
         } catch (error) {
             const ownershipFailure = attemptOwnershipFailure(attempt);
             if (ownershipFailure) return ownershipFailure;

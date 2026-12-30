@@ -35,9 +35,9 @@ import type { BrokerEntryRow, connectPrivateBrokerStore } from './privateBrokerS
 import { admitBrokerPress, readBrokerSignedPressDigest } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
-function matchesSavedSecretPin(entry: BrokerEntryRow | undefined, pin: { resourceId: string; resourceRevision: number }): entry is BrokerEntryRow {
+function matchesSavedSecretPin(entry: BrokerEntryRow | undefined, resourceId: string): entry is BrokerEntryRow {
     const ref = entry?.scope.ref;
-    return !!ref && 'savedSecret' in ref && ref.savedSecret === pin.resourceId
+    return !!ref && 'savedSecret' in ref && ref.savedSecret === resourceId
         && readBrokerSavedSecretConsentV1(ref).purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose;
 }
 
@@ -141,7 +141,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             readOutcome: () => store.readOutcome(operationId), preInvocationFailure: brokerUnavailable,
             run: entries => {
                 admitted.resolve();
-                return runEffect(effect.data, entries.find(entry => matchesSavedSecretPin(entry, credential)
+                return runEffect(effect.data, entries.find(entry => matchesSavedSecretPin(entry, credential.resourceId)
                     && 'savedSecret' in entry.scope.ref && entry.scope.ref.revision === credential.resourceRevision),
                 operationId, signal, fetchProvider);
             },
@@ -166,7 +166,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             operation: { actionId: brokerDeploymentEffectAction[role] },
         });
         if (!authority.ok) return reply.code(403).send(authority);
-        if (!matchesSavedSecretPin(authority.entries[0], principal.target.hostedCredential)) return reply.code(403).send(brokerUnavailable());
+        if (!matchesSavedSecretPin(authority.entries[0], principal.target.hostedCredential.resourceId)) return reply.code(403).send(brokerUnavailable());
         if (!await platformTargetSupportsRole(target, role)) return reply.code(403).send(brokerFailure('target_unavailable'));
 
         const signal = createRequestAbortSignal(reply);
@@ -291,7 +291,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         });
         if (!authority.ok) return reply.code(403).send(authority);
         const [entry] = authority.entries;
-        if (!matchesSavedSecretPin(entry, selection.hostedCredential)) return reply.code(403).send(brokerUnavailable());
+        if (!matchesSavedSecretPin(entry, selection.hostedCredential.resourceId)) return reply.code(403).send(brokerUnavailable());
 
         const key = readPlatformDeploymentContributionKey(selection.target.pluginId, selection.target.localId);
         if (!key) return reply.code(403).send(brokerFailure('target_unavailable'));
@@ -340,7 +340,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             const { credentialPrincipal: principal } = operands;
             if (operands.serverId !== homeId || (selector.environmentId && selector.environmentId !== operands.environmentId)
                 || principal.kind !== 'account' || principal.accountId !== requester.accountId || principal.target.kind !== 'hosted'
-                || !matchesSavedSecretPin(entry, principal.target.hostedCredential)) {
+                || !matchesSavedSecretPin(entry, principal.target.hostedCredential.resourceId)) {
                 return reply.code(403).send(brokerUnavailable());
             }
             const key = readPlatformDeploymentContributionKey(target.pluginId, target.localId);

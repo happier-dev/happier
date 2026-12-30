@@ -435,6 +435,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'invalid_access_provider_selection' && record.error === 'missing_upstream_url') {
         return t('settings.relayAccess.missingUpstreamUrl');
     }
+    if (code === 'client_update_required') return t('errors.accountKeyProofRequired');
     if (code === 'artifact_kind_not_shareable') return t('shareSheet.documents.errors.unavailable');
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
     if (code === REASONING_EFFORT_NOT_ALLOWED) return t('teams.credentials.share.reasoningEffortNotAllowed');

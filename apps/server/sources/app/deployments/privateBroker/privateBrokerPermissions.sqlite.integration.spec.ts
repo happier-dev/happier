@@ -1279,7 +1279,10 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
 
                 const denied = await enrollment({ draft: groupedInput, entryDigests: [firstEntry, secondEntry] });
                 expect((await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, denied.body)).statusCode).toBe(201);
-                const withdrawSecond = await prepareInstalledBrokerWithdrawal(authority, { entry: first, brokerId, proofLifetimeMs });
+                const withdrawSecond = await prepareInstalledBrokerWithdrawal(authority, {
+                    entry: first, brokerId, proofLifetimeMs,
+                    wrappingKey: { keyId, publicKey: encode(publicKey) },
+                });
                 if (!withdrawSecond) throw new Error('Expected the installed owner to sign the withdrawal');
                 const entryWithdrawal = await fromHome(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawSecond);
                 expect(entryWithdrawal.statusCode, entryWithdrawal.body).toBeLessThan(300);

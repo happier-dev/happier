@@ -1,4 +1,4 @@
-import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
+import { BrokerWithdrawalReceiptV1Schema, SignedBrokerWithdrawalV1Schema } from '../../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
@@ -565,7 +565,7 @@ export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strict
   referenceCensus: SavedSecretReferenceCensusV1Schema,
   /** Automatic cleanup preserves current grants and their potentially opaque recipient bindings. */
   onlyIfUnshared: z.optional(z.literal(true)),
-  brokerWithdrawal: z.optional(BrokerJobV1Schema),
+  brokerWithdrawal: z.optional(SignedBrokerWithdrawalV1Schema),
   removeWithoutBrokerWithdrawal: z.optional(z.literal(true)),
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
@@ -576,6 +576,10 @@ export const SharedSavedSecretMutationOutputV1Schema = lazyZodSchema(() => z.str
   resourceId: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.nonnegative()),
 }));
+export const SharedSavedSecretUpdateOutputV1Schema = lazyZodSchema(() => z.extend(SharedSavedSecretMutationOutputV1Schema, {
+  brokerWithdrawalReceipt: z.optional(BrokerWithdrawalReceiptV1Schema),
+}));
+export type SharedSavedSecretUpdateOutputV1 = z.output<typeof SharedSavedSecretUpdateOutputV1Schema>;
 export const SavedSecretResourceEnvelopeRepairOutputV1Schema = SharedSavedSecretMutationOutputV1Schema;
 export const SharedSavedSecretPromoteOutputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)),
@@ -586,7 +590,11 @@ export const SharedSavedSecretPromoteOutputV1Schema = lazyZodSchema(() => z.stri
   /** The same transaction's credential receipt; no readback after promotion. */
   connectedAccountCredential: z.optional(z.omit(QualifiedConnectedAccountCredentialMutationSuccessV4Schema, { success: true })),
 }));
-export const SharedSavedSecretDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({ resourceId: z.string() }));
+export const SharedSavedSecretDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: z.string(),
+  brokerWithdrawalReceipt: z.optional(BrokerWithdrawalReceiptV1Schema),
+}));
+export type SharedSavedSecretDeleteOutputV1 = z.output<typeof SharedSavedSecretDeleteOutputV1Schema>;
 
 /** Replacement leaves the current revision intact until repository keys are migrated or legacy routing is refreshed. */
 export const SavedSecretBackupRekeyRequiredV1Schema = lazyZodSchema(() => z.strictObject({
@@ -657,7 +665,7 @@ export const SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.shared.create': SharedSavedSecretMutationOutputV1Schema,
   'secrets.shared.promote': SharedSavedSecretPromoteOutputV1Schema,
   'secrets.shared.grants.set': SharedSavedSecretMutationOutputV1Schema,
-  'secrets.shared.update': SharedSavedSecretMutationOutputV1Schema,
+  'secrets.shared.update': SharedSavedSecretUpdateOutputV1Schema,
   'secrets.shared.delete': SharedSavedSecretDeleteOutputV1Schema,
   'secrets.shared.reveal': SharedSavedSecretRevealOutputV1Schema,
   'secrets.shared.repair': SharedSavedSecretRepairOutputV1Schema,

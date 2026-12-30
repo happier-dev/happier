@@ -7,7 +7,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
-import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -21,7 +21,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
-    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
+    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
@@ -285,7 +285,7 @@ it('retries the committed schedule and preserves report approvals through replac
             } });
             const { deriveWorkflowObservationTriggerIdentityV1 } = await import('@happier-dev/protocol/workflows/workflowInvocationIdentityV1');
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-            const { prepareInstalledBrokerEntry, prepareInstalledBrokerPress } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+            const { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt } = await import('@/sync/ops/actions/actionAccountAutomationArming');
             const { bindUiBrokerAccount } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
             const { prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReview } = await import('./hostedDataViewDeliveryBroker');
             const signal = new AbortController().signal;
@@ -450,14 +450,17 @@ it('retries the committed schedule and preserves report approvals through replac
                 if (!replacementBot) throw new Error('Expected the rotated Telegram credential');
                 const rotated = await relay(BROKER_ENTRIES_PATH_V1, replacementBot.enrollment);
                 expect(rotated.statusCode, rotated.body).toBe(201);
-                const withdrawBot = await prepareInstalledBrokerPress(await custody.broker.authority(), {
-                    brokerId: enrollment.binding.brokerId, proofLifetimeMs: enrollment.proofLifetimeMs, entries: [bot],
-                    actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
-                    input: { kind: 'saved-secret-withdrawal', replacementEntryDigest: replacementBot.entryDigest },
+                const authority = await custody.broker.authority();
+                const withdrawBot = await prepareInstalledBrokerWithdrawal(authority, {
+                    ...custody.broker.pin, entry: bot, replacementEntryDigest: replacementBot.entryDigest,
                 });
                 if (!withdrawBot) throw new Error('Expected the signed withdrawal for the old Telegram credential');
-                const ended = await relay(BROKER_JOBS_PATH_V1, withdrawBot);
+                const ended = await relay(BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawBot);
                 expect(ended.statusCode, ended.body).toBe(200);
+                expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawBot, ended.json())).toBe(true);
+                const replay = await relay(BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawBot);
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toEqual(ended.json());
                 const failedDue = await runDue(reviews.get(afterRestart.permissionId)!.brokerDelivery, startsAt + schedule.everyMs);
                 expect(failedDue.json(), failedDue.body).toMatchObject({ ok: false, errorCode: 'broker_credential_replaced' });
                 expect(sends).toEqual([initialToken]);

@@ -22,7 +22,7 @@ import { captureSavedSecretReferenceStateInContext, projectSavedSecretResourceOp
     readSavedSecretResourceApprovalFailure,
     type SavedSecretAdmittedMutationExecute, type SavedSecretResourceOperationResult } from './savedSecretResourceOperations';
 import { resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
-import { prepareDeploymentSavedSecretBrokerWithdrawal, readOwnedDeploymentSavedSecretBrokerEntry } from './deploymentSavedSecretBroker';
+import { deploymentSavedSecretBrokerFailure, prepareDeploymentSavedSecretBrokerWithdrawal, readOwnedDeploymentSavedSecretBrokerEntry } from './deploymentSavedSecretBroker';
 import { captureManagedMachinePresetSavedSecretReferencesInContext } from '@/sync/ops/machines/machinePresetCollectionClientImpl';
 
 /** What the person should know before deleting: records that couldn't be checked, and the presets whose cloud runs stop. */
@@ -163,13 +163,18 @@ export async function deleteSavedSecretResource(params: Readonly<{
                         referenceCensus: { ...referenceCensus, opaquePresetReferences: opaquePresetReferences.opaquePresetReferences },
                         ...(params.revokedConnectionContext || params.onlyIfUnshared ? { onlyIfUnshared: true } : {}),
                         ...(params.managedResourceDispositions ? { managedResourceDispositions: params.managedResourceDispositions } : {}),
-                        ...(brokerWithdrawal ? { brokerWithdrawal } : {}),
+                        ...(brokerWithdrawal ? { brokerWithdrawal: brokerWithdrawal.withdrawal } : {}),
                         ...(brokerWithdrawalUnavailable ? { removeWithoutBrokerWithdrawal: true } : {}),
                     },
                     parse: value => SharedSavedSecretDeleteOutputV1Schema.parse(value),
                     ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
                     ...(ask ? { executorOptions: { presentUserActionConfirmation: ask } } : {}),
                     onApprovalSucceeded: async receipt => {
+                        if (brokerWithdrawal && !await brokerWithdrawal.verify(receipt.brokerWithdrawalReceipt)) {
+                            const code = 'broker_operation_unavailable';
+                            params.onApprovalFailed?.(code, projectSavedSecretResourceDeleteFailure(...readSavedSecretResourceApprovalFailure(code)));
+                            return;
+                        }
                         await applySavedSecretCatalogDeletion(params.scope, receipt.resourceId, expectedRevision,
                             context.accountLifetime.isCurrent());
                         await params.onApprovalSucceeded?.(receipt);
@@ -179,13 +184,16 @@ export async function deleteSavedSecretResource(params: Readonly<{
                     ) } : {}),
                 });
                 if (outcome.kind === 'succeeded') {
+                    if (brokerWithdrawal && !await brokerWithdrawal.verify(outcome.value.brokerWithdrawalReceipt)) {
+                        return deploymentSavedSecretBrokerFailure('broker_operation_unavailable');
+                    }
                     await applySavedSecretCatalogDeletion(params.scope, outcome.value.resourceId, expectedRevision,
                         context.accountLifetime.isCurrent());
                     return { ok: true };
                 }
                 const failure = projectSavedSecretResourceDeleteFailure(outcome.failure, undefined,
                     outcome.failure.code === 'resource_in_use' && accountMode === 'plain' ? readReferences() : []);
-                if (failure.reason === 'outcome_unknown' && outcome.failure.code !== 'broker_operation_outcome_uncertain') {
+                if (failure.reason === 'outcome_unknown' && !brokerWithdrawal && outcome.failure.code !== 'broker_operation_outcome_uncertain') {
                     // A lost reply can follow a committed delete. Only a successful
                     // metadata read proving absence can settle the original write.
                     const catalog = await readSavedSecretCatalogMetadataInContext(context);

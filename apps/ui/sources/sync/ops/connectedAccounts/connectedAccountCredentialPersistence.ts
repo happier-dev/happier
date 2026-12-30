@@ -1,5 +1,5 @@
 import { BrokerConnectedAccountCredentialV1Schema, type BrokerConnectedAccountCredentialV1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { QualifiedConnectedAccountCredentialMetadataV4, QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
@@ -105,6 +105,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             expectedCredentialRevision: QualifiedConnectedAccountCredentialSnapshotV4['credentialRevision'];
             expectedConfigurationRevision: QualifiedConnectedAccountCredentialSnapshotV4['configurationRevision'];
             kept: BrokerConnectedAccountCredentialV1;
+            metadata?: QualifiedConnectedAccountCredentialMetadataV4;
             stagedAccountConfigurationContent?: unknown;
         }>) {
             const authenticationModeId = input.kept.signedEntry.entry.authenticationModeId;
@@ -112,7 +113,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             const mutation = {
                 ref: input.ref, authenticationModeId,
                 content: await content.seal('credential', undefined, kept),
-                metadata: { kind: 'oauth' as const, secretLocation: 'broker' as const, scopes: [] },
+                metadata: { ...input.metadata ?? { kind: 'oauth' as const, scopes: [] }, secretLocation: 'broker' as const },
                 savedSecretResourceIds: [],
                 directExportContract: null,
             };
@@ -120,7 +121,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             let initialConfiguration;
             if (input.expectedCredentialRevision === null && staged !== undefined) {
                 const { values, secretRefs } = parseConfigurationContent(staged, 'initial');
-                // The submitted Broker operand already carries the OAuth application secret.
+                // The submitted Broker operand already carries the configuration secrets.
                 initialConfiguration = { expectedConfigurationRevision: null, replacementContentEnvelope: await content.seal(
                     'configuration', undefined, { values, secretRefs }) };
             }

@@ -16,13 +16,17 @@ import {
 
 import { hostedBrokerPluginImports } from './hostedBrokerPluginImports';
 
+export type BundledHostedBrokerContribution = Omit<HostedBrokerContribution, 'operations'> & Readonly<{
+    operations: readonly Omit<BrokerHostedOperation, 'authenticationModeIds'>[];
+}>;
+
 type Declaration = Readonly<{
-    actions: Readonly<Record<string, 'read' | 'write'>>;
+    actions: Readonly<Record<string, Pick<BrokerHostedOperation, 'effect' | 'authenticationModeIds'>>>;
     oauth: Readonly<Record<string, readonly string[]>>;
     operatorApp?: string;
     load: () => Promise<
-        | { hostedBrokerContribution: HostedBrokerContribution }
-        | { createHostedBrokerContribution(settings: OperatorAppSettings, host: OperatorAppHost): HostedBrokerContribution }
+        | { hostedBrokerContribution: BundledHostedBrokerContribution }
+        | { createHostedBrokerContribution(settings: OperatorAppSettings, host: OperatorAppHost): BundledHostedBrokerContribution }
     >;
 }>;
 
@@ -82,7 +86,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
     }
 
     const reportedLoadFailures = new Set<string>();
-    const loaded = new Map<string, Promise<HostedBrokerContribution | undefined>>();
+    const loaded = new Map<string, Promise<BundledHostedBrokerContribution | undefined>>();
     const readOperatorSettings = (pluginId: string) => Object.hasOwn(options.operatorApps ?? {}, pluginId)
         ? options.operatorApps?.[pluginId] : undefined;
 
@@ -91,7 +95,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
         return entry?.operatorApp === undefined || readOperatorSettings(pluginId) ? entry : undefined;
     }
 
-    async function readBundled<T>(pluginId: string, entry: Declaration, read: (plugin: HostedBrokerContribution) => T) {
+    async function readBundled<T>(pluginId: string, entry: Declaration, read: (plugin: BundledHostedBrokerContribution) => T) {
         let plugin = loaded.get(pluginId);
         if (!plugin) {
             plugin = loadBundled(pluginId, entry);
@@ -129,7 +133,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
         const action = parseQualifiedPluginActionId(actionId);
         if (!action) return;
         const entry = readDeclaration(action.pluginId);
-        if (entry && Object.hasOwn(entry.actions, action.localId)) return { action, entry, effect: entry.actions[action.localId] };
+        if (entry && Object.hasOwn(entry.actions, action.localId)) return { action, entry, declaration: entry.actions[action.localId] };
     }
 
     function readOAuthOwner({ ref, authenticationModeId }: CredentialMode) {
@@ -161,7 +165,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
             }
         },
         supportsWrite: (actionId: string) =>
-            (operations.get(actionId)?.operation.effect ?? readBundledAction(actionId)?.effect) === 'write',
+            (operations.get(actionId)?.operation.effect ?? readBundledAction(actionId)?.declaration?.effect) === 'write',
         isOAuth: (scope: CredentialMode) => Boolean(readOAuthOwner(scope)),
         async readOAuth(scope: CredentialMode) {
             let owner;
@@ -178,7 +182,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
         async readCredentialLifecycle({ ref, authenticationModeId }: CredentialMode) {
             if (!('service' in ref)) return;
             const { pluginId, localId } = ref.service;
-            const read = (plugin: HostedBrokerContribution) => plugin.readCredentialLifecycle(localId, authenticationModeId);
+            const read = (plugin: BundledHostedBrokerContribution) => plugin.readCredentialLifecycle(localId, authenticationModeId);
             const configured = plugins.get(pluginId);
             if (configured) return read(configured);
             const entry = readDeclaration(pluginId);
@@ -187,7 +191,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
         async readSignIn(actionId: BrokerPressV1['actionId']) {
             const action = parseQualifiedPluginActionId(actionId);
             if (!action) return;
-            const read = (plugin: HostedBrokerContribution) => plugin.signIn?.find(mode => mode.actionId === actionId);
+            const read = (plugin: BundledHostedBrokerContribution) => plugin.signIn?.find(mode => mode.actionId === actionId);
             const configuredPlugin = plugins.get(action.pluginId);
             if (configuredPlugin) return read(configuredPlugin);
             const entry = readDeclaration(action.pluginId);
@@ -197,10 +201,11 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
             const configuredAction = operations.get(actionId);
             if (configuredAction) return configuredAction;
             const selected = readBundledAction(actionId);
-            if (!selected) return;
+            if (!selected?.declaration) return;
+            const { effect, authenticationModeIds } = selected.declaration;
             return readBundled(selected.action.pluginId, selected.entry, plugin => {
-                const operation = plugin.operations.find(operation => operation.actionId === actionId && operation.effect === selected.effect);
-                if (operation) return { plugin, operation };
+                const operation = plugin.operations.find(operation => operation.actionId === actionId && operation.effect === effect);
+                if (operation) return { plugin, operation: { ...operation, authenticationModeIds } };
             });
         },
     };

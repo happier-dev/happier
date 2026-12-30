@@ -194,8 +194,17 @@ describe('a Broker-made computer\'s first start', () => {
     }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-terms' | 'manual-ssh-restart' = 'legacy') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
-            const harness = await createLightSqliteHarness({ tempDirPrefix: 'broker-creation-setup-', initAuth: true, initEncrypt: true,
-                env: { ...(mode === 'manual-terms' || mode === 'manual-ssh-restart' ? {} : computeProviderSettings(['first'], 'e2b')), HAPPIER_SERVER_IDENTITY_ID: homeId } });
+            const harness = await createLightSqliteHarness({
+                tempDirPrefix: 'broker-creation-setup-',
+                initAuth: true,
+                initEncrypt: true,
+                env: {
+                    ...(mode === 'manual-terms' || mode === 'manual-ssh-restart' ? {} : computeProviderSettings(['first'], 'e2b')),
+                    HAPPIER_SERVER_IDENTITY_ID: homeId,
+                    // The Account explicitly allows a Home-managed copy for the scheduled account handoff.
+                    ...(stepAccounts.length > 0 ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
+                },
+            });
             const recoverySecret = new Uint8Array(32).fill(93);
             const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
             const delegateSigningSeed = randomBytes(32);
@@ -523,6 +532,7 @@ describe('a Broker-made computer\'s first start', () => {
                                 withdraw: async () => {
                                     const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
                                         brokerId, proofLifetimeMs: 55_000, entry: replacement.prepared,
+                                        wrappingKey: { keyId: key.keyId, publicKey: base64(key.publicKey) },
                                     });
                                     if (!withdrawal) throw new Error('Expected the App to sign withdrawal of the current entry');
                                     await post('/v1/home/compute/providers/remove', {

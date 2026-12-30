@@ -11,6 +11,8 @@ import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntryEnrollmentV1Schema, BrokerJobSuccessV1Schema, BrokerEntryWithdrawalV1Schema, BrokerScopeEndV1Schema,
     createBrokerEntryPinSigningInputV1, readBrokerOwnerV1, readBrokerScopedEntryHeaderV1, sameBrokerOwnerV1,
+    BROKER_WITHDRAWAL_ANSWER_KIND_V1, BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1,
+    computeSignedBrokerWithdrawalDigestV1, createBrokerWithdrawalSealContextV1,
     computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerEntrySigningInputV1,
     createBrokerPressSigningInputV1, createBrokerWithdrawalSigningInputV1, readBrokerEntryHeaderV1,
     hasValidBrokerPressTime, verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1, type BrokerPressV1, type BrokerWithdrawalV1, type BrokerSealedSecretV1, type BrokerScopedOwnerV1,
@@ -19,6 +21,8 @@ import {
     BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerJobSubmissionV1Schema, type BrokerScheduledJobV1, type BrokerPermissionRefV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerSignInRequestV1Schema, createBrokerOAuthActivationSigningInputV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
@@ -26,6 +30,7 @@ import {
     createBrokerDataViewDeliveryOperandContextV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
@@ -352,14 +357,19 @@ export function registerPrivateBrokerJobRoutes(
                 const stored = await store.replaceScopedEntry(header, sealedSecret, entryDigest, signature);
                 if (!stored.ok) return reply.code(scopedReplacementStatus(stored.code)).send(brokerFailure(stored.code));
                 await entriesOfHomeChanged(header.homeId);
-            } else if (!await store.enrollEntry(header, sealedSecret, entryDigest, signature)) {
+            } else if (await store.enrollEntry(header, sealedSecret, entryDigest, signature) !== true) {
                 return reply.code(403).send(brokerUnavailable());
             }
             return reply.code(201).send({ ok: true, entryDigest });
         }
         if (!sealedSecret) return reply.code(403).send(brokerUnavailable());
-        return await store.enrollEntry(readBrokerEntryHeaderV1(entry), sealedSecret, entryDigest)
-            ? reply.code(201).send({ ok: true, entryDigest })
+        const header = readBrokerEntryHeaderV1(entry);
+        const incumbent = header.replaces && await store.readAccountEntryScope(header.replaces);
+        if (incumbent && isHomeManagedBrokerRentalEntry(incumbent)) return reply.code(403).send(brokerUnavailable());
+        const outcome = await store.enrollEntry(header, sealedSecret, entryDigest);
+        if (outcome === true) return reply.code(201).send({ ok: true, entryDigest });
+        return outcome
+            ? reply.header('Cache-Control', 'no-store').code(409).send({ ...withdrawn(), details: outcome })
             : reply.code(403).send(brokerUnavailable());
     });
 
@@ -386,18 +396,45 @@ export function registerPrivateBrokerJobRoutes(
         }
         if (!matchesHome(parsed.data.request, request)) return reply.code(403).send(brokerUnavailable());
         const { request: withdrawal, signature } = parsed.data;
-        const scope = await store.readWithdrawalScope(withdrawal.entryDigest);
-        if (!scope || 'savedSecret' in scope.ref || !matchesWithdrawal(scope, withdrawal)
+        const { answerKey, entryDigest } = withdrawal;
+        if (!answerKey) return reply.code(403).send(brokerFailure('client_update_required'));
+        const scope = await store.readAccountEntryScope(entryDigest);
+        if (!scope || !matchesWithdrawal(scope, withdrawal)
+            || (withdrawal.replacementEntryDigest && !withdrawal.savedSecret)
             || isHomeManagedBrokerRentalEntry(scope) !== homeManagedProvider) {
             return reply.code(403).send(brokerUnavailable());
         }
         if (!await verifyBrokerOwnerSignatureV1(scope.ownerSigningPublicKey, signature, createBrokerWithdrawalSigningInputV1(withdrawal))) {
             return reply.code(403).send(signerUnavailable());
         }
-        if (!hasValidBrokerPressTime(withdrawal, Date.now(), settings)) return reply.code(403).send(brokerUnavailable());
-        if (!await store.withdrawEntry(withdrawal)) return reply.code(409).send(withdrawn());
-        await entriesOfHomeChanged(withdrawal.homeId);
-        return { ok: true, entryDigest: withdrawal.entryDigest };
+        // The authenticated Home may finish an already admitted Saved Secret approval after the press window.
+        const now = Date.now();
+        const verificationTime = withdrawal.savedSecret ? Math.min(now, withdrawal.expiresAt - 1) : now;
+        if (!hasValidBrokerPressTime(withdrawal, verificationTime, settings)) return reply.code(403).send(brokerUnavailable());
+        const wrappingKey = readBrokerEntryWrappingKey(settings, answerKey.keyId);
+        if (!wrappingKey) return reply.code(403).send(brokerUnavailable());
+        const encodedKey = await openBrokerEntrySecret(wrappingKey, createBrokerWithdrawalSealContextV1(withdrawal, answerKey.keyId),
+            answerKey, brokerDigestSchemaV1);
+        const key = encodedKey && decodeCanonicalBase64UrlFixedLength(encodedKey, 32);
+        if (!key) return reply.code(403).send(brokerUnavailable());
+        try {
+            const digest = computeSignedBrokerWithdrawalDigestV1(parsed.data);
+            const outcome = await store.withdrawEntry(withdrawal);
+            if (!outcome) return reply.code(409).send(withdrawn());
+            reply.header('Cache-Control', 'no-store');
+            if (outcome.status === 'replaced') {
+                const sealedAnswer = sealBrokerAnswerV1(key, digest, BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1,
+                    outcome.replacement, randomBytes);
+                return reply.code(409).send({ ...withdrawn(), details: { sealedAnswer } });
+            }
+            if (outcome.status === 'withdrawn') await entriesOfHomeChanged(withdrawal.homeId);
+            // This digest and answer kind have one fixed acknowledgement. Reuse its nonce on exact replay.
+            const sealedAnswer = sealBrokerAnswerV1(key, digest, BROKER_WITHDRAWAL_ANSWER_KIND_V1, { entryDigest },
+                length => deriveKey(key, 'Happier Broker Withdrawal Receipt Nonce v1', [digest]).subarray(0, length));
+            return { ok: true, entryDigest, sealedAnswer };
+        } finally {
+            key.fill(0);
+        }
     }
 
     app.register(async route => {
@@ -722,5 +759,8 @@ export function registerPrivateBrokerJobRoutes(
 
 function matchesWithdrawal(scope: BrokerEntryHeaderV1, input: BrokerWithdrawalV1): boolean {
     return scope.brokerId === input.brokerId && scope.homeId === input.homeId && sameBrokerOwnerV1(readBrokerOwnerV1(scope), { kind: 'account', accountId: input.accountId })
-        && scope.entryId === input.entryId && scope.entryVersion === input.entryVersion;
+        && scope.entryId === input.entryId && scope.entryVersion === input.entryVersion
+        && ('savedSecret' in scope.ref
+            ? scope.ref.savedSecret === input.savedSecret?.savedSecret && scope.ref.revision === input.savedSecret.revision
+            : !input.savedSecret);
 }

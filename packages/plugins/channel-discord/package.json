@@ -10,7 +10,9 @@
       "pluginId": "happier.channel.discord",
       "entry": "./hosted-broker",
       "operatorApp": "discord/home-gateway",
-      "actions": { "discord/post-message": "write" },
+      "actions": {
+        "discord/post-message": { "effect": "write", "authenticationModeIds": {"discord/home-gateway": ["homeApp"]} }
+      },
       "oauth": { "discord/home-gateway": ["homeApp"] }
     }
   },

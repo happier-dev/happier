@@ -240,6 +240,8 @@ describe("SEP-3415 Broker Workflow permissions", () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.test');
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
         let loseEntryResponse = false;
+        let lostEntryDigest: string | undefined;
+        const rotations: Array<{ replaces: string; status: number; body: unknown }> = [];
         let losePermissionResponse = false;
         const presentedPermissions: string[] = [];
         const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
@@ -254,9 +256,16 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                     throw new Error('Broker permission committed before the Home projection was written');
                 }
             }
-            if (loseEntryResponse && url.pathname === BROKER_ENTRIES_PATH_V1 && response.statusCode === 201) {
-                loseEntryResponse = false;
-                throw new Error('Broker response lost before Home projection');
+            if (url.pathname === BROKER_ENTRIES_PATH_V1) {
+                const { entry } = JSON.parse(String(init?.body));
+                if (entry.replaces) rotations.push({
+                    replaces: entry.replaces, status: response.statusCode, body: response.json(),
+                });
+                if (loseEntryResponse && response.statusCode === 201) {
+                    loseEntryResponse = false;
+                    lostEntryDigest = response.json().entryDigest;
+                    throw new Error('Broker response lost before Home projection');
+                }
             }
             return new Response(response.body, { status: response.statusCode });
         });
@@ -302,6 +311,12 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                 authority: async () => authority,
                 pin: { brokerId: scope.brokerId, proofLifetimeMs: 60_000,
                     wrappingKey: { keyId: key.keyId, publicKey: encodeBase64(key.publicKey, 'base64url') } },
+                async readCurrentVerifier() {
+                    const response = await readConfig(true);
+                    expect(response.statusCode, response.body).toBe(200);
+                    const { revision, brokerVerifier } = response.json();
+                    return { revision, entryDigest: brokerVerifier.current?.entryDigest };
+                },
                 async post(url: string, value: unknown) {
                     const response = await app.inject({ method: 'POST', url, payload: JSON.stringify(value),
                         headers: { 'x-test-user-id': scope.accountId, 'content-type': 'application/json' } });
@@ -525,6 +540,8 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             expect(loseEntryResponse).toBe(false);
             expect((await readConfig(true)).json().brokerVerifier.current.entryDigest).toBe(installed.entryDigest);
 
+            expect(lostEntryDigest).toEqual(expect.any(String));
+            const beforeRecovery = rotations.length;
             let replacement = installed;
             for (const rotation of [1, 2]) {
                 const previous = replacement;
@@ -532,6 +549,14 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                     ...targetVerifier, revision: previous.endpointRevision, replaces: previous,
                 });
                 expect(replacement.signingSecret).not.toBe(previous.signingSecret);
+                if (rotation === 1) {
+                    expect(rotations.slice(beforeRecovery)).toEqual([
+                        { replaces: installed.entryDigest, status: 409, body: expect.objectContaining({
+                            errorCode: 'broker_credential_withdrawn', details: { entryDigest: lostEntryDigest },
+                        }) },
+                        { replaces: lostEntryDigest, status: 201, body: { ok: true, entryDigest: replacement.entryDigest } },
+                    ]);
+                }
                 const current = (await readConfig(true)).json();
                 expect(current).toMatchObject({ revision: 1 + rotation, brokerVerifier: { current: {
                     entryDigest: replacement.entryDigest, eventPermissions: [expect.objectContaining({ permissionId: permission.permissionId })],
@@ -627,29 +652,34 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             if (mode === 'plain') await writeDeviceLocalStorageString(
                 await plainInstalledBrokerSignerKey(scope.homeId, scope.accountId), encodeBase64(signer, 'base64url'),
             );
-            await withdrawInstalledBrokerWebhookVerifier(installedAccount, replacement);
+            const rawBody = Buffer.from(JSON.stringify(body));
+            const timestamp = String(Math.trunc(now / 1000));
+            const verifyAtBroker = (verifierEntryDigest: string) => {
+                const id = randomUUID();
+                return broker.app.inject({
+                    method: 'POST', url: '/v1/private/webhooks/verify',
+                    headers: { authorization: `Bearer ${submitToken}` },
+                    payload: { ...scope, endpoint: { ...endpoint, endpointRevision: replacement.endpointRevision },
+                        verifierEntryDigest, rawBodyBase64: rawBody.toString('base64'),
+                        headers: { 'webhook-id': id, 'webhook-timestamp': timestamp, 'webhook-signature': signStandardWebhook({
+                            keyBytes: Buffer.from(replacement.signingSecret.slice('whsec_'.length), 'base64'),
+                            webhookId: id, webhookTimestamp: timestamp, rawBody,
+                        }) },
+                    },
+                });
+            };
+            const verifiedAtOriginalPin = await verifyAtBroker(installed.entryDigest);
+            expect(verifiedAtOriginalPin.statusCode, verifiedAtOriginalPin.body).toBe(200);
+            // A Disconnect signed for the original pin ends the current key.
+            await withdrawInstalledBrokerWebhookVerifier(installedAccount, installed);
             expect((await readConfig(true)).json().brokerVerifier.current.entryDigest).toBe(replacement.entryDigest);
-            await withdrawInstalledBrokerWebhookVerifier(installedAccount, replacement);
+            const verifiedAfterWithdrawal = await verifyAtBroker(replacement.entryDigest);
+            expect(verifiedAfterWithdrawal.statusCode, verifiedAfterWithdrawal.body).toBe(403);
             await revokePluginWebhookEndpointV1({ accountId: scope.accountId, webhookEndpointId: endpointId,
                 expectedRevision: currentRevision, idempotencyKey: randomUUID() });
             const removed = await send({ ...body, eventId: 'evt_private_workflow_after_removal' },
                 randomUUID(), now, replacement.signingSecret);
             expect(removed.statusCode, removed.body).toBe(404);
-            const rawBody = Buffer.from(JSON.stringify(body));
-            const timestamp = String(Math.trunc(now / 1000));
-            const id = randomUUID();
-            const verificationAfterWithdrawal = await broker.app.inject({
-                method: 'POST', url: '/v1/private/webhooks/verify',
-                headers: { authorization: `Bearer ${submitToken}` },
-                payload: { ...scope, endpoint: { ...endpoint, endpointRevision: replacement.endpointRevision },
-                    verifierEntryDigest: replacement.entryDigest, rawBodyBase64: rawBody.toString('base64'),
-                    headers: { 'webhook-id': id, 'webhook-timestamp': timestamp, 'webhook-signature': signStandardWebhook({
-                        keyBytes: Buffer.from(replacement.signingSecret.slice('whsec_'.length), 'base64'),
-                        webhookId: id, webhookTimestamp: timestamp, rawBody,
-                    }) },
-                },
-            });
-            expect(verificationAfterWithdrawal.statusCode, verificationAfterWithdrawal.body).toBe(403);
         } finally {
             relay.mockRestore();
             vi.unstubAllEnvs();

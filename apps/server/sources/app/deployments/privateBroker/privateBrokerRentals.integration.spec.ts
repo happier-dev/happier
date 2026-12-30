@@ -25,7 +25,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accou
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import {
     BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
-    computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSigningInputV1,
+    computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSealContextV1, createBrokerWithdrawalSigningInputV1,
     createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1,
     BrokerJobSuccessV1Schema, type BrokerEntryHeaderV1, type BrokerPressV1, type BrokerWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -588,8 +588,11 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         expect((await toBroker(BROKER_JOBS_PATH_V1, { input })).status).toBe(403);
         expect((await toBroker(BROKER_JOBS_PATH_V1, { ...payload, input: { ...input, retention: { kind: 'computer', storageMs: 1 } } })).status).toBe(403);
         const unauthorizedWithdrawalAt = Date.now();
-        const unauthorizedWithdrawal = { v: 1, brokerId, homeId, accountId: operator.accountId, entryId: header.entryId, entryVersion: 1,
+        const withdrawalScope = { v: 1, brokerId, homeId, accountId: operator.accountId, entryId: header.entryId, entryVersion: 1,
             entryDigest, issuedAt: unauthorizedWithdrawalAt, expiresAt: unauthorizedWithdrawalAt + proofLifetimeMs } satisfies BrokerWithdrawalV1;
+        const signWithdrawalAnswerKey = (scope: BrokerWithdrawalV1) => sealBrokerEntrySecret(key,
+            createBrokerWithdrawalSealContextV1(scope, key.keyId), encodeBase64(randomBytes(32), 'base64url'));
+        const unauthorizedWithdrawal = { ...withdrawalScope, answerKey: await signWithdrawalAnswerKey(withdrawalScope) };
         expect((await toBroker(BROKER_WITHDRAW_ENTRY_PATH_V1, { request: unauthorizedWithdrawal,
             signature: await renter.sign(createBrokerWithdrawalSigningInputV1(unauthorizedWithdrawal)) })).status).toBe(403);
         for (const signer of [operator, stranger]) {
@@ -748,8 +751,9 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             expect(stored.stoppedAt).toBeGreaterThan(stoppedAt);
         } finally { nearStorageDeadline.mockRestore(); }
 
-        const withdraw = { v: 1, brokerId, homeId, accountId: operator.accountId, entryId: header.entryId, entryVersion: 1,
-            entryDigest, issuedAt: Date.now(), expiresAt: Date.now() + proofLifetimeMs - 1000 } satisfies BrokerWithdrawalV1;
+        const withdrawalIssuedAt = Date.now();
+        const withdrawal = { ...withdrawalScope, issuedAt: withdrawalIssuedAt, expiresAt: withdrawalIssuedAt + proofLifetimeMs };
+        const withdraw = { ...withdrawal, answerKey: await signWithdrawalAnswerKey(withdrawal) };
         const withdrawn = await send(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, { request: withdraw,
             signature: await operator.sign(createBrokerWithdrawalSigningInputV1(withdraw)) }, operator.bearer);
         expect(withdrawn.statusCode, withdrawn.body).toBe(200);
@@ -1065,7 +1069,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         // Exercise the existing rental rotation writer, then replay the original signed start.
         const store = await connectPrivateBrokerStore(storage.url);
         try {
-            const scope = await store.readWithdrawalScope(rotatedOffer.entryDigest);
+            const scope = await store.readAccountEntryScope(rotatedOffer.entryDigest);
             if (!scope) throw new Error('Expected the rental credential to rotate');
             const successor = { ...scope, entryVersion: scope.entryVersion + 1 };
             const sealed = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(successor, key.keyId),

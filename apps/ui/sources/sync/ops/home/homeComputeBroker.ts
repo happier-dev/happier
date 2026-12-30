@@ -110,8 +110,8 @@ export async function prepareComputeProviderReplace({ scope, read, teamId }: Com
 export async function prepareHomeComputeBrokerWithdrawal(scope: ServerAccountScope, entry: BrokerEntry) {
     const bound = await bindAccount(scope);
     if (!bound) return null;
-    const { brokerId, proofLifetimeMs } = bound.pin;
-    return prepareInstalledBrokerWithdrawal(await bound.authority(), { brokerId, proofLifetimeMs, entry });
+    const { brokerId, proofLifetimeMs, wrappingKey } = bound.pin;
+    return prepareInstalledBrokerWithdrawal(await bound.authority(), { brokerId, proofLifetimeMs, wrappingKey, entry });
 }
 
 async function prepareAbandonment(bound: NonNullable<Awaited<ReturnType<typeof bindAccount>>>, authority: InstalledBrokerJobAuthority,

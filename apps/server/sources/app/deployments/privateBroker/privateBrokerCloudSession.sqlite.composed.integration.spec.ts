@@ -137,6 +137,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const brokerId = 'cloud-broker';
             const keyId = 'cloud-wrapping-key';
             const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const wrappingKey = { keyId, publicKey: encodeBase64(publicKey, 'base64url') };
             const secret = randomBytes(32);
             const { id: accountId } = await db.account.create({ data: {
                 encryptionMode: mode,
@@ -151,7 +152,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const homeOrigin = 'https://cloud-home.example.test';
             const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'broker-cursor' };
             let selected = await prepareInstalledBrokerEntry(authority, {
-                brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                brokerId, wrappingKey,
                 entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'api-key', destination: null, ref, settings: {} },
                 secret: { credentialValues: { apiKey: 'cursor-private-boundary-key' }, configurationValues: {} },
             });
@@ -707,7 +708,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 expect(providerPaths).toEqual(['/v1/models', '/v1/models']);
                 expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toEqual([]);
                 const successor = await prepareInstalledBrokerEntry(authority, {
-                    brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                    brokerId, wrappingKey,
                     entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'api-key', destination: null, ref, settings: {} },
                     secret: { credentialValues: { apiKey: 'cursor-private-boundary-key' }, configurationValues: {} },
                 });
@@ -1096,7 +1097,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         expect(providerPaths).toHaveLength(beforeRefusals);
 
                         const disconnected = await preparePictureSend('Picture after sign-in withdrawal', [image]);
-                        const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, entry: successor, proofLifetimeMs });
+                        const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, entry: successor, proofLifetimeMs, wrappingKey });
                         expect(withdrawal).toBeDefined();
                         const withdrawn = await app.inject({
                             method: 'POST', url: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, headers, payload: withdrawal!,
@@ -1861,7 +1862,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 }
 
                 async function withdrawEntry() {
-                    const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, entry: selected, proofLifetimeMs });
+                    const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+                        brokerId, entry: selected, proofLifetimeMs, wrappingKey,
+                    });
                     if (!withdrawal) throw new Error('Expected the App to sign the withdrawal');
                     const withdrawn = await app.inject({
                         method: 'POST', url: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, headers, payload: withdrawal,

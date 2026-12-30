@@ -3,10 +3,10 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { defineProtocolArray, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { brokerScheduledPublicationInput, SOCIAL_BROKER_PUBLISH_ACTION_ID } from './brokerSchedule.js';
 import { isDefinitelyUnsentSocialPublication, publishBrokerScheduledGroup, type BrokerSocialMediaSource } from './brokerScheduledPublication.js';
-import { connectedAccounts, readHostedSocialCredentialLifecycle, socialHostedOAuth } from './accounts.js';
+import { readHostedSocialCredentialLifecycle, socialHostedOAuth } from './accounts.js';
 import { SOCIAL_PLUGIN_ID } from './actionIds.js';
 import { closed, text } from './postRecords.js';
-import { isHostedSocialProvider, nativeProvider, nativeProviders } from './providerRegistry.js';
+import { isHostedSocialProvider, nativeProvider } from './providerRegistry.js';
 import { openHostedSocialProvider } from './scheduledPostsHosted.js';
 import { publishThread } from './providers.js';
 import { refusal, type Transport } from './providers/contract.js';
@@ -24,12 +24,6 @@ type HostedSocialOperationCredential = Readonly<{
     grant: string;
 }>;
 
-const publishAuthenticationModes: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
-    nativeProviders
-        .filter(provider => provider.cloudEligible)
-        .map(provider => [provider.id, [connectedAccounts[provider.id].declaration.authentication.defaultModeId]]),
-);
-
 const publishInput = defineProtocolUnion([publishTextInput, brokerScheduledPublicationInput]);
 
 const socialHostedOperations = [{
@@ -37,7 +31,6 @@ const socialHostedOperations = [{
     actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID,
     inputSchema: publishInput,
     effect: 'write',
-    authenticationModeIds: publishAuthenticationModes,
     isDefinitelyUnsent: isDefinitelyUnsentSocialPublication,
     async run({ credentials, input, http, signal, operationId, publishProgress, readRetainedResult, manualResults, media }: Readonly<{
         credentials: readonly HostedSocialOperationCredential[];

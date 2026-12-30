@@ -13,9 +13,8 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { expect, it } from 'vitest';
 
 import {
-    readServerPluginManifests, renderHostedBrokerPluginImports,
+    readServerPluginManifests, renderHostedBrokerPluginDeclarations, renderHostedBrokerPluginImports,
 } from '../../../../scripts/runtime/generateHostedMachineProviderImports.mjs';
-import type { HostedBrokerContribution } from './privateBrokerJobs';
 
 import { reserveAvailablePort } from '../../../../../../packages/tests/src/testkit/network/reserveAvailablePort';
 import { createAccountTokenForTests } from '../../../../../ui/sources/dev/testkit/fixtures/accountToken';
@@ -49,7 +48,7 @@ async function writePackages(directory: string, count: number, entryFails: boole
         await mkdir(sourcePath, { recursive: true });
         dependencies[name] = '*';
         const manifest = { name, type: 'module', exports: { [selected]: './entry.js' },
-            happier: { hostedBroker: { pluginId: id, entry: selected, actions: { describe: 'read' }, oauth: { fixture: ['oauth'] } } } };
+            happier: { hostedBroker: { pluginId: id, entry: selected, actions: { describe: { effect: 'read', authenticationModeIds: { fixture: ['oauth', 'token'] } } }, oauth: { fixture: ['oauth'] } } } };
         const packageJson = JSON.stringify(manifest);
         await writeFile(join(sourcePath, 'package.json'), packageJson);
         await writeFile(join(path, 'package.json'), packageJson);
@@ -68,7 +67,8 @@ async function writePackages(directory: string, count: number, entryFails: boole
     await writeFile(serverManifest, JSON.stringify({ dependencies }));
     const projection = join(directory, 'hostedBrokerPluginImports.mts');
     const manifests = readServerPluginManifests({ root: plugins, serverPackage: serverManifest });
-    await writeFile(projection, renderHostedBrokerPluginImports(manifests));
+    await writeFile(join(directory, 'hostedBrokerPluginDeclarations.mts'), renderHostedBrokerPluginDeclarations(manifests));
+    await writeFile(projection, renderHostedBrokerPluginImports(manifests, './hostedBrokerPluginDeclarations.mts'));
     expect(manifests).toHaveLength(count);
     return { imports, projection };
 }
@@ -239,7 +239,7 @@ it('checks every bundled Action and OAuth mode against its hosted implementation
     const { hostedBrokerPluginImports } = await import('@/app/plugins/hostedBrokerPluginImports');
     for (const [pluginId, declaration] of Object.entries(hostedBrokerPluginImports)) {
         const module = await declaration.load();
-        const hostedBrokerContribution: HostedBrokerContribution = 'hostedBrokerContribution' in module
+        const hostedBrokerContribution = 'hostedBrokerContribution' in module
             ? module.hostedBrokerContribution
             : module.createHostedBrokerContribution('operatorApp' in declaration
                 ? { clientId: 'fixture-client', clientSecret: 'fixture-secret' }
@@ -250,7 +250,7 @@ it('checks every bundled Action and OAuth mode against its hosted implementation
             });
         expect(hostedBrokerContribution.pluginId).toBe(pluginId);
         expect(hostedBrokerContribution.operations.map(({ actionId, effect }) => [actionId, effect]).sort()).toEqual(
-            Object.entries(declaration.actions).map(([localId, effect]) =>
+            Object.entries(declaration.actions).map(([localId, { effect }]) =>
                 [formatQualifiedPluginActionId({ pluginId, localId }), effect]).sort(),
         );
         for (const [service, modes] of Object.entries(declaration.oauth)) {

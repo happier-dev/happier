@@ -181,6 +181,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
     if (cause) return cause;
 
     switch (code) {
+        case 'client_update_required':
+            return t('errors.accountKeyProofRequired');
         case 'broker_signer_unavailable':
             return readDiagnosticCauseCode(error) === 'account_encryption_required'
                 ? t('connectedServices.errors.signInNeedsEncryption')

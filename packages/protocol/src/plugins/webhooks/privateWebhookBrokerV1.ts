@@ -20,6 +20,8 @@ export const PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 = '/v1/private/webhooks/verify
 export const BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1 = 'webhook';
 export const BrokerWebhookVerifierSettingsV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerifierEndpointV1Schema, {
     kind: PluginWebhookSignedVerifierKindV1Schema,
+    // A retry can target the Broker successor while Home still names this original pin.
+    homeEntryDigest: z.optional(brokerDigestSchemaV1),
 }));
 export function encodeWebhookSigningSecretV1(kind: string | undefined, bytes: Uint8Array): string {
     if (bytes.byteLength !== 32) throw new TypeError('Plugin webhook signing secret requires exactly 32 bytes');

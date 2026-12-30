@@ -1,5 +1,5 @@
 import {
-    type BrokerEntryHeaderV1, type BrokerSealedSecretV1, type BrokerWithdrawalV1,
+    type BrokerEntryHeaderV1, type BrokerSealedSecretV1, type BrokerWithdrawalV1, type BrokerWithdrawalReplacementV1,
     type BrokerEntryKeyPinV1, type BrokerScopedAddressV1, type BrokerScopedEntryHeaderV1, type BrokerScopedEntryWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerSignInReadV1, BrokerSignInStartV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -14,7 +14,7 @@ import { log } from '@/utils/logging/log';
 
 import type { PrivateBrokerCredentialBindingV1, PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import type { PrivateBrokerDataViewArmV1, PrivateBrokerDataViewPinV1, PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, type PrivateWebhookBrokerPin } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerifierSettingsV1Schema, type PrivateWebhookBrokerPin } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { PrivateBrokerOperationRequestV1, PrivateBrokerTargetPinV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { admitBrokerAccount, brokerAccountClosureSchema, inBrokerTransaction, lockBrokerAccount } from './privateBrokerAccountStore';
@@ -120,16 +120,16 @@ export type BrokerCloudStartScope = Readonly<{
 
 type BrokerCloudStart = BrokerCloudStartScope & Readonly<{ retryOf?: string; retriedBy?: string }>;
 
-// A pin resolves in one join. Only activation moves these links, and every link goes straight to the current entry.
+// OAuth and webhook standing pins follow activation. Rental control opts in separately.
+const followsReplacementPin = `(pin.target->>'oauth' IS NOT DISTINCT FROM 'replaced'
+    OR pin.scope->>'authenticationModeId' IS NOT DISTINCT FROM '${BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1}')`;
 const resolvedBrokerEntry = (standingRental = false) => `FROM broker_credential_binding AS pin
     JOIN broker_credential_binding AS live ON live.entry_digest = ${standingRental
         ? 'COALESCE(pin.replaced_by_digest, pin.entry_digest)'
-        : `CASE WHEN pin.target->>'oauth' = 'replaced'
-            OR pin.scope->>'authenticationModeId' = '${BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1}'
-            THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END`}`;
+        : `CASE WHEN ${followsReplacementPin} THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END`}`;
 
 const credentialFailure = `CASE
-    WHEN live.withdrawn AND live.target ? 'replacementEntryDigest' THEN 'broker_credential_replaced'
+    WHEN live.withdrawn AND live.scope->'ref' ? 'savedSecret' AND live.replaced_by_digest IS NOT NULL THEN 'broker_credential_replaced'
     WHEN live.withdrawn THEN 'broker_credential_withdrawn'
     WHEN live.target->>'oauth' = 'replaced' AND live.replaced_by_digest IS NULL THEN 'broker_credential_replaced'
     END AS credential_failure`;
@@ -274,40 +274,49 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     VALUES ($1, $2, $3, $4, $5, $6)`, [scope.resourceId, resourceRevision, scope, target, publicKey, proofLifetimeMs]));
             if (!pinned) throw new Error('Broker Account is closed');
         },
-        async enrollEntry(header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, envelope: BrokerSealedSecretV1, digest: string, signature?: string): Promise<boolean> {
+        async enrollEntry(header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, envelope: BrokerSealedSecretV1, digest: string, signature?: string): Promise<boolean | { entryDigest: string }> {
+            const replaces = 'owner' in header ? null : header.replaces ?? null;
+            const webhook = replaces && header.authenticationModeId === BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1
+                ? BrokerWebhookVerifierSettingsV1Schema.safeParse(header.settings.webhookVerifier).data : undefined;
             const target = entryTarget(header, signature);
             const insert = async (client: PoolClient) => {
-                const inserted = await client.query(`INSERT INTO broker_credential_binding
-                    (resource_id, revision, scope, target, signing_public_key, envelope, entry_digest, storage_version)
-                    VALUES ($1, $2, $3, $7, $4, $5, $6, 1)
-                    ON CONFLICT (resource_id) DO NOTHING`,
-                [header.entryId, header.entryVersion, header, header.ownerSigningPublicKey, envelope, digest, target]);
-                if (inserted.rowCount === 1) return true;
+                const { rows } = await client.query<{ enrolled: true; successor: null } | { enrolled: false; successor: string }>(`WITH incumbent AS (
+                    SELECT pin.resource_id, pin.withdrawn, pin.replaced_by_digest FROM broker_credential_binding AS pin
+                    WHERE pin.entry_digest = $7 AND pin.target = '{"kind":"entry"}'::jsonb
+                      AND pin.scope->>'homeId' = $3::jsonb->>'homeId' AND pin.scope->>'accountId' = $3::jsonb->>'accountId'
+                      AND pin.scope->>'brokerId' = $3::jsonb->>'brokerId' AND pin.scope->'ref' = $3::jsonb->'ref'
+                      AND pin.scope->>'authenticationModeId' = $3::jsonb->>'authenticationModeId' AND pin.signing_public_key = $4
+                      AND pin.scope->'destination' IS NOT DISTINCT FROM $3::jsonb->'destination'
+                      AND ($9::text IS NULL OR EXISTS (
+                          SELECT 1 FROM broker_credential_binding AS home_pin WHERE home_pin.entry_digest = $9
+                              AND home_pin.replaced_by_digest = COALESCE(pin.replaced_by_digest, pin.entry_digest)
+                      ))
+                    FOR UPDATE OF pin
+                ), saved AS (
+                    INSERT INTO broker_credential_binding
+                        (resource_id, revision, scope, target, signing_public_key, envelope, entry_digest, storage_version)
+                    SELECT $1, $2, $3::jsonb, $8, $4, $5, $6, 1
+                    WHERE $7::text IS NULL OR EXISTS (
+                        SELECT 1 FROM incumbent WHERE NOT withdrawn AND replaced_by_digest IS NULL
+                    )
+                    ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
+                ), retired AS (
+                    UPDATE broker_credential_binding AS binding
+                    SET envelope = NULL, withdrawn = true, renewal_owner = NULL, renewal_ends_at = NULL, replaced_by_digest = $6
+                    FROM incumbent WHERE EXISTS (SELECT 1 FROM saved)
+                      AND (binding.resource_id = incumbent.resource_id OR binding.replaced_by_digest = $7)
+                ) SELECT true AS enrolled, NULL::text AS successor FROM saved
+                    UNION ALL SELECT false AS enrolled, replaced_by_digest AS successor FROM incumbent WHERE replaced_by_digest IS NOT NULL`,
+                [header.entryId, header.entryVersion, header, header.ownerSigningPublicKey, envelope, digest, replaces, target,
+                    webhook?.homeEntryDigest ?? null]);
+                const outcome = rows[0];
+                if (outcome?.enrolled) return true;
                 const current = await client.query(`SELECT 1 FROM broker_credential_binding
                     WHERE entry_digest = $1 AND NOT withdrawn`, [digest]);
-                return current.rowCount === 1;
+                if (current.rowCount === 1) return true;
+                return outcome ? { entryDigest: outcome.successor } : false;
             };
-            return (await admitEntry(pool, header, async client => {
-                if ('owner' in header || !header.replaces
-                    || header.authenticationModeId !== BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1) return insert(client);
-                const existing = await client.query(`SELECT 1 FROM broker_credential_binding
-                    WHERE entry_digest = $1 AND replaced_by_digest IS NULL AND NOT withdrawn AND envelope IS NOT NULL`, [digest]);
-                if (existing.rowCount) return true;
-                const current = await client.query<{ entry_digest: string }>(`SELECT live.entry_digest
-                    ${resolvedBrokerEntry()}
-                    WHERE pin.entry_digest = $1 AND NOT live.withdrawn AND live.envelope IS NOT NULL
-                      AND live.target->>'kind' = 'entry' AND NOT (live.target ? 'oauth')
-                      AND live.scope @> $2::jsonb FOR UPDATE OF live`, [header.replaces, {
-                    homeId: header.homeId, brokerId: header.brokerId, accountId: header.accountId,
-                    ownerSigningPublicKey: header.ownerSigningPublicKey, ref: header.ref,
-                    authenticationModeId: header.authenticationModeId, destination: header.destination,
-                }]);
-                const predecessor = current.rows[0];
-                if (!predecessor || !await insert(client)) return false;
-                await client.query(`UPDATE broker_credential_binding SET envelope = NULL, replaced_by_digest = $2
-                    WHERE entry_digest = $1 OR replaced_by_digest = $1`, [predecessor.entry_digest, digest]);
-                return true;
-            })) === true;
+            return (await admitEntry(pool, header, insert)) ?? false;
         },
         checkScopedReplacement: (header: BrokerScopedEntryHeaderV1) => admitScopedReplacement(pool, header),
         async readScopedEntryDigest(scope: BrokerScopedEntryWithdrawalV1): Promise<string | undefined> {
@@ -629,6 +638,10 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     AND (renewal_ends_at IS NULL OR renewal_ends_at <= $4)`, [digest, version, owner, now, endsAt]);
             return result.rowCount === 1;
         },
+        async releaseEntryRenewal(digest: string, version: string, owner: string): Promise<void> {
+            await pool.query(`UPDATE broker_credential_binding SET renewal_owner = NULL, renewal_ends_at = NULL
+                WHERE entry_digest = $1 AND storage_version = $2 AND renewal_owner = $3`, [digest, version, owner]);
+        },
         async settleEntryRenewal(digest: string, version: string, owner: string,
             replacement: { envelope: BrokerSealedSecretV1 } | { reauthRequired: true },
         ): Promise<string | null> {
@@ -652,38 +665,48 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 ${resolvedBrokerEntry(standingRental)} WHERE pin.entry_digest = ANY($1::text[]) ORDER BY pin.entry_digest COLLATE "C"`, [digests]);
             return rows;
         },
-        async readWithdrawalScope(entryDigest: string): Promise<BrokerEntryHeaderV1 | undefined> {
+        async readAccountEntryScope(entryDigest: string): Promise<BrokerEntryHeaderV1 | undefined> {
             const { rows } = await pool.query<{ scope: BrokerEntryHeaderV1 }>(
                 "SELECT scope FROM broker_credential_binding WHERE entry_digest = $1 AND scope ? 'accountId'", [entryDigest]);
             return rows[0]?.scope;
         },
-        async withdrawEntry(withdrawal: Pick<BrokerWithdrawalV1, 'homeId' | 'accountId' | 'entryDigest' | 'entryVersion'>,
-            replacementEntryDigest?: string,
-        ): Promise<boolean> {
+        async withdrawEntry(withdrawal: Pick<BrokerWithdrawalV1, 'homeId' | 'accountId' | 'entryDigest' | 'entryVersion' | 'replacementEntryDigest'>) {
             return inBrokerTransaction(pool, async client => {
                 await lockBrokerAccount(client, withdrawal);
-                const removed = await client.query(`WITH removed AS (
-                    UPDATE broker_credential_binding SET envelope = ${retainRentalEnvelope}, withdrawn = true,
-                        target = CASE WHEN $3::text IS NULL THEN broker_credential_binding.target
-                            ELSE broker_credential_binding.target || jsonb_build_object('replacementEntryDigest', $3::text) END
-                    FROM (SELECT live.resource_id ${resolvedBrokerEntry()} WHERE pin.entry_digest = $1 AND pin.revision = $2) AS current
-                    WHERE broker_credential_binding.resource_id = current.resource_id AND (
-                        $3::text IS NULL OR CASE WHEN broker_credential_binding.withdrawn THEN broker_credential_binding.target->>'replacementEntryDigest' = $3
-                        ELSE EXISTS (
+                const { rows } = await client.query<
+                    { status: 'withdrawn' | 'alreadyWithdrawn'; replacement: null }
+                    | { status: 'replaced'; replacement: BrokerWithdrawalReplacementV1 }
+                >(`WITH current AS (
+                    SELECT live.resource_id, live.withdrawn, pin.replaced_by_digest,
+                        CASE WHEN $3::text IS NULL AND NOT (${followsReplacementPin}) AND pin.replaced_by_digest IS NOT NULL
+                            THEN json_build_object('entryId', live.scope->>'entryId', 'entryDigest', live.entry_digest,
+                                'entryVersion', live.scope->'entryVersion') END AS replacement,
+                        ($3::text IS NULL OR EXISTS (
                             SELECT 1 FROM broker_credential_binding AS successor
                             WHERE successor.entry_digest = $3 AND NOT successor.withdrawn AND successor.envelope IS NOT NULL
-                                AND successor.signing_public_key = broker_credential_binding.signing_public_key
+                                AND successor.signing_public_key = pin.signing_public_key
                                 AND ROW(successor.scope->'brokerId', successor.scope->'homeId', successor.scope->'accountId',
                                         successor.scope->'authenticationModeId', (successor.scope->'ref') - 'revision')
-                                    = ROW(broker_credential_binding.scope->'brokerId', broker_credential_binding.scope->'homeId', broker_credential_binding.scope->'accountId',
-                                        broker_credential_binding.scope->'authenticationModeId', (broker_credential_binding.scope->'ref') - 'revision')
-                                AND (successor.scope->'ref'->>'revision')::bigint > (broker_credential_binding.scope->'ref'->>'revision')::bigint
-                        ) END
-                    ) RETURNING broker_credential_binding.resource_id
+                                    = ROW(pin.scope->'brokerId', pin.scope->'homeId', pin.scope->'accountId',
+                                        pin.scope->'authenticationModeId', (pin.scope->'ref') - 'revision')
+                                AND (successor.scope->'ref'->>'revision')::bigint > (pin.scope->'ref'->>'revision')::bigint
+                        )) AS can_end
+                    FROM broker_credential_binding AS pin JOIN broker_credential_binding AS live ON live.entry_digest =
+                        CASE WHEN $3::text IS NULL THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END
+                    WHERE pin.entry_digest = $1 AND pin.revision = $2
+                ), removed AS (
+                    UPDATE broker_credential_binding SET envelope = ${retainRentalEnvelope}, withdrawn = true,
+                        replaced_by_digest = COALESCE($3::text, broker_credential_binding.replaced_by_digest)
+                    FROM current WHERE broker_credential_binding.resource_id = current.resource_id AND current.replacement IS NULL
+                      AND NOT current.withdrawn AND current.can_end RETURNING broker_credential_binding.resource_id
                 ), cancelled AS (
                     DELETE FROM broker_gsc_oauth_attempt USING removed WHERE broker_gsc_oauth_attempt.resource_id = removed.resource_id
-                ) SELECT resource_id FROM removed`, [withdrawal.entryDigest, withdrawal.entryVersion, replacementEntryDigest ?? null]);
-                return removed.rowCount === 1;
+                ) SELECT 'withdrawn' AS status, NULL::json AS replacement FROM removed
+                    UNION ALL SELECT 'alreadyWithdrawn', NULL::json FROM current WHERE withdrawn AND replacement IS NULL
+                        AND ($3::text IS NULL OR replaced_by_digest = $3)
+                    UNION ALL SELECT 'replaced', replacement FROM current WHERE replacement IS NOT NULL`,
+                [withdrawal.entryDigest, withdrawal.entryVersion, withdrawal.replacementEntryDigest ?? null]);
+                return rows[0];
             });
         },
         consumeJobEntries,

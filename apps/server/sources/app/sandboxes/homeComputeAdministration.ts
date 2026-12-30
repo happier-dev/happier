@@ -1,7 +1,7 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BROKER_JOBS_PATH_V1, BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema,
+import { BROKER_JOBS_PATH_V1, BrokerWithdrawalReceiptV1Schema, BrokerJobSuccessV1Schema,
     computeBrokerEntryDigestV1, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
@@ -549,7 +549,7 @@ async function removeBrokerComputeProvider<Scope extends ComputeScope>(input: Br
     if (broker.withdrawn ? !!withdrawal || !abandonment : !withdrawal || !!abandonment) return refuse('invalid_home_input');
     if (withdrawal) {
         if (withdrawal.request.accountId !== actorAccountId || withdrawal.request.entryDigest !== broker.entryDigest) return refuse('invalid_home_input');
-        const result = await submitPrivateBrokerRequestWithStatus(BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, withdrawal, BrokerEntrySuccessV1Schema, input.signal);
+        const result = await submitPrivateBrokerRequestWithStatus(BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, withdrawal, BrokerWithdrawalReceiptV1Schema, input.signal);
         if (!result.body.ok) return refuseBroker(result.body, result.status);
     } else if (abandonment) {
         const { request } = abandonment.press;

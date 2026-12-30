@@ -111,14 +111,14 @@ function readPrivateWebhookEndpoint({ entry, sealedSecret }: BrokerEntrySubmissi
     if (!pin.success || pin.data.endpointId !== ref.accountId
         || readPluginWebhookVerificationEvidenceKindV1(pin.data.kind) !== 'signed') return;
     const { endpointId, endpointRevision, routeId, kind } = pin.data;
-    if (entry.replaces && endpointRevision < 2) return;
+    if ((entry.replaces && endpointRevision < 2) || (pin.data.homeEntryDigest && !entry.replaces)) return;
     const where = {
         id: endpointId, routeId, accountId,
         pluginId: ref.service.pluginId, webhookContributionId: ref.service.localId,
         enabled: true, revokedAt: null, releasedAt: null, routingKind: 'accountEndpoint',
         providerRepositoryHookId: null, route: { verifierKind: kind, enabled: true, revokedAt: null },
     } as const;
-    return { where, endpoint: { routeId, endpointId, endpointRevision } };
+    return { where, endpoint: { routeId, endpointId, endpointRevision }, homeEntryDigest: pin.data.homeEntryDigest };
 }
 
 function selectWebhookVerifierEnrollment(
@@ -134,7 +134,7 @@ function selectWebhookVerifierEnrollment(
             || reference.endpoint.endpointId !== endpoint.endpointId || reference.endpoint.routeId !== endpoint.routeId) return;
         if (reference.verifierEntryDigest === computeBrokerEntryDigestV1(entry)
             && current.revision === endpoint.endpointRevision) return 'replay';
-        if (reference.verifierEntryDigest === entry.replaces
+        if (reference.verifierEntryDigest === (target.homeEntryDigest ?? entry.replaces)
             && prior.signedVerifierEntry?.entry.ownerSigningPublicKey === entry.ownerSigningPublicKey
             && current.revision === endpoint.endpointRevision - 1) return 'replace';
         return;

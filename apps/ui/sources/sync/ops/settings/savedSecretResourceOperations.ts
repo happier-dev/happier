@@ -5,7 +5,7 @@ import { readItemShareAdmissions } from '@/sync/ops/teams/shareRecordTransport';
 import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, nameNewSavedSecretsV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema, type SavedSecretGrantAutomationScopeV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, listSavedSecretReferenceCatalogRefsV1, promotePersonalSavedSecretReference, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { makeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, isBrokerHostedSavedSecretConsentV1, readBrokerSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1, type SavedSecretResourceStoredContentV1, type SavedSecretStorageRefusalV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, type SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateOutputV1Schema, type SharedSavedSecretUpdateInputV1, type SharedSavedSecretUpdateOutputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -1388,6 +1388,7 @@ type PreparedSavedSecretResourceUpdate = Readonly<{
     entry: HealthySavedSecretResourceMaterialV1['entry'];
     content: NonNullable<ReturnType<typeof prepareSavedSecretResourceUpdateContentV1>>['content'];
     nextMode: 'plain' | 'e2ee';
+    verifyBrokerWithdrawal?: (receipt: unknown) => Promise<boolean>;
     /** A Plain to E2EE conversion's new data key; the caller zeroes it. */
     convertedResourceDataKey: Uint8Array | null;
     encryption: Awaited<ReturnType<ProfileAccountContext['resolveAccountEncryption']>>['encryption'] | null;
@@ -1495,13 +1496,9 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
             if (enrollsBroker && params.toMode === undefined && nextMode !== resource.encryptionMode) {
                 params.refuseStorage?.('saved_secret_storage_choice_required');
             }
-            // Nothing new is sent when this App can't end the entry it replaces.
-            if (held && !await prepareDeploymentSavedSecretBrokerWithdrawal(broker, held)) {
-                return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
-            }
             const next = await consentDeploymentSavedSecretWithBroker(broker, {
                 mode: nextMode, name: content.name, kind: content.kind, resourceId: resource.resourceId,
-                revision: expectedRevision + 1, value: params.nextValue, consent: brokerConsent,
+                revision: expectedRevision + 1, value: params.nextValue, consent: brokerConsent, previous: held,
             });
             content = { ...next, ...(content.createdByPlugin ? { createdByPlugin: content.createdByPlugin } : {}) };
         }
@@ -1547,13 +1544,14 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
                 kind: content.kind,
                 storedContent,
                 ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
-                ...(brokerWithdrawal ? { brokerWithdrawal } : {}),
+                ...(brokerWithdrawal ? { brokerWithdrawal: brokerWithdrawal.withdrawal } : {}),
                 // An explicit `toMode` is the owner's confirmed directive and always
                 // travels ("Keep Home-managed" sends 'plain' for a resource already Plain).
                 ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),
                 ...(keyEnvelopes.length > 0 ? { keyEnvelopes } : {}),
             },
             accountMode, entry: resource.entry, content, nextMode, convertedResourceDataKey, encryption,
+            verifyBrokerWithdrawal: brokerWithdrawal?.verify,
         };
         convertedResourceDataKey = null;
         return result;
@@ -1585,7 +1583,7 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
     const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = params.executeAdmittedMutation ?? (async mutation => {
         const result = await requestHomeDomain({ scope,
             path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], method: 'POST', effect: 'write',
-            input: mutation.input, schema: SharedSavedSecretMutationOutputV1Schema,
+            input: mutation.input, schema: SharedSavedSecretUpdateOutputV1Schema,
             signal: context.invocationSignal, requestAuthority: context,
         });
         return result.ok ? { kind: 'succeeded', value: mutation.parse(result.value) }
@@ -1596,14 +1594,19 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
         const prepared = await prepareSavedSecretResourceUpdateInContext(context, params, true);
         if (!prepared.ok) return prepared;
         convertedResourceDataKey = prepared.convertedResourceDataKey;
-        const { accountMode, content, nextMode, encryption, entry } = prepared;
+        const { accountMode, content, nextMode, encryption, entry, verifyBrokerWithdrawal } = prepared;
         // An approved-later conversion re-derives its data key from the
         // committed resource, since this call's copy is zeroed on return.
         const publishReceipt = (value: SavedSecretMutationOutput) => applySavedSecretCatalogEntryAcknowledgement(scope,
             { ...entry, name: content.name, kind: content.kind, encryptionMode: nextMode, revision: value.revision,
                 storage: prepared.input.storedContent.storage },
             context!.accountLifetime.isCurrent());
-        const onApprovalSucceeded = async (value: SavedSecretMutationOutput) => {
+        const onApprovalSucceeded = async (value: SharedSavedSecretUpdateOutputV1) => {
+            if (verifyBrokerWithdrawal && !await verifyBrokerWithdrawal(value.brokerWithdrawalReceipt)) {
+                const code = 'broker_operation_unavailable';
+                params.onApprovalFailed?.(code, projectSavedSecretResourceUpdateFailure(...readSavedSecretResourceApprovalFailure(code)));
+                return;
+            }
             publishReceipt(value);
             const preparation = encryption ? await repairApprovedSavedSecretResourceEnvelopesBestEffort({
                 scope: scope,
@@ -1619,7 +1622,7 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
             scope: scope,
             actionId: 'secrets.shared.update',
             input: prepared.input,
-            parse: (value) => SharedSavedSecretMutationOutputV1Schema.parse(value),
+            parse: (value) => SharedSavedSecretUpdateOutputV1Schema.parse(value),
             onApprovalSucceeded,
             ...(params.onApprovalFailed ? { onApprovalFailed: (code, failure) => params.onApprovalFailed?.(
                 code, projectSavedSecretResourceUpdateFailure(...readSavedSecretResourceApprovalFailure(code, failure)),
@@ -1628,6 +1631,9 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
         context.assertResultCurrent('write');
         if (outcome.kind !== 'succeeded') {
             return projectSavedSecretResourceUpdateFailure(outcome.failure);
+        }
+        if (verifyBrokerWithdrawal && !await verifyBrokerWithdrawal(outcome.value.brokerWithdrawalReceipt)) {
+            return deploymentSavedSecretBrokerFailure('broker_operation_unavailable');
         }
         publishReceipt(outcome.value);
         const preparation = convertedResourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({

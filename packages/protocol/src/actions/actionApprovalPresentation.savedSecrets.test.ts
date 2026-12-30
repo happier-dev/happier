@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { getActionSpec } from './actionSpecs.js';
 
@@ -12,17 +11,13 @@ describe('Saved Secret approval operands', () => {
   it.each(['secrets.shared.delete', 'secrets.shared.update'] as const)(
     'retains the executable withdrawal for %s while omitting it from review and observation', actionId => {
       const brokerWithdrawal = {
-        press: {
-          request: {
-            v: 1, brokerId: 'broker', homeId: 'home', issuedAt: 1, expiresAt: 2,
-            operationId: '8b868a24-a230-4bfd-a72a-2cb1ece99ef7',
-            entries: [{ entryDigest: 'A'.repeat(43) }],
-            actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
-            inputDigest: 'A'.repeat(43), requester: { accountId: 'account', sessionId: null },
-          },
-          signature: 'retainedWithdrawalSignature',
+        request: {
+          v: 1, brokerId: 'broker', homeId: 'home', accountId: 'account', issuedAt: 1, expiresAt: 2,
+          entryId: '8b868a24-a230-4bfd-a72a-2cb1ece99ef7', entryVersion: 1, entryDigest: 'A'.repeat(43),
+          savedSecret: { savedSecret: 'shared-key', revision: 1 },
+          answerKey: { keyId: 'key', ciphertext: 'sealedAnswerKey' },
         },
-        input: { kind: 'saved-secret-withdrawal' },
+        signature: 'retainedWithdrawalSignature',
       };
       const spec = getActionSpec(actionId);
       const actionArgs = spec.inputSchema.parse({

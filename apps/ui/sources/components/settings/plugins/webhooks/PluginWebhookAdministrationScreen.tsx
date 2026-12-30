@@ -214,6 +214,10 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             }
             const result = await enrollInstalledBrokerWebhookVerifier({
                 ...account,
+                readCurrentVerifier: async () => {
+                    const current = await readBrokerVerifier();
+                    return current && { revision: current.read.revision, entryDigest: current.target.current?.entryDigest };
+                },
                 reconcileWebhookEndpoint: webhookEndpointId =>
                     createUiWorkflowAction({ account: accountContext }).reconcileWebhookEndpointPermissions(webhookEndpointId, signal),
             }, {

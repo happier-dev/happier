@@ -75,7 +75,6 @@ export function createHostedBrokerContribution(configuration: Readonly<Record<st
         },
         operations: [{
             id: replyId, actionId: formatQualifiedPluginActionId({ pluginId, localId: replyId }), effect: 'write' as const,
-            authenticationModeIds: { [localId]: [modeId] },
             prepare(value: unknown) {
                 const parsed = PluginWebhookEndpointDiscordRequestInputV1Schema.safeParse(value);
                 if (!parsed.success || !('sourceInstanceId' in parsed.data) || parsed.data.request.name !== 'sendMessage') return;

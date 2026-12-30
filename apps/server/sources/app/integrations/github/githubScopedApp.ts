@@ -34,7 +34,7 @@ import { classifyGitHubInstallationEvidenceFailure, readPurposeNarrowedGitHubDir
 import { issueGitHubRepositoryCredentialToInstallation } from './githubRepositoryCredentialDelivery';
 import { validateGitHubAppInstallationEvidenceV1 } from './githubManagedApp';
 import { createManagedGitHubUserOAuthProvider, parseManagedGitHubUserProfile } from './githubManagedUserOAuth';
-import { GITHUB_MANAGED_APP_BROKER_OAUTH } from './githubScopedAppActionIds';
+import { GITHUB_MANAGED_APP_BROKER_MODES, GITHUB_MANAGED_APP_BROKER_OAUTH } from './githubScopedAppActionIds';
 import { hostedGitHubAppManifest } from './githubScopedAppManifest';
 import {
     GITHUB_SCOPED_APP_READS,
@@ -67,9 +67,6 @@ const repositoryCredentialRequest = z.strictObject({
     binding: MachineInstallationStoredBindingSchema,
 });
 
-const appModes = {
-    [GITHUB_APP_BROKER_SERVICE_V1.localId]: [GITHUB_APP_BROKER_MODE_V1, GITHUB_APP_MANIFEST_BROKER_MODE_V1],
-};
 type AppCredential = z.output<typeof appCredential> & { fetch: typeof fetch };
 type InstallationClientCredential = Pick<AppCredential, 'githubHost' | 'privateKey' | 'fetch'> & { githubAppId: bigint };
 
@@ -86,7 +83,7 @@ function defineGitHubAppRead<K extends GitHubScopedAppRead>(
     return defineBrokerHostedStandingRead<GitHubScopedAppReadInput<K>>({
         id: actionId,
         actionId,
-        authenticationModeIds: appModes,
+        authenticationModeIds: GITHUB_MANAGED_APP_BROKER_MODES,
         inputSchema: inputSchema as unknown as z.ZodMiniType<GitHubScopedAppReadInput<K>>,
         async run({ credentials, input, http, signal }) {
             const [entry] = credentials;
@@ -131,7 +128,7 @@ function githubSignIn(actionId: HostedBrokerSignIn['actionId']): HostedBrokerSig
         }) };
     };
     return {
-        actionId, authenticationModeIds: appModes,
+        actionId, authenticationModeIds: GITHUB_MANAGED_APP_BROKER_MODES,
         async begin(input) {
             const { provider } = providerFor(input);
             return {
@@ -223,7 +220,7 @@ const repositoryCredentialOperation = defineBrokerHostedOperation({
     actionId: GITHUB_APP_BROKER_ACTIONS_V1.repositoryCredential,
     effect: 'write',
     allowsScopedOwner: true,
-    authenticationModeIds: appModes,
+    authenticationModeIds: GITHUB_MANAGED_APP_BROKER_MODES,
     inputSchema: repositoryCredentialRequest,
     async run({ credentials, requester, press, input, http, signal }) {
         const [entry] = credentials;

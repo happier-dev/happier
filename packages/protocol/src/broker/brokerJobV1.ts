@@ -2,6 +2,7 @@ import { ActionIdSchema } from '../actions/actionIds.js';
 import {
     ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '../auth/accountDirectory.js';
 import { DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -12,6 +13,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
 export { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from './brokerPermissionReferenceV1.js';
 import {
+    BrokerSavedSecretRefV1Schema, BrokerSealedSecretV1Schema,
     brokerBase64UrlSchemaV1 as base64url, brokerCanonicalBytesV1 as canonicalBytes, brokerDigestSchemaV1 as digest,
     brokerIdentifierSchemaV1 as id, brokerScopeFieldsV1 as fields,
     BrokerScopedAddressV1Schema, BrokerScopedEntrySubmissionV1Schema, BrokerEntrySubmissionV1Schema,
@@ -51,6 +53,15 @@ export function encodeBrokerBinaryHeaderV1(value: unknown): readonly [Uint8Array
 const time = () => ({ issuedAt: DeploymentTimestampV1Schema, expiresAt: DeploymentTimestampV1Schema });
 
 const BrokerEntryPinV1Schema = lazyZodSchema(() => z.strictObject({ entryDigest: digest }));
+export const BrokerEntryReplacementDetailsV1Schema = BrokerEntryPinV1Schema;
+export const BrokerWithdrawalReplacementDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+    sealedAnswer: z.string().check(base64url),
+}));
+export const BrokerWithdrawalReplacementV1Schema = lazyZodSchema(() => z.strictObject({
+    entryId: z.uuid(), entryDigest: digest, entryVersion: DeploymentRevisionV1Schema,
+}));
+export type BrokerWithdrawalReplacementV1 = z.output<typeof BrokerWithdrawalReplacementV1Schema>;
+export const BROKER_WITHDRAWAL_REPLACEMENT_KIND_V1 = 'replaced';
 export const BrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
     ...fields(), ...time(), operationId: z.uuid(),
     entries: z.array(BrokerEntryPinV1Schema).check(z.minLength(1), z.refine(pins =>
@@ -83,11 +94,34 @@ export const BrokerJobSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok:
 
 export const BrokerWithdrawalV1Schema = lazyZodSchema(() => z.strictObject({
     ...fields(), ...time(), accountId: id, entryId: z.uuid(), entryDigest: digest, entryVersion: DeploymentRevisionV1Schema,
+    savedSecret: z.optional(BrokerSavedSecretRefV1Schema),
+    replacementEntryDigest: z.optional(digest),
+    // Development builds signed this shape without a key. The relay and Broker refuse those requests.
+    answerKey: z.optional(BrokerSealedSecretV1Schema),
 }));
 export type BrokerWithdrawalV1 = z.output<typeof BrokerWithdrawalV1Schema>;
 export const SignedBrokerWithdrawalV1Schema = lazyZodSchema(() => z.strictObject({
     request: BrokerWithdrawalV1Schema, signature: z.string().check(base64url),
 }));
+
+export type SignedBrokerWithdrawalV1 = z.output<typeof SignedBrokerWithdrawalV1Schema>;
+
+export const BrokerWithdrawalReceiptV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true), entryDigest: digest, sealedAnswer: z.string().check(base64url),
+}));
+export type BrokerWithdrawalReceiptV1 = z.output<typeof BrokerWithdrawalReceiptV1Schema>;
+export const BROKER_WITHDRAWAL_ANSWER_KIND_V1 = 'withdrawn';
+export const BrokerWithdrawalAnswerV1Schema = lazyZodSchema(() => z.strictObject({ entryDigest: digest }));
+
+export function createBrokerWithdrawalSealContextV1({ answerKey: _, ...request }: BrokerWithdrawalV1, keyId: string): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:withdrawal-answer-key:v1', keyId, request });
+}
+
+export function computeSignedBrokerWithdrawalDigestV1({ request, signature }: SignedBrokerWithdrawalV1): string {
+    return computeCanonicalDomainSeparatedDigest('happier:broker:signed-withdrawal:v1', [
+        createBrokerWithdrawalSigningInputV1(request), signature,
+    ]);
+}
 
 export const BrokerEntryKeyPinV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
     entryDigest: digest, signingPublicKey: z.string().check(base64url),

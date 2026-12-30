@@ -5,13 +5,12 @@ import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls
 
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BrokerDataViewDeliveryResultV1Schema, createBrokerDataViewDeliveryOperandContextV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
-import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { Pool } from 'pg';
 import tweetnacl from 'tweetnacl';
@@ -31,7 +30,7 @@ import { db } from '@/storage/db';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
-import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -190,6 +189,26 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 return { ...entry, savedSecret, purpose };
             }
             const telegramToken = '123456789:AAAAAAA_123456789012345678901234';
+            const incumbent = await addEntry('data_view_query', target.href, randomUUID(), 3);
+            const otherSecret = await addEntry('data_view_query', target.href, randomUUID(), 4);
+            const lowerRevision = await addEntry('data_view_query', target.href, incumbent.savedSecret, 2);
+            for (const successor of [otherSecret, lowerRevision]) {
+                const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+                    brokerId, proofLifetimeMs, wrappingKey, entry: incumbent, replacementEntryDigest: successor.entryDigest,
+                });
+                if (!withdrawal) throw new Error('Expected the App to sign the saved-secret withdrawal');
+                const refused = await broker.app.inject({
+                    method: 'POST', url: BROKER_WITHDRAW_ENTRY_PATH_V1,
+                    headers: { authorization: `Bearer ${home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}` }, payload: withdrawal,
+                });
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                expect((await storage.database.query(
+                    'SELECT withdrawn, envelope IS NOT NULL AS live, replaced_by_digest FROM broker_credential_binding WHERE entry_digest = $1',
+                    [incumbent.entryDigest],
+                )).rows).toEqual([{ withdrawn: false, live: true, replaced_by_digest: null }]);
+            }
+
             const database = await addEntry('data_view_query', target.href);
             const telegram = await addEntry('telegram_automation_result', telegramToken);
 
@@ -212,12 +231,8 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                     }),
                 } });
                 const successor = nextValue === undefined ? undefined : await addEntry(entry.purpose, nextValue, resourceId, 2);
-                const withdrawal = await prepareInstalledBrokerPress(authority, {
-                    brokerId, proofLifetimeMs, entries: [entry],
-                    actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
-                    input: { kind: 'saved-secret-withdrawal',
-                        ...(successor ? { replacementEntryDigest: successor.entryDigest } : {}),
-                    },
+                const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+                    brokerId, proofLifetimeMs, wrappingKey, entry, replacementEntryDigest: successor?.entryDigest,
                 });
                 if (!withdrawal) throw new Error('Expected the App to sign the saved-secret withdrawal');
                 const updatePath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'];
@@ -234,6 +249,8 @@ it('signs the reviewed report once, sends each due attachment once, and refuses 
                 });
                 expect(ended.statusCode, ended.body).toBe(200);
                 expect(ended.json()).toMatchObject({ resourceId, revision: 2 });
+                expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal,
+                    ended.json().brokerWithdrawalReceipt)).toBe(true);
                 return successor;
             }
             const actionId = HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1;

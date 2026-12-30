@@ -13,7 +13,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '@happier-dev/plugins-social/acti
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import {
     BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
-    HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, readBrokerEntryHeaderV1,
+    HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, computeBrokerEntryDigestV1, readBrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -50,6 +50,9 @@ vi.mock('socket.io-client', async original =>
 it.each(['plain', 'e2ee'] as const)('connects, renews, publishes, repeats and disconnects through the App owners (%s)', mode =>
     exerciseBrokerAccount(mode));
 
+it.each(['plain', 'e2ee'] as const)('uses the typed credential reopened from Home and replaces it at the Broker (%s)', mode =>
+    exerciseBrokerAccount(mode, { typed: true }));
+
 it('refuses a taken entry ID and keeps the foreign identity out of Connect and the account list', () =>
     exerciseBrokerAccount('e2ee', { takeFirstEntry: true }));
 
@@ -72,7 +75,7 @@ it('publishes from the installed member App using the exact Team selection and t
     exerciseBrokerAccount('e2ee', { teamShare: true }));
 
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
-    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; loseContinuationReply?: boolean; teamShare?: boolean;
+    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean;
 }) {
     const brokerOrigin = 'https://broker.internal.test';
     const submitToken = randomBytes(32).toString('base64url');
@@ -127,6 +130,14 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             oauthCallbackUrl: pin.callbackUrl, oauthAppCallbackUrl: pin.appCallbackUrl, submissionTokens: [{ homeId, token: submitToken }],
             resolveProviderAddresses: async () => ['1.1.1.1'], async fetchProvider(target, init) {
                 const path = new URL(String(target)).pathname;
+                if (new URL(String(target)).origin === 'https://dev.to') {
+                    const suppliedKey = new Headers(init?.headers).get('api-key');
+                    expect(['first-key', 'next-key', 'recovered-key']).toContain(suppliedKey);
+                    if (path === '/api/users/me') return Response.json({ id: 8, username: 'broker-writer', name: 'Broker Writer' });
+                    expect(path).toBe('/api/articles');
+                    providerCalls.push(suppliedKey!);
+                    return Response.json({ id: 9, url: 'https://dev.to/broker-writer/published' }, { status: 201 });
+                }
                 if (path.endsWith('/oauth2/token')) {
                     const form = await new Response(init?.body).text();
                     const grant = new URLSearchParams(form).get('grant_type');
@@ -174,6 +185,10 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
         const disconnection: string[] = [];
         let replayedPress = false;
         let dropNextCredentialWrite = false;
+        let oldCredentialRead: unknown;
+        const typedMutations: string[] = [];
+        let lastTypedEnrollmentDigest: string | undefined;
+        let fakeWithdrawal: 'missing' | 'wrong' | 'replacement' | undefined;
         const enrolledEntryIds: string[] = [];
         async function takeEntryId(entry: ReturnType<typeof BrokerEntrySubmissionV1Schema.parse>['entry']) {
             const { prepareInstalledBrokerOAuthEntry } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
@@ -233,9 +248,34 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     }
                 }
             }
+            if (options?.typed && request.payload) {
+                if (url.pathname === HOME_BROKER_ENTRIES_PATH_V1) {
+                    const { entry } = BrokerEntrySubmissionV1Schema.parse(JSON.parse(request.payload));
+                    typedMutations.push(entry.replaces ?? 'initial');
+                    lastTypedEnrollmentDigest = computeBrokerEntryDigestV1(entry);
+                }
+                if (url.pathname === HOME_BROKER_WITHDRAW_ENTRY_PATH_V1) {
+                    typedMutations.push(JSON.parse(request.payload).request.entryDigest);
+                }
+            }
+            if (oldCredentialRead && method === 'GET' && url.pathname === '/v4/connect/qualified/credential') {
+                const snapshot = oldCredentialRead;
+                oldCredentialRead = undefined;
+                return Response.json(snapshot);
+            }
             if (dropNextCredentialWrite && method === 'POST' && url.pathname === '/v4/connect/qualified/credential') {
                 dropNextCredentialWrite = false;
                 return new Response(null, { status: 503 });
+            }
+            if (fakeWithdrawal && url.pathname === HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 && request.payload) {
+                if (fakeWithdrawal === 'replacement') return Response.json({
+                    ok: false, errorCode: 'broker_credential_withdrawn', error: 'broker_credential_withdrawn',
+                    details: { sealedAnswer: 'd3Jvbmc' },
+                }, { status: 409 });
+                const { request: { entryDigest } } = JSON.parse(request.payload);
+                return Response.json({ ok: true, entryDigest,
+                    ...(fakeWithdrawal === 'wrong' ? { sealedAnswer: 'd3Jvbmc' } : {}),
+                });
             }
             const response = await homeApi.inject(request);
             if (url.pathname === HOME_BROKER_JOBS_PATH_V1 && response.statusCode === 200 && dropNextPublicationReply) {
@@ -269,6 +309,127 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
         try {
             const app = appBroker.createUiConnectedAccountBroker(account);
             if (!app) throw new Error('Expected the installed App Broker');
+            if (options?.typed) {
+                const ref = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'devto' }, accountId: 'app-publisher' };
+                const owner = persistence.createUiConnectedAccountCredentialPersistence(account);
+                type Row = Awaited<ReturnType<typeof owner.readCredential>>;
+                const freshApp = () => {
+                    const device = appBroker.createUiConnectedAccountBroker(account);
+                    if (!device) throw new Error('Expected the App to open a fresh Broker attempt');
+                    return device;
+                };
+                const save = async (token: string, previous: Row, device = freshApp()) =>
+                    device.saveTyped({
+                        intent: previous ? 'reconnect' : 'connect', service: ref.service, accountId: ref.accountId,
+                        authenticationModeId: 'token', expectedCredentialRevision: previous?.credentialRevision ?? null,
+                        expectedCredentialConfigurationRevision: previous?.configurationRevision ?? null,
+                        expectedConfigurationRevision: 'unconfigured', sourceCustody: { kind: 'host' },
+                        stagedCredentials: { token, providerId: '4' }, displayName: 'Broker Writer', scopes: [],
+                    });
+                const publish = async (
+                    broker: NonNullable<ReturnType<typeof appBroker.createUiConnectedAccountBroker>>,
+                    kept: NonNullable<Awaited<ReturnType<typeof owner.readBrokerCredential>>>,
+                ) => broker.press(kept, {
+                    actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, operationId: randomUUID(),
+                    input: { targets: [{ destination: ref, entryDigest: kept.entryDigest,
+                        parts: [{ text: 'Compose through the Broker', article: { title: 'Broker article' } }] }] },
+                });
+                const reopen = async () => {
+                    const fresh = await accountModule.captureLazyActionAccountContext(connection!.serverId);
+                    try {
+                        const stored = persistence.createUiConnectedAccountCredentialPersistence(fresh);
+                        const snapshot = await stored.readCredential(ref);
+                        expect(snapshot).toMatchObject({
+                            content: { t: mode === 'plain' ? 'plain' : 'encrypted' },
+                            metadata: { secretLocation: 'broker' },
+                        });
+                        expect(JSON.stringify(snapshot).includes('first-key') || JSON.stringify(snapshot).includes('next-key')).toBe(false);
+                        const kept = await stored.readBrokerCredential(ref);
+                        const broker = appBroker.createUiConnectedAccountBroker(fresh);
+                        if (!kept || !broker) throw new Error('Expected the reopened typed credential');
+                        expect(await publish(broker, kept)).toMatchObject({
+                            targets: [{ outcome: { status: 'published', posts: [{ id: '9' }] } }],
+                        });
+                        return kept;
+                    } finally { fresh.dispose(); }
+                };
+                expect(await save('first-key', null)).toMatchObject({ status: 'connected' });
+                const first = await reopen();
+                const original = await owner.readCredential(ref);
+                if (!original) throw new Error('Expected the first Home credential');
+                expect(await save('next-key', original)).toMatchObject({ status: 'connected' });
+                const next = await reopen();
+                expect(next.signedEntry.entry.replaces).toBe(first.entryDigest);
+                await expect(publish(app, first)).rejects.toMatchObject({ code: 'broker_credential_withdrawn' });
+                expect(providerCalls).toEqual(['first-key', 'next-key']);
+
+                const { prepareInstalledBrokerEntry } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
+                const { entryId: _, ...foreignHeader } = readBrokerEntryHeaderV1(next.signedEntry.entry);
+                const foreign = await prepareInstalledBrokerEntry({
+                    homeId, accountId: 'another-account',
+                    credentials: { token, secret: encodeBase64(randomBytes(32), 'base64url') }, isCurrent: () => true,
+                }, {
+                    brokerId: pin.brokerId, wrappingKey, entry: { ...foreignHeader, entryId: randomUUID(), replaces: first.entryDigest },
+                    secret: { credentialValues: { token: 'foreign-key', providerId: '4' }, configurationValues: {} },
+                });
+                if (!foreign) throw new Error('Expected the other Account to sign an entry');
+                const refused = await privateApp.inject({ method: 'POST', url: BROKER_ENTRIES_PATH_V1,
+                    headers: { authorization: `Bearer ${submitToken}` }, payload: foreign.enrollment });
+                expect(refused.statusCode).toBe(403);
+                expect(refused.json()).toEqual({ ok: false, error: 'broker_operation_unavailable', errorCode: 'broker_operation_unavailable' });
+
+                // The first Home read raced the other device. The response to the Broker refusal sees the current row.
+                typedMutations.length = 0;
+                oldCredentialRead = original;
+                expect.soft(await save('stale-key', original)).toMatchObject({
+                    status: 'conflict', code: 'connected_account_settlement_conflict',
+                });
+                await expect.soft(freshApp().withdraw(original)).rejects.toMatchObject({ code: 'connect_credential_mutation_superseded' });
+                expect(typedMutations).toEqual([first.entryDigest, first.entryDigest]);
+                expect((await owner.readBrokerCredential(ref))?.entryDigest).toBe(next.entryDigest);
+                await expect(publish(app, next)).resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }] });
+
+                const current = await owner.readCredential(ref);
+                if (!current) throw new Error('Expected the current Home credential');
+                typedMutations.length = 0;
+                fakeWithdrawal = 'replacement';
+                await expect(freshApp().withdraw(current)).rejects.toMatchObject({ code: 'broker_credential_withdrawn' });
+                fakeWithdrawal = undefined;
+                expect(typedMutations).toEqual([next.entryDigest]);
+
+                dropNextCredentialWrite = true;
+                await expect(save('interrupted-key', current)).rejects.toThrow();
+                expect(dropNextCredentialWrite).toBe(false);
+                expect((await owner.readBrokerCredential(ref))?.entryDigest).toBe(next.entryDigest);
+                const interruptedDigest = lastTypedEnrollmentDigest;
+                typedMutations.length = 0;
+                const recovered = await save('recovered-key', current);
+                expect.soft(recovered).toMatchObject({ status: 'connected' });
+                if (recovered.status !== 'connected') return;
+                const replacement = await reopen();
+                expect(interruptedDigest).toBeDefined();
+                expect(typedMutations).toEqual([next.entryDigest, interruptedDigest]);
+                expect(replacement.signedEntry.entry.replaces).toBe(interruptedDigest);
+                expect(providerCalls.at(-1)).toBe('recovered-key');
+
+                const beforeDisconnect = await owner.readCredential(ref);
+                if (!beforeDisconnect) throw new Error('Expected the recovered Home credential');
+                dropNextCredentialWrite = true;
+                await expect(save('pending-key', beforeDisconnect)).rejects.toThrow();
+                expect((await owner.readBrokerCredential(ref))?.entryDigest).toBe(replacement.entryDigest);
+                const pendingDigest = lastTypedEnrollmentDigest;
+                typedMutations.length = 0;
+                const disconnect = await actions.createUiConnectedServiceAction(account)({
+                    actionId: CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1,
+                    input: { account: ref, expectedCredentialRevision: beforeDisconnect.credentialRevision, cleanupGroupReferences: false },
+                    context: { surface: 'ui', authority: 'present_user' },
+                });
+                expect(disconnect).toMatchObject({ status: 'revoked' });
+                expect(pendingDigest).toBeDefined();
+                expect(typedMutations).toEqual([replacement.entryDigest, pendingDigest]);
+                expect(await owner.readCredential(ref)).toBeNull();
+                return;
+            }
             const ref = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'x' }, accountId: 'app-publisher' };
             const begin = (
                 expectedCredentialRevision: Parameters<typeof app.begin>[0]['expectedCredentialRevision'] = null,
@@ -460,6 +621,13 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 expect(await owner.readCredential(ref)).toBeNull();
                 return;
             }
+            if (!saved) throw new Error('Expected the retained Broker credential');
+            for (const receipt of ['missing', 'wrong'] as const) {
+                fakeWithdrawal = receipt;
+                await expect(app.withdraw(saved)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                expect(await owner.readCredential(ref)).toEqual(saved);
+            }
+            fakeWithdrawal = undefined;
             const configuration = await owner.readConfiguration(ref);
             if (!configuration) throw new Error('Expected the retained public configuration');
             expect(await owner.content.open('configuration', undefined, configuration.configurationContent)).toEqual({

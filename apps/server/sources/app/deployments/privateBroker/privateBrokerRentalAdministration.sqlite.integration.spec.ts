@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerScheduledJobV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -201,6 +201,15 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
         expect((await loadHomeCompute(await readHomeConfigEnv())).providers.map(({ entry }) => entry.id)).toEqual([providerId]);
         expect((await read()).providers[0]?.entry.broker).toBeUndefined();
         expect(keysUsed).toEqual(['Bearer key-of-boat']);
+        const unrelatedEnrollment = await prepareInstalledBrokerEntry(authority, {
+            brokerId, wrappingKey,
+            entry: { entryId: randomUUID(), entryVersion: 1, ref: first.signedEntry.entry.ref,
+                authenticationModeId: 'token', destination: null, settings: {}, replaces: first.entryDigest },
+            secret: { credentialValues: { token: 'other-credential' }, configurationValues: {} },
+        });
+        expect(unrelatedEnrollment).toBeTruthy();
+        const unrelated = await send(HOME_BROKER_ENTRIES_PATH_V1, unrelatedEnrollment!.enrollment);
+        expect(unrelated.statusCode, unrelated.body).toBe(403);
         const check = await press(first, 'machines.provisioners.check', { kind: 'rental-entry-read' });
         const checked = await send(HOME_BROKER_JOBS_PATH_V1, check);
         expect(checked.statusCode, checked.body).toBe(200);
@@ -288,7 +297,7 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
         const versions = await storage.database.query<{ entry_digest: string; withdrawn: boolean }>(
             'SELECT entry_digest, withdrawn FROM broker_credential_binding ORDER BY revision');
         expect(versions.rows).toEqual([{ entry_digest: first.entryDigest, withdrawn: true }, { entry_digest: second.entryDigest, withdrawn: false }]);
-        const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, proofLifetimeMs, entry: second });
+        const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, proofLifetimeMs, wrappingKey, entry: second });
         expect(withdrawal).toBeTruthy();
         expect((await send(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal!)).statusCode).toBe(403);
         const removed = await send('/v1/home/compute/providers/remove', { expectedRevision: HomeComputeReadV1Schema.parse(stateOnly.json()).revision, includeProviderPolicy: true, providerId, withdrawal });

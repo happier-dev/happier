@@ -441,7 +441,10 @@ it('delivers an installed Discord guild message through the Home and confines th
         expect(providerPaths.filter(path => path.endsWith('/messages'))).toHaveLength(1);
         expect(sent.body).not.toContain('discord-bot-token');
 
-        const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, proofLifetimeMs, entry: installed.selected });
+        const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+            brokerId, proofLifetimeMs, entry: installed.selected,
+            wrappingKey: { keyId: key.keyId, publicKey: encodeBase64(key.publicKey, 'base64url') },
+        });
         if (!withdrawal) throw new Error('App could not prepare withdrawal');
         expect((await post(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal)).statusCode).toBe(200);
         await expect(streamClosed.promise).resolves.toBe(true);
@@ -462,7 +465,10 @@ it('delivers an installed Discord guild message through the Home and confines th
             const callback = complete('hold-exchange');
             try {
                 await Promise.race([exchangeStarted.promise, callback.then(() => { throw new Error('Callback finished before the hold'); })]);
-                const remove = await prepareInstalledBrokerWithdrawal(authority, { brokerId, proofLifetimeMs, entry: held });
+                const remove = await prepareInstalledBrokerWithdrawal(authority, {
+                    brokerId, proofLifetimeMs, entry: held,
+                    wrappingKey: { keyId: key.keyId, publicKey: encodeBase64(key.publicKey, 'base64url') },
+                });
                 expect(remove).toBeDefined();
                 expect((await post(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, remove!)).statusCode).toBe(200);
             } finally {
@@ -513,7 +519,10 @@ it('delivers an installed Discord guild message through the Home and confines th
                 expect(replacement.status).toBe(200);
                 expect((await reader.read()).done).toBe(true);
                 await readEvent(nextReader);
-                const remove = await prepareInstalledBrokerWithdrawal(authority, { brokerId, proofLifetimeMs, entry: synthetic.selected });
+                const remove = await prepareInstalledBrokerWithdrawal(authority, {
+                    brokerId, proofLifetimeMs, entry: synthetic.selected,
+                    wrappingKey: { keyId: key.keyId, publicKey: encodeBase64(key.publicKey, 'base64url') },
+                });
                 expect(remove).toBeDefined();
                 expect((await post(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, remove!)).statusCode).toBe(200);
                 expect((await nextReader.read()).done).toBe(true);

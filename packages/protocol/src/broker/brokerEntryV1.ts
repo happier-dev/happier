@@ -109,8 +109,8 @@ export const BrokerConnectedAccountCredentialV1Schema = lazyZodSchema(() => z.st
     v: z.literal(1),
     signedEntry: SignedBrokerEntryV1Schema,
     entryDigest: digest,
-    completion: z.strictObject({ accountId: z.nullable(z.string().check(z.minLength(1))), displayName: z.nullable(z.string()) }),
-}).check(z.refine(credential => credential.signedEntry.entry.completion !== undefined
+    completion: z.optional(z.strictObject({ accountId: z.nullable(z.string().check(z.minLength(1))), displayName: z.nullable(z.string()) })),
+}).check(z.refine(credential => (credential.completion === undefined) === (credential.signedEntry.entry.completion === undefined)
     && !('savedSecret' in credential.signedEntry.entry.ref)
     && computeBrokerEntryDigestV1(credential.signedEntry.entry) === credential.entryDigest)));
 export type BrokerConnectedAccountCredentialV1 = z.output<typeof BrokerConnectedAccountCredentialV1Schema>;

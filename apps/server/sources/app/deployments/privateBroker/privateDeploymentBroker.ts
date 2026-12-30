@@ -40,7 +40,6 @@ import { BrokerRentalAccountCloseV1Schema } from './privateBrokerRentalWire';
 import { createBrokerRentalAdministration } from './privateBrokerRentalAdministration';
 import { registerBrokerMachineRepair } from './privateBrokerMachineRepair';
 import { registerBrokerRentalClosePreview } from './privateBrokerRentalControl';
-import { createPrivateBrokerSavedSecretWithdrawal } from './privateBrokerSavedSecretWithdrawal';
 import { createPrivateBrokerRentalPress } from './privateBrokerRentals';
 import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
 import { closeBrokerAccount } from './privateBrokerAccountStore';
@@ -189,10 +188,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 if (request.method === 'POST' && request.routeOptions.url === BROKER_JOBS_PATH_V1) deployments.unwrapStop(request);
             });
             const rentalAdministration = createBrokerRentalAdministration(store, { ...settings, proofLifetimeMs, authenticatedHome });
-            const savedSecretWithdrawal = createPrivateBrokerSavedSecretWithdrawal(store, { ...settings, proofLifetimeMs, authenticatedHome });
             entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome, webhook: deployments,
-                runBuiltInPress: (job, request, reply, fetchProvider) => savedSecretWithdrawal(job, request, reply)
-                    ?? deployments.press(job, request, reply, fetchProvider)
+                runBuiltInPress: (job, request, reply, fetchProvider) => deployments.press(job, request, reply, fetchProvider)
                     ?? rentalAdministration(job, request, reply, fetchProvider)
                     ?? rentals.press(job, request, reply, fetchProvider),
                 runBuiltInScheduled: rentals.scheduled,

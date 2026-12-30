@@ -1,6 +1,4 @@
 import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { BrokerSavedSecretWithdrawalInputV1Schema } from '@happier-dev/protocol/broker/brokerSavedSecretWithdrawalV1';
-import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { readSavedSecretCatalogInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -22,7 +20,7 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { randomUUID } from '@/platform/randomUUID';
 import {
-    prepareInstalledBrokerEntry, prepareInstalledBrokerPress, type InstalledBrokerJobAuthority,
+    prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt, type InstalledBrokerJobAuthority,
 } from '@/sync/ops/actions/actionAccountAutomationArming';
 
 type InlineSecret = Extract<SavedSecretResourceContentV1, { v: 1 }>;
@@ -120,6 +118,7 @@ export async function consentDeploymentSavedSecretWithBroker(broker: SavedSecret
     kind: InlineSecret['kind'];
     value: string;
     consent: BrokerHostedSavedSecretConsentV1;
+    previous?: SavedSecretBrokerEntryV1;
 }>): Promise<InlineSecret | BrokerSecret> {
     const { brokerId, wrappingKey } = broker.pin;
     const { mode, resourceId, revision, name, kind, value, consent } = input;
@@ -128,6 +127,7 @@ export async function consentDeploymentSavedSecretWithBroker(broker: SavedSecret
     const authority = await broker.authority();
     const prepared = await prepareInstalledBrokerEntry(authority, {
         brokerId, wrappingKey, secret: value,
+        previousOwnerSigningPublicKey: input.previous?.signedEntry.entry.ownerSigningPublicKey,
         entry: { entryVersion: 1, entryId: randomUUID(), ref,
             authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, destination: null, settings: {} },
     });
@@ -144,13 +144,12 @@ export async function consentDeploymentSavedSecretWithBroker(broker: SavedSecret
 export async function prepareDeploymentSavedSecretBrokerWithdrawal(
     broker: SavedSecretBroker, entry: SavedSecretBrokerEntryV1, replacementEntryDigest?: string,
 ) {
-    const { brokerId, proofLifetimeMs } = broker.pin;
-    return prepareInstalledBrokerPress(await broker.authority(), {
-        brokerId, proofLifetimeMs, entries: [entry],
-        actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
-        input: BrokerSavedSecretWithdrawalInputV1Schema.parse({
-            kind: 'saved-secret-withdrawal',
-            ...(replacementEntryDigest ? { replacementEntryDigest } : {}),
-        }),
-    });
+    const authority = await broker.authority();
+    const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { ...broker.pin, entry, replacementEntryDigest });
+    if (!withdrawal) return null;
+    return {
+        withdrawal,
+        // A later approval result can reach this App after the original invocation has ended.
+        verify: (receipt: unknown) => verifyInstalledBrokerWithdrawalReceipt({ ...authority, signal: undefined }, withdrawal, receipt),
+    };
 }

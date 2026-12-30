@@ -10,7 +10,7 @@
     "hostedBroker": {
       "pluginId": "happier.seo",
       "entry": "./hosted-broker",
-      "actions": { "gsc/sync": "read" },
+      "actions": { "gsc/sync": { "effect": "read", "authenticationModeIds": { "gsc": ["oauth"] } } },
       "oauth": { "gsc": ["oauth"] },
       "operatorApp": "gsc"
     }

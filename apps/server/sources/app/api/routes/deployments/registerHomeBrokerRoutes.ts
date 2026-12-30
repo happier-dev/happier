@@ -24,6 +24,7 @@ import {
     BrokerEntryWithdrawalV1Schema,
     BrokerScopedOwnerV1Schema,
     type BrokerScopedAddressV1,
+    BrokerWithdrawalReceiptV1Schema,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
@@ -40,7 +41,6 @@ import { PluginWebhookEndpointIdV1Schema } from '@happier-dev/protocol/plugins/w
 
 import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '@/app/api/types';
-import { isBrokerSavedSecretWithdrawalV1 } from '@happier-dev/protocol/broker/brokerSavedSecretWithdrawalV1';
 import { isWorkosBrokerAdministrationAction, WORKOS_BROKER_ACTIONS, WorkosBrokerPlatformBindingV1Schema } from '@happier-dev/protocol/teams';
 import { publishWorkosBrokerPlatformBindingInTx } from '@/app/home/settings/homeSettings';
 import { authorizeTeamIdentityAdministrationInTx } from '@/app/teams/identity/teamIdentityAdministrationAuthority';
@@ -251,7 +251,6 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
                 return admitTeamCredentialPrivateBrokerPress(body, readSessionAccessAuthenticationFromRequest(request));
             }
             if (actionId === DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1) {
-                if (isBrokerSavedSecretWithdrawalV1(body)) return refused;
                 const removal = BrokerRentalAbandonmentV1Schema.safeParse(body.input);
                 if (removal.success && removal.data.command === 'remove') {
                     const entryDigest = body.press.request.entries[0]?.entryDigest;
@@ -305,12 +304,15 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         homePath: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
         privatePath: BROKER_WITHDRAW_ENTRY_PATH_V1,
         body: BrokerEntryWithdrawalV1Schema,
-        answer: BrokerEntrySuccessV1Schema,
+        answer: z.union([BrokerWithdrawalReceiptV1Schema, BrokerEntrySuccessV1Schema]),
         accountId: body => 'request' in body ? body.request.accountId : undefined,
         async admit(body, request) {
             if ('owner' in body) {
                 const failure = await admitScopedBrokerOwner(body, request);
                 if (failure) return { status: 403, body: failure };
+            } else {
+                if (!body.request.answerKey) return { status: 403, body: brokerFailure('client_update_required') };
+                if (body.request.savedSecret) return { status: 403, body: brokerUnavailable() };
             }
         },
         async project(body, response, actorAccountId) {

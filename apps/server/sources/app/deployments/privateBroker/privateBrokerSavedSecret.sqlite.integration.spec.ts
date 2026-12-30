@@ -3,9 +3,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
 import {
-    BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
+    BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -31,7 +31,7 @@ import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import {
-    prepareInstalledBrokerEntry, prepareInstalledBrokerPress,
+    prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { hostedTargetChecks, hostedTargetOptions, normalEnvironment, repository, tokenValue, vercel } from '../hostedDeploymentTargetRead.testFixture';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -312,14 +312,14 @@ it('uses the pinned Saved Secret revision for provider reads through its issuing
                 const update = { resourceId, expectedRevision: 1, kind: secret.kind,
                     storedContent: sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId, content: secret, resourceDataKey: dataKey, randomBytes }) };
                 const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - proofLifetimeMs - 1);
-                const withdrawal = await prepareInstalledBrokerPress(authority, {
-                    brokerId, proofLifetimeMs, entries: [original], actionId: DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1,
-                    input: { kind: 'saved-secret-withdrawal' },
+                const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+                    brokerId, proofLifetimeMs, entry: original,
+                    wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                 }).finally(() => clock.mockRestore());
                 if (!withdrawal) throw new Error('Expected owner-signed withdrawal');
                 const beforeWithdrawal = relay.mock.calls.length;
                 // The normal public Broker relay may not bypass the Saved Secret mutation authority.
-                expect((await send(HOME_BROKER_JOBS_PATH_V1, withdrawal)).statusCode).toBe(403);
+                expect((await send(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal)).statusCode).toBe(403);
                 const unsigned = await send(updatePath, update);
                 expect(unsigned.statusCode, unsigned.body).toBe(403);
                 expect(unsigned.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
@@ -330,6 +330,7 @@ it('uses the pinned Saved Secret revision for provider reads through its issuing
                 relay.mockImplementationOnce(async (target, init) => {
                     const acknowledged = await sendToBroker(target, init);
                     expect(acknowledged.status).toBe(200);
+                    expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal, await acknowledged.json())).toBe(true);
                     return Response.json({
                         ok: false, errorCode: 'broker_operation_outcome_uncertain', error: 'broker_operation_outcome_uncertain',
                     }, { status: 503 });
@@ -386,7 +387,10 @@ it('uses the pinned Saved Secret revision for provider reads through its issuing
                 }
                 const ended = await response;
                 expect(ended.statusCode, ended.body).toBe(200);
-                expect(ended.json()).toEqual({ resourceId, revision: 2 });
+                const result = ended.json();
+                expect(result).toMatchObject({ resourceId, revision: 2 });
+                expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal, result.brokerWithdrawalReceipt)).toBe(true);
+                expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal, undefined)).toBe(false);
                 expect(writeAttempts).toBe(2);
                 expect(relay.mock.calls).toHaveLength(callsBeforeRetry + 1);
                 const oldRead = await signRead({

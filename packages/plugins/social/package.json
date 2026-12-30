@@ -8,7 +8,9 @@
     "hostedBroker": {
       "pluginId": "happier.social",
       "entry": "./hosted-broker",
-      "actions": { "post-publish": "write" },
+      "actions": {
+        "post-publish": { "effect": "write", "authenticationModeIds": {"x": ["oauth"], "linkedin": ["oauth"], "bluesky": ["app-password"], "instagram": ["oauth"], "facebook-pages": ["oauth"], "threads": ["oauth"], "devto": ["token"]} }
+      },
       "oauth": {
         "x": ["oauth"],
         "linkedin": ["oauth"],

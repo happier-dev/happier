@@ -3,6 +3,7 @@ import { ConnectedAccountAuthenticationModeUnavailableError, createConnectedAcco
     parseConnectedAccountConfigurationRecordContent, invokeConnectedAccountAuthenticationRuntime,
     executeConnectedAccountAuthenticationCommand,
     resolveConnectedAccountPublicOAuthClient,
+    type ConnectedAccountAttemptConfigurationAdmission,
     type ConnectedAccountAttemptTransactionRecord,
     type ConnectedAccountPurposeMaterializationInput, type QualifiedConnectedAccountEstablishedRuntimeOwner,
     type ConnectedAccountConfigurationRecord, type ConnectedAccountConfigurationTarget } from '@happier-dev/cli-common/connectedAccounts';
@@ -68,6 +69,13 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
         createRevision: randomUUID, transactions,
     });
     const mode = (modeId: string) => input.declaration.descriptor.authentication.modes.find(value => value.id === modeId);
+    const enrollTyped = (modeId: string) => broker && input.declaration.hostedBrokerManualModeIds?.includes(modeId) ? broker : null;
+    const brokerConfiguration = async (modeId: string, admitted: Extract<ConnectedAccountAttemptConfigurationAdmission, { status: 'ready' }>) => {
+        const secretFields = mode(modeId)?.configuration?.fields.filter(field => field.secret) ?? [];
+        const entries = await Promise.all(secretFields.map(async field =>
+            [field.id, await admitted.snapshot.getSecret(field.id, { signal: registration.lifecycle.signal })] as const));
+        return { settings: { ...admitted.snapshot.values }, secrets: Object.fromEntries(entries) };
+    };
     const catalog = createUiConnectedServiceConfigurationCatalogHost(account, async target => mode(target.modeId) ?? null,
         registration.lifecycle.signal);
     const read = async (target: ConnectedAccountConfigurationTarget): Promise<ConnectedAccountConfigurationRecord | null> => {
@@ -190,7 +198,7 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
                 const descriptor = mode(request.modeId);
                 const runtimeMode = input.selected.runtime.authentication.modes[request.modeId];
                 if (!descriptor || !runtimeMode) throw new ConnectedAccountAuthenticationModeUnavailableError();
-                if (binding.kind !== 'none' && binding.cloud && (!broker
+                if (binding.kind !== 'none' && binding.cloud && !enrollTyped(request.modeId) && (!broker
                     || runtimeMode.kind !== 'oauthAuthorizationCode' || !runtimeMode.hostedAuthorizationOrigin)
                     && (await persistence.content.resolveAccountMode()) === 'plain') {
                     // The same sign-in works once the Account is encrypted; the other causes of this code don't change with it.
@@ -209,18 +217,25 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
                 const mode = input.selected.runtime.authentication.modes[admission.modeId];
                 const authorizeOrigin = mode?.kind === 'oauthAuthorizationCode' ? mode.hostedAuthorizationOrigin : undefined;
                 if (!authorizeOrigin) return null;
-                const fields = admission.descriptor.configuration?.fields ?? [];
-                const entries = await Promise.all(fields.filter(field => field.secret).map(async field =>
-                    [field.id, await admitted.snapshot.getSecret(field.id, { signal: registration.lifecycle.signal })] as const));
                 return broker.begin({
-                    ref, modeId: admission.modeId, authorizeOrigin, settings: { ...admitted.snapshot.values },
-                    secrets: Object.fromEntries(entries), expectedCredentialRevision, expectedConfigurationRevision,
+                    ref, modeId: admission.modeId, authorizeOrigin, ...await brokerConfiguration(admission.modeId, admitted),
+                    expectedCredentialRevision, expectedConfigurationRevision,
                     stagedAccountConfigurationContent: admitted.stagedAccountConfigurationContent,
                 });
             },
         } : {}),
         oauth: transactions.oauth, deviceTransactions: transactions.device,
-        attemptAddresses: transactions.address, settlement: persistence.settlement,
+        attemptAddresses: transactions.address, settlement: {
+            async settle(request, admitted) {
+                const typed = enrollTyped(request.authenticationModeId);
+                if (!typed) return persistence.settlement.settle(request);
+                return typed.saveTyped(request, admitted ? await brokerConfiguration(request.authenticationModeId, admitted) : undefined);
+            },
+            reconcile(request) {
+                const typed = enrollTyped(request.authenticationModeId);
+                return typed ? typed.reconcileTyped(request) : persistence.settlement.reconcile(request);
+            },
+        },
     });
     let disposed = false;
     const dispose = () => {
