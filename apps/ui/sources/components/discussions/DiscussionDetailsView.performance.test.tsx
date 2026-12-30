@@ -3815,7 +3815,6 @@ function taskReturnContent(taskId: string, ownerAccountId: string, title = taskR
 
 it.each(['waiting card', 'request page'] as const)('reviews the new readers before retrying Post from the %s', async surface => {
     const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
-    const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
     const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { t } = await import('@/text');
@@ -3872,8 +3871,9 @@ it.each(['waiting card', 'request page'] as const)('reviews the new readers befo
     const card = surface === 'waiting card';
     const post = card ? 'session-discussion-waiting-approval-approve' : 'approvals.approve';
     const draft = card ? 'session-discussion-waiting-approval-draft' : 'approvals.discussion-draft';
+    // Discussion Details discovers the stored request before the inline card can ask for its body.
     const screen = await renderScreen(<AppPaneProvider>{card
-        ? <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />
+        ? <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
         : <ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />}</AppPaneProvider>);
     const postControl = () => screen.findHostByTestId(post);
     const disabled = () => postControl()?.props.accessibilityState?.disabled;
