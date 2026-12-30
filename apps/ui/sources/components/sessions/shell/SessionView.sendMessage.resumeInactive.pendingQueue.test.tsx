@@ -876,11 +876,79 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it.each([
-        { outcome: 'clears the refusal when the refused input moves', anotherWaiting: false, laterRefusal: false },
-        { outcome: 'shows a later refusal in the old Session', anotherWaiting: false, laterRefusal: true },
-        { outcome: 'keeps the refusal while another input waits', anotherWaiting: true, laterRefusal: false },
-        { outcome: 'keeps the refusal while another refused input can still move', anotherWaiting: 'refused', laterRefusal: false },
-    ])('$outcome', async ({ anotherWaiting, laterRefusal }) => {
+        { scenario: 'continued', outcome: 'hides the old refusal after the continuation is saved', offer: false },
+        { scenario: 'forked', outcome: 'keeps the refusal after an ordinary replay fork', offer: true },
+        { scenario: 'later-refusal', outcome: 'shows a later refusal in the old Session', offer: false },
+        { scenario: 'queued-input', outcome: 'keeps the refusal while another input waits with a saved continuation', offer: true },
+        { scenario: 'discarded-refusal', outcome: 'keeps the refusal while another input can still move with a saved continuation', offer: true },
+    ])('$outcome', async ({ scenario, offer }) => {
+        const continuation = scenario !== 'forked';
+        const childId = `child-${scenario}`;
+        updateSession({ active: false, activeAt: 300, seq: 2, lastRuntimeIssue: conversationGone, pendingActivationAuthorization: null });
+        const action = 'session-start-failure-continue-with-history';
+        const first = await renderSessionView();
+        try {
+            await first.pressByTestIdAsync(action);
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })));
+        } finally { await first.unmount(); }
+
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const draftId = routerPushSpy.mock.calls.at(-1)![0].params.draftId;
+        const source = readNewSessionDraftFromRepository({ scope: scope(), draftId })?.continuedSession?.sourceContext;
+        expect(source).toMatchObject({ sourceSessionId: 's1', continuation: true });
+
+        // Closing the authoring form before Send leaves the source available to continue.
+        const returned = await renderSessionView();
+        try {
+            expect(returned.findByTestId(action)).not.toBeNull();
+
+            // The Home publishes the child created by Send. No waiting input moved from the source transcript.
+            const child = createSessionFixture({ id: childId, createdAt: 400, metadata: {
+                path: '/tmp/target', host: 'tester.local', machineId: 'm-target', flavor: 'codex',
+                forkV1: { v: 1, parentSessionId: source!.sourceSessionId, parentCutoffSeqInclusive: 2,
+                    createdAtMs: 400, strategy: 'replay', ...(continuation ? { continuation: source!.continuation } : {}) },
+            } });
+            guestResumeHttp = { machine: ownerMachineRow('m-target'), request: async input =>
+                new URL(String(input)).pathname === `/v2/sessions/${childId}`
+                    ? Response.json(createPlainSessionByIdResponseFixture(child)) : null };
+            const { sync } = await import('@/sync/sync');
+            await act(async () => {
+                await sync.ensureSessionVisibleForMessageRoute(childId, { serverId: runtime.serverId, hydrateMessages: false });
+                if (scenario === 'queued-input' || scenario === 'discarded-refusal') {
+                    const waiting = durablePendingRow('still-waiting', 'enqueue');
+                    storage.getState().applyPendingSnapshot('s1', {
+                        messages: scenario === 'queued-input' ? [waiting] : [],
+                        discarded: scenario === 'discarded-refusal' ? [{
+                            ...waiting, discardedAt: 402, discardedReason: 'resume_failed',
+                            pendingFailure: { code: 'resume_failed', errorDetail: { kind: 'launch_error', code: conversationGone.code } },
+                        }] : [],
+                    });
+                }
+            });
+            expect(storage.getState().sessionListRowsByServerId[runtime.serverId]?.[childId]?.forkV1).toMatchObject({
+                parentSessionId: 's1', ...(continuation ? { continuation: true } : {}),
+            });
+            expect.soft(returned.findByTestId(action) !== null).toBe(offer);
+            if (scenario === 'later-refusal') {
+                await act(async () => updateSession({ lastRuntimeIssue: { ...conversationGone, occurredAt: 401 } }));
+                expect.soft(returned.findByTestId(action)).not.toBeNull();
+            }
+        } finally { await returned.unmount(); }
+
+        const reopened = await renderSessionView();
+        try {
+            expect(reopened.findByTestId(action) !== null).toBe(offer || scenario === 'later-refusal');
+        } finally {
+            await reopened.unmount();
+            storage.getState().deleteSession(childId, runtime.serverId);
+        }
+    });
+
+    it.each([
+        { outcome: 'keeps the offer when the input moves before a Session is created', anotherWaiting: false },
+        { outcome: 'keeps the refusal while another input waits', anotherWaiting: true },
+        { outcome: 'keeps the refusal while another refused input can still move', anotherWaiting: 'refused' },
+    ])('$outcome', async ({ anotherWaiting }) => {
         updateSession({ active: false, activeAt: 300, lastRuntimeIssue: conversationGone, pendingActivationAuthorization: null });
         const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
         const { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } =
@@ -910,25 +978,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 }]);
             });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.sourceContext.movedAway'));
-            if (anotherWaiting) {
-                expect(screen.findByTestId('session-start-failure-continue-with-history')).not.toBeNull();
-                return;
-            }
-            expect(screen.findByTestId('session-start-failure') === null).toBe(true);
-            expect(screen.findByTestId('session-start-failure-continue-with-history')).toBeNull();
-
-            if (laterRefusal) {
-                const later = normalizeRawMessage('later-question', 'later-question', 400, {
-                    role: 'user', content: { type: 'text', text: 'Question refused later' },
-                }, { seq: 2 });
-                if (!later) throw new Error('Expected the later question to normalize');
-                await act(async () => {
-                    storage.getState().applyMessages('s1', [later]);
-                    updateSession({ lastRuntimeIssue: { ...conversationGone, occurredAt: 401 } });
-                });
-                expect(screen.findByTestId('session-start-failure')).not.toBeNull();
-                expect(screen.findByTestId('session-start-failure-continue-with-history')).not.toBeNull();
-                expect(screen.getTextContent()).toContain('session.sourceContext.movedAway');
+            expect(screen.findByTestId('session-start-failure-continue-with-history')).not.toBeNull();
+            if (!anotherWaiting) {
+                routerPushSpy.mockClear();
+                await screen.pressByTestIdAsync('session-start-failure-continue-with-history');
+                await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })));
             }
         } finally { await screen.unmount(); }
     });

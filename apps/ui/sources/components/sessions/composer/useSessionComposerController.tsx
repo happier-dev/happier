@@ -51,8 +51,6 @@ import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type Permission
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
 import { isRetainedContinuationRefusal, readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
-import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
-import { findLatestUserTextMessage } from '@/sync/domains/messages/latestUserTextMessage';
 import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, readQueuedInputDeliverable, resolvePendingMessageContentPresentation, resolvePendingMessageEditMode } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
@@ -6886,20 +6884,18 @@ export function useSessionComposerController({
             });
             // The catalog can bring the name of the person who shares the Session's model.
         }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session, teamCredentialCatalog.resources]);
-        const canReadMovedInput = startFailureCandidate?.continuesWithHistory === true
-            && transcriptSource.kind === 'app' && pendingMessagesLoaded === true && !pendingReadState && pendingMessages.length === 0;
-        const refusedInputMoved = useStorage((state) => {
-            if (!canReadMovedInput) return false;
-            const transcript = state.sessionMessages[sessionId];
-            if (!transcript) return false;
-            const newestInput = findLatestUserTextMessage(transcript.messageIdsOldestFirst, transcript.messagesById);
-            // The move answers only this latest input. An input still in Home custody can need Continue.
-            return newestInput?.notDelivered?.reason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1
-                && !state.sessionPending[sessionId]?.discarded.some(message =>
-                    isPendingMessageForRecipient(message, undefined) && isRetainedContinuationRefusal(message)
-                    && isPendingOutboxProjectionVisible(message, sessionAccountScope));
-        }, canReadMovedInput ? { sessionMessages: [sessionId], sessionPending: [sessionId] } : {});
-        const startFailureNotice = refusedInputMoved ? null : startFailureCandidate;
+        const continuationIssueAt = startFailureCandidate?.continuesWithHistory === true
+            && transcriptSource.kind === 'app' && pendingMessagesLoaded === true && !pendingReadState && pendingMessages.length === 0
+            ? startFailureCandidate.issue.occurredAt : null;
+        const refusalWasContinued = useStorage((state) => {
+            if (continuationIssueAt === null) return false;
+            if (state.sessionPending[sessionId]?.discarded.some(message =>
+                isPendingMessageForRecipient(message, undefined) && isRetainedContinuationRefusal(message)
+                && isPendingOutboxProjectionVisible(message, sessionAccountScope))) return false;
+            return Object.values(state.sessionListRowsByServerId[sessionRouteServerId] ?? {}).some(row =>
+                row.forkV1?.continuation === true && row.forkV1.parentSessionId === sessionId && row.createdAt > continuationIssueAt);
+        }, continuationIssueAt === null ? {} : { sessionListRowsByServerId: [sessionRouteServerId], sessionPending: [sessionId] });
+        const startFailureNotice = refusalWasContinued ? null : startFailureCandidate;
         // The account the person chose after the refusal; the Session's own sign-in has no name here.
         const startFailureChosenAccount = startFailureNotice
             && typeof ownerMetadata?.connectedServicesUpdatedAt === 'number'
