@@ -200,7 +200,7 @@ export type DesignEditorMountInput = Readonly<{
   executeAction: ExecuteAction;
   initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction' | 'readComposer' | 'applyComposer'>
-    & Partial<Pick<PluginUiHostApi, 'readSession' | 'watchSession' | 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
+    & Partial<Pick<PluginUiHostApi, 'readSession' | 'watchSession' | 'watchResource' | 'readResource' | 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   waitForMarkupApproval?: WaitForDesignMarkupApproval;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraft?: DesignSocialDraft;
@@ -5048,10 +5048,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const builtRef = artifact?.ref ?? builtHistory?.ref;
   if (builtRef && !input.frozenPreview && input.chrome !== 'details') {
     const builtHost = input.hostApi;
+    const buildHistory = { hostRead: 'artifact.get', input: { artifactId: builtRef.artifactId, includeDesignBuilds: true } } as const;
+    const watchBuildHistory = builtHost?.watchResource && builtHost.readResource ? builtHost : undefined;
     const answered = canEdit && (!input.readOnly || input.repoHistoryOnly) ? artifact : undefined;
     const source = builtSource = createDesignBuiltSource({
       actions: designBuiltActions(input.executeAction, builtRef, {
         mayDelete: input.mayDeleteBuilt === true, mayAnswer: answered !== undefined,
+        ...(watchBuildHistory ? { async readList(signal) {
+          const { bytes } = await watchBuildHistory.readResource!(buildHistory, { signal });
+          return JSON.parse(new TextDecoder().decode(bytes));
+        } } : {}),
         ...(answered && canWrite() ? { ask: askBuilder } : {}),
         ...(answered ? { comment: {
           revision: () => answered.revision, posted: readChangedDiscussions,
@@ -5078,10 +5084,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         open(id) { void builtHost.openSideChat({ kind: 'existing', serverId: builtRef.serverId, sessionId: id }, { signal: observationSignal }).catch(() => {}); },
       } } : {}),
     });
-    // A Home that keeps no builds leaves the editor as it is.
     const refreshBuilt = () => { void source.refresh().catch(() => {}); };
-    refreshBuilt();
-    listenOnEditorWindow('focus', refreshBuilt);
+    if (watchBuildHistory) {
+      // The admitted watch reads its baseline and keeps it available for our read.
+      void watchBuildHistory.watchResource!(buildHistory, event => {
+        if (event.kind === 'invalidated') refreshBuilt();
+      }, { signal: observationSignal }).then(refreshBuilt, () => {});
+    } else refreshBuilt();
   }
   if (input.initialLayerLock) {
     const { frameId, layerId, lock } = input.initialLayerLock;

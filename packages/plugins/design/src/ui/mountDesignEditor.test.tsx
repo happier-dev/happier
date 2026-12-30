@@ -4620,9 +4620,27 @@ describe('Studio tools on a brand-new Work', () => {
         const frameId = Object.keys(work.frames)[0]!;
         const stored = () => ({ blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900 });
         const built: unknown[] = [];
+        const readSession = vi.fn(async () => null);
+        const watchSession = vi.fn(async () => ({ dispose() {} }));
+        const previous = [2, 1].map(number => ({ number, createdAt: number, bytes: 10,
+            author: { kind: 'agent', accountId: 'owner', sessionId: `build-${number}` } }));
+        let listed = previous;
+        let changeSavedBuilds: (() => void) | undefined;
+        const summary = () => ({
+            bytes: new TextEncoder().encode(JSON.stringify({ builds: listed.map(({ number, createdAt, bytes }) => ({ number, createdAt, bytes })) })),
+            contentType: 'application/json', digest: 'sha256:test',
+        });
+        const readResource = vi.fn(async () => summary());
+        const watchResource = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['watchResource']>(async (resource, changed) => {
+            if (typeof resource === 'object' && 'hostRead' in resource && resource.hostRead === 'artifact.get'
+                && 'includeDesignBuilds' in resource.input) {
+                changeSavedBuilds = () => changed({ version: 1, subscriptionId: 'builds', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}` });
+            }
+            return { dispose() {}, subscriptionId: 'builds' };
+        });
         const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
-            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: Date.now(), bytes: 20 }, { number: 1, createdAt: 1, bytes: 10 }] };
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: listed };
             if (id !== DESIGN_ACTION_IDS.builtRead) return {};
             built.push(input.picture ?? input.number);
             if (input.picture) return { picture: { data: 'AA==', mime: 'image/png' } };
@@ -4636,16 +4654,28 @@ describe('Studio tools on a brand-new Work', () => {
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Mug', work, canEdit: true };
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            hostApi: { publishCurrentUiContext() {}, readSession, watchSession, readResource, watchResource } as never,
             selfAccountId: 'me', opened, reopen: async () => opened, onStatus() {} }); });
         const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
         await settle();
-        expect(built).toEqual([]);
-        await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent === 'Built 2')!.click());
+        expect.soft(built).toEqual([]);
+        expect.soft({
+            fullLists: executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.builtList).length,
+            sessionReads: readSession.mock.calls.length, sessionWatches: watchSession.mock.calls.length,
+            buildSummaryWatches: watchResource.mock.calls.length, buildSummaryReads: readResource.mock.calls.length,
+        }).toEqual({ fullLists: 0, sessionReads: 0, sessionWatches: 0, buildSummaryWatches: 1, buildSummaryReads: 1 });
+        listed = [{ number: 3, createdAt: 3, bytes: 10, author: { kind: 'agent', accountId: 'owner', sessionId: 'build-3' } }, ...previous];
+        await act(async () => { changeSavedBuilds?.(); });
         await settle();
-        const page = host.querySelector('section[aria-label="Built 2"]')!;
+        const versions = [...host.querySelectorAll('button')].map(button => button.textContent);
+        expect.soft(versions).toContain('Built 3');
+        expect.soft(readResource).toHaveBeenCalledTimes(2);
+        await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent === 'Built 3')!.click());
+        await settle();
+        const page = host.querySelector(`section[aria-label="Built 3"]`)!;
         expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is left');
         expect(page.textContent).toContain('The shop has a fifth colour');
-        expect(built).toEqual([2, { viewId: 'desktop', kind: 'reference' }, { viewId: 'desktop', kind: 'built' }]);
+        expect(built).toEqual([3, { viewId: 'desktop', kind: 'reference' }, { viewId: 'desktop', kind: 'built' }]);
     });
 
     it('opens the historical Built breakpoint and uses the edited breakpoint only for today’s design', async () => {

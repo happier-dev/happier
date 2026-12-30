@@ -3493,6 +3493,11 @@ Artifact bytes and grants. See the
 [Source storage disclosure](encryption-account.md#project-source-metadata-03-development).
 
 ### Artifacts
+- In 0.3 development, `GET /v1/artifacts/:id/design-builds/summaries` returns the
+  accessible Design's saved Build numbers, creation times, and stored byte counts.
+  The canvas picks a Build from this list and requests its manifest and visible
+  pictures when opened. The summary uses the same access and byte accounting as
+  the full inventory. It is available for plaintext and encrypted Designs.
 - In 0.3 development, `GET /v1/artifacts/:id/revisions/:bodyVersion`
   reads one retained body through the same Artifact access and encryption
   projection as the revision inventory. A missing revision and an inaccessible

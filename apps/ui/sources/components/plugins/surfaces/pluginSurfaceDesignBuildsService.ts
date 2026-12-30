@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
-    ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+    ArtifactDesignBuildStoredV1Schema, ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -18,6 +18,13 @@ async function readBuildResponse(response: Response): Promise<unknown> {
         && typeof data.error === 'string' ? data.error : 'artifact_content_unavailable' });
 }
 
+const designBuildsPath = (artifactId: string) => `/v1/artifacts/${encodeURIComponent(artifactId)}/design-builds`;
+
+export async function readPluginSurfaceDesignBuildSummaries(account: LazyActionAccountContext, artifactId: string, signal?: AbortSignal) {
+    const response = await account.request(`${designBuildsPath(artifactId)}/summaries`, { signal }, { includeAuth: true });
+    return ArtifactDesignBuildSummariesV1Schema.parse(await readBuildResponse(response));
+}
+
 export function createPluginSurfaceDesignBuildsService(
     scope: AccountSettingsScope,
     signal: AbortSignal,
@@ -29,7 +36,7 @@ export function createPluginSurfaceDesignBuildsService(
         finally { account.dispose(); }
     };
     const path = (design: DesignAddress, number?: number) =>
-        `/v1/artifacts/${encodeURIComponent(design.artifactId)}/design-builds${number === undefined ? '' : `/${number}`}`;
+        `${designBuildsPath(design.artifactId)}${number === undefined ? '' : `/${number}`}`;
     const readData = async (account: LazyActionAccountContext, design: DesignAddress, number?: number, readOptions?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>) => {
         const resource = path(design, number);
         return readBuildResponse(await account.request(readOptions?.includeDecisions ? `${resource}?includeDecisions=${readOptions.includeLaterBuilds ? 'withLaterBuilds' : 'true'}` : resource,

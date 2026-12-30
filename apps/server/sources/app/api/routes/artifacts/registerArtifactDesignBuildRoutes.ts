@@ -3,10 +3,10 @@ import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactA
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactDesignBuildDecisionWriteV1Schema,
     ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
-    ArtifactDesignBuildStoredV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+    ArtifactDesignBuildStoredV1Schema, ArtifactDesignBuildSummariesV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { deleteArtifactDesignBuild } from '@/app/artifacts/artifactDesignBuildDelete';
-import { listArtifactDesignBuilds, putArtifactDesignBuildDecisions, readArtifactDesignBuild } from '@/app/artifacts/artifactDesignBuildService';
+import { listArtifactDesignBuilds, listArtifactDesignBuildSummaries, putArtifactDesignBuildDecisions, readArtifactDesignBuild } from '@/app/artifacts/artifactDesignBuildService';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '../../types';
@@ -46,6 +46,14 @@ export function registerArtifactDesignBuildRoutes(app: Fastify): void {
         preHandler, config, schema: { params, response: { 200: ArtifactDesignBuildListV1Schema, ...refusalResponses } },
     }, async (request, reply) => {
         const result = await listArtifactDesignBuilds(buildRequest(request));
+        return result.ok ? reply.send({ builds: result.builds })
+            : reply.code(statusFor(result.error)).send({ error: result.error });
+    });
+
+    app.get('/v1/artifacts/:id/design-builds/summaries', {
+        preHandler, config, schema: { params, response: { 200: ArtifactDesignBuildSummariesV1Schema, ...refusalResponses } },
+    }, async (request, reply) => {
+        const result = await listArtifactDesignBuildSummaries(buildRequest(request));
         return result.ok ? reply.send({ builds: result.builds })
             : reply.code(statusFor(result.error)).send({ error: result.error });
     });

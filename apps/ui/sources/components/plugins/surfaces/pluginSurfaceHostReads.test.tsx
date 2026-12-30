@@ -1292,6 +1292,56 @@ describe('mounted native and hosted host reads', () => {
         } finally { interrupt.abort(); native.dispose(); }
     });
 
+    it('pushes a saved Build summary while the Design revision stays the same', async () => {
+        const artifactId = 'build-history';
+        const path = `/v1/artifacts/${artifactId}/design-builds/summaries`;
+        const earlier = { number: 1, createdAt: 1, bytes: 100 };
+        const savedElsewhere = { number: 2, createdAt: 2, bytes: 110 };
+        let builds = [earlier];
+        const { controller, lifetime, native } = await mount(request => {
+            if (request.url.pathname === path) return Response.json({ builds });
+            if (request.url.pathname !== '/v1/artifacts/read') return undefined;
+            const artifact = createPlainArtifactHttpFixture({ id: artifactId, title: 'Design', isDecrypted: true,
+                headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2,
+                rawHeader: { kind: 'design_work.v1', title: 'Design' }, body: 'Private Design body' }, 'account-a');
+            return createArtifactReadBatchHttpResponse(request.body, id => id === artifactId
+                ? { ok: true, artifactId: id, artifact }
+                : { ok: false, artifactId: id, error: 'artifact_not_found', status: 404, retryable: false });
+        });
+        const frame = hosted(controller);
+        const resource = { hostRead: 'artifact.get', input: { artifactId, includeDesignBuilds: true } };
+        const requests = () => home!.requests.filter(request => request.url.pathname === path).length;
+        const events = () => frame.pushes.flatMap(value => {
+            if (!value || typeof value !== 'object' || !('payload' in value)) return [];
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.safeParse(value.payload);
+            return wire.success && wire.data.kind === 'subscription' && wire.data.subscriptionId === 'builds-watch'
+                ? [wire.data.event] : [];
+        });
+        try {
+            await frame.send({ kind: 'negotiate', apiRange: '*' });
+            expect((await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'builds-watch',
+                subscriptionId: 'builds-watch', payload: { resource } })).payload).toMatchObject({ kind: 'result' });
+            const read = async () => {
+                const { payload } = await frame.send({ kind: 'request', method: 'readResource', requestId: 'builds-read', payload: { resource } });
+                expect(payload).toMatchObject({ kind: 'result' });
+                return JSON.parse(new TextDecoder().decode(decodeBase64((payload as { result: { bytesBase64: string } }).result.bytesBase64)));
+            };
+            expect(await read()).toEqual({ builds: [earlier] });
+            expect(requests()).toBe(1);
+            publishHomeAccountChange(lifetime.scope.serverId, ['unrelated'], { changeKinds: ['artifact'] });
+            await flushHookEffects();
+            expect(events()).toEqual([]);
+            expect(requests()).toBe(1);
+            builds = [savedElsewhere, earlier];
+            publishHomeAccountChange(lifetime.scope.serverId, [artifactId], { changeKinds: ['artifact'] });
+            await expect.poll(events).toMatchObject([{ kind: 'invalidated' }]);
+            expect(await read()).toEqual({ builds: [savedElsewhere, earlier] });
+            await flushHookEffects();
+            expect(events()).toHaveLength(1);
+            expect(requests()).toBe(2);
+        } finally { frame.dispose(); native.dispose(); }
+    });
+
     it('observes authoritative Artifact revisions without disclosing inaccessible Artifacts', async () => {
         const artifactId = 'shared-design-system';
         let bodyVersion = 2;

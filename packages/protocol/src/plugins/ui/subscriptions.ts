@@ -38,10 +38,13 @@ export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.
   input: PluginUiJsonValueV1Schema,
 }), z.strictObject({
   hostRead: z.literal('artifact.get'),
-  input: z.strictObject({
+  input: z.union([z.strictObject({
     artifactId: ArtifactActionInputSchemasV1['artifact.get'].shape.artifactId,
     includeContentAvailability: z.optional(z.literal(true)),
-  }),
+  }), z.strictObject({
+    artifactId: ArtifactActionInputSchemasV1['artifact.get'].shape.artifactId,
+    includeDesignBuilds: z.literal(true),
+  })]),
 }), z.strictObject({
   // The App observes this exact receipt in the originating plugin's Home and Account.
   hostRead: z.literal('approval.result'),

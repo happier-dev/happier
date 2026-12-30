@@ -73,6 +73,11 @@ const storedBuild = {
   bytes: z.number().check(z.int(), z.nonnegative()),
 };
 
+export const ArtifactDesignBuildSummariesV1Schema = lazyZodSchema(() => z.strictObject({
+  builds: z.array(z.strictObject(storedBuild)),
+}));
+export type ArtifactDesignBuildSummaryV1 = z.infer<typeof ArtifactDesignBuildSummariesV1Schema>['builds'][number];
+
 export const ArtifactDesignBuildStoredV1Schema = lazyZodSchema(() => z.strictObject({
   ...storedBuild, manifest: StoredJsonContentEnvelopeSchema,
   decisionSnapshot: z.optional(z.strictObject({

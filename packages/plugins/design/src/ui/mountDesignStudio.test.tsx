@@ -36,6 +36,7 @@ import {
   encodeDesignPackageV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { designRepoBuildArtifactId } from '../artifacts/designRepoBuildSource.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
@@ -127,6 +128,14 @@ function checkoutEnvironment(checkout: NonNullable<Awaited<ReturnType<typeof ope
         retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()), open: async () => checkout });
     },
   };
+}
+
+function emptyBuiltSummary() {
+  return vi.fn<PluginUiHostApi['readResource']>(async () => ({
+    contentType: 'application/json',
+    digest: 'sha256:example',
+    bytes: new TextEncoder().encode(JSON.stringify({ builds: [] })),
+  }));
 }
 
 async function mountStudio(scenario: StudioScenario = {}) {
@@ -1049,7 +1058,8 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   const persistedDrafts: unknown[] = [];
   let draftUploadHandle: string | undefined;
   let reads = 0;
-  const studio = await mountStudio({ subPath: REPO_PATH, artifactUpload: {
+  const readResource = emptyBuiltSummary();
+  const studio = await mountStudio({ subPath: REPO_PATH, readResource, watchResource: async () => ({ dispose() {} }), artifactUpload: {
     stage(operation) {
       const [input] = operation.arguments;
       expect(input.mime).toBe(DESIGN_PACKAGE_MIME_V1);
@@ -1094,7 +1104,10 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(studio.root.querySelector('#work')?.textContent).toContain('Pricing from Git');
   expect(studio.root.querySelector('#work [aria-label="Comments"]')).toBeNull();
   expect(studio.root.querySelector('#work')?.textContent).not.toContain('History');
-  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read, DESIGN_ACTION_IDS.builtList]);
+  await vi.waitFor(() => expect(readResource.mock.calls.map(([resource]) => resource)).toEqual([
+    { hostRead: 'artifact.get', input: { artifactId: designRepoBuildArtifactId('person', REPO), includeDesignBuilds: true } },
+  ]));
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read]);
 
   await setRepoHeadline(studio.root, 'Edit one');
   await setRepoHeadline(studio.root, 'Edit two');
@@ -3006,15 +3019,20 @@ it.each(['Back result', 'Back failure', 'checkout picker failure', 'checkout rou
 
 it.each(['project', 'session'] as const)('opens the exact File Tree manifest in the %s Studio destination', async owner => {
   const { workspaceId, machineId, path } = REPO;
-  const studio = await mountStudio({ fileViewer: { owner, checkout: { workspaceId, machineId, path } }, async workAction(id, value) {
-    if (id === DESIGN_ACTION_IDS.builtList) return { builds: [] };
-    expect(id).toBe(DESIGN_ACTION_IDS.read);
-    expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
-    return repoOpen(repoWork('File Tree work', 91), '9');
-  } });
+  const readResource = emptyBuiltSummary();
+  const studio = await mountStudio({ fileViewer: { owner, checkout: { workspaceId, machineId, path } },
+    readResource, watchResource: async () => ({ dispose() {} }),
+    async workAction(id, value) {
+      expect(id).toBe(DESIGN_ACTION_IDS.read);
+      expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
+      return repoOpen(repoWork('File Tree work', 91), '9');
+    },
+  });
   expect(repoHeadline(studio.root).textContent).toBe('File Tree work');
-  // One read of the design, one of what was built of it.
-  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read, DESIGN_ACTION_IDS.builtList]);
+  await vi.waitFor(() => expect(readResource.mock.calls.map(([resource]) => resource)).toEqual([
+    { hostRead: 'artifact.get', input: { artifactId: designRepoBuildArtifactId('person', REPO), includeDesignBuilds: true } },
+  ]));
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read]);
 });
 
 it.each(['project', 'session'] as const)('reopens an alternate checkout from the %s File Tree in the Studio page', async owner => {

@@ -123,6 +123,13 @@ it('refuses widening before writes and returns typed states when the owner saves
         const { number, createdAt, bytes: buildBytes } = retained.json();
         expect.soft(ArtifactDesignBuildStoredV1Schema.safeParse({ number, createdAt, bytes: buildBytes, deleted: true }).success).toBe(false);
 
+        const summary = await app.inject({ url: `${url}/summaries` });
+        expect(summary.statusCode, summary.body).toBe(200);
+        expect.soft(summary.json()).toEqual({ builds: [{ number, createdAt, bytes: buildBytes }] });
+        actionAccountId = reader.id;
+        expect((await app.inject({ url: `${url}/summaries` })).statusCode).toBe(404);
+        actionAccountId = owner.id;
+
         const deleted = await app.inject({ method: 'DELETE', url: `${url}/1` });
         expect(deleted.statusCode, deleted.body).toBe(200);
         const reopened = await app.inject({ url: `${url}/1` });
@@ -239,6 +246,15 @@ it.each(['plain', 'e2ee'] as const)('binds a %s signed Build upload to the Desig
         const created = await append(designId, blobIds);
         expect(created.statusCode, created.body).toBe(200);
         expect(created.json()).toEqual({ number: 1 });
+        const designBuilds = `/v1/artifacts/${designId}/design-builds`;
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}` };
+        const opened = await app.inject({ url: `${designBuilds}/1`, headers });
+        expect(opened.statusCode, opened.body).toBe(200);
+        const { number, createdAt, bytes: buildBytes } = opened.json();
+        const summarized = await app.inject({ url: `${designBuilds}/summaries`, headers });
+        expect(summarized.statusCode, summarized.body).toBe(200);
+        expect(summarized.json()).toEqual({ builds: [{ number, createdAt, bytes: buildBytes }] });
         const replay = await append(designId, blobIds);
         expect(replay.statusCode, replay.body).toBe(200);
         expect(replay.json()).toEqual({ number: 1 });

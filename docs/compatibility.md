@@ -15064,6 +15064,12 @@ Run activity. Use matching builds for live detached transcript refresh.
 Lifecycle notifications and authorized Run Details reads on open and reload
 keep their existing shape and behavior.
 
+In unreleased 0.3, the hosted Design canvas observes `artifact.get` with
+`includeDesignBuilds: true`. The App admits the same Artifact and follows the
+existing Account Artifact feed. This projection reads the Home's Build summary
+route and requires a matching App, Design bundle, and Home. The existing
+Artifact revision observation and full Build list retain their wire shapes.
+
 In unreleased 0.3, a host Composer attachment resolver can return an optional
 `instruction` alongside reference data. Only the host resolver and dispatch
 preparation supply the instruction. The prompt renderer keeps it separate from

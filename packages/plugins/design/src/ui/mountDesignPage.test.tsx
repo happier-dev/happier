@@ -1163,16 +1163,20 @@ it('goes from a repository Design to what was built of it, and back', async () =
     const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: { 'frames/pricing.html': 'b'.repeat(64) } };
     const openSurface = vi.fn(async (..._args: Parameters<PluginUiHostApi['openSurface']>) => ({}) as never);
     const replacePageLocation = vi.fn(async (subPath: string) => ({ subPath }));
-    const listed: JsonValue[] = [];
+    const listed: Parameters<PluginUiHostApi['readResource']>[0][] = [];
     const historyId = designRepoBuildArtifactId('owner', ref);
     const hostApi = {
         openSurface, replacePageLocation,
         async watchResource() { return { dispose() {} }; },
-        async executeAction(id: string, input: JsonValue) {
+        async readResource(resource: Parameters<PluginUiHostApi['readResource']>[0]) {
+            listed.push(resource);
+            return { contentType: 'application/json', digest: 'sha256:example',
+                bytes: new TextEncoder().encode(JSON.stringify({ builds: [{ number: 2, createdAt: 1, bytes: 10 }] })) };
+        },
+        async executeAction(id: string) {
             if (id === DESIGN_ACTION_IDS.read) return { ref, title: 'Pricing', work, repoSaveBasis, header: { kind: work.kind, title: 'Pricing' }, diagnostics: [], breakpoints: [1440] };
             if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: historyId, header: { ...artifact.header, repoBuildSource: { ref, snapshotHash: 'c'.repeat(64) } } } };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === DESIGN_ACTION_IDS.builtList) { listed.push(input); return { builds: [{ number: 2, createdAt: 1, bytes: 10 }] }; }
             if (id === 'discussion.list') return discussions;
             throw new Error(id);
         },
@@ -1180,7 +1184,7 @@ it('goes from a repository Design to what was built of it, and back', async () =
     const button = (label: string, page = root) => [...page.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
     await act(() => mountDesignPageFixture({ ...context, subPath: `repo-work/ws/desktop/${ref.path}`, launchInput: undefined, hostApi }));
     await vi.waitFor(() => expect(button('Built 2')).toBeDefined());
-    expect(listed[0]).toMatchObject({ designArtifactRef: { serverId: 'home', artifactId: historyId } });
+    expect(listed).toEqual([{ hostRead: 'artifact.get', input: { artifactId: historyId, includeDesignBuilds: true } }]);
     await act(async () => button('Built 2')!.click());
     expect(openSurface).toHaveBeenCalledWith(DESIGN_STUDIO_ID, { built: { number: 2 } }, expect.objectContaining({ subPath: `work/${historyId}` }));
     expect(button('Design')?.getAttribute('aria-pressed') ?? button('Design')?.getAttribute('aria-checked') ?? button('Design')?.getAttribute('aria-selected')).toBe('true');
@@ -1374,8 +1378,8 @@ it('reads preferences during a packaged Work transfer and reads its Project and 
     });
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
     expect(transfers).toBe(1);
-    expect(calls).toHaveLength(5);
-    expect(calls).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list', DESIGN_ACTION_IDS.builtList]));
+    expect(calls).toHaveLength(4);
+    expect(calls).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list']));
     expect(beforeTransferSettled).toHaveLength(3);
     expect(beforeTransferSettled).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'discussion.list']));
 });

@@ -92,6 +92,7 @@ type BuiltDiscussion = NonNullable<Awaited<ReturnType<typeof readDesignCanvasDis
 
 export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref'], may: Readonly<{
     mayDelete: boolean; mayAnswer: boolean;
+    readList?: (signal: AbortSignal) => Promise<unknown>;
     ask?: (request: SavedDesignBuildRequest) => Promise<string | undefined>;
     comment?: Readonly<{ revision: () => ArtifactRevisionV1; posted: () => Promise<void>; cleared: (id: string, cleared: boolean) => void }>;
 }>): DesignBuiltActions {
@@ -103,7 +104,9 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
     };
     const designArtifactRef = { kind: 'artifact' as const, serverId: ref.serverId, artifactId: ref.artifactId };
     return {
-        list: async (signal) => ListedSchema.parse(await execute(DESIGN_ACTION_IDS.builtList, { designArtifactRef }, { signal })).builds,
+        list: async (signal) => ListedSchema.parse(await (may.readList
+            ? may.readList(signal)
+            : execute(DESIGN_ACTION_IDS.builtList, { designArtifactRef }, { signal }))).builds,
         read: async (number, signal) => {
             const { manifest, ...said } = ReadSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number }, { signal }));
             return { ...manifest, ...said };

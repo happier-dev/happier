@@ -1,5 +1,5 @@
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { DesignBuildDecisionsV1Schema, type ArtifactDesignBuildStoredV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { DesignBuildDecisionsV1Schema, type ArtifactDesignBuildStoredV1, type ArtifactDesignBuildSummaryV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -159,10 +159,11 @@ export async function appendArtifactDesignBuild(input: BuildAppend,
     }
 }
 
-const buildProjection = { number: true, createdAt: true, deletedAt: true, manifest: true, blobIds: true, storedSizeBytes: true } as const;
-type BuildRow = Readonly<{ number: number; createdAt: Date; deletedAt: Date | null; manifest: Uint8Array; blobIds: unknown; storedSizeBytes: bigint }>;
+const buildSummaryProjection = { number: true, createdAt: true, blobIds: true, storedSizeBytes: true } as const;
+const buildProjection = { ...buildSummaryProjection, deletedAt: true, manifest: true } as const;
+type BuildSummaryRow = Readonly<{ number: number; createdAt: Date; blobIds: unknown; storedSizeBytes: bigint }>;
 
-async function projectBuildsInTx(tx: Tx, artifact: ArtifactListItemForCaller, rows: readonly BuildRow[]) {
+async function projectBuildSummariesInTx(tx: Tx, artifact: ArtifactListItemForCaller, rows: readonly BuildSummaryRow[]) {
     const ids = [...addArtifactDesignBuildBlobIds(new Set<string>(), rows)];
     const sizes = new Map<string, bigint>();
     for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
@@ -170,21 +171,41 @@ async function projectBuildsInTx(tx: Tx, artifact: ArtifactListItemForCaller, ro
             select: { id: true, storedSizeBytes: true } });
         for (const blob of blobs) sizes.set(blob.id, blob.storedSizeBytes);
     }
-    const builds: ArtifactDesignBuildStoredV1[] = [];
+    const builds: ArtifactDesignBuildSummaryV1[] = [];
     for (const row of rows) {
-        if (row.deletedAt) continue;
-        const manifest = openArtifactDesignBuildManifest({ owner: artifact.owner, artifactId: artifact.id, number: row.number,
-            mode: artifact.encryptionMode, content: row.manifest });
-        if (!manifest) return unavailable;
         let bytes = row.storedSizeBytes;
         for (const id of addArtifactDesignBuildBlobIds(new Set<string>(), [row])) {
             const size = sizes.get(id);
             if (size === undefined) return unavailable;
             bytes += size;
         }
-        builds.push({ number: row.number, manifest, bytes: Number(bytes), createdAt: row.createdAt.getTime() });
+        builds.push({ number: row.number, bytes: Number(bytes), createdAt: row.createdAt.getTime() });
     }
     return { ok: true as const, builds };
+}
+
+async function projectBuildsInTx(tx: Tx, artifact: ArtifactListItemForCaller, rows: readonly (BuildSummaryRow & Readonly<{ manifest: Uint8Array }>)[]) {
+    const summaries = await projectBuildSummariesInTx(tx, artifact, rows);
+    if (!summaries.ok) return summaries;
+    const builds: ArtifactDesignBuildStoredV1[] = [];
+    for (const [index, row] of rows.entries()) {
+        const manifest = openArtifactDesignBuildManifest({ owner: artifact.owner, artifactId: artifact.id, number: row.number,
+            mode: artifact.encryptionMode, content: row.manifest });
+        if (!manifest) return unavailable;
+        builds.push({ ...summaries.builds[index]!, manifest });
+    }
+    return { ok: true as const, builds };
+}
+
+/** The live Design canvas only needs the version picker facts. */
+export async function listArtifactDesignBuildSummaries(input: BuildRequest) {
+    return inReadSnapshot(async tx => {
+        const admitted = await admitDesignInTx(tx, input);
+        if (!admitted.ok) return admitted;
+        const rows = await tx.artifactDesignBuild.findMany({ where: { artifactId: input.artifactId, deletedAt: null },
+            orderBy: { number: 'desc' }, select: buildSummaryProjection });
+        return projectBuildSummariesInTx(tx, admitted.artifact, rows);
+    });
 }
 
 export async function listArtifactDesignBuilds(input: BuildRequest) {
