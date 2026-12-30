@@ -3,7 +3,7 @@ import { DiscussionCommentItemModeV1Schema } from './artifactCommentRecipientsV1
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentRemovedV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
 export { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema } from './attachments.js';
 export type { DiscussionAttachmentReadInputV1, DiscussionAttachmentReadResultV1 } from './attachments.js';
-import { DiscussionSettingsV1Schema, DiscussionSettingsNegotiatedResponseV1Schema } from './settings.js';
+import { DiscussionSettingsReadV1Schema, DiscussionSettingsNegotiatedResponseV1Schema } from './settings.js';
 import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStartResultV1Schema } from './secondOpinionActions.js';
 import { z } from '../zodRuntimePolicy.js';
 import { refineDiscussionAccountActor } from './accountActorConsistency.js';
@@ -127,7 +127,7 @@ export const DiscussionGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema,
 }));
 export const DiscussionSettingsSetInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...DiscussionGetInputV1Schema.shape, settings: DiscussionSettingsV1Schema,
+  ...DiscussionGetInputV1Schema.shape, settings: DiscussionSettingsReadV1Schema,
 }));
 export type DiscussionGetInputV1 = z.infer<typeof DiscussionGetInputV1Schema>;
 const DiscussionParticipantsListInputV1Schema = lazyZodSchema(() => z.extend(DiscussionGetInputV1Schema, {
@@ -399,6 +399,7 @@ export const DiscussionPostResultV1Schema = lazyZodSchema(() => z.strictObject({
   encryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
   messageSeq: z.number().check(z.int(), z.minimum(1)),
   defaultResponderUnavailable: DiscussionPostDefaultResponderResponseV1Schema.shape.defaultResponderUnavailable,
+  waitingDefaultResponderSlotId: DiscussionPostDefaultResponderResponseV1Schema.shape.waitingDefaultResponderSlotId,
 }));
 export type DiscussionPostResultV1 = z.infer<typeof DiscussionPostResultV1Schema>;
 

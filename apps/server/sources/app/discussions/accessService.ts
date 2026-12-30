@@ -4,7 +4,7 @@ export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasur
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { projectDiscussionAudiencePreviewInTx } from './reviewedAudience';
 import { isDeepStrictEqual } from "node:util";
-import { DiscussionReservedParticipantLaunchV1Schema, modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1,
+import { isDiscussionCrewParticipantLaunch, DiscussionReservedParticipantLaunchV1Schema, modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1,
     type DiscussionReservedParticipantLaunchV1 } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -508,21 +508,31 @@ export async function removeDiscussionParticipantInTx(tx: Tx, input: DiscussionA
 }
 
 /** Human membership remains the grant roster; executable participants expose their actual Session identity. */
-export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput & { includeAudience?: boolean; reviewedAudience?: string }):
+export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput & { includeAudience?: boolean; reviewedAudience?: string; includeInviters?: boolean }):
     Promise<DiscussionResult<DiscussionParticipantsListResponseV1>> {
     const context = await readDiscussionRosterContextInTx(tx, input, input.includeAudience);
     if (!context) return discussionFailure("discussion_not_found");
     const grants = await projectDiscussionGrantsInTx(tx, input, context);
-    const rows = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null }, orderBy: { participantSlotId: "asc" } });
+    const rows = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null },
+        // In the order they were invited, as everywhere the participants are listed.
+        orderBy: [{ createdAt: "asc" }, { participantSlotId: "asc" }] });
     const participants: DiscussionParticipantsListResponseV1["participants"] = [];
+    const attributable = input.includeInviters
+        ? new Set([input.actorAccountId, ...(context.audienceAccountIds ?? []), ...(grants.accountActors ?? []).map(actor => actor.accountId)])
+        : null;
     for (const row of rows) {
         if (row.modelLaunch != null) {
             const projected = projectModelParticipant(row);
             if (!projected.ok) return projected;
+            const participant = row.createdByAccountId && attributable?.has(row.createdByAccountId) ? {
+                ...projected.value,
+                invitedByAccountId: row.createdByAccountId,
+                ...(isDiscussionCrewParticipantLaunch(projected.value.launch) ? { crewInvitation: true as const } : {}),
+            } : projected.value;
             if (row.createdByAccountId === input.actorAccountId) {
-                participants.push(projected.value);
+                participants.push(participant);
             } else {
-                const { launch, ...shared } = projected.value;
+                const { launch, ...shared } = participant;
                 participants.push({ ...shared, display: projectDiscussionModelParticipantDisplayV1(launch) });
             }
             continue;

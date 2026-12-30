@@ -17,8 +17,12 @@ import type { DiscussionCrewPickerMember, DiscussionCrewUnavailableReason } from
 
 /** A new agent chosen before its Discussion exists; the slot id stays the same when its invitation is repeated. */
 export type DraftDiscussionAgent = Readonly<{ participantSlotId: string; selection: AuthoredExecutableParticipantSelectionV1 }>;
-export type QueuedDiscussionAgent = Readonly<{ participantSlotId: string; selection: DiscussionInviteSelection; startNow?: boolean }>;
-export type DiscussionCrewInviteInput = Readonly<{ crewId: string; crewRowIds: readonly string[]; startNow: boolean }>;
+export type CrewAnswerPolicy = 'reads_only' | 'when_addressed';
+export type QueuedDiscussionAgent = Readonly<{ participantSlotId: string; selection: DiscussionInviteSelection; startNow?: boolean; answerPolicy?: CrewAnswerPolicy;
+    /** Once invited, it answers what names nobody here. */
+    defaultResponder?: true }>;
+export type DiscussionCrewInviteInput = Readonly<{ crewId: string; crewRowIds: readonly string[]; startNow: boolean;
+    answerPolicies?: Readonly<Partial<Record<string, CrewAnswerPolicy>>>; defaultResponderRowId?: string }>;
 export type DiscussionCrewInviteMemberOutcome =
     | Readonly<{ crewRowId: string; participantSlotId: string; state: 'queued' | 'invited' | 'removed' }>
     | Readonly<{ crewRowId: string; state: 'cannotAnswer'; reason: DiscussionCrewUnavailableReason }>;
@@ -70,7 +74,8 @@ function queueCrewMembers(key: string, input: DiscussionCrewInviteInput, members
         return true;
     }).map(agent => {
         const launch = readCrewDraftLaunch(agent);
-        return replace && launch?.crewId === input.crewId ? { ...agent, startNow: input.startNow } : agent;
+        return replace && launch?.crewId === input.crewId ? { ...agent, startNow: input.startNow, answerPolicy: input.answerPolicies?.[launch.crewRowId] ?? agent.answerPolicy,
+            defaultResponder: input.defaultResponderRowId === launch.crewRowId || undefined } : agent;
     });
     const invited = findInvitedCrewRows(roster, input.crewId);
     for (const crewRowId of selected) {
@@ -81,12 +86,17 @@ function queueCrewMembers(key: string, input: DiscussionCrewInviteInput, members
         else if (waiting) outcomes.push({ crewRowId, participantSlotId: waiting.participantSlotId, state: 'queued' });
         else if (member?.state === 'ready' && member.launch.crewId === input.crewId) {
             const participantSlotId = randomUUID();
-            next.push({ participantSlotId, selection: { kind: 'model', launch: member.launch }, startNow: input.startNow });
+            next.push({ participantSlotId, selection: { kind: 'model', launch: member.launch }, startNow: input.startNow, answerPolicy: input.answerPolicies?.[crewRowId],
+                ...(input.defaultResponderRowId === crewRowId ? { defaultResponder: true } : {}) });
             outcomes.push({ crewRowId, participantSlotId, state: 'queued' });
         } else outcomes.push({ crewRowId, state: 'cannotAnswer',
             reason: member?.state === 'cannotAnswer' ? member.reason : 'crew_row_unavailable' });
     }
-    write(key, next);
+    // One answers for the rest: a later choice takes the place of an earlier one still waiting here.
+    write(key, input.defaultResponderRowId === undefined ? next : next.map(({ defaultResponder, ...agent }) => {
+        const launch = readCrewDraftLaunch(agent);
+        return defaultResponder && launch?.crewId === input.crewId && launch.crewRowId === input.defaultResponderRowId ? { ...agent, defaultResponder } : agent;
+    }));
     return outcomes;
 }
 
@@ -122,7 +132,8 @@ export function carryDraftDiscussionAgents(scope: ServerAccountScope, draftId: s
  * Invites the agents chosen before creation, one after the other, through the Discussion's own invite. One that fails
  * stays first with the invite's own message and Try again; the ones after it wait for it.
  */
-export function useInviteDraftDiscussionAgents(scope: ServerAccountScope, discussionId: string | null, management: Management, ready: boolean): Readonly<{
+export function useInviteDraftDiscussionAgents(scope: ServerAccountScope, discussionId: string | null, management: Management, ready: boolean,
+    onDefaultResponderInvited?: (participantSlotId: string) => void): Readonly<{
     management: Management; inviting: boolean; queuedAgents: readonly QueueEntry[];
     inviteCrew(input: DiscussionCrewInviteInput, members: readonly DiscussionCrewPickerMember[]): ReturnType<typeof queueCrewMembers>;
 }> {
@@ -138,17 +149,21 @@ export function useInviteDraftDiscussionAgents(scope: ServerAccountScope, discus
         const agents = remembered.getState()[key] ?? NO_AGENTS;
         if (outcome.kind === 'succeeded' || outcome.kind === 'approval_request_created') {
             write(key, agents.filter(agent => agent.participantSlotId !== participantSlotId));
+            if (outcome.kind === 'succeeded' && participantSlotId && agents.some(agent => agent.participantSlotId === participantSlotId && agent.defaultResponder)) {
+                onDefaultResponderInvited?.(participantSlotId);
+            }
         } else {
             const head = agents[0];
             if (head?.participantSlotId === participantSlotId && readCrewDraftLaunch(head)) {
                 write(key, [{ ...head, blocking: projectDiscussionParticipantManagementFailure('invite', outcome) }, ...agents.slice(1)]);
             }
         }
-    }, [key]);
+    }, [key, onDefaultResponderInvited]);
     const inviteEntry = React.useCallback((entry: QueueEntry) => {
         asked.current = entry.participantSlotId;
         setInviting(true);
-        const attempt = inviteExecutable(entry.selection, { participantSlotId: entry.participantSlotId, startNow: entry.startNow });
+        const attempt = inviteExecutable(entry.selection, { participantSlotId: entry.participantSlotId, startNow: entry.startNow,
+            ...(entry.answerPolicy !== undefined ? { answerPolicy: entry.answerPolicy } : {}) });
         void attempt.then(outcome => settle(entry.participantSlotId, outcome));
         return attempt;
     }, [inviteExecutable, settle]);

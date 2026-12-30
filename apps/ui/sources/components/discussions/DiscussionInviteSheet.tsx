@@ -592,9 +592,13 @@ function DiscussionInviteSheetWithAgents(
     showWhere: false, onProject: noDraftChange,
   });
   const existing = React.useMemo(() => ({ roster: props.roster }), [props.roster]);
+  // Known by the time a Crew is chosen: its step offers the first member as default responder only where nobody is it yet.
+  const watchDefaultResponder = crews?.watchDefaultResponder;
+  React.useEffect(() => watchDefaultResponder?.(), [watchDefaultResponder]);
   const crewInvite = useDiscussionCrewInvite({ scope: props.accountLifetime.scope, query: props.controller.model.directory.query,
     enabled: props.controller.model.editable && crews !== undefined, existing,
     queuedAgents: crews?.queuedAgents ?? NO_QUEUED_AGENTS, onInvite: (invited, members) => { crews?.inviteCrew(invited, members); },
+    ...(crews?.defaultResponder === undefined ? {} : { defaultResponder: crews.defaultResponder }),
     ...(props.onCrewStep ? { onStep: props.onCrewStep } : {}) });
   const crewSection = crewInvite.section;
   // The share sheet's one list draws its agents as the shared picker's tiles, under its one search (F17).

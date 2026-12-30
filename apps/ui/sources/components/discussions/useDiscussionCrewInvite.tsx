@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
@@ -28,26 +29,32 @@ export function useDiscussionCrewInvite(input: Readonly<{
     queuedAgents: readonly QueuedDiscussionAgent[];
     /** Who is in the Discussion already; absent while it is only being made. */
     existing?: Readonly<{ roster: DiscussionParticipantRoster | null }>;
+    /** The default responder this Discussion has now (null: none); absent where this person can't set one. A draft has none. */
+    defaultResponder?: string | null;
     onInvite: (input: DiscussionCrewInviteInput, members: readonly DiscussionCrewPickerMember[]) => void;
     /** The Crew whose members stand in place of the list, for the window's header; null while the list shows. */
     onStep?: (crewName: string | null) => void;
 }>) {
     const { scope, enabled, existing, queuedAgents, onInvite, onStep, query } = input;
+    const router = useRouter();
     const [crewId, setCrewId] = React.useState<string | null>(null);
-    const { crews, members, pending, errorCode, retry, more } = useDiscussionCrewPicker({ scope, open: enabled, crewId,
+    const { crews, members, groupStartPreviews, pending, errorCode, retry, more } = useDiscussionCrewPicker({ scope, open: enabled, crewId,
         ...(existing ? { roster: existing.roster, draftAgents: queuedAgents } : {}) });
     const roles = useRoleCatalog(scope.serverId, undefined, enabled);
     const presets = useHomeAiLaunchProfileCatalog(enabled ? scope : null);
     const markId = useCrewMarkIds(roles.entries, presets.profiles);
     const roleById = React.useMemo(() => new Map(roles.entries.map(role => [role.roleId, role])), [roles.entries]);
     const drafted = React.useMemo(() => {
-        const byCrew = new Map<string, { crewRowIds: string[]; startNow: boolean }>();
+        const byCrew = new Map<string, { crewRowIds: string[]; startNow: boolean; answersByDefault: boolean;
+            answerPolicies: Partial<Record<string, QueuedDiscussionAgent['answerPolicy']>> }>();
         if (existing) return byCrew;
         for (const agent of queuedAgents) {
             const launch = readCrewDraftLaunch(agent);
             if (!launch) continue;
-            const entry = byCrew.get(launch.crewId) ?? { crewRowIds: [], startNow: agent.startNow === true };
+            const entry = byCrew.get(launch.crewId) ?? { crewRowIds: [], startNow: agent.startNow === true, answersByDefault: false, answerPolicies: {} };
             entry.crewRowIds.push(launch.crewRowId);
+            if (agent.defaultResponder) entry.answersByDefault = true;
+            if (agent.answerPolicy) entry.answerPolicies[launch.crewRowId] = agent.answerPolicy;
             byCrew.set(launch.crewId, entry);
         }
         return byCrew;
@@ -72,8 +79,12 @@ export function useDiscussionCrewInvite(input: Readonly<{
     const crewName = crew?.name ?? null;
     React.useEffect(() => { onStep?.(crewName); return () => onStep?.(null); }, [crewName, onStep]);
     const chosen = crew && drafted.get(crew.crewId);
+    const canSetDefault = !existing || input.defaultResponder !== undefined;
     const panel = crew ? <DiscussionCrewInvite key={crew.crewId} crew={crew} members={members} pending={pending} failed={errorCode !== null}
         onRetry={retry} chosen={existing ? null : chosen?.crewRowIds ?? []} startNow={chosen?.startNow}
+        answerPolicies={chosen?.answerPolicies} groupStartPreviews={groupStartPreviews}
+        {...(canSetDefault ? { defaultResponder: chosen ? chosen.answersByDefault : !input.defaultResponder && !queuedAgents.some(agent => agent.defaultResponder) } : {})}
+        onChooseComputer={() => router.push('/settings/machines')}
         onInvite={invited => { onInvite(invited, members); setCrewId(null); }} onBack={() => setCrewId(null)} /> : null;
     return { section, selectedIds, panel, crewName };
 }

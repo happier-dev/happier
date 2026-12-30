@@ -54,7 +54,7 @@ import { DiscussionComposerMount } from './DiscussionComposerMount';
 import { DiscussionComposerPluginContributions } from './DiscussionComposerPluginContributions';
 import { createMentionActionChip } from '@/components/sessions/agentInput/definitions/createMentionActionChip';
 import { createRecipientMultiSelectActionChip } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
-import { readDiscussionAddressing, type DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
+import { describeUnstartedMember, readDiscussionAddressing, type DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
 import type { RecipientMultiSelectModel } from '@/components/sessions/agentInput/routing/recipientMultiSelectModel';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
@@ -415,16 +415,24 @@ export function DiscussionComposer(props: Readonly<{
             const scoped = resolveComposerSuggestionScope('@', parsedQuery.query);
             if (scoped.kind === null || scoped.kind === 'session') {
                 const limit = resolveComposerSuggestionKind('session').limit;
+                const readInviterName = (accountId: string | null | undefined) => {
+                    const actor = accountId ? roster.accountActors?.find(entry => entry.accountId === accountId) : undefined;
+                    const profile = actor && projectAccountMentionCandidate(actor, scope.accountId).profile;
+                    return profile?.name ?? profile?.username ?? null;
+                };
                 let sessionCount = suggestions.filter(suggestion => suggestion.kind === 'session').length;
                 for (const [index, participant] of rosterParticipants.entries()) {
                     if (sessionCount >= limit) break;
-                    if (!('launch' in participant) || participant.sessionId !== null) continue;
+                    if (!('sessionId' in participant) || participant.sessionId !== null) continue;
                     const display = presentations[index]!;
                     if (!matchesComposerSuggestionQuery(display.label, scoped.scopedQuery)) continue;
                     const payload = buildDiscussionModelSlotMentionPayload(participant.participant.participantSlotId, display.label);
                     suggestions.push({ kind: 'session', key: `${DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX}${participant.participant.participantSlotId}`,
                         text: formatInlineReferenceTokenV1(payload), label: display.label,
                         structuredInput: payload,
+                        // Only whoever invited it can start it; the others see it with that reason.
+                        ...('launch' in participant ? {} : { disabled: true as const,
+                            description: describeUnstartedMember(readInviterName(participant.invitedByAccountId)) }),
                         ...(display.agentId ? { icon: <SessionAgentCatalogIdentityIcon agentId={display.agentId}
                             machineId={display.machineId} serverId={scope.serverId} size={16} /> } : {}),
                     });
@@ -438,6 +446,11 @@ export function DiscussionComposer(props: Readonly<{
                 : (invited?.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : [])),
             sessionIds: hereSessionIds,
             group: t('session.collaboration.discussion.participants.hereGroup'),
+            ...(roster ? { agentKeys: rosterParticipants.map(participant => {
+                const sessionId = discussionParticipantSessionId(participant);
+                return sessionId !== null ? `session-${sessionId}`
+                    : participant.participant.kind === 'model' ? `${DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX}${participant.participant.participantSlotId}` : '';
+            }) } : {}),
         });
     }, [accountLifetime, availability, candidateRetry, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, props.ensureParticipantRoster, recordingVisibility, scope.serverId, scope.accountId]);
 

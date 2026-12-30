@@ -1,4 +1,4 @@
-import { DiscussionSettingsResponderProjectionQueryV1Schema, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, projectDiscussionPostResponseV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionSettingsResponderProjectionQueryV1Schema, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DiscussionPostSlotNoticeQueryV1Schema, projectDiscussionPostResponseV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_MESSAGE_REACTIONS_PATH, DiscussionMessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 
@@ -36,7 +36,7 @@ import { z } from "zod/mini";
 import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionAccessGrantRemoveRequestV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/discussions/access";
-import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
+import { DiscussionParticipantsProjectionQueryV1Schema, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
 import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDiscussionParticipants, inviteDiscussionParticipant, removeDiscussionParticipant, setDiscussionParticipantPolicy, leaveDiscussion, transferDiscussionOwner, readDiscussionRecipientCensus, commitDiscussionRecipientKeyEnvelopes } from "@/app/discussions/accessService";
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -163,6 +163,9 @@ export function registerDiscussionRoutes(app: Fastify) {
             querystring: DiscussionSettingsResponderProjectionQueryV1Schema,
             response: { 200: DiscussionSettingsNegotiatedResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
+        if (request.body.settings.defaultResponder?.kind === 'model' && request.query.responderSlots !== '1') {
+            return reply.code(400).send({ error: 'discussion_invalid_content' });
+        }
         const result = await setDiscussionSettings({ actorAccountId: request.userId, discussionId: request.params.discussionId,
             settings: request.body.settings, authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
@@ -434,6 +437,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         errorHandler: discussionRouteErrorHandler,
         schema: {
             params: DiscussionRouteDiscussionParamsV1Schema,
+            querystring: DiscussionPostSlotNoticeQueryV1Schema,
             body: DiscussionPostRequestV1Schema,
             response: { 200: DiscussionPostDefaultResponderResponseV1Schema, ...PresentUserDiscussionErrorResponses },
         },
@@ -450,7 +454,8 @@ export function registerDiscussionRoutes(app: Fastify) {
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody(result));
         reply.header('Vary', 'Accept');
-        return reply.send(projectDiscussionPostResponseV1(result.value, request.headers.accept));
+        return reply.send(projectDiscussionPostResponseV1(result.value, request.headers.accept,
+            request.query.slotNotice === '1'));
     });
 
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.read, {
@@ -475,7 +480,7 @@ export function registerDiscussionRoutes(app: Fastify) {
 
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.participants, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
-        schema: { params: DiscussionRouteDiscussionParamsV1Schema, response: { 200: DiscussionParticipantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
+        schema: { params: DiscussionRouteDiscussionParamsV1Schema, querystring: DiscussionParticipantsProjectionQueryV1Schema, response: { 200: DiscussionParticipantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         reply.header('Vary', 'Accept');
         const reviewedAudience = request.headers[DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1];
@@ -484,6 +489,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
             includeAudience: request.headers.accept === DISCUSSION_AUDIENCE_ACCEPT_V1,
             ...(typeof reviewedAudience === 'string' ? { reviewedAudience } : {}),
+            includeInviters: request.query.inviters === '1',
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
         if (result.value.audiencePreview) return reply.header('Cache-Control', 'no-store').send(result.value);

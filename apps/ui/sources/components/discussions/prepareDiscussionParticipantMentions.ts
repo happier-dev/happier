@@ -1,5 +1,5 @@
 import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import type { DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { discussionParticipantCanAnswerV1, type DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionExecutableParticipantInviteOutcome } from '@/sync/api/discussions/discussionActions';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import type { DiscussionComposerValue } from './DiscussionComposer';
@@ -58,6 +58,8 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
             const participant = participantBySlot.get(slot);
             if (!participant) return refuse('discussion_invalid_mention');
             if (participant.sessionId) { sessions.set(slot, participant.sessionId); continue; }
+            // Naming a member that only reads never starts it: it would read and stay silent.
+            if (!discussionParticipantCanAnswerV1(participant.answerPolicy)) return refuse('discussion_participant_reads_only');
             if (!('launch' in participant)) return refuse('discussion_participant_start_requires_inviter');
             toLaunch.push(participant);
         }

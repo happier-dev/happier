@@ -11,6 +11,8 @@ export type RecipientMultiSelectTarget<T> = Readonly<{
     icon?: React.ReactNode;
     /** An agent: listed under who answers when the model carries `answers`. */
     agent?: true;
+    /** Shown in its place but not to be chosen now; `subtitle` says why. */
+    disabled?: true;
 }>;
 /** A recipient the composer cannot reach, listed after the others with why (bulk compose skips). */
 export type RecipientMultiSelectSkipped = Readonly<{ id: string; label: string; reason: string; icon?: React.ReactNode }>;
@@ -25,6 +27,8 @@ export type RecipientMultiSelectModel<T> = Readonly<{
     summaryAudience?: string;
     /** A quiet fact after the summary ("1 skipped"), read in tertiary ink beside the count. */
     summaryDetail?: string;
+    /** The detail is a sentence the person has to read before sending: it wraps instead of being cut off. */
+    summaryWraps?: true;
     selectedIds: readonly string[];
     /** What the open list ticks, when that is more than the explicit choice (an inherited default, Nobody). */
     checkedIds?: readonly string[];
@@ -81,7 +85,7 @@ export function buildRecipientMultiSelectModel<T>(input: Readonly<{
         removedRecipients,
         toggle(id) {
             const entry = targetById.get(id);
-            if (!entry) return;
+            if (!entry || entry.target.disabled) return;
             const targetKey = entry.key;
             if (selected.has(targetKey)) {
                 const next: T[] = [];

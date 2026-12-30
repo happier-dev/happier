@@ -14,7 +14,7 @@ import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/pr
 import tweetnacl from 'tweetnacl';
 
 import { db } from "@/storage/db";
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -22,7 +22,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createDiscussion } from "@/app/discussions/mutations";
 import { auth } from "@/app/auth/auth";
-import { inviteDiscussionParticipant, readDiscussionParticipantBirthAdmissionInTx } from "@/app/discussions/accessService";
+import { bindDiscussionParticipantSessionInTx, inviteDiscussionParticipant, readDiscussionParticipantBirthAdmissionInTx } from "@/app/discussions/accessService";
 import { listDiscussions } from "@/app/discussions/queries";
 import { createMaterializedEphemeralRunnerFixture } from "@/app/ephemeralRunner/materializedRunner.testkit";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -631,6 +631,39 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         } finally { await app.close(); }
     });
 
+    it('sets an invited slot as default and posts without asking while that slot is unbound', async () => {
+        const { owner } = await fixture();
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [reader.id]);
+        const { app, actor } = createApp(owner.id);
+        try {
+            const { discussionId, createSession, invite: inviteAgent, post, settingsUrl } = await defaultResponderFixture(app, owner.id, 'plain');
+            const everyMessage = await createSession();
+            const inviteUrl = DISCUSSION_HTTP_PATHS_V1.invite.replace(':discussionId', discussionId);
+            const slot = { kind: 'model', participantSlotId: crypto.randomUUID() } as const;
+            const launch = { kind: 'crew_member', crewId: crypto.randomUUID(), crewRowId: crypto.randomUUID(),
+                display: { name: 'Designer', agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+            const invite = (payload: object) => app.inject({ method: 'POST', url: inviteUrl, payload });
+            expect((await invite({ participant: { kind: 'account', accountId: reader.id } })).statusCode).toBe(200);
+            expect((await invite({ participant: { ...slot, launch }, answerPolicy: 'when_addressed' })).statusCode).toBe(200);
+            const saved = await app.inject({ method: 'PUT', url: settingsUrl + '?responderSlots=1',
+                headers: settingsAccept, payload: { settings: { defaultResponder: slot } } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json().settings.defaultResponder).toEqual(slot);
+            await inviteAgent(everyMessage.id, 'every_message');
+            actor.accountId = reader.id;
+            const result = await post({}, postAccept);
+            expect(result.statusCode, result.body).toBe(200);
+            // Waiting for one member never silences an agent that answers every message.
+            expect(result.json().message.addressingV1?.participantSessionIds ?? []).toEqual([everyMessage.id]);
+            expect(result.json().defaultResponderUnavailable).toBe(true);
+            expect(result.json()).not.toHaveProperty('waitingDefaultResponderSlotId');
+            const modern = await post({}, postAccept, true);
+            expect(modern.statusCode, modern.body).toBe(200);
+            expect(modern.json()).toMatchObject({ defaultResponderUnavailable: true, waitingDefaultResponderSlotId: slot.participantSlotId });
+        } finally { await app.close(); }
+    });
+
     it('commits without an unavailable default, keeps other deliveries, and preserves authored refusals', async () => {
         const { owner, outsider } = await fixture();
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -730,7 +763,8 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                     payload: { participant: { kind: 'session', sessionId }, answerPolicy } });
                 expect(invited.statusCode, invited.body).toBe(200);
             },
-            post: (fields: object, headers?: typeof postAccept) => app.inject({ method: 'POST', url: messagesUrl(discussionId), headers,
+            post: (fields: object, headers?: typeof postAccept, slotNotice = false) => app.inject({ method: 'POST',
+                url: messagesUrl(discussionId) + (slotNotice ? '?slotNotice=1' : ''), headers,
                 payload: { localId: crypto.randomUUID(), content, mentionedAccountIds: [],
                     ...(mode === 'e2ee' ? { requestEqualityEvidenceV1: tag('C') } : {}), ...fields } }),
         };
@@ -860,6 +894,61 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             expect(roster.statusCode, roster.body).toBe(200);
             expect(roster.json().participants).toHaveLength(3);
             expect(roster.json().participants).toEqual(expect.arrayContaining(members));
+            // They are listed in the order they were invited, not by their slot's id.
+            const slotIds = roster.json().participants.map((row: { participant: { participantSlotId: string } }) => row.participant.participantSlotId).sort();
+            await db.discussionParticipant.updateMany({ where: { discussionId, participantSlotId: slotIds[0] }, data: { createdAt: new Date(Date.now() + 60_000) } });
+            const reordered = await app.inject({ method: 'GET', url: url(DISCUSSION_HTTP_PATHS_V1.participants) });
+            expect(reordered.json().participants.at(-1).participant.participantSlotId).toBe(slotIds[0]);
+            await db.discussionParticipant.updateMany({ where: { discussionId, participantSlotId: slotIds[0] }, data: { createdAt: new Date(members.find(member => member.participant.participantSlotId === slotIds[0])!.createdAt) } });
+            const withInviters = await app.inject({ method: 'GET', url: url(DISCUSSION_HTTP_PATHS_V1.participants) + '?inviters=1' });
+            expect(withInviters.statusCode, withInviters.body).toBe(200);
+            expect(withInviters.json().participants).toEqual(expect.arrayContaining(members.map(member => ({
+                ...member, invitedByAccountId: ownerId, crewInvitation: true,
+            }))));
+            const slot = members[0]!.participant as { kind: 'model'; participantSlotId: string };
+            actor.accountId = ownerId;
+            const ownRoster = await app.inject({ method: 'GET', url: url(DISCUSSION_HTTP_PATHS_V1.participants) + '?inviters=1' });
+            expect(ownRoster.statusCode, ownRoster.body).toBe(200);
+            const ownRow = ownRoster.json().participants.find((row: { participant: typeof slot }) =>
+                row.participant.participantSlotId === slot.participantSlotId);
+            expect(ownRow).toMatchObject({ launch: { kind: 'crew_member', crewId }, crewInvitation: true });
+            const settingsUrl = `/v1/discussions/${discussionId}/settings?responderSlots=1`;
+            const saved = await app.inject({ method: 'PUT', url: settingsUrl, headers: settingsAccept,
+                payload: { settings: { defaultResponder: slot } } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const post = (tag: string, sessionId?: string) => app.inject({ method: 'POST', url: messagesUrl(discussionId) + '?slotNotice=1',
+                headers: postAccept,
+                payload: { localId: crypto.randomUUID(), mentionedAccountIds: [], ...(sessionId ? { mentionedSessionIds: [sessionId] } : {}),
+                    ...(encryptionMode === 'e2ee'
+                        ? { content: { t: 'encrypted', c: 'sealed-body' }, requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: tag.repeat(43) } }
+                        : { content: sessionId ? { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }] } }
+                            : plainBody('Question') }) },
+            });
+            actor.accountId = peerId;
+            const waiting = await post('C');
+            expect(waiting.statusCode, waiting.body).toBe(200);
+            expect(waiting.json()).toMatchObject({ waitingDefaultResponderSlotId: slot.participantSlotId });
+            expect(waiting.json().message.addressingV1?.participantSessionIds ?? []).toEqual([]);
+            actor.accountId = ownerId;
+            const session = await db.session.create({ data: { accountId: ownerId, encryptionMode,
+                tag: crypto.randomUUID(), metadata: encryptionMode === 'plain' ? JSON.stringify({ t: 'plain', v: {} }) : 'sealed-session-metadata',
+                originKind: 'discussion', originDiscussionId: discussionId, originDiscussionParticipantSlotId: slot.participantSlotId } });
+            const birth = await inTx(tx => bindDiscussionParticipantSessionInTx(tx, {
+                accountId: ownerId, authentication, sessionId: session.id,
+                discussionParticipant: { discussionId, participantSlotId: slot.participantSlotId }, launch: ownRow.launch,
+            }));
+            expect(birth).toMatchObject({ ok: true, value: { sessionId: session.id } });
+            const firstAsk = await post('D', session.id);
+            expect(firstAsk.statusCode, firstAsk.body).toBe(200);
+            expect(firstAsk.json().message.addressingV1.participantSessionIds).toEqual([session.id]);
+            actor.accountId = peerId;
+            const reopened = await app.inject({ method: 'GET', url: settingsUrl, headers: settingsAccept });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json().settings.defaultResponder).toEqual(slot);
+            const peerAsk = await post('E');
+            expect(peerAsk.statusCode, peerAsk.body).toBe(200);
+            expect(peerAsk.json().message.addressingV1.participantSessionIds).toEqual([session.id]);
+            expect(peerAsk.json()).not.toHaveProperty('waitingDefaultResponderSlotId');
         } finally { await app.close(); }
     });
 

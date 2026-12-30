@@ -309,6 +309,7 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void,
     const root = fixture.messages[0]!;
     let archived = false;
     let participantAccounts = roster.accountActors ?? [];
+    let participantSessionIds: readonly string[] | undefined;
     const newMessage = (seq: number): typeof root => ({ ...root, id: `message-${seq}`, localId: `local-${seq}`, seq,
         authorAccountId: `person-${seq % 4}`, accountActor: { v: 1, accountId: `person-${seq % 4}`,
             profile: { name: `Person ${seq % 4}`, firstName: null, lastName: null, username: null, avatarUrl: null } },
@@ -341,7 +342,7 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void,
     homes.answer(serverId, 'GET /v1/discussions/committed-thread', { select: () => {
         const latest = fixture.messages.at(-1)!;
         const discussion = fixture.stored()!.discussion;
-        return { body: { discussion: { ...discussion, participantAccounts, messageSeq: fixture.messages.length,
+        return { body: { discussion: { ...discussion, participantAccounts, ...(participantSessionIds ? { participantSessionIds } : {}), messageSeq: fixture.messages.length,
             archivedAt: archived ? 1 : null,
             capabilities: { ...discussion.capabilities, postMessages: !archived, archive: !archived, restore: archived },
             unreadCount: fixture.messages.length, latestMessage: { ...discussion.latestMessage,
@@ -356,6 +357,7 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void,
     const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime: binding.getCurrent().get(serverId)! });
     return { ...home, repository, accountLifetime: binding.getCurrent().get(serverId)!, newMessage, workflowRows,
         setParticipantAccounts: (value: typeof participantAccounts) => { participantAccounts = value; },
+        setParticipantSessionIds: (value: readonly string[]) => { participantSessionIds = value; },
         setArchived: (value: boolean) => { archived = value; } };
 }
 
@@ -497,6 +499,44 @@ it('reads check-in settings once when the Discussion menu opens and zero times w
     await screen.pressByTestIdAsync('session-discussion-actions-menu');
     await vi.waitFor(() => expect(screen.findByTestId('session-discussion-dont-pause')?.props.accessibilityState?.checked).toBe(true));
     expect(homes.requestsFor(route)).toHaveLength(1);
+});
+
+it('asks who answers by default once, when the person begins to write before the participants are known', async () => {
+    const { serverId, client } = await prepareDiscussionHome();
+    const created = await client.create({ creationLocalId: 'writing-thread', messageLocalId: 'writing-root', title: 'Human discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root question' }] } });
+    expect(created.kind).toBe('succeeded');
+    const route = '/v1/discussions/committed-thread/settings';
+    homes.answer(serverId, `GET ${route}`, { body: { discussionId: 'committed-thread', settings: { coordination: {} } } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Root question'));
+    await flushHookEffects();
+    expect(homes.requestsFor(route)).toHaveLength(0);
+    const input = (): React.ComponentProps<typeof AgentInput> => screen.root.findByType(AgentInput).props;
+    for (const text of ['D', 'Dr', '', 'D']) await act(async () => { input().onChangeText?.(text); });
+    await flushHookEffects();
+    expect(homes.requestsFor(route)).toHaveLength(1);
+    await screen.unmount();
+});
+
+it('asks who answers by default once, when Invite opens in a Discussion that names no agent', async () => {
+    const { serverId, client } = await prepareDiscussionHome();
+    const created = await client.create({ creationLocalId: 'invite-thread', messageLocalId: 'invite-root', title: 'Human discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root question' }] } });
+    expect(created.kind).toBe('succeeded');
+    const route = '/v1/discussions/committed-thread/settings';
+    homes.answer(serverId, `GET ${route}`, { body: { discussionId: 'committed-thread', settings: { coordination: {} } } });
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Root question'));
+    await flushHookEffects();
+    expect(homes.requestsFor(route)).toHaveLength(0);
+    await screen.pressByTestIdAsync('session-discussion-invite');
+    await vi.waitFor(() => expect(homes.requestsFor(route)).toHaveLength(1));
+    await flushHookEffects();
+    expect(homes.requestsFor(route)).toHaveLength(1);
+    await screen.unmount();
 });
 
 /** Mounts a composer other than the Discussion's own, with the real document owner behind it. */
@@ -2396,8 +2436,49 @@ it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['rep
     } finally { releaseResponse.resolve(); unmount(); await draft.unmount(); }
 });
 
-it('loads the participant roster only when Invite or mention suggestions are requested', async () => {
-    const { serverId, repository } = await prepareLongDiscussion();
+it.each([
+    ['two people', 1], ['two people and a failed read', 1], ['one person', 0], ['two people and an agent that is named already', 0],
+] as const)('reads the participants of a Discussion with %s %i time(s) on opening and never again while the person writes', async (who, reads) => {
+    const { serverId, repository, roster, setRoster, setParticipantAccounts, setParticipantSessionIds, fixture, newMessage } = await prepareLongDiscussion();
+    const path = '/v1/discussions/committed-thread/participants';
+    const actors = roster.accountActors ?? [];
+    setParticipantAccounts(actors.slice(0, who === 'one person' ? 1 : 2));
+    if (who === 'two people and an agent that is named already') setParticipantSessionIds(['started-session']);
+    setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: [{
+        participant: { kind: 'model', participantSlotId: 'designer' }, invitedByAccountId: 'person-0', sessionId: null,
+        display: { name: 'Designer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        answerPolicy: 'when_addressed', createdAt: 300, crewInvitation: true,
+    }] }));
+    if (who === 'two people and a failed read') homes.answer(serverId, path, { status: 503, body: { error: 'offline' } });
+    const page = () => <AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>;
+    const screen = await renderScreen(page());
+    await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
+    await flushHookEffects();
+    expect(homes.requestsFor(path)).toHaveLength(reads);
+    const input = (): React.ComponentProps<typeof AgentInput> => screen.root.findByType(AgentInput).props;
+    for (const text of ['D', 'Dr', 'Dra']) await act(async () => { input().onChangeText?.(text); });
+    await screen.update(page());
+    await flushHookEffects();
+    expect(homes.requestsFor(path)).toHaveLength(reads);
+    expect(input().value).toBe('Dra');
+
+    // What arrives after the messages never moves them: the thread takes its new line in with its next message.
+    const invitationLines = () => screen.root.findByType(TranscriptListShell).props.data.filter(row =>
+        row !== null && typeof row === 'object' && 'kind' in row && row.kind === 'crew_invitation').length;
+    expect(invitationLines()).toBe(0);
+    fixture.messages.push(newMessage(301));
+    await act(async () => { await repository.refreshMessages('committed-thread'); });
+    await flushHookEffects();
+    expect(homes.requestsFor(path)).toHaveLength(reads);
+    expect(invitationLines()).toBe(who === 'two people' ? 1 : 0);
+    await screen.unmount();
+});
+
+it('loads the participant roster of a Discussion nobody else is in only when Invite or mention suggestions are requested', async () => {
+    const { serverId, repository, roster, setParticipantAccounts } = await prepareLongDiscussion();
+    setParticipantAccounts((roster.accountActors ?? []).slice(0, 1));
     const path = '/v1/discussions/committed-thread/participants';
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
         <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
@@ -2480,7 +2561,9 @@ it.each(['cold', 'warm', 'failed', 'standalone'] as const)('uses one grant proje
 });
 
 it('shares the mounted roster across queries, refreshes one invalidation, and still denies Send at the server', async () => {
-    const { serverId, repository, fixture, roster, setRoster } = await prepareLongDiscussion();
+    const { serverId, repository, fixture, roster, setRoster, setParticipantAccounts } = await prepareLongDiscussion();
+    // With nobody else in it, opening the Discussion reads no participants, so the queries' own reads count here.
+    setParticipantAccounts((roster.accountActors ?? []).slice(0, 1));
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
         <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
     </SurfaceStateSizeProvider></AppPaneProvider>);
@@ -3557,7 +3640,8 @@ it('detail-navigation.T2 demands the real Discussion companion only while open a
     function Commands() { command.current = useKeyboardCommand(); return null; }
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
-    const { serverId, accountLifetime, repository } = await prepareLongDiscussion();
+    const { serverId, accountLifetime, repository, roster, setParticipantAccounts } = await prepareLongDiscussion();
+    setParticipantAccounts((roster.accountActors ?? []).slice(0, 1));
     vi.stubGlobal('window', new EventTarget());
     const publication: { current: ReturnType<typeof usePresentedDetailNavigationChrome> } = { current: null };
     let commits = 0;
@@ -3606,7 +3690,7 @@ it('detail-navigation.T2 demands the real Discussion companion only while open a
     expect(homes.requestsFor('/v1/discussions/committed-thread/participants')).toHaveLength(rosterReads + 1);
     const companionRequests = homes.requests.slice(before).map(request => request.path);
     console.info('detail-navigation.T2 additional Home paths', companionRequests);
-    expect(companionRequests.filter(path => path.startsWith('/v1/discussions/'))).toEqual(['/v1/discussions/committed-thread/participants']);
+    expect(companionRequests.filter(path => path.startsWith('/v1/discussions/'))).toEqual(['/v1/discussions/committed-thread/participants?inviters=1']);
     const settled = commits;
     await act(async () => publishMountedDiscussionChanges({ serverId, accountId: accountLifetime.scope.accountId,
         changes: [{ kind: 'discussion', entityId: 'another-discussion', cursor: 2, changedAt: 2, hint: null }] }));

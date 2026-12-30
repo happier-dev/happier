@@ -10,7 +10,7 @@ import {
 } from '@/sync/domains/session/agentActivity';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
 import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -893,4 +893,14 @@ it('places a made Task below the last message it knew, preserving a page with no
     expect(placeDiscussionMadeTasks(items, [older])).toBe(items);
     expect(placeDiscussionMadeTasks(items, [])).toBe(items);
     expect(placeDiscussionMadeTasks(items, [older, task])).toEqual([items[0], items[1], { kind: 'made_task', task }, items[2]]);
+});
+
+it('puts a joint invitation under the message that was there before it, and one before every message first', () => {
+    const items = [1, 2].map(seq => ({ kind: 'human_message' as const, message: { id: `m${seq}`, seq, createdAt: seq * 10 } as DiscussionOpenedMessageV1 }));
+    const invitation = (id: string, afterMessageSeq: number | null) => ({ id, createdAt: 0, afterMessageSeq, inviterAccountId: 'alice', crewId: null, pendingCount: 1,
+        members: [{ name: id, answers: true }] });
+    const placed = placeDiscussionCrewInvitations(items, [invitation('first', null), invitation('between', 1)]);
+    expect(placed.map(item => item.kind === 'crew_invitation' ? item.invitation.id : item.kind === 'human_message' ? item.message.id : null))
+        .toEqual(['first', 'm1', 'between', 'm2']);
+    expect(placeDiscussionCrewInvitations(items, [])).toBe(items);
 });

@@ -108,7 +108,7 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         <Icon name="navigation-arrow" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={props.ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />
                         {/* The header line names who the message goes to: the count reads in primary ink, the detail quiet. */}
                         {props.ctx.showLabel ? (
-                            <Text numberOfLines={1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
+                            <Text numberOfLines={multi.summaryWraps ? undefined : 1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
                                 {label}
                                 {facts.length > 0 ? (
                                     <Text style={{ color: theme.colors.text.tertiary }}>{` · ${facts.join(' · ')}`}</Text>

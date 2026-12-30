@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { DiscussionSettingsV1Schema, DiscussionSettingsV1StoredSchema, type DiscussionSettingsV1, type DiscussionSettingsReadV1,
+import { DiscussionSettingsReadV1Schema, DiscussionSettingsV1StoredSchema, type DiscussionSettingsV1, type DiscussionSettingsReadV1,
     type DiscussionSettingsNegotiatedResponseV1 } from '@happier-dev/protocol/discussions/settings';
 import { DiscussionModelParticipantRefV1Schema, discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussions/participants';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -50,8 +50,8 @@ export async function getDiscussionSettings(input: SettingsActor): Promise<Discu
 }
 
 /** Write operational overrides under the same parent/audience fence as management. */
-export async function setDiscussionSettings(input: SettingsActor & Readonly<{ settings: DiscussionSettingsV1 }>): Promise<DiscussionResult<DiscussionSettingsNegotiatedResponseV1>> {
-    const parsed = DiscussionSettingsV1Schema.safeParse(input.settings);
+export async function setDiscussionSettings(input: SettingsActor & Readonly<{ settings: DiscussionSettingsReadV1 }>): Promise<DiscussionResult<DiscussionSettingsNegotiatedResponseV1>> {
+    const parsed = DiscussionSettingsReadV1Schema.safeParse(input.settings);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
     return inTx(async tx => {
         const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId,
@@ -63,20 +63,29 @@ export async function setDiscussionSettings(input: SettingsActor & Readonly<{ se
         const { defaultResponder, coordination } = parsed.data;
         if (defaultResponder) {
             const participant = await tx.discussionParticipant.findFirst({
-                where: { discussionId: input.discussionId, sessionId: defaultResponder.sessionId, removedAt: null, session: { archivedAt: null } },
-                select: { answerPolicy: true },
+                where: { discussionId: input.discussionId, removedAt: null,
+                    ...(defaultResponder.kind === 'model' ? { participantSlotId: defaultResponder.participantSlotId,
+                        OR: [{ sessionId: null }, { session: { archivedAt: null } }] }
+                        : { sessionId: defaultResponder.sessionId, session: { archivedAt: null } }) },
+                select: { answerPolicy: true, modelLaunch: true },
             });
-            if (!participant || !discussionParticipantCanAnswerV1(participant.answerPolicy)) {
+            if (!participant || !discussionParticipantCanAnswerV1(participant.answerPolicy)
+                || (defaultResponder.kind === 'model' && participant.modelLaunch == null)) {
                 return discussionFailure('discussion_subject_ineligible');
             }
         }
         // Keep the slot in a sibling key so the pinned Home's stored reader can ignore it.
-        const settings: DiscussionSettingsV1 & { defaultResponderSlot?: ReturnType<typeof readStoredResponderSlot> } = { ...parsed.data };
+        const settings: DiscussionSettingsV1 & { defaultResponderSlot?: ReturnType<typeof readStoredResponderSlot> } = {
+            ...(coordination !== undefined ? { coordination } : {}),
+            ...(defaultResponder?.kind === 'model' ? { defaultResponderSlot: defaultResponder }
+                : defaultResponder !== undefined ? { defaultResponder } : {}),
+        };
         if (defaultResponder === undefined) {
             const previous = readDiscussionDefaultResponder(row.settingsV1);
             if (previous?.kind === 'model') settings.defaultResponderSlot = previous;
             else if (previous !== undefined) settings.defaultResponder = previous;
-        } else if (coordination === undefined) {
+        }
+        if (coordination === undefined && defaultResponder !== undefined) {
             const previous = DiscussionSettingsV1StoredSchema.safeParse(row.settingsV1 ?? {});
             if (!previous.success) return discussionFailure('discussion_content_unavailable');
             if (previous.data.coordination !== undefined) settings.coordination = previous.data.coordination;

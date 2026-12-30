@@ -49,6 +49,8 @@ export const DiscussionAgentParticipantTargetV1Schema = lazyZodSchema(() => z.ex
 export const DiscussionModelParticipantV1Schema = lazyZodSchema(() => z.strictObject({
   participant: DiscussionModelParticipantRefV1Schema,
   launch: DiscussionReservedParticipantLaunchV1Schema,
+  invitedByAccountId: z.optional(DiscussionAccountIdSchema),
+  crewInvitation: z.optional(z.literal(true)),
   sessionId: z.nullable(DiscussionSessionParticipantRefV1Schema.shape.sessionId),
   answerPolicy: DiscussionAnswerPolicyV1Schema,
   createdAt: z.number().check(z.int()),
@@ -70,6 +72,14 @@ export const DiscussionRemoveParticipantResponseV1Schema = lazyZodSchema(() => z
   ownedSession: z.optional(DiscussionOwnedSessionV1Schema),
 }));
 export type DiscussionRemoveParticipantResponseV1 = z.infer<typeof DiscussionRemoveParticipantResponseV1Schema>;
+
+export const DiscussionParticipantsProjectionQueryV1Schema = lazyZodSchema(() => z.object({
+  inviters: z.optional(z.literal('1')),
+}));
+
+export function bindDiscussionParticipantInvitersPathV1(path: string): string {
+  return `${path}?inviters=1`;
+}
 
 export const DISCUSSION_AUDIENCE_ACCEPT_V1 = 'application/vnd.happier.discussion-audience.v1+json';
 export const DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 = 'x-happier-reviewed-discussion-audience';

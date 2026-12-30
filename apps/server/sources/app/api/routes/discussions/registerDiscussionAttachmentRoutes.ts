@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod/mini';
-import { DISCUSSION_HTTP_PATHS_V1, projectDiscussionPostResponseV1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionPostSlotNoticeQueryV1Schema, projectDiscussionPostResponseV1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResponseV1Schema,
     DiscussionAttachmentRemovedV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { readDiscussionAttachmentAgentPublicationV1, verifyDiscussionAttachmentAgentUploadV1,
@@ -180,7 +180,9 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                 authentication: readSessionAccessAuthenticationFromRequest(request) });
             return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send({ error: result.error });
         });
-        routes.post(DISCUSSION_HTTP_PATHS_V1.upload, { preHandler: scoped.authenticate, config: { rateLimit }, errorHandler }, async (request, reply) => {
+        routes.post(DISCUSSION_HTTP_PATHS_V1.upload, { preHandler: scoped.authenticate, config: { rateLimit }, errorHandler,
+            schema: { querystring: DiscussionPostSlotNoticeQueryV1Schema },
+        }, async (request, reply) => {
             const prepared: PreparedDiscussionAttachmentWrite[] = [];
             const uploadIds: string[] = [];
             let stageId: string | null = null;
@@ -307,7 +309,8 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                         const { discussionId, ...postRequest } = metadata.input;
                         const post = await postDiscussionMessage({ ...actor, discussionId, request: postRequest });
                         reply.header('Vary', 'Accept');
-                        return post.ok ? { ...post, value: projectDiscussionPostResponseV1(post.value, request.headers.accept) } : post;
+                        return post.ok ? { ...post, value: projectDiscussionPostResponseV1(post.value, request.headers.accept,
+                            request.query.slotNotice === '1') } : post;
                     })();
                     response = result.ok ? { statusCode: 200, body: result.value }
                         : { statusCode: statusForFailure(result.error), body: discussionFailureBody(result) };

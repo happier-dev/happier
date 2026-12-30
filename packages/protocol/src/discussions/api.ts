@@ -171,6 +171,12 @@ export function bindDiscussionSettingsResponderSlotsPathV1(path: string): string
 }
 
 export const DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 = 'application/json;happier-discussion-projection=settings-default-responder';
+export const DiscussionPostSlotNoticeQueryV1Schema = lazyZodSchema(() => z.object({
+  slotNotice: z.optional(z.literal('1')),
+}));
+export function bindDiscussionPostSlotNoticePathV1(path: string): string {
+  return `${path}?slotNotice=1`;
+}
 export const DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 = 'application/json;happier-discussion-projection=post-default-responder-notice';
 
 const DiscussionMessageKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
@@ -616,12 +622,16 @@ export type DiscussionPostResponseV1 = z.infer<typeof DiscussionPostResponseV1Sc
 
 export const DiscussionPostDefaultResponderResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionPostResponseV1Schema, {
   defaultResponderUnavailable: z.optional(z.literal(true)),
+  waitingDefaultResponderSlotId: z.optional(DiscussionIdSchema),
 }));
 export type DiscussionPostDefaultResponderResponseV1 = z.infer<typeof DiscussionPostDefaultResponderResponseV1Schema>;
 
-export function projectDiscussionPostResponseV1(value: DiscussionPostDefaultResponderResponseV1, accept: string | undefined): DiscussionPostDefaultResponderResponseV1 {
-  return accept === DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1
-    ? value : { message: value.message, messageSeq: value.messageSeq };
+export function projectDiscussionPostResponseV1(value: DiscussionPostDefaultResponderResponseV1, accept: string | undefined,
+  includeSlot = false): DiscussionPostDefaultResponderResponseV1 {
+  const { message, messageSeq, defaultResponderUnavailable, waitingDefaultResponderSlotId } = value;
+  if (accept !== DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1) return { message, messageSeq };
+  return { message, messageSeq, ...(defaultResponderUnavailable ? { defaultResponderUnavailable } : {}),
+    ...(includeSlot && waitingDefaultResponderSlotId ? { waitingDefaultResponderSlotId } : {}) };
 }
 
 export const DiscussionAgentPostResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [

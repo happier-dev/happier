@@ -298,6 +298,18 @@ export function seedDiscussionDraft(input: DiscussionComposerValue & Readonly<{
     return seedComposer;
 }
 
+/** Whether a Discussion draft holds any words. Its subscriber renders when that answer changes, not per keystroke. */
+export function useDiscussionDraftHasText(params: Readonly<{ scope: ServerAccountScope; address: DiscussionDraftAddress; enabled: boolean }>): boolean {
+    const { scope, address, enabled } = params;
+    const subscribe = React.useCallback((listener: () => void) => subscribeSessionDraft(scope, address, listener), [address, scope]);
+    const read = React.useCallback(() => {
+        if (!enabled) return false;
+        const text = readDiscussionComposerSnapshot(scope, address)?.composer.text.value;
+        return typeof text === 'string' && text.trim() !== '';
+    }, [address, enabled, scope]);
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
 /**
  * Narrow selector for the Session (agent) a Discussion draft addresses first, by its label: `null` while the
  * draft addresses none. Plain-text keystrokes leave `composer.mentions` unchanged, so subscribers do 0 Zod parses

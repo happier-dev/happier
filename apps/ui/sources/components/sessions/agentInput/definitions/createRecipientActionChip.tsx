@@ -77,6 +77,7 @@ export function buildRecipientMultiSelectRootStep(model: RecipientMultiSelectMod
         id: target.id, label: target.label, onSelect: () => model.toggle(target.id),
         ...(target.subtitle ? { subtitle: target.subtitle } : {}),
         ...(target.icon ? { icon: target.icon } : {}),
+        ...(target.disabled ? { disabled: true } : {}),
     });
     const { answers } = model;
     const recipients = answers ? model.targets.filter((target) => !target.agent) : model.targets;
@@ -130,8 +131,8 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
         onIntent: params.onIntent,
         // Every multi-recipient composer seats its To chip on the line above the input (owner 2026-11-17).
         placement: { ...getRecipientActionChipPlacement('discussion'), pending: model.selectedIds.length > 0 },
-        stabilityKey: JSON.stringify([model.selectedIds, model.checkedIds ?? null, model.summaryLabel ?? null, model.summaryDetail ?? null, model.answers !== undefined,
-            model.targets.map(target => [target.id, target.label, target.subtitle ?? null]),
+        stabilityKey: JSON.stringify([model.selectedIds, model.checkedIds ?? null, model.summaryLabel ?? null, model.summaryDetail ?? null, model.summaryWraps ?? false, model.answers !== undefined,
+            model.targets.map(target => [target.id, target.label, target.subtitle ?? null, target.disabled === true]),
             model.skipped?.map(skipped => [skipped.id, skipped.label, skipped.reason]) ?? [],
         ]),
         collapsedOptionsPopover: {

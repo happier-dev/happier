@@ -1,3 +1,4 @@
+import { bindDiscussionPostSlotNoticePathV1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionErrorResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResponseV1Schema,
     type DiscussionAttachmentReadInputV1 } from '@happier-dev/protocol/discussions/attachments';
@@ -34,7 +35,9 @@ export async function requestDiscussionAttachmentUpload(options: DiscussionAttac
     try {
         signal?.throwIfAborted();
         options.assertCurrent?.();
-        const response = await requestDiscussionHttp(options, DISCUSSION_UPLOAD_PATH_V1, { method: 'POST',
+        const path = accept === DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1
+            ? bindDiscussionPostSlotNoticePathV1(DISCUSSION_UPLOAD_PATH_V1) : DISCUSSION_UPLOAD_PATH_V1;
+        const response = await requestDiscussionHttp(options, path, { method: 'POST',
             headers: { 'Content-Type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1, ...(accept ? { Accept: accept } : {}) }, body: upload.body, signal });
         const result = await readDiscussionAttachmentTransportResponse(response);
         options.assertCurrent?.();

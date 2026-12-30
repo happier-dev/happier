@@ -1,6 +1,5 @@
 import * as React from 'react';
-import type { DiscussionSessionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
-import type { DiscussionSettingsNegotiatedResponseV1, DiscussionSettingsReadV1, DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
+import type { DiscussionDefaultResponderRefV1, DiscussionSettingsNegotiatedResponseV1, DiscussionSettingsReadV1 } from '@happier-dev/protocol/discussions/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
@@ -69,7 +68,7 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
         read.current = { key, abort, promise };
         return promise;
     }, [accountLifetime, discussionId, isCurrent, key, repository]);
-    const setSettings = React.useCallback((settings: DiscussionSettingsV1): Promise<Outcome | undefined> => {
+    const setSettings = React.useCallback((settings: DiscussionSettingsReadV1): Promise<Outcome | undefined> => {
         if (discussionId === null || !isCurrent() || access !== 'manage' || write.current?.key === key) return Promise.resolve(undefined);
         read.current?.abort.abort();
         const abort = new AbortController();
@@ -100,7 +99,7 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
     }, [access, accountLifetime, discussionId, isCurrent, key, repository]);
     const setOverride = React.useCallback((afterTurns: number | null | undefined) =>
         setSettings(afterTurns === undefined ? {} : { coordination: { autonomousCheckIn: { afterTurns } } }), [setSettings]);
-    const setDefaultResponder = React.useCallback((defaultResponder: DiscussionSessionParticipantRefV1 | null) =>
+    const setDefaultResponder = React.useCallback((defaultResponder: DiscussionDefaultResponderRefV1 | null) =>
         setSettings({ defaultResponder }), [setSettings]);
     React.useEffect(() => {
         mounted.current = true;

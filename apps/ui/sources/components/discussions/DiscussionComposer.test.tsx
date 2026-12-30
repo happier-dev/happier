@@ -40,6 +40,7 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 
 import { groupWebDroppedEntries } from '@/components/sessions/attachments/droppedAttachmentSources';
 import { DiscussionComposer, type DiscussionComposerValue } from '@/components/discussions/DiscussionComposer';
+import { describeUnstartedMember } from './useDiscussionRecipientSelection';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -639,7 +640,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         });
     });
 
-    it('sends an @ selection for an unstarted Crew member to its newly bound Session', async () => {
+    it.each(['when_addressed', 'reads_only'] as const)('starts an unstarted Crew member named with @ only when it answers here (%s)', async (answerPolicy) => {
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
         await homes.reset();
@@ -652,18 +653,23 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
         const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
         const { prepareDiscussionParticipantMentions } = await import('./prepareDiscussionParticipantMentions');
+        const { discussionFailureLabel } = await import('./discussionFailureLabel');
+        const { t } = await import('@/text');
         const repository = createDiscussionRepository({ scope, address: { serverId },
             client: createDiscussionClient({ scope, availability: 'available' }) });
         const slot = {
             participant: { kind: 'model', participantSlotId: 'crew-slot' },
             launch: { kind: 'crew_member', crewId: 'crew', crewRowId: 'reviewer',
                 display: { name: 'Crew Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
-            sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+            sessionId: null, answerPolicy, createdAt: 1,
         } as const;
         const roster = DiscussionParticipantsListResponseV1Schema.parse({ ...defaultRoster(), participants: [slot] });
         homes.answer(serverId, 'GET /v1/discussions/discussion-1/participants', { body: roster });
         const { participants: _participants, ...grants } = roster;
+        const starts: string[] = [];
+        const refusals: string[] = [];
         const inviteExecutable: Parameters<typeof prepareDiscussionParticipantMentions>[0]['inviteExecutable'] = async (selection, options) => {
+            starts.push(options?.participantSlotId ?? '');
             // Simulate the external Session start and its binding when the App dispatches the eager start.
             if (selection?.kind !== 'model' || options?.participantSlotId !== slot.participant.participantSlotId || !options.startNow) {
                 return { kind: 'failed', errorCode: 'discussion_invalid_mention' };
@@ -677,13 +683,14 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 const outcome = await prepareDiscussionParticipantMentions({
                     document, isCurrent, discussionId: roster.discussionId, repository, inviteExecutable,
                 });
+                if (outcome.kind === 'refused' && 'errorCode' in outcome.outcome) refusals.push(discussionFailureLabel(outcome.outcome.errorCode));
                 return outcome.kind === 'ready' ? outcome.content : null;
             }} />);
         try {
             await act(async () => { composerInput(screen).props.onComposerFocus?.(); });
             await act(async () => { changeTextTestInstance(composerInput(screen), '@Crew'); });
-            await settle();
-            expect(screen.getTextContent()).toContain('Crew Reviewer');
+            // The first `@` of a test file loads the suggestion sources, which takes as long as the machine needs.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Crew Reviewer'));
             await act(async () => {
                 composerInput(screen).props.onComposerKeyPress?.({ nativeEvent: { key: 'Enter' }, preventDefault: () => undefined });
             });
@@ -699,6 +706,12 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 await screen.root.findAll(node => node.props.testID === 'new-session-composer-send'
                     && typeof node.props.onPress === 'function')[0]!.props.onPress();
             });
+            if (answerPolicy === 'reads_only') {
+                expect(starts).toEqual([]);
+                expect(onSend).not.toHaveBeenCalled();
+                expect(refusals).toEqual([t('session.collaboration.discussion.controls.crewReadsAlong')]);
+                return;
+            }
             expect(onSend.mock.calls[0]?.[0]).toMatchObject({ v: 1, parts: [
                 { t: 'mention', participant: { kind: 'session', sessionId: 'crew-review-session' } },
                 { t: 'text', text: ' can you review this?' },
@@ -939,6 +952,26 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
             setScreenSharingPrivacyActive(false);
             store.setState(previous, true);
         }
+    });
+
+    it('shows a colleague the Crew member that has not started, with who can start it, at the place it keeps', async () => {
+        const row = (participantSlotId: string, name: string, sessionId: string | null, createdAt: number) => ({
+            participant: { kind: 'model', participantSlotId }, sessionId, invitedByAccountId: ALICE.accountId, answerPolicy: 'when_addressed', createdAt,
+            display: { name, agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+        const roster = (leadSessionId: string | null) => DiscussionParticipantsListResponseV1Schema.parse({ ...defaultRoster(),
+            participants: [row('lead', 'Campaign lead', leadSessionId, 1), row('copy', 'Copywriter', null, 2)] });
+        const screen = await render(<Harness roster={roster(null)} />);
+        try {
+            const read = () => composer().autocompleteSuggestions('@session:', new AbortController().signal);
+            const waiting = await read();
+            expect(waiting.map(({ label, disabled }) => ({ label, disabled }))).toEqual([
+                { label: 'Campaign lead', disabled: true }, { label: 'Copywriter', disabled: true }]);
+            expect(waiting[0]?.description).toBe(describeUnstartedMember('Alice Ng'));
+            await screen.update(<Harness roster={roster('lead-session')} />);
+            const started = await read();
+            expect(started.map(({ label, disabled }) => ({ label, disabled: disabled === true }))).toEqual([
+                { label: 'Campaign lead', disabled: false }, { label: 'Copywriter', disabled: true }]);
+        } finally { await screen.unmount(); }
     });
 
     // New Discussion (C3 §6.1): before a roster exists, the chosen invitees are who `@` can address

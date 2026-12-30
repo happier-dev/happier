@@ -14,11 +14,12 @@ import type { DiscussionParticipantRoster } from './useDiscussionParticipantMana
 const NO_SCOPE: ServerAccountScope = Object.freeze({ serverId: '', accountId: '' });
 
 /**
- * The Crews a Discussion's agents were invited from, by id: name and mark for their heading in the participants list.
+ * The Crews a Discussion's agents were invited from, by id: name and mark for their heading in the participants list and
+ * the thread's line about the invitation.
  * Read only when this person invited one; a Crew that is gone has no heading, and its agents stand with the others.
  */
-export function useDiscussionCrewGroups(roster: DiscussionParticipantRoster, scope: ServerAccountScope | undefined) {
-    const open = scope !== undefined && roster.participants.some(participant =>
+export function useDiscussionCrewGroups(roster: DiscussionParticipantRoster | null, scope: ServerAccountScope | undefined) {
+    const open = scope !== undefined && roster !== null && roster.participants.some(participant =>
         'launch' in participant && isDiscussionCrewParticipantLaunch(participant.launch));
     const { crews } = useDiscussionCrewPicker({ scope: scope ?? NO_SCOPE, open, crewId: null });
     const roles = useRoleCatalog(scope?.serverId ?? null, undefined, open);

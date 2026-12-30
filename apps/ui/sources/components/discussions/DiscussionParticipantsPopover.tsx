@@ -313,7 +313,11 @@ export type DiscussionParticipantManagement = ReturnType<
   typeof useDiscussionParticipantManagement
 > & Readonly<{
   /** Inviting a Crew's members, one after the other; absent where nothing invites them. */
-  crews?: Pick<ReturnType<typeof useInviteDraftDiscussionAgents>, 'inviteCrew' | 'queuedAgents'>;
+  crews?: Pick<ReturnType<typeof useInviteDraftDiscussionAgents>, 'inviteCrew' | 'queuedAgents'>
+    /** Who answers what names nobody (null: no one); absent where this person can't choose. */
+    & Readonly<{ defaultResponder?: string | null;
+      /** Keeps that choice read while a list to invite from is open. */
+      watchDefaultResponder?: () => () => void }>;
 }>;
 type RosterParticipant =
   DiscussionParticipantRoster['participants'][number];

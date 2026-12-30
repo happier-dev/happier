@@ -575,7 +575,7 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
         configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: 'gpt-6-luna', updatedAtMs: 1 },
             permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } });
     const model = { participant: { kind: 'model' as const, participantSlotId: 'saved-mention-slot' }, launch,
-        sessionId: null, answerPolicy: 'reads_only' as const, createdAt: 1 };
+        sessionId: null, answerPolicy: 'when_addressed' as const, createdAt: 1 };
     const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [model] });
     const secondModel = { ...model, participant: { kind: 'model' as const, participantSlotId: 'second-mention-slot' } };
     const throughPassage = scenario === 'multiple-passage';
@@ -788,7 +788,7 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
             if (scenario === 'failed' || scenario === 'pending' || scenario === 'unknown') {
                 expect(spawnRequests).toHaveLength(scenario === 'unknown' ? 0 : 1);
                 spawnResultOverride = null;
-                currentPolicy = 'when_addressed';
+                currentPolicy = 'watches_and_speaks_up';
                 homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: [currentModel()] } }) });
                 await act(async () => { await input().props.onSend(); });
                 await posted;
@@ -796,7 +796,7 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
                 expect(spawnRequests).toHaveLength(scenario === 'unknown' ? 1 : 2);
                 if (spawnRequests.length === 2) expect(spawnRequests[1].creationKey).toBe(spawnRequests[0].creationKey);
                 expect(homes.requestsFor(`${path}/participants/invite`).map(request => DiscussionInviteRequestV1Schema.parse(request.input)))
-                    .toEqual(['reads_only', 'when_addressed'].map(answerPolicy => ({ participant: { ...model.participant, launch }, answerPolicy })));
+                    .toEqual(['when_addressed', 'watches_and_speaks_up'].map(answerPolicy => ({ participant: { ...model.participant, launch }, answerPolicy })));
                 expect(thread.messages).toHaveLength(2);
             } else expect(spawnRequests).toHaveLength(scenario === 'birth_edited' || scenario === 'unmounted' ? 1 : 0);
             return;

@@ -702,7 +702,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         discussion: Pick<DiscussionRow, 'anchorV1' | 'anchorArtifactId' | 'publicReviewArtifactId' | 'settingsV1'>;
     }>;
 }>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[];
-    informationalSessionIds: string[]; directlyAddressedByPersonSessionIds?: string[]; defaultResponderUnavailable?: true }>> {
+    informationalSessionIds: string[]; directlyAddressedByPersonSessionIds?: string[]; defaultResponderUnavailable?: true; waitingDefaultResponderSlotId?: string }>> {
     const mentions = new Set(input.mentionedSessionIds);
     const ids = new Set(mentions);
     const humanPost = !input.producer && !input.informationalReturn;
@@ -714,7 +714,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         && mentions.size === 0 && post.intent.mentionedAccountIds.length === 0 && !post.intent.replyTarget
         && !isDiscussionNobodyLocalId(post.intent.localId)
         ? readDiscussionDefaultResponder(post.discussion.settingsV1) : undefined;
-    const defaultResponderSessionId = defaultResponder?.kind === 'session' ? defaultResponder.sessionId : undefined;
+    let defaultResponderSessionId = defaultResponder?.kind === 'session' ? defaultResponder.sessionId : undefined;
     if (defaultResponderSessionId !== undefined) ids.add(defaultResponderSessionId);
     const repliedProducer = input.parentProducerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(input.parentProducerV1);
     if (repliedProducer && !repliedProducer.success) return discussionFailure('discussion_invalid_content');
@@ -725,9 +725,17 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     }
     const participants = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null,
         OR: [{ sessionId: { in: [...ids] } },
+            ...(defaultResponder?.kind === 'model' ? [{ participantSlotId: defaultResponder.participantSlotId }] : []),
             ...(!input.workflowQuestion ? [{ answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } }] : []),
             ...(askEveryMessage ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
-        select: { sessionId: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
+        select: { participantSlotId: true, sessionId: true, modelLaunch: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
+    const defaultSlot = defaultResponder?.kind === 'model' ? participants.find(participant =>
+        participant.participantSlotId === defaultResponder.participantSlotId && participant.modelLaunch != null) : undefined;
+    if (defaultSlot?.sessionId) {
+        defaultResponderSessionId = defaultSlot.sessionId;
+        ids.add(defaultResponderSessionId);
+    }
+    const waitingForDefault = defaultSlot?.sessionId === null && discussionParticipantCanAnswerV1(defaultSlot.answerPolicy);
     if ([...mentions].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
     let eligible: Array<Readonly<{ sessionId: string; watcher: boolean; informational: boolean }>> = [];
     for (const participant of participants) {
@@ -788,7 +796,9 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         : undefined;
     return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort(), informationalSessionIds,
         directlyAddressedByPersonSessionIds,
-        ...(defaultResponderSessionId !== undefined && !addressed.includes(defaultResponderSessionId) ? { defaultResponderUnavailable: true as const } : {}) });
+        ...(waitingForDefault ? { waitingDefaultResponderSlotId: defaultSlot.participantSlotId } : {}),
+        ...(defaultResponder && (defaultResponderSessionId === undefined || !addressed.includes(defaultResponderSessionId))
+            ? { defaultResponderUnavailable: true as const } : {}) });
 }
 
 /** The Session whose Agent asked hears the published answer as information. It never decides whether the answer may be published. */
@@ -1016,7 +1026,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const [projectedMessage] = await projectDiscussionMessageDeliveriesInTx(tx, [projectDiscussionMessageV1(admittedMessage.value, input.actorAccountId,
         actors.messages[0]?.accountActor ?? null, actors.messages[0]?.requesterAccountActor ?? null)]);
     return discussionSuccess({ message: projectedMessage!, messageSeq: allocated.messageSeq,
-        ...(addressed.value.defaultResponderUnavailable ? { defaultResponderUnavailable: true as const } : {}) });
+        ...(addressed.value.defaultResponderUnavailable ? { defaultResponderUnavailable: true as const } : {}),
+        ...(addressed.value.waitingDefaultResponderSlotId ? { waitingDefaultResponderSlotId: addressed.value.waitingDefaultResponderSlotId } : {}) });
 }
 
 function discussionPostMutationAudience(input: Parameters<typeof postPreparedDiscussionMessageInTx>[1]) {

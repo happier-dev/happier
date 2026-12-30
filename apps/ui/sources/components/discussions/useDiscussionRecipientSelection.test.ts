@@ -6,7 +6,7 @@ import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useDiscussionDraft } from './useDiscussionDraft';
 import { t } from '@/text';
-import { readDiscussionAddressing, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
+import { describeUnstartedMember, readDiscussionAddressing, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
 
 afterEach(() => { standardCleanup(); resetSessionDraftRepositoryForTests(); });
 
@@ -51,6 +51,63 @@ describe('Discussion recipient chip model', () => {
             { t: 'text', text: ' ' }, ...content.parts,
         ] });
         expect(requests).toEqual([['crew-slot']]);
+        await hook.unmount();
+    });
+    it('lets only the inviter start an unbound default and keeps read-only Crew members out of To', async () => {
+        const scope = { serverId: 'crew-home', accountId: 'writer' };
+        const address = { kind: 'discussion' as const, discussionId: 'crew-default' };
+        const slot = { kind: 'model', participantSlotId: 'designer' } as const;
+        const display = { name: 'Designer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const launch = { kind: 'crew_member', crewId: 'crew', crewRowId: 'row', display };
+        const row = { participant: slot, invitedByAccountId: 'inviter', sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+        const makeRoster = (own: boolean, sessionId: string | null) => DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: address.discussionId, ownerAccountId: 'inviter', access: 'owner', grants: [],
+            participants: [
+                { ...row, sessionId, ...(own ? { launch } : { display }) },
+                { ...row, participant: { kind: 'model', participantSlotId: 'reader' }, launch, answerPolicy: 'reads_only' },
+            ],
+        });
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Question' }] };
+        const resolveSlots = async () => new Map([[slot.participantSlotId, 'started-session']]);
+        const label = () => 'Inviter';
+        const answerChoice = { defaultResponder: slot, askNobody: false, setAskNobody: () => undefined };
+        const hook = await renderHook(({ roster }) => {
+            const draft = useDiscussionDraft({ scope, address });
+            return useDiscussionRecipientSelection({ draft, roster, label, answerChoice, resolveSlots,
+                ensureRoster: async () => makeRoster(true, null) });
+        }, { initialProps: { roster: makeRoster(false, null) as ReturnType<typeof makeRoster> | null } });
+        expect(hook.getCurrent().waitingDefault).toEqual({ kind: 'awaitingInviter', participantSlotId: 'designer',
+            memberName: 'Designer', inviterName: 'Inviter' });
+        // To says before sending that nobody is asked, and who can change that.
+        expect(hook.getCurrent().summaryDetail).toBe(t('session.collaboration.discussion.controls.crewWaitsForInviter', { name: 'Designer', inviter: 'Inviter' }));
+        expect(hook.getCurrent().summaryWraps).toBe(true);
+        expect(hook.getCurrent().prepareContent(content)).toEqual(content);
+        // The member is in the list with its reason, at the place it keeps once it has started.
+        const place = hook.getCurrent().targets.findIndex(target => target.id === 'model:designer');
+        expect(hook.getCurrent().targets[place]).toMatchObject({ disabled: true, subtitle: describeUnstartedMember('Inviter') });
+        const checked = hook.getCurrent().checkedIds;
+        act(() => hook.getCurrent().toggle('model:designer'));
+        expect(hook.getCurrent().checkedIds).toEqual(checked);
+        expect(checked).not.toContain('model:designer');
+        await hook.rerender({ roster: makeRoster(true, null) });
+        expect(hook.getCurrent().targets[place]).toMatchObject({ id: 'model:designer' });
+        expect(hook.getCurrent().targets[place]?.disabled).toBeUndefined();
+        expect(hook.getCurrent().waitingDefault?.kind).toBe('startsAtSend');
+        expect(hook.getCurrent().targets.map(target => target.id)).not.toContain('model:reader');
+        expect(await hook.getCurrent().prepareContent(content)).toMatchObject({ parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId: 'started-session' } },
+            { t: 'text' }, ...content.parts,
+        ] });
+        await hook.rerender({ roster: null });
+        expect(await hook.getCurrent().prepareContent(content)).toMatchObject({ parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId: 'started-session' } },
+            { t: 'text' }, ...content.parts,
+        ] });
+        await hook.rerender({ roster: makeRoster(false, 'started-session') });
+        expect(hook.getCurrent().waitingDefault).toBeUndefined();
+        expect(hook.getCurrent().targets[place]).toMatchObject({ id: 'session:started-session' });
+        expect(hook.getCurrent().checkedIds).toEqual(['session:started-session']);
+        expect(hook.getCurrent().prepareContent(content)).toEqual(content);
         await hook.unmount();
     });
     it('drops removed recipients before addressing and reports them without erasing persisted intent while the roster loads', async () => {

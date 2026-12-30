@@ -25,20 +25,28 @@ export function useDiscussionPost(input: Readonly<{
     threadStatus?: DiscussionRepositoryStatus;
     /** The person's post was committed and observed in the thread (its draft has been cleared). */
     onObservedSuccess?: () => void;
-    recipientSelection: Pick<DiscussionRecipientSelection, 'prepareContent'>;
+    recipientSelection: Pick<DiscussionRecipientSelection, 'prepareContent' | 'waitingDefault'>;
     /** The name a public link's guest reads beside the person's answer. */
     publicReviewName?: string;
     keepComposerOnReconnect?: true;
 }>) {
     const { scope, discussionId, repository, mutations, messages, draft, draftAddress, canPost, recipientSelection, publicReviewName, keepComposerOnReconnect } = input;
     const [localId, setLocalId] = React.useState<string | null>(null);
-    const [notice, setNotice] = React.useState<Readonly<{ repository: DiscussionRepository; draftKey: string; localId: string }> | null>(null);
+    const [notice, setNotice] = React.useState<Readonly<{ repository: DiscussionRepository; draftKey: string; localId: string;
+        waitingDefault?: Readonly<{ kind: 'awaitingInviter'; participantSlotId: string; memberName: string | null; inviterName: string | null }> }> | null>(null);
     const dismissDefaultResponderNotice = React.useCallback(() => setNotice(null), []);
     // One Discussion can hold several drafts (one per guest comment); a post belongs to the draft it came from.
     const draftKey = canonicalSessionDraftAddressV2(draftAddress);
     const latestSubmission = React.useRef<string | null>(null);
-    const onDefaultResponderUnavailable = React.useCallback((id: string) => {
-        if (latestSubmission.current === id) setNotice({ repository, draftKey, localId: id });
+    const waitingAtSubmission = React.useRef<DiscussionRecipientSelection['waitingDefault']>(undefined);
+    const onDefaultResponderUnavailable = React.useCallback((id: string, waitingSlotId?: string) => {
+        if (latestSubmission.current !== id) return;
+        const waiting = waitingAtSubmission.current;
+        const matching = waiting?.participantSlotId === waitingSlotId ? waiting : undefined;
+        setNotice({ repository, draftKey, localId: id, waitingDefault: waitingSlotId ? {
+            kind: 'awaitingInviter', participantSlotId: waitingSlotId,
+            memberName: matching?.memberName ?? null, inviterName: matching?.inviterName ?? null,
+        } : undefined });
     }, [repository, draftKey]);
     const recoveredPostMutation = Object.values(mutations).find(item => item.kind === 'post' && item.discussionId === discussionId
         && canonicalSessionDraftAddressV2(item.draftSubmission.address) === draftKey) ?? null;
@@ -105,6 +113,7 @@ export function useDiscussionPost(input: Readonly<{
             ...(reviewedAudience === undefined ? {} : { reviewedAudience }),
             ...(replyTarget ? { replyTarget } : {}) }, { content, composed: textContent, retainedCurrentness: deferredCurrentness });
         latestSubmission.current = id;
+        waitingAtSubmission.current = recipientSelection.waitingDefault;
         setLocalId(id);
         await repository.post({ discussionId, localId: id, content, onDefaultResponderUnavailable, ...readDiscussionMentionedParticipantIdsV1(content),
             ...(reviewedAudience === undefined ? {} : { reviewedAudience }),
@@ -112,8 +121,9 @@ export function useDiscussionPost(input: Readonly<{
             ...(attachments ? { attachmentSources: attachments.sources, settleAttachments: attachments.settle } : {}) });
     }, [canPost, sendDisabled, discussionId, dismissDefaultResponderNotice, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, onDefaultResponderUnavailable, publicReviewName, recipientSelection, repository]);
     const isSending = mutation?.status === 'sending' || mutation?.status === 'checking';
+    const matchingNotice = notice && notice.repository === repository && notice.draftKey === draftKey
+        && notice.localId === latestSubmission.current ? notice : null;
     return { mutation, composerBlocked, composerDisabled: editUnavailable, sendDisabled, isSending, dismissRefusal, readAudience, retryReviewedAudience, send,
-        defaultResponderUnavailable: notice !== null && notice.repository === repository && notice.draftKey === draftKey
-            && notice.localId === latestSubmission.current,
+        defaultResponderUnavailable: matchingNotice !== null, waitingDefaultResponderNotice: matchingNotice?.waitingDefault,
         dismissDefaultResponderNotice };
 }

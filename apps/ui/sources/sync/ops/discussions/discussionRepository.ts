@@ -96,7 +96,7 @@ type CreateIntent = AttachmentIntent & Readonly<{
 
 type PostIntent = AttachmentIntent & Readonly<{
     kind: 'post';
-    onDefaultResponderUnavailable?(localId: string): void;
+    onDefaultResponderUnavailable?(localId: string, waitingSlotId?: string): void;
     discussionId: string;
     localId: string;
     /** Null marks a definite refusal that needs a fresh review. */
@@ -1741,7 +1741,7 @@ export function createDiscussionRepository(options: Readonly<{
         if (outcome.kind === 'succeeded') {
             completePost(intent, outcome.value);
             if (outcome.value.defaultResponderUnavailable && outcome.value.message.localId === intent.localId) {
-                onDefaultResponderUnavailable?.(intent.localId);
+                onDefaultResponderUnavailable?.(intent.localId, outcome.value.waitingDefaultResponderSlotId);
             }
             return outcome;
         }

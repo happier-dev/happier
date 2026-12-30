@@ -32,7 +32,7 @@ export const DiscussionSettingsReadV1Schema = lazyZodSchema(() => z.extend(Discu
 }));
 export type DiscussionSettingsReadV1 = z.infer<typeof DiscussionSettingsReadV1Schema>;
 
-export const DiscussionSettingsSetRequestV1Schema = lazyZodSchema(() => z.strictObject({ settings: DiscussionSettingsV1Schema }));
+export const DiscussionSettingsSetRequestV1Schema = lazyZodSchema(() => z.strictObject({ settings: DiscussionSettingsReadV1Schema }));
 export const DiscussionSettingsResponseV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema, settings: z.omit(DiscussionSettingsV1Schema, { defaultResponder: true }),
 }));

@@ -53,17 +53,19 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         }
         return undefined;
     }, [presets, roles]);
+    const startEntryForRow = React.useCallback((row: CrewRowV1) => {
+        const engine = startEngineForRow(row);
+        return engine === undefined ? defaultEntry : engine === null ? null
+            : entries.find(candidate => candidate.backendTargetKey === resolveRoleEngineTargetKey(engine.agentTargetKey));
+    }, [defaultEntry, entries, startEngineForRow]);
     return {
+        startEntryForRow,
         agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) =>
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
         presetForRow: React.useCallback((row: CrewRowV1) => findCrewRowPreset(row, presets), [presets]),
-        startIdentityForRow: React.useCallback((row: CrewRowV1) => {
-            const engine = startEngineForRow(row);
-            const entry = engine === undefined ? defaultEntry : engine === null ? null
-                : entries.find(candidate => candidate.backendTargetKey === resolveRoleEngineTargetKey(engine.agentTargetKey));
-            return entry?.agentCatalogEntry.identity ?? null;
-        }, [defaultEntry, entries, startEngineForRow]),
+        startIdentityForRow: React.useCallback((row: CrewRowV1) =>
+            startEntryForRow(row)?.agentCatalogEntry.identity ?? null, [startEntryForRow]),
         automationsForRow: React.useCallback((row: CrewRowV1) =>
             readCrewRowStartAutomations(row, row.roleId ? roles.get(row.roleId) : undefined, presets), [presets, roles]),
         /** Reports withdrawn setups once the Home has answered, and Agent limits when the Agent declares them. */

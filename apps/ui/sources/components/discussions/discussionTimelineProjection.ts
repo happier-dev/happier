@@ -1,3 +1,4 @@
+import type { DiscussionCrewInvitation } from './projectDiscussionCrewInvitations';
 import {
   type DiscussionExternalSourceV1,
   DiscussionSelectionSourceV1Schema,
@@ -968,6 +969,11 @@ export type DiscussionTimelineItem<
       /** A Task this viewer made here; nobody else sees the row. */
       kind: 'made_task';
       task: DiscussionMadeTask;
+    }>
+  | Readonly<{
+      /** Somebody invited a Crew's members here; read from who takes part, never a message of its own. */
+      kind: 'crew_invitation';
+      invitation: DiscussionCrewInvitation;
     }>;
 
 export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; fromMessages?: number }>;
@@ -1239,6 +1245,25 @@ export function placeDiscussionMadeTasks<TMessage extends DiscussionTimelineMess
   }
   if (after.size === 0) return items;
   return items.flatMap((item, index) => [item, ...(after.get(index) ?? []).map(task => ({ kind: 'made_task' as const, task }))]);
+}
+
+/** Each joint invitation stands under the last message that was there before it; one before every message leads the thread. */
+export function placeDiscussionCrewInvitations<TMessage extends DiscussionTimelineMessage>(
+  items: readonly DiscussionTimelineItem<TMessage>[],
+  invitations: readonly DiscussionCrewInvitation[],
+): readonly DiscussionTimelineItem<TMessage>[] {
+  if (invitations.length === 0) return items;
+  const after = new Map<number, DiscussionCrewInvitation[]>();
+  for (const invitation of invitations) {
+    const seq = invitation.afterMessageSeq;
+    let index = -1;
+    if (seq !== null) items.forEach((item, at) => {
+      if (item.kind === 'human_message' ? item.message.seq === seq : item.kind === 'workflow_round' && item.rows.some(row => row.message.seq === seq)) index = at;
+    });
+    after.set(index, [...after.get(index) ?? [], invitation]);
+  }
+  const rows = (index: number) => (after.get(index) ?? []).map(invitation => ({ kind: 'crew_invitation' as const, invitation }));
+  return [...rows(-1), ...items.flatMap((item, index) => [item, ...rows(index)])];
 }
 
 /**
