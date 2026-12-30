@@ -1313,6 +1313,7 @@ export async function startDaemonSessionControlRuntime(
     >[0]['workflowAcceptedAuthorizationCurrentness'];
     currentMachineHost?: string | null;
     currentMachineHomeDir?: string | null;
+    resolveBoundHomeServerIdentityId?: () => string | null;
     /** Fresh Account server + exact daemon identity for server-origin Session spawn binding. */
     resolveCurrentMachineExecutionOriginContext?: (
       signal?: AbortSignal,
@@ -10858,6 +10859,7 @@ export async function startDaemonSessionControlRuntime(
       },
       readSessionLabel: sessionId => resolveTrackedSessionNotificationTitle(
         Array.from(params.trackedSessionsByKey.values()).find(child => child.happySessionId === sessionId)),
+      readBoundHomeId: params.resolveBoundHomeServerIdentityId,
       ...(extensionBridgeCustodianAccountId
         ? { custodianAccountId: extensionBridgeCustodianAccountId }
         : {}),

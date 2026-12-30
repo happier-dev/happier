@@ -45,6 +45,7 @@ export function presentTabGroups(groups, now = Date.now()) {
     return {
       key: group.browserSessionId,
       sessionId: group.sessionId ?? null,
+      ...(group.sessionServerId ? { sessionServerId: group.sessionServerId } : {}),
       label: normalizeLabel(group.title?.replace(/^happier · /, '')),
       count: group.tabCount,
       color: group.color ?? 'grey',
@@ -186,7 +187,9 @@ function buildGroupRow(group) {
   // The row opens its Session in Happier. A group no Session owns has nowhere to go and is only a fact.
   const row = document.createElement(group.sessionId ? 'a' : 'div');
   if (group.sessionId) {
-    row.href = `happier:///session/${encodeURIComponent(group.sessionId)}`;
+    const href = new URL(`happier:///session/${encodeURIComponent(group.sessionId)}`);
+    if (group.sessionServerId) href.searchParams.set('serverId', group.sessionServerId);
+    row.href = href.href;
     row.target = '_blank';
     row.rel = 'noopener';
   }

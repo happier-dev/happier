@@ -1123,6 +1123,57 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it.each(['Cancel', 'Detach all'] as const)('u68: Close cannot remove an own tab after %s and a failed inventory write', async withdrawal => {
+    const ext = await connectExtension();
+    const detached = new Set<number>();
+    const { debugger: cdp, storage } = ext.mock.chrome;
+    const send = cdp.sendCommand.getMockImplementation()!;
+    cdp.sendCommand.mockImplementation(async (target, method) => {
+      if (detached.has(target.tabId)) throw new Error('Debugger is not attached to the tab.');
+      return send(target, method);
+    });
+    cdp.detach.mockImplementation(async ({ tabId }) => { detached.add(tabId); });
+    let restarted: typeof ext.controller | undefined;
+    try {
+      await ext.open();
+      await ext.bridge.openPage({
+        url: 'https://example.test/neighbor', focus: false, browserSessionId: 'surface-sess-auth',
+        viewId: 'neighbor-view', sessionBrowserPolicy: { sessionId: 'sess-auth' }, requester: ext.requester,
+      });
+      const [tab, other] = [...ext.mock.tabs.values()];
+      expect(tab!.groupId).toBe(other!.groupId);
+      const rejectedWrite = Promise.withResolvers<void>();
+      storage.session.set.mockImplementationOnce(async () => {
+        rejectedWrite.resolve();
+        throw new Error('Inventory write failed');
+      });
+      if (withdrawal === 'Cancel') {
+        detached.add(tab!.id);
+        ext.mock.emitDebuggerDetach(tab!.id, 'canceled_by_user');
+      } else {
+        await ext.mock.sendPopupMessage({ kind: 'popup_detach_all' });
+      }
+      await rejectedWrite.promise;
+
+      ext.controller.disconnect();
+      ext.mock.stopWorker();
+      ext.reconnectWriter('restarted-u68');
+      const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+      restarted = createExtensionController(ext.mock.chrome);
+      await restarted.init();
+      await ext.mock.sendPopupMessage({ kind: 'popup_connect' });
+      expect(tab!.groupId).toBe(other!.groupId);
+      await expect(ext.bridge.closeTab({ targetId: `restarted-u68:tab-${tab!.id}`, requester: ext.requester })).resolves.toEqual({ closed: false });
+      expect(ext.mock.tabs.has(tab!.id)).toBe(true);
+      expect(ext.mock.tabs.has(other!.id)).toBe(true);
+      expect([...restarted.getAttachedTabs().keys()]).toEqual(withdrawal === 'Cancel' ? [other!.id] : []);
+      if (withdrawal === 'Cancel') {
+        expect(ext.bridge.readAttachedTabCount()).toBe(1);
+        expect(restarted.getAttachedTabs().get(other!.id)).toMatchObject({ mine: true, viewId: 'neighbor-view' });
+      }
+    } finally { restarted?.disconnect(); ext.dispose(); }
+  });
+
   it.each(['same group', 'new group', 'drag'] as const)('u65: keeps a tab selected for Attach open after Close (%s)', async mode => {
     const ext = await connectExtension();
     try {
@@ -1662,6 +1713,37 @@ describe('browser extension tab groups', () => {
       expect(ext.mock.chrome.tabGroups.get).not.toHaveBeenCalled();
     } finally { ext.dispose(); }
   });
+
+  it.each(['untouched', 'handed over', 'unknown'] as const)(
+    'u68: Detach all during the first Chrome create preserves a tab only when needed (%s)', async state => {
+      const ext = await connectExtension();
+      const created = Promise.withResolvers<number>();
+      const release = Promise.withResolvers<void>();
+      const create = ext.mock.chrome.tabs.create.getMockImplementation()!;
+      ext.mock.chrome.tabs.create.mockImplementationOnce(async options => {
+        const tab = await create(options);
+        const snapshot = { ...tab, index: 1, active: false, highlighted: false, pinned: false, lastAccessed: 100 };
+        Object.assign(tab, snapshot);
+        created.resolve(tab.id);
+        await release.promise;
+        return snapshot;
+      });
+      try {
+        const opening = Promise.allSettled([ext.open()]);
+        const id = await created.promise;
+        const popup = await ext.popup();
+        await ext.mock.sendPopupMessage({ kind: 'popup_detach_all' });
+        if (state === 'handed over') Object.assign(ext.mock.tabs.get(id)!, { lastAccessed: 200 });
+        if (state === 'unknown') ext.mock.chrome.tabs.get.mockRejectedValueOnce(new Error('Tab inspection unavailable'));
+        release.resolve();
+        expect(await opening).toMatchObject([{ status: 'rejected', reason: { code: 'user_revoked' } }]);
+        expect(ext.mock.tabs.has(id)).toBe(state !== 'untouched');
+        expect(popup.canDetachAll).toBe(true);
+        expect(ext.controller.getAttachedTabs().size).toBe(0);
+        expect(await ext.popup()).toMatchObject({ canDetachAll: false, groups: [] });
+      } finally { release.resolve(); ext.dispose(); }
+    },
+  );
 
   it.each([
     ['open', 'groups the tab'], ['attach', 'groups the tab'],

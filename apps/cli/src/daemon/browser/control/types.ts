@@ -21,6 +21,7 @@ export type BrowserCommandScope = Readonly<{
   sessionBrowserPolicy?: AdmittedSessionBrowserPolicyV1;
   /** The Session that asked. An Agent on its own computer has no policy signed by the Home. */
   callerSessionId?: string;
+  sessionHome?: Readonly<{ sessionId: string; serverId: string }>;
   requester?: Readonly<{
     actorAccountId?: string;
     custodianAccountId?: string;
@@ -31,7 +32,7 @@ export type BrowserCommandScope = Readonly<{
 /** Carry admitted custody to profile selection without forwarding credentials to CDP. */
 export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
   'signal' | 'authorization' | 'externalActionExecutionAuthorization' | 'machineAdmission' | 'requesterSessionBootstrap'
-    | 'authenticatedLocalRootCustody' | 'defaultSessionId'>): BrowserCommandScope {
+    | 'authenticatedLocalRootCustody' | 'defaultSessionId' | 'serverIdentityId'>): BrowserCommandScope {
   const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
   const signedRoot = readRetainedVerifiedExternalActionRequester(context?.externalActionExecutionAuthorization)?.authorization.binding;
   const localRoot = context?.externalActionExecutionAuthorization === undefined ? context?.authenticatedLocalRootCustody : undefined;
@@ -41,10 +42,14 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
   const sessionBrowserAccess = context?.authorization?.kind === 'session.browser' ? context.authorization : undefined;
   const sessionBrowserPolicy = sessionBrowserAccess?.sessionId ? sessionBrowserAccess : signedRoot?.browserSessionPolicy;
   const callerSessionId = context?.defaultSessionId ? readCliActionBoundSessionId(context.defaultSessionId) : null;
+  const homeSessionId = signedRoot?.browserSessionPolicy?.sessionId ?? callerSessionId;
+  const homeId = signedRoot?.serverIdentityId ?? context?.requesterSessionBootstrap?.homeServerIdentityId
+    ?? context?.serverIdentityId ?? localRoot?.serverIdentityId;
   return { signal: context?.signal,
     ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}),
     ...(sessionBrowserPolicy ? { sessionBrowserPolicy } : {}),
     ...(callerSessionId ? { callerSessionId } : {}),
+    ...(homeSessionId && homeId ? { sessionHome: { sessionId: homeSessionId, serverId: homeId } } : {}),
     ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester || signedRoot || localRoot ? { requester: {
       actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId
         ?? signedRoot?.accountId ?? context?.requesterSessionBootstrap?.attribution.accountId ?? localRoot?.accountId,

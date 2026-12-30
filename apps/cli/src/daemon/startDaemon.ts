@@ -3284,6 +3284,7 @@ export async function startDaemon(
         : {}),
       currentMachineHost: metadataForRegistration.host,
       currentMachineHomeDir: metadataForRegistration.homeDir,
+      resolveBoundHomeServerIdentityId,
       resolveCurrentMachineExecutionOriginContext,
       resolveExternalSessionHostAction: () => {
         const executor = externalSessionHostActionExecutor;

@@ -227,6 +227,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   readMachineLabel?: () => string | null | undefined;
   /** What the person calls a Session: names its tab group when the opener sends no name (an Agent never does). */
   readSessionLabel?: (sessionId: string) => string | null | undefined;
+  /** Home of Session Browser access admitted by this daemon's bound Home. */
+  readBoundHomeId?: () => string | null;
 }>): ExtensionCdpControlTransport {
   const pending = createPendingCdpRequests<string>();
   const cdpEventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
@@ -607,10 +609,17 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
 
   /** The Session a page belongs to and the name its group takes, the same for a page opened and one attached. */
   function readGroupSession(input: Readonly<Pick<Parameters<ExtensionCdpControlTransport['attachTab']>[0],
-    'sessionBrowserPolicy' | 'sessionBrowserAccess' | 'callerSessionId' | 'sessionLabel'>>) {
+    'sessionBrowserPolicy' | 'sessionBrowserAccess' | 'callerSessionId' | 'sessionHome' | 'sessionLabel'>>) {
     const captureSessionId = input.sessionBrowserPolicy?.sessionId ?? input.sessionBrowserAccess?.sessionId ?? input.callerSessionId;
     const sessionLabel = input.sessionLabel || (captureSessionId && options?.readSessionLabel?.(captureSessionId));
-    return { ...(captureSessionId ? { captureSessionId } : {}), ...(sessionLabel ? { sessionLabel } : {}) };
+    const captureSessionServerId = input.sessionHome && input.sessionHome.sessionId === captureSessionId
+      ? input.sessionHome.serverId
+      : (input.sessionBrowserAccess || input.sessionBrowserPolicy) && options?.readBoundHomeId?.();
+    return {
+      ...(captureSessionId ? { captureSessionId } : {}),
+      ...(captureSessionServerId ? { captureSessionServerId } : {}),
+      ...(sessionLabel ? { sessionLabel } : {}),
+    };
   }
 
   return {
