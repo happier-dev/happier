@@ -21271,7 +21271,7 @@ describe('startDaemonSessionControlRuntime', () => {
         ...(['Account pages during an answer', 'pool recovery past the Account cursor',
             'Account pages during a background Run', 'daemon replacement during a background Run'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
-            localId: 'anthropic', legacyService: 'anthropic',
+            localId: 'anthropic', legacyService: 'anthropic' as const,
         })),
         ...(['saved B', 'no saved choice', 'saved B then A', 'Home returns for the waiting input',
             'B is signed out at replacement', 'runner hold is unavailable', 'offline local turn with no change'] as const).map(scenario => ({
@@ -21493,12 +21493,12 @@ describe('startDaemonSessionControlRuntime', () => {
             [serviceId]: { ...bindings.bindingsByServiceId[serviceId], groupId: otherGroupId },
         } };
         const peer: TrackedSession = {
-            ...tracked, trackingKey: mintSessionTrackingKey(), happySessionId: peerSessionId,
+            ...tracked, trackingKey: readsAcrossPages ? legacyPidSessionTrackingKey(7715) : mintSessionTrackingKey(),
+            happySessionId: peerSessionId,
             spawnOptions: { ...tracked.spawnOptions!, existingSessionId: peerSessionId },
         };
         if (readsAcrossPages) {
             peer.pid = 7715;
-            peer.trackingKey = legacyPidSessionTrackingKey(peer.pid);
             peer.runnerProcessIdentity = { ...tracked.runnerProcessIdentity!, pid: peer.pid };
             peer.spawnOptions!.connectedServices = peerBindings;
             peer.spawnOptions!.environmentVariables = { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
