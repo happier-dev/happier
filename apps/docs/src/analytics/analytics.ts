@@ -43,6 +43,7 @@ const POSTHOG_KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY ?? '';
 let client: PostHog | null = null;
 let started = false;
 let pendingStart: Promise<void> | undefined;
+let unsavedOptOut = false;
 
 export type AnalyticsStatus =
     | 'loading'
@@ -88,6 +89,7 @@ function browserRefuses(): boolean {
 
 /** Reads the visitor's stored refusal, keeping a refusal in this tab when storage fails. */
 export function readOptOut(): boolean {
+    if (unsavedOptOut) return true;
     try {
         return window.localStorage.getItem(OPT_OUT_STORAGE_KEY) === 'off';
     } catch {
@@ -114,8 +116,9 @@ function captureBlockStatus(): Extract<AnalyticsStatus, 'opted-out' | 'browser-r
 export function optOut(): void {
     try {
         window.localStorage.setItem(OPT_OUT_STORAGE_KEY, 'off');
+        unsavedOptOut = false;
     } catch {
-        /* a browser that refuses storage still gets the in-memory switch below */
+        unsavedOptOut = true;
     }
     client?.set_config({ before_send: () => null });
     setAnalyticsStatus('opted-out');
@@ -147,6 +150,7 @@ function onPageRestored(event: PageTransitionEvent): void {
 }
 
 export function optIn(): void {
+    unsavedOptOut = false;
     try {
         window.localStorage.removeItem(OPT_OUT_STORAGE_KEY);
     } catch {
