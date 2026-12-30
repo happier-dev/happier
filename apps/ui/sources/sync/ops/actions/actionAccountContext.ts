@@ -1,3 +1,4 @@
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
@@ -671,9 +672,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                             options?.onIssued?.();
                         } }, consumeReceipt));
                     }
-                    // A raw scoped write must finish its acknowledgement while the request still owns the carrier.
+                    // Binary and framed uploads return finite acknowledgements. Other scoped mutations can stream their reply.
+                    const contentType = mutation && transport.leaseId && !consumeReceipt
+                        ? new Headers(requestInit?.headers).get('Content-Type') : null;
+                    const upload = contentType === 'application/octet-stream' || contentType === ARTIFACT_UPLOAD_CONTENT_TYPE_V1
+                        || contentType === DISCUSSION_UPLOAD_CONTENT_TYPE_V1;
                     const readAnswer: ((response: Response) => Promise<T | Response>) | undefined = consumeReceipt
-                        ?? (mutation && transport.leaseId
+                        ?? (upload
                             ? async response => response.body === null ? response : bufferReadLifetimeResponse(response)
                             : undefined);
                     const response = noteHomeAnswer(readAnswer

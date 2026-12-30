@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { MANAGED_HOSTED_SSH_PATH_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
@@ -40,11 +41,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
 
 afterEach(resetRuntimeFetch);
 
-it('keeps the approved certificate on scoped Action Account requests and authority reads', async () => {
-    const homes = await serveAccountHomes({ homes: [
-        { key: 'protected', serverUrl: protectedUrl, accountId: 'protected-account', settings: { themeMode: 'dark' } },
-        { key: 'ordinary', serverUrl: ordinaryUrl, accountId: 'ordinary-account', settings: { themeMode: 'light' } },
-    ], route: () => undefined });
+function forwardCertificateRequests(homes: Awaited<ReturnType<typeof serveAccountHomes>>, route?: (url: URL) => Response | undefined) {
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         if (url.origin === protectedOrigin) return new Response(null, { status: 400 });
@@ -52,15 +49,23 @@ it('keeps the approved certificate on scoped Action Account requests and authori
         if (url.origin !== localOrigin) {
             return headers.has(admissionHeader) ? new Response(null, { status: 400 }) : homes.fetch(url, init);
         }
-        if (!url.pathname.startsWith(`${prefix}/`) || headers.get(admissionHeader) !== 'local-only') {
+        if (!native.listening || !url.pathname.startsWith(`${prefix}/`) || headers.get(admissionHeader) !== 'local-only') {
             return new Response(null, { status: 400 });
         }
         const upstream = new URL(protectedOrigin);
         upstream.pathname = url.pathname.slice(prefix.length);
         upstream.search = url.search;
         headers.delete(admissionHeader);
-        return homes.fetch(upstream, { ...init, headers });
+        return route?.(upstream) ?? homes.fetch(upstream, { ...init, headers });
     });
+}
+
+it('keeps the approved certificate on scoped Action Account requests and authority reads', async () => {
+    const homes = await serveAccountHomes({ homes: [
+        { key: 'protected', serverUrl: protectedUrl, accountId: 'protected-account', settings: { themeMode: 'dark' } },
+        { key: 'ordinary', serverUrl: ordinaryUrl, accountId: 'ordinary-account', settings: { themeMode: 'light' } },
+    ], route: () => undefined });
+    forwardCertificateRequests(homes);
     try {
         const [protectedHome, ordinaryHome] = await Promise.all([
             captureLazyActionAccountContext(homes.homes.protected!.id),
@@ -99,21 +104,8 @@ it('receives a scoped artifact upload answer before the last certificate listene
         { key: 'ordinary', serverUrl: ordinaryUrl, accountId: 'ordinary-account', settings: { themeMode: 'light' } },
     ], route: () => undefined });
     let issued = 0;
-    setRuntimeFetch(async (input, init) => {
-        const url = new URL(String(input));
-        if (url.origin === protectedOrigin) return new Response(null, { status: 400 });
-        const headers = new Headers(init?.headers);
-        if (url.origin !== localOrigin) {
-            return headers.has(admissionHeader) ? new Response(null, { status: 400 }) : homes.fetch(url, init);
-        }
-        if (!url.pathname.startsWith(`${prefix}/`) || headers.get(admissionHeader) !== 'local-only' || !native.listening) {
-            return new Response(null, { status: 400 });
-        }
-        const upstream = new URL(protectedOrigin);
-        upstream.pathname = url.pathname.slice(prefix.length);
-        upstream.search = url.search;
-        headers.delete(admissionHeader);
-        if (upstream.pathname !== ARTIFACT_UPLOAD_PATH_V1) return homes.fetch(upstream, { ...init, headers });
+    forwardCertificateRequests(homes, upstream => {
+        if (upstream.pathname !== ARTIFACT_UPLOAD_PATH_V1) return;
         issued++;
         return new Response(new ReadableStream<Uint8Array>({
             pull(controller) {
@@ -138,6 +130,39 @@ it('receives a scoped artifact upload answer before the last certificate listene
             }, { request: account.request, retry: 'none' })).resolves.toMatchObject({ id: artifactId, created: true });
             expect(issued).toBe(1);
             expect(native.listening).toBe(false);
+        } finally { account.dispose(); }
+    } finally { await homes.dispose(); }
+});
+
+it('hands the managed enrollment stream to the requester before reading it', async () => {
+    const homes = await serveAccountHomes({ homes: [
+        { key: 'protected', serverUrl: protectedUrl, accountId: 'protected-account', settings: { themeMode: 'dark' } },
+        { key: 'ordinary', serverUrl: ordinaryUrl, accountId: 'ordinary-account', settings: { themeMode: 'light' } },
+    ], route: () => undefined });
+    let handedOff = false;
+    const event = '{"type":"pair"}\n';
+    forwardCertificateRequests(homes, upstream => {
+        if (upstream.pathname !== MANAGED_HOSTED_SSH_PATH_V1) return;
+        return new Response(new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (!handedOff) {
+                    controller.error(new Error('Managed enrollment read its reply before the requester received the stream'));
+                    return;
+                }
+                controller.enqueue(new TextEncoder().encode(event));
+                controller.close();
+            },
+        }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    try {
+        const account = await captureLazyActionAccountContext(homes.homes.protected!.id);
+        try {
+            const response = await account.request(MANAGED_HOSTED_SSH_PATH_V1, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+            }, { retry: 'none' });
+            handedOff = true;
+            expect(response.status).toBe(200);
+            expect(await response.text()).toBe(event);
         } finally { account.dispose(); }
     } finally { await homes.dispose(); }
 });
