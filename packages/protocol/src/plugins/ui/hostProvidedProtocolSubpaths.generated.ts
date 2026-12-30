@@ -3619,6 +3619,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/todos/todoRemovalV1',
     '@happier-dev/protocol/todos/todoSessionLinkV1',
     '@happier-dev/protocol/todos/todoWorkSpendingV1',
+    '@happier-dev/protocol/todos/todoWorkerSessionDigestV1',
     '@happier-dev/protocol/tools/autoApprovedNames.generated',
     '@happier-dev/protocol/tools/formatCompactToolSignatureV1',
     '@happier-dev/protocol/tools/happierToolAutoApprovalV1',
