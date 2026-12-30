@@ -2842,6 +2842,89 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it.each([
+    { settlement: 'removed', code: null, cause: null, finalRemoval: false },
+    { settlement: 'refused by one Machine', code: 'machine_unavailable', cause: null, finalRemoval: false },
+    { settlement: 'one Machine unreachable', code: 'outcome_unknown', cause: 'MACHINE_RPC_UNREACHABLE', finalRemoval: false },
+    { settlement: 'one Machine stopped with no proof for the other', code: 'outcome_unknown', cause: null, finalRemoval: false },
+    { settlement: 'Home removal answer lost after both Machines stopped', code: 'outcome_unknown', cause: null, finalRemoval: true },
+    { settlement: 'native failure after one Machine stopped', code: 'deployment_failed', cause: null, finalRemoval: false },
+    { settlement: 'Home revision moved after both Machines stopped', code: 'deployment_conflict', cause: null, finalRemoval: true },
+  ] as const)('settles Stop and remove for a two-Machine rollback ($settlement)', async ({ code, cause, finalRemoval }) => {
+    const homeIdentity = `srv_${'d'.repeat(32)}`;
+    scope.serverId = await homes.addHome({ name: 'Fleet removal', serverUrl: 'https://fleet-removal.test',
+      serverIdentityId: homeIdentity, accountId: scope.accountId, currentAccount: true });
+    const base = environmentDetailForHome();
+    const [row] = base.targetLinks;
+    const second = { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const };
+    const link = { ...row.targetLink, machines: [...row.targetLink.machines, second.machineId],
+      members: [...row.targetLink.members, second], activeDeploymentId: 'completed-rollback' };
+    const detail = { ...base, targetLinks: [{ ...row, targetLink: link }] };
+    const rollback = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: link.activeDeploymentId, environmentId: detail.environment.id, targetLinkId: link.id,
+      operation: 'rollback', state: 'succeeded',
+    }) });
+    const { controller } = controllerFor({ detail, history: [rollback] });
+    const { ModalProvider } = await import('@/modal');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const { DeploymentTeardownActionInputV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
+      ok: true, environment: { ...detail.environment, serverId: homeIdentity }, targetLinks: [link],
+    } });
+    const receipt = { environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+      deploymentId: 'fleet-teardown', deploymentRevision: 2 };
+    await answerTeardownController(detail.environment.controllerMachineId!, raw => {
+      const input = DeploymentTeardownActionInputV1Schema.parse(raw);
+      if ('mode' in input && input.mode === 'preview') return { ok: true, kind: 'preview', volumes: [] };
+      expect(input).toMatchObject({ environmentId: detail.environment.id, targetLinkId: link.id, removeEnvironment: true });
+      if (!code) return { ok: true, ...receipt, state: 'succeeded', environmentRemoved: true };
+      if (code === 'machine_unavailable') return { ok: false, errorCode: code, error: code, effectAttempted: false,
+        details: { ok: false, error: code, role: 'target', machineIds: [second.machineId] } };
+      if (finalRemoval) return { ok: false, errorCode: code, error: code,
+        details: { environmentId: detail.environment.id, step: 'removeEnvironment', partial: true,
+          requiredFact: 'environmentRemoval', remedy: 'Check whether the Environment still exists.' } };
+      return { ok: false, errorCode: code, error: `removeTarget: ${code === 'deployment_failed' ? 'failed' : 'outcome_unknown'}`,
+        details: { ...receipt, state: code === 'deployment_failed' ? 'failed' : 'outcome_unknown',
+          step: 'removeTarget', reason: cause ?? (code === 'deployment_failed' ? 'network_removal_failed' : 'removal_unproved') },
+        ...(cause ? { failureCause: { phase: 'deployment.teardown.execute', errorClass: 'RpcError',
+          errorCode: cause, httpStatus: null } } : {}) };
+    }, result => ActionExecuteFailureSchema.safeParse(result).data ?? null);
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const done = vi.fn();
+    try {
+      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime}
+        disposition={createDeploymentActions(lifetime, scope.projectSourceId)} onDeleted={done}
+      /></ModalProvider>);
+      await waitForContent(screen, 'project-deployments.environment.menu');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu');
+      await waitForContent(screen, 'project-deployments.environment.menu.delete');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu.delete');
+      await waitForContent(screen, 'project-deployments.disposition.choice:remove');
+      await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+      const confirm = 'project-deployments.disposition.confirm';
+      await waitForHomeGovernance(() => expect(screen.findByTestId(confirm)?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync(confirm);
+      if (!code) {
+        await waitForHomeGovernance(() => expect(done).toHaveBeenCalledOnce());
+        expect(screen.findByTestId('project-deployments.disposition')).toBeNull();
+      } else {
+        const refused = 'project-deployments.disposition.refused';
+        await waitForContent(screen, refused);
+        expect(screen.findAllByProps({ testID: refused }).some(node =>
+          node.findAllByProps({ accessibilityRole: 'alert' }).length > 0)).toBe(true);
+        await screen.pressByTestIdAsync(`${refused}-details-toggle`);
+        expect(screen.getTextContent()).toContain(code);
+        if (cause) expect(screen.getTextContent()).toContain(cause);
+        if (finalRemoval) expect(screen.getTextContent()).toContain('Check whether the Environment still exists.');
+        expect(screen.findByTestId(confirm)?.props.disabled).toBe(false);
+        expect(done).not.toHaveBeenCalled();
+      }
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   it('shows an accessible refusal when Delete returns only a typed cleanup code', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,

@@ -19,7 +19,7 @@ import { openOwnedDeploymentSavedSecretBrokerEntry, readOwnedDeploymentSavedSecr
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DeploymentObservationGetInputV1Schema, DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentListWithArtifactsInputV1Schema,
     DeploymentEnvironmentListWithArtifactsResultV1Schema,
-    DeploymentInvalidV1Schema,
+    DeploymentInvalidV1Schema, DeploymentTeardownEnvironmentPartialDetailsV1Schema,
     DeploymentEnvironmentGetWithArtifactsInputV1Schema,
     DeploymentEnvironmentGetWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -29,7 +29,7 @@ import { DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentHostedBindingsSetStorageInputV1Schema, DeploymentHostedBrokerVariablesReadInputV1Schema,
     DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentHostedBindingsSetStorageInputV1, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
-import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentHostedTelemetrySetStorageInputV1Schema,
     withDeploymentHostedEventsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -38,6 +38,8 @@ import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, ActionAp
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentTemplateInstantiateResultV1Schema, DeploymentMoveToRepositoryResultV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1, type DeploymentTemplateInstantiateInputV1, type DeploymentMoveToRepositoryInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTemplateInstantiationPartialV1, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
+import { DeploymentTeardownStepV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitPresentUserConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -218,6 +220,15 @@ function creationMachine(input: AuthoredEnvironmentCreateInput) {
     return input.controllerMachineId ?? ('firstTargetLink' in input ? input.firstTargetLink?.machines[0]?.machineId : undefined);
 }
 
+function hasAcknowledgedTeardownOutcome(details: unknown): boolean {
+    if (DeploymentTeardownEnvironmentPartialDetailsV1Schema.safeParse(details).success) return true;
+    if (!details || typeof details !== 'object' || !('step' in details) || !('reason' in details)) return false;
+    const { step, reason, ...receipt } = details;
+    if (typeof reason !== 'string' || !DeploymentTeardownStepV1Schema.safeParse(step).success) return false;
+    const accepted = DeploymentReceiptAcceptedResultV1Schema.safeParse({ ...receipt, ok: true }).data;
+    return accepted !== undefined && 'state' in accepted && accepted.state === 'outcome_unknown';
+}
+
 /** Recover this issued native request's retained result without replaying its effect. */
 export async function recoverUiDeploymentActionResult(params: Readonly<{
     account: LazyActionAccountContext; actionId: string; input: unknown; machineId: string;
@@ -232,6 +243,7 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
     if (!lostVerificationResponse && !isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) return execution;
     // The root returned its failed step and recovery; an uncertain child is not a lost root reply.
     if (readDeploymentTemplateInstantiationPartialV1(execution)) return execution;
+    if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && hasAcknowledgedTeardownOutcome(execution.details)) return execution;
     const spec = getActionSpec(actionId);
     const isCreate = actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
     if (!spec.operation || isDeploymentPreviewActionOperationBypassV1(actionId, input)

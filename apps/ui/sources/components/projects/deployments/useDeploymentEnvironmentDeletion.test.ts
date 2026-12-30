@@ -36,7 +36,13 @@ const shown = { mounted: true, visible: true, focused: true };
 const hidden = { mounted: true, visible: false, focused: false };
 const controllers: ReturnType<typeof createDeploymentReadControllerV1>[] = [];
 beforeEach(() => homes.reset());
-afterEach(async () => { await standardCleanup(); controllers.splice(0).forEach(controller => controller.retire()); await homes.reset(); });
+afterEach(async () => {
+    const { Modal } = await import('@/modal');
+    await act(async () => { Modal.hideAll(); });
+    await standardCleanup();
+    controllers.splice(0).forEach(controller => controller.retire());
+    await homes.reset();
+});
 
 async function setup() {
     const serverId = await homes.addHome({ name: 'Environment removal', serverUrl: 'https://environment-removal.test',
@@ -605,7 +611,7 @@ describe('Environment deletion client over the Action owner', () => {
         }
     });
 
-    it.each(['succeeded', 'succeeded-summary', 'failed', 'unrelated'] as const)('settles a lost teardown response from its exact retained operation (%s)', async settlement => {
+    it.each(['succeeded', 'succeeded-summary', 'failed', 'unrelated'] as const)('settles the removal dialog after a lost response from its exact retained operation (%s)', async settlement => {
         const f = await setup();
         const machineId = f.detail.environment.controllerMachineId!;
         let requestId: string | undefined;
@@ -648,11 +654,27 @@ describe('Environment deletion client over the Action owner', () => {
         const hook = await renderHook(() => useDeploymentEnvironmentDeletion({ environmentId: f.detail.environment.id,
             lifetime: f.lifetime, snapshot: { status: 'ready', value: f.detail, failure: null }, actions: f.actions,
             controller: null, demand: shown }));
-        await act(async () => {
-            expect(await hook.getCurrent().stopAndRemove(null)).toMatchObject(settlement === 'succeeded' || settlement === 'succeeded-summary'
-                ? { kind: 'deleted', detached: false }
-                : { kind: 'refused', code: settlement === 'failed' ? 'deployment_conflict' : 'outcome_unknown' });
-        });
+        const { ModalProvider } = await import('@/modal');
+        const { showDeploymentDispositionSheet } = await import('./DeploymentDispositionSheet');
+        const screen = await renderScreen(React.createElement(ModalProvider));
+        const done = vi.fn();
+        await act(async () => { showDeploymentDispositionSheet({ subject: { kind: 'environment' },
+            name: 'IT Tools', machine: 'Server', running: true, canRemove: true,
+            run: () => hook.getCurrent().stopAndRemove(null),
+            onApproval: () => { throw new Error('Already confirmed'); }, onDone: done }); });
+        await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+        await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+        if (settlement === 'succeeded' || settlement === 'succeeded-summary') {
+            await waitForHomeGovernance(() => expect(done).toHaveBeenCalledWith({ kind: 'deleted', detached: false }));
+            expect(screen.findByTestId('project-deployments.disposition')).toBeNull();
+        } else {
+            const refused = 'project-deployments.disposition.refused';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(refused)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${refused}-details-toggle`);
+            expect(screen.getTextContent()).toContain(settlement === 'failed' ? 'deployment_conflict' : 'outcome_unknown');
+            expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);
+            expect(done).not.toHaveBeenCalled();
+        }
         expect(effects).toBe(1);
         expect(homes.requestsFor('/v1/actions/deployments.teardown')).toHaveLength(1);
         expect(calls).toEqual(settlement === 'unrelated' ? [ACTION_OPERATION_RPC_METHODS_V2.list]
