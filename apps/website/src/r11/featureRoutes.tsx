@@ -114,7 +114,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'boards',
         title: 'Boards & widgets — Kanban, dashboards & HTML | Happier',
         description:
-            'Build Kanban or freeform boards with sessions, machines, and live widgets. Let agents drop custom HTML widgets into sessions, their Overview, Home & Projects.',
+            'Build Kanban or freeform boards with sessions, machines and live widgets. Agents add custom HTML widgets to sessions, their Overview, Home and Projects.',
         ogTitle: 'Boards, widgets, and custom pages shaped by you and your agents',
         ogDescription:
             'Kanban and freeform dashboards, customizable Home and Project pages, sandboxed agent-authored HTML widgets, and E2EE team sharing.',
