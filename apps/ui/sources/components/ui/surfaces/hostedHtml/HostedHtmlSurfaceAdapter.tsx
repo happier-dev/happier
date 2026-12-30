@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { Item } from '@/components/ui/lists/Item';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createPluginSurfaceHostApiError } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
@@ -22,6 +23,7 @@ import {
 import type { CallerHostedHtmlHostApiRequestHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
 import type { SessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
 import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSurfaceRendererMount';
+import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
 import { UiSurfaceRendererHost } from '@/components/ui/surfaces/UiSurfaceRendererHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -577,6 +579,9 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             onUnexpectedNavigation={handleUnexpectedNavigation}
             bridge={bridgeConfig}
           />
+          {/* The mounted frame is blank until its document speaks or has loaded; a question page's own card says so itself. */}
+          {!lifecycle.ready && !lifecycle.loaded && props.runtime.purpose !== 'questionPage'
+            ? <View pointerEvents="none" style={StyleSheet.absoluteFill}><BrowserFrameLoading testID={props.testID} /></View> : null}
           </View>
           {(nativeWork || refusal) && <View testID={`${props.testID}-work-line`} onLayout={onLineLayout}>
             {nativeWork}

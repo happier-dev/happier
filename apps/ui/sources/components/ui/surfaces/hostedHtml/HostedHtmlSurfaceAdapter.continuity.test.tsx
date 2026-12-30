@@ -429,6 +429,24 @@ it('bootstraps caller HTML with the canonical host environment before reveal', a
     detach();
 });
 
+it('says that a page is loading while its mounted frame is still blank', async () => {
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['context', 'watchContext'],
+        createRequestController: () => ({ handleRequest: async () => null, dispose: () => undefined }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const screen = await renderScreen(<HostedHtmlSurfaceAdapter title="Slow page" recordRevision="slow-1" approvalSubject="slow"
+        source={artifactHtmlBundleFromBodyV1('<main>Slow page</main>')} requestedCapabilities={undefined}
+        target={{ kind: 'app' }} runtime={runtime} testID="slow-html" />);
+    try {
+        const frame = await waitForCallerFrame();
+        expect(screen.findByTestId('slow-html-loading')).not.toBeNull();
+        await act(async () => { (frame.onLoad as () => void)(); });
+        expect(screen.findByTestId('slow-html-loading')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('mounts the physical caller frame synchronously without extra loading commits once guest bootstrap is warmed', async () => {
     const { buildHostedHtmlDocument } = await import('@/components/plugins/hostedWeb/buildHostedHtmlDocument');
     await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1('<p>warm</p>'), {
