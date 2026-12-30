@@ -2567,6 +2567,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.oneRow'
     | 'plugins.database.console.ownTransaction'
     | 'plugins.database.console.parameterInvalid'
+    | 'plugins.database.console.parameterMismatch'
+    | 'plugins.database.console.parameterMissing'
     | 'plugins.database.console.parameterPlaceholder'
     | 'plugins.database.console.parameterType'
     | 'plugins.database.console.parameterValue'
@@ -10772,7 +10774,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.prCard.branchChecks.pending'
     | 'plugins.triage.prCard.branchChecks.success'
     | 'plugins.triage.prCard.branchChecks.unknown'
-    | 'plugins.triage.prCard.branchHint'
     | 'plugins.triage.prCard.createdHere'
     | 'plugins.triage.prCard.description'
     | 'plugins.triage.prCard.hint'
@@ -15140,6 +15141,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.oneRow",
   "plugins.database.console.ownTransaction",
   "plugins.database.console.parameterInvalid",
+  "plugins.database.console.parameterMismatch",
+  "plugins.database.console.parameterMissing",
   "plugins.database.console.parameterPlaceholder",
   "plugins.database.console.parameterType",
   "plugins.database.console.parameterValue",
@@ -23345,7 +23348,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.prCard.branchChecks.pending",
   "plugins.triage.prCard.branchChecks.success",
   "plugins.triage.prCard.branchChecks.unknown",
-  "plugins.triage.prCard.branchHint",
   "plugins.triage.prCard.createdHere",
   "plugins.triage.prCard.description",
   "plugins.triage.prCard.hint",
