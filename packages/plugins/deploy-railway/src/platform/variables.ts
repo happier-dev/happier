@@ -1,3 +1,4 @@
+import timers from 'node:timers/promises';
 import {
   createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1,
   type DeploymentTargetObservedVariableV1,
@@ -18,7 +19,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import {
   defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
-import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
+import { createRailwayProjectOperations, RailwayNativeError, readRailwayWorkflowStatus } from '@happier-dev/railway-api';
 import { classifyRailwayFailure, projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest, type RailwayAccountIo } from './account.js';
 import { railwayRoleInput, readRailwayCoordinates } from './coordinates.js';
 
@@ -107,6 +108,23 @@ function mutationFailureCode(error: unknown, context: VariablesContext): Failure
   }
 }
 
+async function settleRemoval(graphql: Graphql, workflowId: string, signal: AbortSignal): Promise<FailureCode | undefined> {
+  // Hosted variable saves have no deadline. Use Railway CLI's default workflow observation budget.
+  // https://github.com/railwayapp/cli/blob/3124fb465b30efec42e96aaf9e0b66a0aba9bb93/src/controllers/workflow.rs#L28-L108
+  const maxAttempts = 120;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (attempt > 0) await timers.setTimeout(1_000, undefined, { signal });
+    const status = await readRailwayWorkflowStatus(graphql, workflowId).catch(() => {
+      signal.throwIfAborted();
+      return undefined;
+    });
+    if (status === 'Complete') return;
+    if (status === 'Error') return 'provider_request_failed';
+    if (status === undefined) break;
+  }
+  return 'outcome_unknown';
+}
+
 async function sync(input: Sync, context: VariablesContext): Promise<SyncResult> {
   const coordinates = readRailwayCoordinates(input);
   const graphql = railwayGraphql(context);
@@ -117,11 +135,11 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
   if (planned.kind === 'custody_refused') return planned.result;
   const updates = new Map(planned.set.map(({ key, value }) => [key, value]));
 
-  async function apply(keys: readonly string[], effect: () => Promise<void>): Promise<{ ok: boolean; failureCode?: FailureCode }> {
+  async function apply(keys: readonly string[], effect: () => Promise<void | FailureCode>): Promise<{ ok: boolean; failureCode?: FailureCode }> {
     if (keys.length === 0) return { ok: false };
     try {
-      await effect();
-      return { ok: true };
+      const failureCode = await effect();
+      return failureCode ? { ok: false, failureCode } : { ok: true };
     } catch (error) {
       return { ok: false, failureCode: mutationFailureCode(error, context) };
     }
@@ -145,6 +163,7 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
       if (typeof result.environmentPatchCommit !== 'string' || !result.environmentPatchCommit) {
         throw new RailwayNativeError('railway_invalid_response');
       }
+      return settleRemoval(graphql, result.environmentPatchCommit, context.signal);
     }),
   ]);
   if (updateOutcome.failureCode) for (const key of updatedKeys) planned.fail(key, updateOutcome.failureCode);
@@ -152,7 +171,6 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
   const updated = updateOutcome.ok;
   const removed = removeOutcome.ok;
 
-  // The merge call acknowledges with a Boolean and the patch returns an ID.
   // Observe once to capture new ownership and verify removals before recording them.
   if (!updated && !removed) return planned.result();
 

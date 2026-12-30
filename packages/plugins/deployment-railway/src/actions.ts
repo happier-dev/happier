@@ -10,7 +10,7 @@ import {
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { RAILWAY_PROJECT_KEY, RAILWAY_WORKSPACE_KEY } from '@happier-dev/railway-api';
+import { RAILWAY_PROJECT_KEY, RAILWAY_WORKSPACE_KEY, railwayWorkflowStatuses } from '@happier-dev/railway-api';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { connectionReference, inspect, previewDatabaseVolume, provision, removeDatabase, workflow } from './vendor.js';
 import { ACCOUNT_PURPOSE, engines, exactSelectionSchema, nativeSelectorSchema, pluginId, railway, railwayServiceUrl, readFailure, selectedService, type Engine, type Scope } from './provider.js';
@@ -221,5 +221,5 @@ async function options(engine: Engine, input: OptionsInput, context: PluginAccou
 export const workflowAction: AccountAction = action<{ workflowId: string }>(
   { key: 'bundledPlugins.deploymentRailway.text.readRailwayDatabaseCreationProgress', fallback: 'Read Railway database creation progress' },
   'Read the status of an already submitted Railway database creation operation.',
-  { workflowId: text }, closed({ status: status('Running', 'Complete', 'Error', 'NotFound') }),
+  { workflowId: text }, closed({ status: status(...railwayWorkflowStatuses) }),
   (input, context) => workflow(input.workflowId, context));

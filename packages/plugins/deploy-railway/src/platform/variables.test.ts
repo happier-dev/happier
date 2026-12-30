@@ -1,8 +1,9 @@
+import timers from 'node:timers/promises';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { definePlugin, DeploymentTargetVariablesSyncResultV1ProtocolSchema, PluginError } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { railwayHostAccess, railwayIdentity } from './account.js';
 import { variableActions } from './variables.js';
 
@@ -92,6 +93,7 @@ it('merges reviewed values in one request, reconciles ownership, and deletes onl
     response(page([sealed, changed, replacement, reviewedOverwrite, variable('DELETE', 'delete-id'), variable('FOREIGN', 'foreign-id')])),
     response({ variableCollectionUpsert: true }),
     response({ environmentPatchCommit: 'patch-acknowledgement' }),
+    response({ workflowStatus: { status: 'Complete' } }),
     response(page([sealed, changed, replacement, { ...reviewedOverwrite, updatedAt: newRevision }, variable('FOREIGN', 'foreign-id'),
       variable('OTEL_EXPORTER_OTLP_HEADERS', 'headers-id', { updatedAt: newRevision }), variable('REGION', 'region-id')])),
   ]);
@@ -127,6 +129,7 @@ it('merges reviewed values in one request, reconciles ownership, and deletes onl
       { input: { projectId, environmentId, serviceId, replace: false, skipDeploys: true,
         variables: { REVIEWED: 'plain-value', REGION: 'plain-value', OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer%20${rawToken}` } } },
       { environmentId, patch: { services: { [serviceId]: { variables: { DELETE: null } } } } },
+      { workflowId: 'patch-acknowledgement' },
       { projectId, environmentId, after: null },
     ]);
     expect(h.requests[2].query).toMatch(/environmentPatchCommit\(.*skipDeploys: true/);
@@ -210,10 +213,100 @@ it('settles two syncs of the same values even when service metadata stays unchan
   } finally { await kit.dispose(); }
 });
 
-it('keeps ownership when an acknowledged deletion is still visible on Railway', async () => {
+it.each([
+  { name: 'reconciles delayed success after Railway first reports the workflow missing',
+    statuses: ['NotFound', 'Running', 'Complete'], failure: null, statusReads: 3 },
+  { name: 'retains ownership on delayed provider failure',
+    statuses: ['Running', 'Error'], failure: 'provider_request_failed', statusReads: 2 },
+  { name: 'retains ownership when status access is denied after the accepted mutation',
+    statuses: [403], failure: 'outcome_unknown', statusReads: 1 },
+  { name: 'retains ownership when the Railway workflow wait is exhausted',
+    statuses: ['Running'], failure: 'outcome_unknown', statusReads: 120 },
+  { name: 'reconciles success on the last Railway workflow attempt',
+    statuses: [...Array.from({ length: 119 }, () => 'Running'), 'Complete'], failure: null, statusReads: 120 },
+])('Railway removal workflow $name', async ({ statuses, failure, statusReads }) => {
+  const owned = [ownership('REMOVE_ME', 'remove-id')];
+  let completed = false;
+  const workflowIds: unknown[] = [];
+  let metadataReads = 0;
+  let commits = 0;
+  const http = createPluginHttpFixture({
+    async request(request) {
+      const { query, variables } = JSON.parse(new TextDecoder().decode(request.body)) as {
+        query: string; variables: { workflowId?: string };
+      };
+      if (query.includes('environmentPatchCommit')) {
+        commits += 1;
+        return response({ environmentPatchCommit: 'patch-ack' });
+      }
+      if (query.includes('workflowStatus')) {
+        const status = statuses[Math.min(workflowIds.length, statuses.length - 1)];
+        workflowIds.push(variables.workflowId);
+        if (status === 403) return response(null, status);
+        completed = status === 'Complete';
+        return response({ workflowStatus: { status, error: 'private-provider-diagnostic' } });
+      }
+      metadataReads += 1;
+      return response(page(completed ? [] : [variable('REMOVE_ME', 'remove-id')]));
+    },
+  });
+  const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http } });
+  const delay = vi.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
+  try {
+    const result = await kit.invokeAction('variables-sync', { ...syncInput, owned, remove: ['REMOVE_ME'] });
+    expect(result).toMatchObject(failure ? {
+      owned, failures: [{ key: 'REMOVE_ME', code: failure }],
+      variables: [{ key: 'REMOVE_ME', present: true, owned: true }],
+    } : { owned: [], failures: [], variables: [] });
+    expect(workflowIds).toHaveLength(statusReads);
+    expect(new Set(workflowIds)).toEqual(new Set(['patch-ack']));
+    expect(commits).toBe(1);
+    expect(metadataReads).toBe(failure ? 1 : 2);
+    expect(JSON.stringify(result)).not.toContain('private-provider-diagnostic');
+  } finally {
+    delay.mockRestore();
+    await kit.dispose();
+  }
+});
+
+it('stops observing the Railway removal workflow when the invocation is cancelled', async () => {
+  const owned = [ownership('REMOVE_ME', 'remove-id')];
+  const controller = new AbortController();
+  const reason = new Error('test invocation cancelled');
+  let statusReads = 0;
+  let metadataReads = 0;
+  const http = createPluginHttpFixture({
+    async request(request) {
+      const { query } = JSON.parse(new TextDecoder().decode(request.body)) as { query: string };
+      if (query.includes('environmentPatchCommit')) return response({ environmentPatchCommit: 'patch-ack' });
+      if (query.includes('workflowStatus')) {
+        statusReads += 1;
+        setTimeout(() => controller.abort(reason), 1);
+        return response({ workflowStatus: { status: 'Running' } });
+      }
+      metadataReads += 1;
+      return response(page([variable('REMOVE_ME', 'remove-id')]));
+    },
+  });
+  vi.useFakeTimers();
+  try {
+    const pending = variableActions['variables-sync'].run(
+      { ...syncInput, owned, remove: ['REMOVE_ME'] },
+      { services: { http }, now: Date.now, signal: controller.signal },
+    );
+    await Promise.all([expect(pending).rejects.toBe(reason), vi.runAllTimersAsync()]);
+    expect(statusReads).toBe(1);
+    expect(metadataReads).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps ownership when the removal workflow completes but the variable is still visible on Railway', async () => {
   const before = response(page([variable('PENDING', 'pending-id')]));
   const owned = [ownership('PENDING', 'pending-id')];
-  const h = boundary([before, response({ environmentPatchCommit: 'pending-patch' }), before]);
+  const h = boundary([before, response({ environmentPatchCommit: 'pending-patch' }),
+    response({ workflowStatus: { status: 'Complete' } }), before]);
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http: h.http } });
   try {
     const result = await kit.invokeAction('variables-sync', { ...syncInput, owned, remove: ['PENDING'] });
@@ -295,6 +388,7 @@ it('runs upsertServiceVariables and environmentPatchCommit concurrently in 1 wav
   const http = createPluginHttpFixture({
     async request(request) {
       const parsed = JSON.parse(new TextDecoder().decode(request.body)) as { query: string };
+      if (parsed.query.includes('workflowStatus')) return response({ workflowStatus: { status: 'Complete' } });
       if (!parsed.query.includes('mutation')) {
         reads += 1;
         return reads === 1
