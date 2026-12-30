@@ -3617,6 +3617,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     resolveMemberTranscriptFilesystem: async () => hostRuntimeParams.memberTranscriptFilesystem,
                     planWorkState: () => workState.publisher('acp-plan'),
                     titleSession: hostRuntimeParams.session,
+                    configOptionMetadata: hostRuntimeParams.session,
                     media: currentSessionHandle.media,
                     models: publications.services.models,
                     modes: publications.services.modes,

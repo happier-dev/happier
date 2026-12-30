@@ -337,8 +337,11 @@ a saved or requested one counts as no Agent mode. `modePermissionModes` names, f
 approves actions, the strictest permission mode in which it counts. The same
 resolver (`resolveSessionAgentModeId`) then returns no Agent mode under a
 stricter one, so the App doesn't offer it and the runner applies the permission
-mapping. An Agent that offers its approval mode again as an ACP option names it
-in `readOnlyPermissionModeConfigOptionId`.
+mapping. When an ACP Agent maps permissions to native modes, the `mode` config
+option belongs to that mapping. On open, Sessions and Runs ignore a saved choice
+for that option, and the Session clears the matching saved selection. An Agent
+can declare `readOnlyPermissionModeConfigOptionId` for a differently named
+approval option.
 
 The optional `planModeId` identifies an exact native Session mode for the
 Happier Action ceiling. Session MCP uses that classification alongside the

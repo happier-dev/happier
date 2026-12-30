@@ -183,6 +183,9 @@ manifest's `runtime` declaration to identify the native option that reports the
 vendor’s current permission preset. The draft probe omits that option from
 editable controls and skips any saved override. The Session host publishes the
 observed preset, ignores saved overrides on Open, and refuses managed writes.
+When an ACP Agent maps permissions to native modes, the host also reserves the
+`mode` config option for the chosen permission. On open, Sessions and Runs skip
+saved `mode` choices, and the Session clears the matching saved choice.
 
 In 0.3 development source, a custom ACP definition can delegate validation of
 explicit unlisted model choices to the native Agent:

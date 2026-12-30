@@ -12,6 +12,7 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { vi } from 'vitest';
@@ -433,6 +434,7 @@ type EngineSessionConversation = EngineConversation & {
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
 export async function openSession(
   engine: SimulatedEngine & {
+    launchConfigOverrides?: AcpConfigOptionOverridesV1;
     onRunnerRestartAdmission?: (
       handler: ReturnType<typeof createSessionRunnerRestartAdmission>,
       drainPending: (options?: DrainPendingOptions) => Promise<DrainPendingResult>,
@@ -504,6 +506,7 @@ export async function openSession(
     turnOpen = false;
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
+  const launchConfigOverrides = engine.launchConfigOverrides ?? options(engine);
   const launchMetadata = engine.acpSessionModeId ? createSessionMetadata({
     flavor: agent.id, machineId: ENGINE_MACHINE_ID, directory: engine.cwd, startedBy: 'daemon',
     permissionMode, permissionModeUpdatedAt: 0, sessionModeId: engine.acpSessionModeId, sessionModeUpdatedAt: 1,
@@ -512,7 +515,7 @@ export async function openSession(
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     agentState: storedAgentState,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata({ ...launchMetadata,
-      ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }, options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
+      ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }, launchConfigOverrides), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       sendAgentMessageEphemeral: (provider, body, opts) => {
         drafts.set(opts.localId, [provider, body, opts]);
         return { accepted: true, epoch: 0 };
@@ -612,7 +615,7 @@ export async function openSession(
         agentTargetKey: bound.runtimeBindingBasis.agentTargetKey, providerConnectionId: bound.connectionId, modelId: bound.model.id,
       } } } : {}),
       sessionModeId: engine.acpSessionModeId,
-      ...(stored ? {} : { sessionConfigOptionOverrides: options(engine) }),
+      ...(stored ? {} : { sessionConfigOptionOverrides: launchConfigOverrides }),
       ...(resume ? { resume, ...(teamBinding ? { existingSessionId: session.sessionId } : {}) } : {}),
       ...(teamBinding ? { teamCredentialBindings: [teamBinding], allowAttachedTeamCredentialBinding: true } : {}),
       nativeArgs: engine.nativeArgs,

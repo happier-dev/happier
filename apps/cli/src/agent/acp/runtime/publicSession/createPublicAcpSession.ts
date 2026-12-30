@@ -58,7 +58,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extname, isAbsolute, join, relative, sep } from 'node:path';
 
 import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
-import { getAgentSessionModeDescriptor, normalizeBundledAgentRoutingId, resolveRecoverableTurnFailureRetryDecision, resolveSessionAgentModeId, type AgentId } from '@happier-dev/agents';
+import { getAgentSessionModeDescriptor, isSessionModeConfigOptionId, normalizeBundledAgentRoutingId, resolveRecoverableTurnFailureRetryDecision, resolveSessionAgentModeId, type AgentId } from '@happier-dev/agents';
+import { clearAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/createAcpBackend';
 import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -174,6 +176,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   resolveMemberTranscriptFilesystem?: () => Promise<MemberTranscriptFilesystemWithNativeHome | undefined>;
   planWorkState?: WorkStatePublisher;
   titleSession?: AcpSessionTitleTarget;
+  configOptionMetadata?: Pick<ApiSessionClient, 'updateMetadataAsCurrentPublisher'>;
   resumeHistorySession?: AcpReplayHistorySessionClient;
   sidechainSession?: AcpReplaySidechainSessionClient;
   sendAgentSessionMediaCommitted?: AcpReplaySidechainSessionClient['sendAgentSessionMediaCommitted'];
@@ -2642,15 +2645,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     onPublishedTerminalToolResult: observePublishedTerminalToolResult,
   };
   backend = createAcpBackend(backendOptions);
+  const hasMappedPermissionModes = Object.values(permissionMapping ?? {}).some(selection => selection != null);
+  const isMappedPermissionModeOptionId = (id: string) => hasMappedPermissionModes && isSessionModeConfigOptionId(id);
   // Without a declared one, the option that mirrors the native mode is a second way to the same approval levels.
   const readPermissionModeConfigOptionId = () => dependencies.readOnlyPermissionModeConfigOptionId
-    ?? (approvalLevelModeIds.length > 0 && !permissionSessionModeIds
-      ? backend.getSessionConfigOptionsState()?.find(isSessionModeConfigOption)?.id : undefined);
+    ?? backend.getSessionConfigOptionsState()?.find(option => isMappedPermissionModeOptionId(option.id)
+      || (approvalLevelModeIds.length > 0 && !permissionSessionModeIds && isSessionModeConfigOption(option)))?.id;
   const isRunPermissionModeLocked = (configuration: AgentSessionConfigurationSnapshot | null) =>
     isRunInteraction && configuration?.permissionIntent.value === 'read-only' && Boolean(permissionMapping?.['read-only'])
       && !backend.getSessionModeState();
   const isPermissionModeOptionLocked = (id: string, configuration: AgentSessionConfigurationSnapshot | null) =>
-    id === readPermissionModeConfigOptionId() || (isRunPermissionModeLocked(configuration)
+    isMappedPermissionModeOptionId(id) || id === readPermissionModeConfigOptionId() || (isRunPermissionModeLocked(configuration)
       && backend.getSessionConfigOptionsState()?.some(option => option.id === id && isSessionModeConfigOption(option)));
   let permissionOnlyPlan = false;
   const catalogs = createPublicAcpSessionCatalogs({
@@ -2817,11 +2822,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       previous?.permissionIntent,
       update.permissionIntent,
     );
-    const changedOptions = Object.entries(update.options).filter(([id, value]) => (
-      configurationFieldChanged(previous?.options[id], value)
-    ));
+    const optionUpdates = Object.entries(update.options).filter(([id, value]) => {
+      const prior = previous?.options[id];
+      return prior ? value.updatedAtMs > prior.updatedAtMs : value.value !== null;
+    });
+    const changedOptions = optionUpdates.filter(([id, value]) => !Object.is(previous?.options[id]?.value, value.value));
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
-    if (!applyOptions?.initial && changedOptions.some(([id]) => isPermissionModeOptionLocked(id, nextConfiguration))) {
+    const discardOnOpen: typeof changedOptions = [];
+    if (!applyOptions?.initial && optionUpdates.some(([id]) => isPermissionModeOptionLocked(id, nextConfiguration))) {
       return { status: 'rejected', diagnostic: diagnostic('acp_config_option_read_only') };
     }
 
@@ -2954,9 +2962,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const configOptionsState = backend.getSessionConfigOptionsState();
       const priorModelState = backend.getSessionModelState();
       // Old selections must never overwrite the native policy when opening a retained Session.
-      const requestedOptions = changedOptions.filter(([id, value]) => (
-        !isPermissionModeOptionLocked(id, nextConfiguration) && value.value !== null
-      ));
+      const requestedOptions = changedOptions.filter(([id, value]) => {
+        if (value.value === null) return false;
+        if (!isPermissionModeOptionLocked(id, nextConfiguration)) return true;
+        discardOnOpen.push([id, value]);
+        return false;
+      });
       const scopedOptionIds = new Set(priorModelState?.availableModels
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));
       const standaloneOptionIds = new Set(configOptionsState
@@ -3096,6 +3107,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           status: 'requires_restart',
         } } : {}) },
       };
+    }
+    if (applyOptions?.initial && !isRunInteraction && discardOnOpen.length > 0) {
+      // Compare with the decoded opening intent so publication preserves a newer edit.
+      void dependencies.configOptionMetadata?.updateMetadataAsCurrentPublisher(metadata =>
+        discardOnOpen.reduce((current, [configId, { value, updatedAtMs }]) => (
+          clearAcpConfigOptionIntentSessionMetadata(current, { configId, value, updatedAt: updatedAtMs })
+        ), metadata),
+      ).catch(() => logger.infoFile('[ACP] Could not publish discarded permission-mode configuration'));
     }
     const unconfirmedLaunchModel = modelSetAtLaunch && !applyOptions?.initial
       && backend.getSessionModelState()?.currentModelId !== update.model.value;

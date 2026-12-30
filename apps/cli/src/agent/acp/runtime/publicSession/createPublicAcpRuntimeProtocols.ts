@@ -87,6 +87,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   resolveMemberTranscriptFilesystem?: PublicAcpComposerDependencies['resolveMemberTranscriptFilesystem'];
   planWorkState?: () => NonNullable<PublicAcpComposerDependencies['planWorkState']>;
   titleSession?: PublicAcpComposerDependencies['titleSession'];
+  configOptionMetadata?: PublicAcpComposerDependencies['configOptionMetadata'];
   resumeHistorySession?: AcpReplayHistorySessionClient;
   sidechainSession?: AcpReplaySidechainSessionClient;
   sendAgentSessionMediaCommitted?: PublicAcpComposerDependencies['sendAgentSessionMediaCommitted'];
@@ -133,6 +134,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     ...(params.resolveMemberTranscriptFilesystem ? { resolveMemberTranscriptFilesystem: params.resolveMemberTranscriptFilesystem } : {}),
     ...(scope === 'session' && params.planWorkState ? { planWorkState: params.planWorkState() } : {}),
     ...(scope === 'session' && params.titleSession ? { titleSession: params.titleSession } : {}),
+    ...(scope === 'session' && params.configOptionMetadata ? { configOptionMetadata: params.configOptionMetadata } : {}),
     ...(scope === 'session' && params.sidechainSession ? { sidechainSession: params.sidechainSession } : {}),
     sendAgentSessionMediaCommitted: params.sendAgentSessionMediaCommitted
       ?? (scope === 'session' ? params.sidechainSession?.sendAgentSessionMediaCommitted?.bind(params.sidechainSession) : undefined),
