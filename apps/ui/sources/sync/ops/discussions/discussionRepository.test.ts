@@ -302,7 +302,7 @@ it.each(['remove', 'add'] as const)('reopens a Discussion after a reply and an o
             const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
             return response({ discussions: [{ discussionId: id, titleContent,
                 keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
-                messages: [{ ...target, reactions: facts }, unseen].filter(row => ids.includes(row.id)),
+                messages: [unseen, { ...target, reactions: facts }, storedMessage(id, 3)].filter(row => ids.includes(row.id)),
             }] });
         }
         const tail = path.includes('afterSeq=3') ? [storedMessage(id, 4)]
@@ -329,12 +329,14 @@ it.each(['remove', 'add'] as const)('reopens a Discussion after a reply and an o
         await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.changeRevision).toBe(5));
         await flushHookEffects();
         expect(messages().map(row => row.seq)).toEqual([2, 3]);
+        expect(tokens()).toEqual(facts.map(row => row.equalityToken));
+        expect(exactTargets).toEqual([[target.id]]);
 
         leaveDetail = repository.mount({ discussionId: id });
         await repository.refreshDiscussion(id);
         expect(messages().map(row => row.seq)).toEqual([2, 3, 4]);
         expect.soft(tokens()).toEqual(facts.map(row => row.equalityToken));
-        expect(exactTargets).toEqual([[target.id]]);
+        expect(exactTargets).toEqual([[target.id], [target.id, storedMessage(id, 3).id]]);
     } finally {
         leaveDetail();
         leaveList();
@@ -703,6 +705,61 @@ it('refreshes an older ordinary reply and notifies a summary watcher after snaps
         expect(exact).toBe(1);
     } finally { unsubscribe(); leaveSummary(); leave(); repository.clear(); }
 });
+
+it.each(['retrying a failed reaction read', 'reopening after the last watch ended'] as const)(
+    'refreshes reactions on a kept reply when %s', async recovery => {
+        const id = 'discussion-a';
+        const target = storedMessage(id, 2);
+        const discussion = { ...storedSummary(id), messageSeq: 3 };
+        const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const identity = { targetKind: 'discussion_message', targetId: target.id, actorId: 'account-peer' } as const;
+        const fact = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+            encryptedPayload: { t: 'plain', v: reaction } } as const;
+        let reply: DiscussionMessagesResponseV1['messages'][number] = { ...target, reactions: [fact] };
+        const rows = () => [storedMessage(id, 1), reply, storedMessage(id, 3)];
+        let failReactionRead = false;
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+            if (path === `/v1/discussions/${id}`) return response({ discussion });
+            if (path === '/v1/discussions/messages/read') {
+                if (failReactionRead) return response({ error: 'outcome_unknown' }, 503);
+                const requested: { messages: readonly { messageId: string }[] } = JSON.parse(String(init?.body));
+                const ids = new Set(requested.messages.map(row => row.messageId));
+                return response({ discussions: [{ discussionId: id, titleContent,
+                    keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+                    messages: rows().filter(row => ids.has(row.id)),
+                }] });
+            }
+            return messagePageResponse(init, discussion, {
+                messages: path.includes('afterSeq=3') ? [] : rows(), hasMoreOlder: false, messageSeq: 3,
+            });
+        }) });
+        const thread = () => repository.getSnapshot().threads[id];
+        const reactions = () => thread()?.messages.find(row => row.id === target.id)?.reactions;
+        let leave = repository.mount({ discussionId: id });
+        try {
+            await repository.refreshDiscussion(id);
+            expect(reactions()).toHaveLength(1);
+            if (recovery === 'retrying a failed reaction read') {
+                reply = { ...target, reactions: [] };
+                failReactionRead = true;
+                publishHomeAccountChange(scope.serverId, undefined, { source: 'catch-up-pending' });
+                await vi.waitFor(() => expect(thread()?.errorCode).toBe('outcome_unknown'));
+                expect(reactions()).toHaveLength(1);
+                failReactionRead = false;
+                await repository.refreshDiscussion(id);
+            } else {
+                leave();
+                expect(getHomeAccountChangeDemandedServerIds()).not.toContain(scope.serverId);
+                reply = { ...target, reactions: [] };
+                leave = repository.mount({ discussionId: id });
+                await repository.refreshDiscussion(id, undefined, { initialSummary: summary(id, null, 3) });
+            }
+            expect(thread()?.status).toBe('ready');
+            expect(reactions()).toEqual([]);
+        } finally { leave(); repository.clear(); }
+    },
+);
 
 it('shares snapshot attention with the mounted thread instead of rereading its occurrence', async () => {
     const requests: string[] = [];
@@ -1523,14 +1580,26 @@ it('publishes only a changed thread when repeated summary refreshes return equal
 
 it('publishes no unchanged history or list rows on a warm 300-message refresh and does no settled idle reads', async () => {
     const requests: string[] = [];
-    const rows = Array.from({ length: 300 }, (_, index) => storedMessage('discussion-a', index + 1));
-    const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
+    const id = 'discussion-a';
+    const rows = Array.from({ length: 300 }, (_, index) => storedMessage(id, index + 2));
+    const messageSeq = rows.length + 1;
+    const discussion = { ...storedSummary(id), messageSeq };
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
         const url = new URL(path, 'https://home.invalid');
         requests.push(url.pathname);
-        if (url.pathname === '/v1/discussions') return response({ discussions: [{ ...storedSummary('discussion-a'), messageSeq: rows.length }], nextCursor: null });
-        if (!url.pathname.endsWith('/messages')) return response({ discussion: { ...storedSummary('discussion-a'), messageSeq: rows.length } });
+        if (url.pathname === '/v1/discussions') return response({ discussions: [discussion], nextCursor: null });
+        if (url.pathname === '/v1/discussions/messages/read') {
+            const requested: { messages: readonly { messageId: string }[] } = JSON.parse(String(init?.body));
+            const ids = new Set(requested.messages.map(row => row.messageId));
+            return response({ discussions: [{ discussionId: id, titleContent,
+                keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+                messages: rows.filter(row => ids.has(row.id)),
+            }] });
+        }
+        if (!url.pathname.endsWith('/messages')) return response({ discussion });
         const after = Number(url.searchParams.get('afterSeq') ?? 0);
-        return response({ messages: rows.filter(row => row.seq > after), hasMoreOlder: false, messageSeq: rows.length });
+        return response({ messages: rows.filter(row => row.seq > after), hasMoreOlder: true, messageSeq });
     }) });
     await repository.refreshDiscussion('discussion-a');
     await repository.refreshList('active');
@@ -1567,6 +1636,7 @@ it('publishes no unchanged history or list rows on a warm 300-message refresh an
         const warm = [...requests];
         console.info('Discussion warm refresh cost', { cold, warm, publications,
             wholeSnapshot: wholeSnapshotCounter.read(), history: historyCounter.read(), list: listCounter.read() });
+        expect(warm.filter(path => path === '/v1/discussions/messages/read')).toHaveLength(1);
         expect(publications).toBe(0);
         expect(wholeSnapshotCounter.read()).toEqual({ renders: 0, commits: 0 });
         expect(historyCounter.read()).toEqual({ renders: 0, commits: 0 });

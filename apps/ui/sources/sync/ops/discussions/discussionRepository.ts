@@ -1289,14 +1289,16 @@ export function createDiscussionRepository(options: Readonly<{
         signal?: AbortSignal,
         demand?: Readonly<{ includeFirstMessage?: boolean; initialSummary?: DiscussionOpenedSummaryV1 }>,
     ): Promise<void> => {
+        // A reopen or retry may have missed changes outside the incremental page.
+        const refreshHistory = () => refreshMessages(discussionId, signal, undefined, undefined, true);
         if (demand?.initialSummary && demand.initialSummary.id === discussionId) {
             applySummary(demand.initialSummary, {});
-            const messagesFailure = await refreshMessages(discussionId, signal);
+            const messagesFailure = await refreshHistory();
             if (messagesFailure) return;
         } else {
             const [summaryResult, messagesFailure] = await Promise.all([
                 refreshSummaryInternal(discussionId, signal),
-                refreshMessages(discussionId, signal),
+                refreshHistory(),
             ]);
             const failure = messagesFailure ?? (!summaryResult.ok ? summaryResult.failure : undefined);
             if (failure) {
