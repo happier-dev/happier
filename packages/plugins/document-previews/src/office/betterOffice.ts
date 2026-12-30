@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 
 export const betterOfficeDependencyId = 'betteroffice';
 export const betterOfficeVersion = '0.2.0';
@@ -21,7 +22,7 @@ function readEngineCode(output: string): string | undefined {
     }
 }
 
-export async function acquireBetterOfficeExecutable(context: PluginInvocationContext, id: string) {
+export async function acquireBetterOfficeExecutable(context: PluginInvocationContext, id: string): Promise<ManagedExecutableRef> {
     const { services, signal } = context;
     const runtime = await services.managedServices.dependencies.ensure(id, { signal });
     if (runtime.state !== 'ready' || !runtime.executable) {
