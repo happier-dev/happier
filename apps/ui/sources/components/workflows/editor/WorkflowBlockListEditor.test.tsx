@@ -505,13 +505,13 @@ it('authors a step\'s own failure handling and retries in Step options, never a 
     await reset.unmount();
     // An Agent step can repeat what it did: its retries stay off until the author allows them, in their own control.
     const off = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    expect(off.findByTestId('workflow-editor-inspector-retry')).toBeNull();
+    expect(off.findByTestId('workflow-editor-inspector-retry.increment')).toBeNull();
     await off.pressByTestIdAsync('workflow-editor-inspector-retry-allow');
     expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 2, allowSideEffects: true } });
     await off.unmount();
     // Changing the number keeps the consent the author gave; it never grants it.
     const retry = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    await act(async () => retry.changeTextByTestId('workflow-editor-inspector-retry', '3'));
+    await retry.pressByTestIdAsync('workflow-editor-inspector-retry.increment');
     expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 3, allowSideEffects: true } });
     await retry.unmount();
     const turnedOff = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });

@@ -5733,10 +5733,8 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         // Settings: nothing set on this step for where it runs, so the group is one line saying what it inherits.
         expect(screen.findByTestId('workflow-editor-inspector-group-where')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-inspector-workspace-row')).toBeNull();
-        expect(screen.getTextContent()).toContain('workflows.run.stepIo.usesWorkflows');
         // The line already says these are the workflow's, so its Workspace reads by name, never "same as the workflow" again.
-        const where = screen.findByTestId('workflow-editor-inspector-group-where');
-        const whereText = JSON.stringify(where?.findAll((node) => typeof node.props?.description === 'string').map((node) => node.props.description));
+        const whereText = String(screen.findByTestId('workflow-editor-inspector-group-where-summary')?.props.children);
         expect(whereText).toContain('workflows.workspace.projectCheckout');
         expect(whereText).not.toContain('workflows.workspace.sameAsWorkflow');
         expect(screen.findByTestId('workflow-editor-step-io-step-prompt')).toBeNull();

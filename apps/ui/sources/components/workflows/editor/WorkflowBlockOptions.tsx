@@ -41,6 +41,7 @@ import { t } from '@/text';
 import {
     findWorkflowBlockListRef,
     getWorkflowBlockList,
+    removeWorkflowBlock,
     setWorkflowBlockOnlyWhen,
     setWorkflowLeafPauseForReview,
     setWorkflowStepExecutionField,
@@ -193,6 +194,8 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s4,
         maxWidth: '100%',
     },
+    /** What a switch turns on, beside it (lab `.wc-inline`). */
+    switchWords: { ...Typography.variant('body'), color: theme.colors.text.secondary, flexShrink: 1 },
     pushValueText: {
         ...Typography.variant('body', 'medium'),
         color: theme.colors.text.primary,
@@ -400,6 +403,21 @@ function StepOptionPushValue(props: Readonly<{ label: string; value: string; onP
     );
 }
 
+/** "Only when" as a field: its condition, or the dashed place that adds one. Both open the condition editor. */
+function OnlyWhenField(props: Readonly<{ draft: WorkflowEditorDraft; block: WorkflowBlock; onOpen: () => void; testIDPrefix: string }>): React.ReactElement {
+    const condition = blockCondition(props.block);
+    const label = t('workflows.condition.onlyWhen');
+    const testID = `${props.testIDPrefix}-only-when`;
+    return (
+        <StepOptionRow trackKey="only-when" label={label}>
+            {condition === undefined
+                ? <WorkflowQuietAction testID={testID} leadingPlus place="plain" label={t('workflows.condition.addCondition')}
+                    accessibilityLabel={`${label}: ${t('workflows.condition.addCondition')}`} onPress={props.onOpen} />
+                : <StepOptionPushValue testID={testID} label={label} value={formatWorkflowConditionSentence(props.draft, condition)} onPress={props.onOpen} />}
+        </StepOptionRow>
+    );
+}
+
 /**
  * When the block runs, in one group: the previous step's outcome (Run when) and its own condition
  * (Only run when), plus Notify me's "only if the agent reported something" offer over that same
@@ -410,6 +428,7 @@ function WhenItRunsGroup(props: Readonly<{
     block: WorkflowBlock;
     onChange: (next: WorkflowEditorDraft) => void;
     onOpenCondition: () => void;
+    onOpenBlock?: (blockId: string) => void;
     /** The Step I/O overlay's Settings tab: the field rows take ItemGroup's row inset, as the step's own do. */
     pane: boolean;
     testIDPrefix: string;
@@ -427,11 +446,12 @@ function WhenItRunsGroup(props: Readonly<{
                 <BareSectionContent>
                     <View style={[styles.fieldStack, props.pane ? styles.fieldStackPane : null]}>
                         {props.firstField}
-                        <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />
+                        <OnlyWhenField draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
+                        <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix}
+                            {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} />
                     </View>
                 </BareSectionContent>
-            ) : null}
-            <OnlyRunWhenRow draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
+            ) : <OnlyRunWhenRow draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />}
             {block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
                 ? <NotifyReportRow draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} /> : null}
         </ItemGroup>
@@ -570,7 +590,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
     </ItemGroup></>;
     const onlyRunWhen = (
         <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
-            onOpenCondition={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix} />
+            onOpenCondition={() => props.onOpenPage('condition')} {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} testIDPrefix={testIDPrefix} />
     );
 
     switch (block.kind) {
@@ -623,7 +643,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                         />
                     </ItemGroup>}
                     <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
-                        onOpenCondition={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix}
+                        onOpenCondition={() => props.onOpenPage('condition')} {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} testIDPrefix={testIDPrefix}
                         firstField={<WaitDateRow key={block.id} draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />} />
                 </>
             );
@@ -883,19 +903,20 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             {settingsTab && !whereSet ? (
                 // Everything here follows the workflow: one line says what it uses; opening it shows the rows,
                 // and changing one makes it this step's own (then the group stays open).
-                <WorkflowInspectorGroup
+                <ItemGroup title={t('workflows.page.sections.whereTitle')}><BareSectionContent><WorkflowInspectorGroup
+                    presentation="line"
                     disclosure={props.groupDisclosure ?? NO_DISCLOSURE}
                     {...(props.onChangeGroupDisclosure === undefined ? {} : { onChangeDisclosure: props.onChangeGroupDisclosure })}
                     groupId={`block:${step.id}:where`}
-                    title={t('workflows.page.sections.whereTitle')}
+                    title={t('workflows.run.stepIo.inheritedFromWorkflow')}
                     // Named, not "same as the workflow": the line already says whose these are.
-                    summary={t('workflows.run.stepIo.usesWorkflows', { value: `${runsInLabel(activeTarget)} · ${formatWorkflowContinuitySummary({ draft,
+                    summary={`${props.place?.machineName ? `${props.place.machineName} · ` : ''}${runsInLabel(activeTarget)} · ${formatWorkflowContinuitySummary({ draft,
                         conversation: effectiveExecution.conversation, workspace: draft.defaults.workspace ?? { kind: 'project_checkout' }, existingSessions: props.existingSessions,
-                        sessionLabel: continuedSessionLabel })}` })}
+                        sessionLabel: continuedSessionLabel })}`}
                     attention={false}
                     valueSet={false}
                     testID={`${testIDPrefix}-group-where`}
-                >{whereRows}</WorkflowInspectorGroup>
+                >{whereRows}</WorkflowInspectorGroup></BareSectionContent></ItemGroup>
             ) : (
                 <ItemGroup title={t('workflows.page.sections.whereTitle')}>{whereRows}</ItemGroup>
             )}
@@ -904,33 +925,41 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             <ItemGroup title={settingsTab ? t('workflows.run.stepIo.whenAndFailure') : t('workflows.page.sections.thisStepTitle')}>
                 <BareSectionContent>
                     <View style={[styles.fieldStack, settingsTab ? styles.fieldStackPane : null]}>
-                    <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix} />
-                    <StepOptionRow trackKey="only-when" label={t('workflows.condition.onlyWhen')}>
-                        <StepOptionPushValue
-                            testID={`${testIDPrefix}-only-when`}
-                            label={t('workflows.condition.onlyWhen')}
-                            value={step.onlyWhen === undefined ? t('workflows.condition.always') : formatWorkflowConditionSentence(draft, step.onlyWhen)}
-                            onPress={() => props.onOpenPage('condition')}
-                        />
-                    </StepOptionRow>
-                    {/* The switch sits on its label's line; the consequence is the decision here, so it reads whole beneath the
-                        row, never clipped (lab E1o). */}
-                    <StepOptionRow trackKey="review" label={t('workflows.page.inspector.reviewTitle')} testID={`${testIDPrefix}-review`}
-                        note={<Text testID={`${testIDPrefix}-review-note`} style={workflowEditorStyles.actionFieldNote}>{insideEvaluator
-                            ? t('workflows.page.inspector.reviewEvaluator')
-                            : t('workflows.page.inspector.reviewDescription')}</Text>}>
+                    <OnlyWhenField draft={draft} block={step} onOpen={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix} />
+                    <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix}
+                        {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} />
+                    <WorkflowStepTimeoutField
+                        timeoutMs={step.timeoutMs}
+                        onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
+                        testIDPrefix={testIDPrefix}
+                    />
+                    {/* The notification is the Action right after this step: the switch adds it and takes it away. */}
+                    {notifyList === null ? null : (
+                        <StepOptionRow trackKey="notify" label={t('workflows.triggers.then.notifyMe')}>
+                            <Switch
+                                testID={`${testIDPrefix}-notify-switch`}
+                                accessibilityLabel={t('workflows.triggers.then.notifyMe')}
+                                value={hasFollowingNotify}
+                                onValueChange={(on) => {
+                                    const next = on ? insertWorkflowNotifyAfterAgent(draft, { list: notifyList, afterBlockId: step.id })
+                                        : hasFollowingNotify ? removeWorkflowBlock(draft, nextBlock!.id).draft : draft;
+                                    if (next !== draft) onChange(next);
+                                }}
+                            />
+                            <Text style={styles.switchWords}>{t('workflows.run.stepIo.notifyWords')}</Text>
+                        </StepOptionRow>
+                    )}
+                    <StepOptionRow trackKey="review" label={t('workflows.page.inspector.reviewTitle')} testID={`${testIDPrefix}-review`}>
                         <Switch
                             testID={`${testIDPrefix}-review-switch`}
                             accessibilityLabel={t('workflows.page.inspector.reviewTitle')}
                             value={step.pauseForReview === true}
                             onValueChange={(on) => onChange(setWorkflowLeafPauseForReview(draft, step.id, on))}
                         />
+                        <Text testID={`${testIDPrefix}-review-note`} style={styles.switchWords}>{insideEvaluator
+                            ? t('workflows.page.inspector.reviewEvaluator')
+                            : t('workflows.run.stepIo.reviewWords')}</Text>
                     </StepOptionRow>
-                    <WorkflowStepTimeoutField
-                        timeoutMs={step.timeoutMs}
-                        onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
-                        testIDPrefix={testIDPrefix}
-                    />
                     {settingsTab ? null : <View style={workflowEditorStyles.actionFieldRow}>
                         <WorkflowQuietAction
                             testID={`${testIDPrefix}-add-input`}
@@ -944,20 +973,6 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     </View>
                 </BareSectionContent>
             </ItemGroup>
-            {notifyList !== null && !hasFollowingNotify ? (
-                <ItemGroup>
-                    <Item
-                        testID={`${testIDPrefix}-insert-notify`}
-                        title={t('workflows.triggers.then.notifyMe')}
-                        subtitle={t('sessionWork.scheduled.notifyOnlyReported')}
-                        showChevron={false}
-                        onPress={() => {
-                            const next = insertWorkflowNotifyAfterAgent(draft, { list: notifyList, afterBlockId: step.id });
-                            if (next !== draft) onChange(next);
-                        }}
-                    />
-                </ItemGroup>
-            ) : null}
             {settingsTab ? (
                 <ItemGroup>
                     <BareSectionContent>

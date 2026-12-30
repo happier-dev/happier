@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { supportsWorkflowFailureHandler, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { workflowRetryNeedsConsentV1 } from '@happier-dev/protocol/workflows/workflowRetryV1';
@@ -11,13 +11,23 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { HappierFieldStepper, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
-import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { Typography } from '@/constants/Typography';
+import { parseThemeColor } from '@/theme/parseThemeColor';
+import { workflowBlockGlyph } from '@/components/workflows/presentation/workflowBlockKindGlyph';
+import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { insertWorkflowEditorBlock, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
 import { workflowEditorStyles } from './workflowEditorStyles';
-import { WorkflowNumberField } from './WorkflowNumberField';
+import { workflowFailureSteps } from './workflowBlockEditActions';
+import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 
 type FailureThen = WorkflowOnFailureV1['then'];
@@ -80,18 +90,18 @@ function isRetrySafe(block: Extract<WorkflowBlock, { kind: 'step' | 'action' | '
 }
 
 /**
- * Attempts, including the first; an empty field is no retry. The number never grants consent to repeat what the
+ * Attempts, including the first; one is no retry. The number never grants consent to repeat what the
  * step did: `retry.allowSideEffects` is kept as the author left it and only `writeRetryConsent` writes it. The
  * canonical validator owns the number's range.
  */
 function writeRetry(
   draft: WorkflowEditorDraft,
   blockId: string,
-  maxAttempts: number | undefined,
+  maxAttempts: number,
 ): WorkflowEditorDraft {
   return updateWorkflowBlock(draft, blockId, (current) => {
     if (!supportsRetry(current)) return current;
-    if (maxAttempts === undefined) {
+    if (maxAttempts <= 1) {
       const { retry: _dropped, ...rest } = current;
       return rest as WorkflowBlock;
     }
@@ -133,10 +143,13 @@ export function WorkflowStepFailureOptions(
     draft: WorkflowEditorDraft;
     block: WorkflowBlock;
     onChange: (next: WorkflowEditorDraft) => void;
+    /** Opens a step of the error branch, where it is written. */
+    onOpenBlock?: (blockId: string) => void;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
   const { draft, block, onChange, testIDPrefix } = props;
+  const { theme } = useUnistyles();
   const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   const rowStyle = stacked ? [workflowEditorStyles.actionFieldRow, workflowEditorStyles.actionFieldRowStacked] : workflowEditorStyles.actionFieldRow;
   const [manual, setManual] = React.useState(false);
@@ -144,11 +157,23 @@ export function WorkflowStepFailureOptions(
   const failure = supportsOnFailure(block) ? block : null;
   const retry = supportsRetry(block) ? block : null;
   if (legacy === null && failure === null && retry === null) return null;
-  const attempts = retry?.retry?.maxAttempts;
+  const recorded = retry?.retry?.maxAttempts;
+  const attempts = recorded !== undefined && Number.isSafeInteger(recorded) && recorded > 0 ? recorded : 1;
+  const failureThen = failure?.onFailure?.then ?? 'stop';
+  const failureSteps = workflowFailureSteps(block);
+  const addFailureStep = () => {
+    const insertion = insertWorkflowEditorBlock(draft, {
+      request: { kind: 'step' },
+      list: { kind: 'stepFailure', stepId: block.id },
+      ...(failureSteps.length === 0 ? {} : { afterBlockId: failureSteps[failureSteps.length - 1]!.id }),
+    });
+    onChange(insertion.draft);
+    props.onOpenBlock?.(insertion.block.id);
+  };
   // Lab wcv2 `io-*` Retry: a step that can repeat what it did keeps retries off until the author allows them.
   const retrySafe = retry !== null && isRetrySafe(retry);
   const consented = retry?.retry?.allowSideEffects === true;
-  const retriesOff = retry !== null && !retrySafe && !consented && (attempts ?? 1) <= 1;
+  const retriesOff = retry !== null && !retrySafe && !consented && attempts <= 1;
   const consentLink = (allow: boolean) => (
     <TextLinkButton
       label={allow ? t('workflows.stepFailure.allowRetries') : t('workflows.stepFailure.turnRetriesOff')}
@@ -213,51 +238,117 @@ export function WorkflowStepFailureOptions(
           </WorkflowFieldPair>
         </View>
       ) : null}
+      {retry !== null ? (
+        <View style={rowStyle}>
+          <WorkflowFieldPair
+            label={t('workflows.stepFailure.retry')}
+            trackKey="retry"
+            labelAlign="control"
+            note={retriesOff ? undefined : retryNote ?? undefined}
+          >
+            {retriesOff ? retryNote : (
+              <View style={styles.inline}>
+                <HappierFieldStepper
+                  compact
+                  colors={resolveFieldBoxColors(theme, 'idle')}
+                  focusColor={theme.colors.border.focus}
+                  decreaseLabel={`${t('common.decrease')} ${t('workflows.stepFailure.attempts')}`}
+                  increaseLabel={`${t('common.increase')} ${t('workflows.stepFailure.attempts')}`}
+                  canDecrement={attempts > 1}
+                  canIncrement={attempts < Number.MAX_SAFE_INTEGER}
+                  onStep={(step) => onChange(writeRetry(draft, block.id, attempts + step))}
+                  renderSymbol={(symbol) => <Text style={workflowEditorStyles.actionFieldLabel}>{symbol}</Text>}
+                  testID={`${testIDPrefix}-retry`}
+                >
+                  <Text style={styles.count}>{attempts}</Text>
+                </HappierFieldStepper>
+                <Text testID={`${testIDPrefix}-retry-words`} style={styles.words}>{t('workflows.stepFailure.attemptWords', { attempts })}</Text>
+              </View>
+            )}
+          </WorkflowFieldPair>
+        </View>
+      ) : null}
       {failure !== null ? (
         <View style={rowStyle}>
           <WorkflowFieldPair
-            label={t('workflows.stepFailure.title')}
+            label={t('workflows.stepFailure.stillFails')}
             trackKey="on-failure"
             labelAlign="control"
+            note={failureThen === 'continue' ? (
+              <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.stepFailure.thenNextStep')}</Text>
+            ) : (draft.onRunFailure?.length ?? 0) > 0 ? (
+              <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.stepFailure.thenRunFails')}</Text>
+            ) : undefined}
           >
             <SegmentedTabBar<FailureThen>
               tabs={[
                 { id: 'stop', label: t('workflows.stepFailure.stop') },
                 { id: 'continue', label: t('workflows.stepFailure.continue') },
               ]}
-              activeTabId={failure.onFailure?.then ?? 'stop'}
+              activeTabId={failureThen}
               onSelectTab={(then) =>
                 onChange(writeFailureThen(draft, block.id, then))
               }
-              segmentSizing="equal-or-label"
-              accessibilityLabel={t('workflows.stepFailure.title')}
+              // As wide as its words (lab `io-*` If it still fails): two short choices never stretch over the column.
+              segmentSizing="content"
+              accessibilityLabel={t('workflows.stepFailure.stillFails')}
               role="radiogroup"
               testIDPrefix={`${testIDPrefix}-on-failure`}
             />
           </WorkflowFieldPair>
         </View>
       ) : null}
-      {retry !== null ? (
+      {supportsWorkflowFailureHandler(block) ? (
         <View style={rowStyle}>
-          <WorkflowFieldPair
-            label={t('workflows.stepFailure.attempts')}
-            trackKey="retry"
-            labelAlign="control"
-            note={retriesOff ? undefined : retryNote ?? undefined}
-          >
-            {retriesOff ? retryNote : (
-              <WorkflowNumberField
-                presentation="track"
-                label={t('workflows.stepFailure.attempts')}
-                value={attempts}
-                onChange={(value) => onChange(writeRetry(draft, block.id, value))}
-                placeholder={t('workflows.stepFailure.noRetries')}
-                testID={`${testIDPrefix}-retry`}
+          <WorkflowFieldPair label={t('workflows.stepFailure.firstRun')} trackKey="first-run" labelAlign="control">
+            <View style={styles.branch}>
+              {failureSteps.map((step) => (
+                <HappierPressable
+                  key={step.id}
+                  testID={`${testIDPrefix}-failure-step-${step.id}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={workflowBlockReferenceLabel(step)}
+                  disabled={props.onOpenBlock === undefined}
+                  onPress={() => props.onOpenBlock?.(step.id)}
+                  style={(state) => [styles.branchStep,
+                    state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+                    focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
+                >
+                  <Icon name={workflowBlockGlyph(step)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                  <Text numberOfLines={1} style={styles.branchName}>{workflowBlockReferenceLabel(step)}</Text>
+                </HappierPressable>
+              ))}
+              <WorkflowQuietAction
+                testID={`${testIDPrefix}-add-failure-step`}
+                leadingPlus
+                place="failure"
+                label={failureSteps.length === 0 ? t('workflows.stepFailure.addErrorBranch') : t('workflows.stepFailure.addBranchStep')}
+                onPress={addFailureStep}
               />
-            )}
+            </View>
           </WorkflowFieldPair>
         </View>
       ) : null}
     </>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  inline: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8 },
+  count: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary, minWidth: 20, textAlign: 'center' },
+  words: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+  branch: { gap: theme.space.s8 },
+  // A step of the error branch (lab `.wc-ebr .eb`): its own card in the branch's rose.
+  branchStep: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    minHeight: theme.space.s40,
+    paddingHorizontal: theme.space.s10,
+    borderWidth: 1,
+    borderRadius: theme.borderRadius.md,
+    borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.2).rgb().string() ?? theme.colors.state.danger.border,
+    backgroundColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.05).rgb().string(),
+  },
+  branchName: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.primary, flexShrink: 1 },
+}));

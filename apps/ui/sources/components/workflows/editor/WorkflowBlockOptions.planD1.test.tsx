@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -171,7 +172,8 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={agent}
             subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
             onChange={onChange} testIDPrefix="opts" />);
-        await screen.pressByTestIdAsync('opts-insert-notify');
+        expect(screen.findByTestId('opts-notify-switch')?.props.value).toBe(false);
+        await act(async () => { screen.findByTestId('opts-notify-switch')?.props.onValueChange(true); });
 
         expect(onChange).toHaveBeenCalledTimes(1);
         const next = onChange.mock.calls[0]![0];
@@ -186,7 +188,10 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         await screen.update(<WorkflowBlockOptions draft={next} block={agent}
             subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
             onChange={onChange} testIDPrefix="opts" />);
-        expect(screen.findAllByTestId('opts-insert-notify')).toHaveLength(0);
+        // The switch takes the same Action away again, and leaves the steps around it alone.
+        expect(screen.findByTestId('opts-notify-switch')?.props.value).toBe(true);
+        await act(async () => { screen.findByTestId('opts-notify-switch')?.props.onValueChange(false); });
+        expect(onChange.mock.lastCall?.[0].blocks).toEqual([group]);
     });
 
     it('keeps a direct metric guard and omits the Notify report switch', async () => {
@@ -220,13 +225,24 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         expect(onChange).not.toHaveBeenCalled();
     });
 
+    it('offers a condition while there is none and opens its editor', async () => {
+        const agent = stepBlock('review');
+        const draft = createWorkflowEditorDraft({ draftId: 'd-when', name: 'Release', blocks: [agent] });
+        const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={agent}
+            subject={{ kind: 'block', blockId: agent.id }} presentation="pane" onChange={() => {}} testIDPrefix="opts" />);
+        expect(screen.findByTestId('opts-only-when')?.props.accessibilityLabel)
+            .toBe('workflows.condition.onlyWhen: workflows.condition.addCondition');
+        await screen.pressByTestIdAsync('opts-only-when');
+        expect(screen.findByTestId('opts-condition-row')).not.toBeNull();
+    });
+
     it('omits the Notify shortcut when an Agent returns a structured decision', async () => {
         const agent: WorkflowStep = { ...stepBlock('review'), decisionMode: { kind: 'yesno' } };
         const draft = createWorkflowEditorDraft({ draftId: 'd-decision', name: 'Release', blocks: [agent] });
         const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={agent}
             subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
             onChange={() => {}} testIDPrefix="opts" />);
-        expect(screen.findAllByTestId('opts-insert-notify')).toHaveLength(0);
+        expect(screen.findByTestId('opts-notify-switch')).toBeNull();
     });
 
     it('shows the validator warning in Settings for a cleanup step that reads a body result', async () => {

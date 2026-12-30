@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
+import { HAPPIER_FILTER_CHIP_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -310,6 +311,7 @@ function StepSessionFields(
       <View style={styles.disclosures}>
         {inheritedPolicy.length === 0 ? null : (
           <WorkflowInspectorGroup
+            presentation="line"
             groupId={`block:${step.id}:inherited`}
             title={t('workflows.run.stepIo.inheritedFromWorkflow')}
             summary={inheritedSummary.join(' · ')}
@@ -323,6 +325,7 @@ function StepSessionFields(
           </WorkflowInspectorGroup>
         )}
         <WorkflowInspectorGroup
+          presentation="line"
           groupId={`block:${step.id}:more`}
           title={t('workflows.run.stepIo.moreOptions')}
           summary={[...moreSummary, ...(quietHelper === null ? [] : [quietHelper])].join(' · ')}
@@ -361,13 +364,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s16,
     gap: theme.space.s16,
   },
+  // The chips' ground starts where the Agent field above does, past their own inset and edge.
   chipsSection: {
     paddingTop: theme.space.s16,
+    paddingStart: HAPPIER_FILTER_CHIP_METRICS.paddingHorizontalPx + 1,
   },
-  // The groups' own inset puts their titles on the Settings tab's edge ("Where it runs").
+  // The two quiet lines stand together below every field (lab `.wc-discs`).
   disclosures: {
-    marginTop: theme.space.s16,
-    borderTopWidth: RNStyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.border.default,
+    marginTop: theme.space.s24,
+    gap: theme.space.s4,
   },
 }));

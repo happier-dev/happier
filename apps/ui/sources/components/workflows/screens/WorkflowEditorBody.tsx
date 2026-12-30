@@ -1766,6 +1766,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     {...buildSettingsProps(settingsPopover.blockId)}
                     onDone={closeSettingsPopover}
                     onShowResult={onShowResult}
+                    onOpenBlock={openStepIoBlock}
                 />
             )}
             {...(stepIoValueContext === undefined ? {} : { valueContext: stepIoValueContext })}

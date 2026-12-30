@@ -45,6 +45,8 @@ export type WorkflowInspectorProps = Readonly<{
     /** Closes the popover presentation ("Done"). */
     onDone?: () => void;
     onShowResult?: () => void;
+    /** Opens another step in this one's place (a step of its error branch). */
+    onOpenBlock?: (blockId: string) => void;
     authoringFacts?: SessionAuthoringControlFacts;
     existingSessions?: readonly WorkflowExistingSessionOption[];
     sessionOptionsStatus?: React.ComponentProps<typeof WorkflowContinuityControls>['sessionOptionsStatus'];

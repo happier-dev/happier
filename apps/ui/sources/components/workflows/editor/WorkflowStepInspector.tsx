@@ -5,7 +5,7 @@ import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import {
     type WorkflowStep,
@@ -19,6 +19,8 @@ import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/co
 import { WorkflowNumberField } from './WorkflowNumberField';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { workflowEditorStyles } from './workflowEditorStyles';
+import { Typography } from '@/constants/Typography';
+import { parseThemeColor } from '@/theme/parseThemeColor';
 
 /**
  * A step's own options beside the workflow's: which Session fields form its engine, whether the step
@@ -76,6 +78,23 @@ export function withoutWorkflowStepEngine(execution: WorkflowStep['execution']):
 
 const QUIET_ACTION_START = { justifyContent: 'flex-start' } as const;
 
+const styles = StyleSheet.create((theme) => ({
+    place: {
+        alignSelf: 'flex-start',
+        gap: theme.space.s6,
+        minHeight: 28,
+        paddingStart: theme.space.s8,
+        paddingEnd: theme.space.s10,
+        borderRadius: theme.borderRadius.md,
+        borderStyle: 'dashed',
+        borderColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.24).rgb().string() ?? theme.colors.border.strong,
+    },
+    placeFailure: {
+        borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.32).rgb().string() ?? theme.colors.state.danger.border,
+    },
+    placeLabel: { ...Typography.variant('meta', 'medium') },
+}));
+
 /**
  * The editor's quiet text action in a popover row: its words in the secondary tint, led by a + when it adds something
  * ("+ Add condition", "+ Add input"). One anatomy for every such action, so a row never grows a bare text button.
@@ -87,8 +106,11 @@ export function WorkflowQuietAction(props: Readonly<{
     /** Spoken name when the visible words are not the whole action. Default: the words. */
     accessibilityLabel?: string;
     leadingPlus?: boolean;
+    /** The dashed place of a thing not there yet (lab `.wc-add`); `failure` for a step's error branch. */
+    place?: 'plain' | 'failure';
 }>): React.ReactElement {
     const { theme } = useUnistyles();
+    const ink = props.place === 'failure' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
     return (
         <HappierPressable
             {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -99,12 +121,13 @@ export function WorkflowQuietAction(props: Readonly<{
                 workflowEditorStyles.actionTarget,
                 workflowEditorStyles.addRow,
                 // Its words start on the row's edge (the target's centring is for its height, not across a stretched column).
-                QUIET_ACTION_START,
+                props.place === undefined ? QUIET_ACTION_START
+                    : [styles.place, props.place === 'failure' ? styles.placeFailure : null],
                 state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
             ]}
         >
-            {props.leadingPlus === true ? <Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : null}
-            <Text style={workflowEditorStyles.metaAction}>{props.label}</Text>
+            {props.leadingPlus === true ? <Icon name="plus" size={ICON_SIZE.xs} color={ink} /> : null}
+            <Text style={props.place === undefined ? workflowEditorStyles.metaAction : [styles.placeLabel, { color: ink }]}>{props.label}</Text>
         </HappierPressable>
     );
 }
