@@ -617,8 +617,11 @@ it('edits both a Check first script and another Code step from Quick Sentence', 
             expect(source()?.props.value).toBe(configured);
             expect(timeout()?.props.value).toBe(45_000);
             expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [findings] });
-            await screen.pressByTestIdAsync(inputId);
-            expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [] });
+            const configuredInput = 'workflow-builder-step-io-code-input-0';
+            await screen.pressByTestIdAsync(`${configuredInput}-actions`);
+            await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
+            await screen.pressByTestIdAsync(`${configuredInput}-remove`);
+            await vi.waitFor(() => expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [] }));
             await screen.pressByTestIdAsync('workflow-builder-step-io-close');
             await openCode('later-code');
             pinId = draftStore.get().draftId;
