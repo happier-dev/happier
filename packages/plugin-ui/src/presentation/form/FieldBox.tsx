@@ -354,9 +354,12 @@ export function resolveHappierFieldTextInputMetrics(input: Readonly<{
       textAlignVertical: 'top',
     };
   }
+  // A field at the small control's height carries that control's text step, as the small button beside it does.
+  const small = inline === null && input.heightPx === HAPPIER_PAGE_METRICS.smallControlHeightPx ? resolveHappierTypeScale('body', Platform.OS) : null;
+  const text = inline ?? small;
   return {
-    fontSize: inline?.fontSize ?? HAPPIER_FIELD_BOX_METRICS.fontSizePx,
-    lineHeight: inline?.lineHeight ?? line,
+    fontSize: text?.fontSize ?? HAPPIER_FIELD_BOX_METRICS.fontSizePx,
+    lineHeight: text?.lineHeight ?? line,
     padding: 0,
     margin: 0,
     minHeight: input.presentation === 'headline' && inline !== null ? inline.lineHeight + HAPPIER_FIELD_HEADLINE_PADDING_PX
