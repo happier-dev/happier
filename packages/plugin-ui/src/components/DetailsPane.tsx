@@ -24,7 +24,9 @@ import { HappierColumnEdgeContext, useHappierColumnEdgePx } from '../presentatio
 import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { HappierContentInset, HappierContentInsetPaddingContext } from '../presentation/layout/ContentInset.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
-import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
+import { useHappierPageChromeInternal, type HappierDetailPlaceItem, type HappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
+import { normalizeHappierPageOperations } from '../presentation/layout/pageOperations.js';
+import { resolveAuthorText } from './resolveAuthorText.js';
 
 export type DetailsPaneProps = Readonly<{
   /** Whether the detail is open. The plugin keeps the open item in its own location (`replacePageLocation`). */
@@ -223,7 +225,12 @@ export function DetailsPaneBody(props: Readonly<{ inset: boolean; children?: Rea
  * @internal A pushed detail's hosted title, offered to the detail's own story (`useDetailPageLead`). `claim` reports
  * that the story draws it, so the Collection draws no fixed title band of its own.
  */
-export type PushedDetailLeadInternal = Readonly<{ header: ReactNode; claim: () => () => void }>;
+export type PushedDetailLeadInternal = Readonly<{
+  header: ReactNode;
+  claim: () => () => void;
+  /** Says what the item stands inside after this detail's own Back, where the navigation's bar draws that Back. */
+  publishPlace?: HappierPageChromeInternal['publishPlace'];
+}>;
 
 /** @internal Provided by `Collection` around a pushed detail with a hosted header. */
 export const PushedDetailLeadContextInternal = createContext<PushedDetailLeadInternal | null>(null);
@@ -240,6 +247,24 @@ export function useDetailPageLead(): ReactNode | null {
   return lead?.header ?? null;
 }
 
+export type DetailPlaceItem = HappierDetailPlaceItem;
+
+/**
+ * What the open item stands inside (a Task's job), outermost first. On a phone the bar over a pushed detail says it
+ * after its Back, and this answers `true`: the detail then draws no path of its own. Anywhere else it answers `false`
+ * and the detail draws the path itself. Keep `place` stable between renders.
+ */
+export function useDetailPlace(place: readonly DetailPlaceItem[]): boolean {
+  const publish = useContext(PushedDetailLeadContextInternal)?.publishPlace;
+  const shown = publish !== undefined && place.length > 0;
+  useEffect(() => {
+    if (!shown) return undefined;
+    publish?.(place);
+    return () => publish?.(null);
+  }, [place, publish, shown]);
+  return shown;
+}
+
 /**
  * @internal The one owner of where a pushed detail's title stands: its band above the detail (`band`, or `backOnly`
  * while the detail's story carries the title) and the lead it offers that story (`useDetailPageLead`). `Collection`
@@ -254,9 +279,13 @@ export function usePushedDetailPageInternal(
     setClaims((count) => count + 1);
     return () => { setClaims((count) => count - 1); };
   }, []);
+  // The band publishes its Back exactly here (`PushedDetailHeader`): only then is there one to stand after.
+  const chrome = useHappierPageChromeInternal();
+  const collectionBack = useContext(HappierCollectionNavigationBackClosesDetailContext);
+  const publishPlace = collectionBack || chrome?.publishBack === undefined ? undefined : chrome.publishPlace;
   return {
     band: renderHeader(titleHosted && claims > 0 ? 'backOnly' : 'band'),
-    lead: titleHosted ? { header: renderHeader('story'), claim } : null,
+    lead: titleHosted ? { header: renderHeader('story'), claim, ...(publishPlace === undefined ? {} : { publishPlace }) } : null,
   };
 }
 
@@ -365,7 +394,14 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   // The scrolling story's item controls belong to its title: the way back above it (`backOnly`) stands alone, so
   // they are drawn once. Navigation controls stay beside Back.
   const actionsInBackRow = !backInBand && placement === 'band' && props.actions != null;
-  const actionsAboveTitle = placement === 'band' && backInBand && props.actions != null;
+  // Where the navigation draws the way back, one line holds both: the detail's buttons stand at that line's end
+  // (lab story 13 at 390). The fixed band hands them over, also while the story carries the title.
+  const barTakesActions = !inlineSplit && !collectionBack && props.actions != null
+    && chrome?.publishBack !== undefined && chrome.renderNavigationActions !== undefined;
+  const bridgeSurface = usePluginUiSurfaceBridge();
+  const barActions = barTakesActions && placement !== 'story' ? chrome.renderNavigationActions?.(bridgeSurface(
+    normalizeHappierPageOperations(props.actions, (value, key) => resolveAuthorText(translate, value, key))), 'detail') : null;
+  const actionsAboveTitle = placement === 'band' && backInBand && props.actions != null && !barTakesActions;
   const backRowActions = actionsInBackRow || localBackActions != null;
   const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, !backRowActions ? null : {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
@@ -384,7 +420,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   // While the story carries the title the band is the way back alone: the title is said once, in the story that
   // scrolls (lab merged-detail-pr phone, "‹ PRs & Issues" above the large title; DESIGN-LIVE-225).
   if (props.title === undefined || placement === 'backOnly') {
-    if (backInBand) return <View />;
+    if (backInBand) return <View>{barActions}</View>;
     return back({
       flexDirection: 'row',
       alignItems: 'center',
@@ -397,6 +433,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   }
   return (
     <HappierPageHeadingBindingContext.Provider value={headingRef}>
+      {barActions}
       {actionsAboveTitle ? <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end',
         gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx, marginBottom: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx }}>{props.actions}</View> : null}
       <HappierPageHeader
@@ -420,7 +457,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
             icon={<Icon name="close" tone="secondary" />}
             onPress={props.onClose}
           />
-        </View> } : actionsInBackRow || actionsAboveTitle ? {} : { actions: props.actions })}
+        </View> } : actionsInBackRow || actionsAboveTitle || barTakesActions ? {} : { actions: props.actions })}
         actionsLayout={placement === 'story' ? 'inline' : 'hang'}
         // On the header's back line (a row) the way back grows to the line's end, so its actions stand on the far edge.
         // Standing alone above the detail (a column) it already spans the width; growing there took the detail's height.

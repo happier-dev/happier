@@ -139,7 +139,7 @@ export {
   type StatusCapsuleProps,
 } from './Copresence.js';
 export { Avatar, type AvatarProps } from './Avatar.js';
-export { DetailPage, DetailsPane, DetailsPaneFooter, useDetailPageLead, type DetailPageProps, type DetailsPaneProps } from './DetailsPane.js';
+export { DetailPage, DetailsPane, DetailsPaneFooter, useDetailPageLead, useDetailPlace, type DetailPageProps, type DetailPlaceItem, type DetailsPaneProps } from './DetailsPane.js';
 export { DetailsPaneOpenAsPageButton, type DetailsPaneOpenAsPageButtonProps } from './DetailsPaneOpenAsPageButton.js';
 export { HappierDisclosureCaret } from './DisclosureCaret.js';
 export { DiffStat, type DiffStatProps } from './DiffStat.js';

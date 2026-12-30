@@ -19,10 +19,10 @@ import { PaneMainHideButton } from '@/components/appShell/panes/mainColumn/PaneM
 import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
 import { t } from '@/text';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
-import { splitHappierPagePrimaryOperation } from '@happier-dev/plugin-ui/presentation';
+import { splitHappierPagePrimaryOperation, splitHappierPageTextOperations } from '@happier-dev/plugin-ui/presentation';
 
 /** The page chrome's placement argument (same-realm binding; the chrome assignment type-checks it). */
-type PageActionsPlacement = 'navigation' | 'page';
+type PageActionsPlacement = 'navigation' | 'page' | 'detail';
 
 type RenderPageActions = NonNullable<NonNullable<PluginUiPresentationHost['pageChrome']>['renderNavigationActions']>;
 type PluginPageLentItem = PluginPageLentMenu['items'][number];
@@ -47,8 +47,15 @@ function lentRows(items: readonly PluginPageLentItem[], onSelect: (id: string) =
 /** The host's `renderNavigationActions` for a plugin page header or Collection toolbar. */
 export function renderPluginNavigationActions(actions: React.ReactNode, placement: PageActionsPlacement = 'navigation',
   more?: PluginPageLentMenu, routeActionFit?: PluginMachineExecutionChipFit, yieldsRouteActions?: boolean) {
+  if (placement === 'detail') return <PluginDetailBarActions actions={actions} />;
   return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} routeActionFit={routeActionFit}
     yieldsRouteActions={yieldsRouteActions === true} />;
+}
+
+/** A pushed detail's own buttons at the end of the phone's bar, across from its Back. */
+function PluginDetailBarActions(props: Readonly<{ actions: React.ReactNode }>) {
+  const { text, rest } = React.useMemo(() => splitHappierPageTextOperations(props.actions), [props.actions]);
+  return <NavigationHeaderActions primary={null} actions={text} trailing={rest} />;
 }
 
 /** The host's `renderListScope`: until a page's list answers, its toolbar can still change shape around the route's chip. */

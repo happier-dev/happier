@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { describe, expect, it } from 'vitest';
+import { act } from 'react-test-renderer';
+import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
@@ -14,6 +15,10 @@ const { DestinationInstanceHost } = await import('@/components/appShell/workspac
 const { Stack } = await import('@/components/appShell/workspace/destinationRoute');
 const { DefaultBackButton } = await import('@/components/navigation/Header');
 const { usePluginPageBar } = await import('./pluginPageBar');
+const { CorePluginUiPresentationScope } = await import('./CorePluginUiPresentationScope');
+const { renderPluginNavigationActions } = await import('./pluginPageHeaderActions');
+const { Button, DetailPage, Icon, IconButton, Text, useDetailPlace } = await import('@happier-dev/plugin-ui');
+const { HappierPageChromeProvider } = await import('@happier-dev/plugin-ui/presentation');
 
 /** The page's own header: it names the bar while it is mounted. */
 function PageName(props: Readonly<{ bar: ReturnType<typeof usePluginPageBar>; title: string }>) {
@@ -66,5 +71,91 @@ describe('the phone bar of a plugin page', () => {
 
         await screen.update(page(false, keepsHeader));
         expect(text()).toEqual(['Insights']);
+    });
+
+    const press = vi.fn();
+    const job = [{ key: 'job', label: 'New checkout', onPress: () => press('job') }];
+    const phase = [...job, { key: 'phase', label: 'Build', onPress: () => press('phase') }];
+
+    /** A detail as Tasks, PRs and issues draw theirs; `story` lets its scrolling story carry the title. */
+    function OpenItem(props: Readonly<{ place: typeof job }>) {
+        const { publishBack, publishPlace } = usePluginPageBar();
+        const [pinned, setPinned] = React.useState(false);
+        const chrome = React.useMemo(() => ({ showsTitle: true, publishBack, publishPlace, renderNavigationActions: renderPluginNavigationActions }), [publishBack, publishPlace]);
+        return <HappierPageChromeProvider chrome={chrome}>
+            <DetailPage testID="detail" title="Emails in two languages" backLabel="Tasks" onBack={() => press('back')} pushedBelowWidthPx={720}
+                actions={<>
+                    <IconButton testID="pin" icon={<Icon name="pin" />} accessibilityLabel={pinned ? 'Unpin' : 'Pin'} onPress={() => setPinned(true)} />
+                    <Button testID="export" title="Export" onPress={() => press('export')} />
+                </>}>
+                {() => <Place place={props.place} />}
+            </DetailPage>
+        </HappierPageChromeProvider>;
+    }
+    function Place(props: Readonly<{ place: typeof job }>) {
+        return useDetailPlace(props.place) ? null : <Text testID="own-path" value="Stands inside" />;
+    }
+    const openItem = (place: typeof job) => <DestinationInstanceHost tabId="tasks" ref={{ kind: 'settings', params: {} }} pathname="/plugins/acme/page"
+        focused visible phone navigation={{ push() {}, replace() {}, back() {} }}><CorePluginUiPresentationScope><OpenItem place={place} /></CorePluginUiPresentationScope></DestinationInstanceHost>;
+
+    it("holds a pushed detail's icon buttons across from Back, and folds its text buttons", async () => {
+        const screen = await renderScreen(openItem([]));
+        const bar = () => screen.findByTestId('workspace-destination-header')!;
+        const pins = () => screen.root.findAll(node => node.type === IconButton && node.props.testID === 'pin');
+        expect(pins()).toHaveLength(1);
+        expect(bar().findAll(node => node.type === IconButton && node.props.testID === 'pin')).toHaveLength(1);
+        expect(screen.root.findAll(node => node.type === Button && node.props.testID === 'export')).toHaveLength(0);
+        expect(bar().findAll(node => node.props.testID === 'page-header-actions').length).toBeGreaterThan(0);
+
+        await act(async () => { pins()[0]!.props.onPress(); });
+        expect(pins()[0]!.props.accessibilityLabel).toBe('Unpin');
+    });
+
+    it('says after Back what the open item stands inside, instead of the page saying it', async () => {
+        const screen = await renderScreen(openItem(job));
+        const words = () => {
+            // Held sideways the page needs no bar at all.
+            const header = screen.findByTestId('workspace-destination-header');
+            return ['Tasks', 'New checkout', 'Build'].filter(word => (header?.findAll(node => node.props.children === word).length ?? 0) > 0);
+        };
+        const link = (label: string) => screen.findByTestId('workspace-destination-header')!
+            .find(node => typeof node.type !== 'string' && node.props.accessibilityRole === 'link' && node.props.accessibilityLabel === label);
+        expect(words()).toEqual(['Tasks', 'New checkout']);
+        expect(screen.findByTestId('own-path')).toBeNull();
+        await act(async () => { link('Tasks').props.onPress(); link('New checkout').props.onPress(); });
+        expect(press.mock.calls).toEqual([['back'], ['job']]);
+
+        // The two nearest are what a phone has room for.
+        await screen.update(openItem(phase));
+        expect(words()).toEqual(['New checkout', 'Build']);
+
+        await screen.update(openItem([]));
+        expect(words()).toEqual(['Tasks']);
+
+        // A phone held sideways: the detail no longer fills the page, so no Back of its own stands in the bar.
+        await screen.update(openItem(job));
+        const detail = screen.root.find(node => node.props.testID === 'detail' && typeof node.props.onLayout === 'function');
+        await act(async () => { detail.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 390 } } }); });
+        expect(words()).toEqual([]);
+        expect(screen.findByTestId('own-path')).not.toBeNull();
+    });
+
+    it("gives the page its own buttons back when the open item's leave the bar", async () => {
+        const ownButtons = <IconButton testID="add" icon={<Icon name="plus" />} accessibilityLabel="New" onPress={() => press('add')} />;
+        const page = (open: boolean) => <DestinationInstanceHost tabId="tasks" ref={{ kind: 'settings', params: {} }} pathname="/plugins/acme/page"
+            focused visible phone navigation={{ push() {}, replace() {}, back() {} }}><CorePluginUiPresentationScope>
+            {renderPluginNavigationActions(ownButtons)}
+            {open ? <OpenItem place={[]} /> : null}
+        </CorePluginUiPresentationScope></DestinationInstanceHost>;
+        const screen = await renderScreen(page(false));
+        const inBar = (testID: string) => screen.findByTestId('workspace-destination-header')!.findAll(node => node.type === IconButton && node.props.testID === testID).length;
+        const more = () => screen.findByTestId('workspace-destination-header')!.findAll(node => node.props.testID === 'page-header-actions').length;
+        const own = more() + inBar('add');
+        expect(own).toBeGreaterThan(0);
+        await screen.update(page(true));
+        expect(inBar('pin')).toBe(1);
+        await screen.update(page(false));
+        expect(inBar('pin')).toBe(0);
+        expect(more() + inBar('add')).toBe(own);
     });
 });

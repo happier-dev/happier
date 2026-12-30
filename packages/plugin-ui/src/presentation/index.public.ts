@@ -550,6 +550,7 @@ export {
   normalizeHappierPageOperations,
   readHappierPageOperation,
   splitHappierPagePrimaryOperation,
+  splitHappierPageTextOperations,
   type HappierPageOperation,
   type HappierPageOperationTextResolver,
 } from './layout/pageOperations.js';
@@ -635,6 +636,7 @@ export {
 export {
   HappierPageChromeProvider,
   useHappierPageChrome,
+  type HappierDetailPlaceItem,
   type HappierPageChrome,
 } from './layout/pageChrome.js';
 export {

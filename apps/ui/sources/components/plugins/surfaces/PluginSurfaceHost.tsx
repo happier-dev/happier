@@ -1390,7 +1390,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             publishPageName: namesDetailsTab ? (name: string | undefined) => { pageName = name; publish(); } : undefined,
         };
     }, [namesDetailsTab, setDetailTitle, setPageTitle]);
-    const { publishBack, publishTitle } = usePluginPageBar();
+    const { publishBack, publishPlace, publishTitle } = usePluginPageBar();
     const BackControl = useNavigationBackControl();
     const columnMaxWidthPx = useLayoutMaxWidth();
     // The header's own Back answers a page-internal step before it leaves the page, so a pushed detail draws none of its own.
@@ -1410,10 +1410,11 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         renderListScope: renderPluginListScope,
         navigationBackSpendsStep,
         ...(publishBack === undefined ? {} : { publishBack }),
+        ...(publishPlace === undefined ? {} : { publishPlace }),
         ...(publishTitle === undefined ? {} : { publishTitle }),
         // The large title's line keeps the page's search behind the magnifier every main screen draws.
         ...(largeTitle ? { largeTitle, renderSearchToggle: renderPluginSearchToggle } : {}),
-    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishBack, publishTitle, titlePublishers]);
+    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishBack, publishPlace, publishTitle, titlePublishers]);
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();

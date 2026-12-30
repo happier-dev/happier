@@ -25,8 +25,14 @@ export type HappierPageChrome = Readonly<{
   columnMaxWidthPx?: number;
 }>;
 
-/** Where a page header's actions live under navigation chrome that shows the title. */
-export type HappierPageActionsPlacement = 'navigation' | 'page';
+/**
+ * Where a page header's actions live under navigation chrome that shows the title. `detail`: a pushed detail's icon
+ * buttons stand in that chrome beside its Back, as the detail draws them; its text buttons fold as for `navigation`.
+ */
+export type HappierPageActionsPlacement = 'navigation' | 'page' | 'detail';
+
+/** What a pushed detail stands inside, below the page it was opened from: outermost first, each opening its own page. */
+export type HappierDetailPlaceItem = Readonly<{ key: string; label: string; onPress: () => void }>;
 
 type HappierPageLentItem = Readonly<{ id: string; label: string; icon?: string; disabled?: boolean }>;
 
@@ -87,6 +93,8 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    * own controls, so a pushed detail has one band over it rather than a second row. `null` withdraws it.
    */
   publishBack?: (press: (() => void) | null, label?: string) => void;
+  /** What the pushed detail stands inside, drawn after the published Back's own words. `null` withdraws it. */
+  publishPlace?: (place: readonly HappierDetailPlaceItem[] | null) => void;
   /**
    * Hands the page title to navigation chrome that shows it (a phone's stack header), as Happier's own
    * `PageHeader` does; the page header then omits its title. `undefined` withdraws it.

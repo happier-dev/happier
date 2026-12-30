@@ -2723,6 +2723,12 @@ leading the detail's story (`useDetailPageLead`) and the primary in a
 `DetailsPaneFooter`. Wider, `pushed` and `headerHosted` are `false`, so the
 detail draws its own header and actions.
 
+When the open item stands inside others (a Task in its job), pass them to
+`useDetailPlace(place)`, outermost first, each with `key`, `label` and
+`onPress`. It returns `true` where the phone's bar says them after this detail's
+Back, so the detail draws no path of its own; anywhere else it returns `false`
+and the detail draws the path. Keep `place` stable between renders.
+
 A row can open in place: pass `expanded` and `expandedContent` to `List.Item`
 and toggle `expanded` from its `onPress`. Put a few calm facts in it
 (`Metadata`), then the row's own actions at the bottom as buttons, one of them

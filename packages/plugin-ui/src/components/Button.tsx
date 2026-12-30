@@ -386,6 +386,7 @@ IconButton.happierPageOperation = (
     testID: props.testID,
     disabled: props.disabled,
     pending: props.busy,
+    iconOnly: true,
     onPress: props.onPress,
   };
 };
