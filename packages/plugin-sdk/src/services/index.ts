@@ -1,3 +1,4 @@
+import type { ArtifactDesignBuildsService } from './artifactDesignBuilds.js';
 import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
 import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/projections.js';
@@ -382,7 +383,8 @@ export type PluginServiceId =
     | 'interactions'
     | 'composerContent'
     | 'growthPlacement'
-    | 'homeMedia';
+    | 'homeMedia'
+    | 'designBuilds';
 
 /** Private, requester-bound Project input on the executing daemon. Values must stay in-process. */
 export type WorktreeEnvironmentServiceV1 = Readonly<{
@@ -475,6 +477,8 @@ export type HomeMediaService = Readonly<{
 export interface PluginServices {
     /** Requester-bound built-in media admission and Home credential fallback. */
     readonly homeMedia?: HomeMediaService;
+    /** Bound by the keyholding host for Account Actions that access saved Design builds. */
+    readonly designBuilds?: ArtifactDesignBuildsService;
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
     /** Present only for a controller invocation with its captured connector sink. @realm cli */
     readonly machineConnectorSecrets?: MachineConnectorSecretsService;

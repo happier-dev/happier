@@ -259,6 +259,7 @@ export type { PluginReference } from './identity.js';
 export type { DecideCanvasEditProposalService } from './services/index.js';
 export type { GrowthPlacementService } from './services/index.js';
 export type { HomeMediaService } from './services/index.js';
+export type { ArtifactDesignBuildsService } from './services/artifactDesignBuilds.js';
 export type { ReportAutomationReplyDeliveredService } from './services/index.js';
 export type { PluginRemediationData } from './availability.js';
 export type { PluginServiceId } from './services/index.js';

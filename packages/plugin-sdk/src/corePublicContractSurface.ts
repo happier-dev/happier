@@ -100,6 +100,7 @@ type _ServiceIdsMustBeExact = AssertTrue<Equal<
     | 'events'
     | 'http'
     | 'homeMedia'
+    | 'designBuilds'
     | 'healthChecks'
     | 'fs'
     | 'exec'

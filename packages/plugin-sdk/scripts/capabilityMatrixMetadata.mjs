@@ -126,6 +126,7 @@ export const CAPABILITY_MATRIX_DECLARATIONS_V1 = Object.freeze({
     connectedAccounts: available(),
     growthPlacement: available(),
     homeMedia: available(),
+    designBuilds: available(),
     actions: available(),
     targetedContributions: available(),
     interactions: available(),

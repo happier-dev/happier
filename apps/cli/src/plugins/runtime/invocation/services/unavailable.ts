@@ -774,6 +774,11 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         createUnavailable(): undefined { return undefined; },
         createAvailable({ seed }): PluginServices['homeMedia'] | null { return bindHomeMedia(seed) ?? null; },
     },
+    designBuilds: {
+        id: 'designBuilds', publicProperty: 'designBuilds', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.designBuilds,
+        createAvailable(): null { return null; },
+    },
     growthPlacement: {
         id: 'growthPlacement', publicProperty: 'growthPlacement', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
         createUnavailable: PLUGIN_SERVICE_DEFAULTS.growthPlacement,
