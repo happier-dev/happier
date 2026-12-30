@@ -71,9 +71,13 @@ export async function readCurrentOwnedDeploymentSavedSecretBrokerEntry(
     const catalog = await readSavedSecretCatalogInContext(account, signal, { resourceId });
     account.assertCurrent();
     if (!catalog.ok) return deploymentSavedSecretBrokerFailure(homeDomainFailureCode(catalog.failure));
-    const resource = catalog.resources.find(item => 'resourceId' in item && item.resourceId === resourceId);
+    const resource = catalog.resources.find(
+        (item): item is Extract<SavedSecretResourceMaterialV1, { resourceId: string }> =>
+            'resourceId' in item && item.resourceId === resourceId,
+    );
     if (!resource) return null;
     const resourceRevision = resource.entry.revision;
+    if (resourceRevision === null) return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
     const entry = await openOwnedDeploymentSavedSecretBrokerEntry(account, { resourceId, resourceRevision, consent }, resource, signal);
     return entry && { entry, resourceRevision };
 }

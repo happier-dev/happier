@@ -1019,7 +1019,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             const receivedEnd = async (id: string) => {
                 const observation = await e2b.request('https://api.e2b.app/sandboxes/' + id);
                 expect(observation.status).toBe(200);
-                return Date.parse((await observation.json()).endAt);
+                const { endAt } = z.object({ endAt: z.string() }).parse(await observation.json());
+                return Date.parse(endAt);
             };
             expect(await receivedEnd(retainedId)).toBeLessThan(retained.input.lease.endsAt + 1000);
             expect(await receivedEnd(finiteId)).toBeLessThan(finite.input.lease.endsAt + 1000);

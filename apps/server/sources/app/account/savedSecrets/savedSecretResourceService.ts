@@ -2831,7 +2831,8 @@ export type SetSavedSecretResourceGrantsInput = Readonly<{
 export async function setSavedSecretGrantAutomationScopeInTx(tx: Tx, input: SavedSecretGrantAutomationScopeInputV1 & Readonly<{
     accountId: string;
     authentication: TeamOperationAuthenticationContext;
-}>): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
+}>): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number },
+    "resource_not_found" | "forbidden" | "resource_changed">> {
     const { resourceId, expectedRevision, accountId, authentication, automationScope: { grant, allowed } } = input;
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: resourceId }, select: { ownerAccountId: true, revision: true },
@@ -2879,7 +2880,8 @@ export async function setSavedSecretGrantAutomationScopeInTx(tx: Tx, input: Save
 export async function setSavedSecretResourceGrantsInTx(
     tx: Tx,
     input: SetSavedSecretResourceGrantsInput,
-): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
+): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number },
+    "resource_not_found" | "forbidden" | "resource_changed" | "invalid_resource">> {
     const existing = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, revision: true, encryptionMode: true },
@@ -3027,7 +3029,8 @@ export async function repairSavedSecretResourceKeyEnvelopesInTx(
         keyEnvelopes: readonly SavedSecretRecipientEnvelopeInput[];
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
+): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number },
+    "resource_not_found" | "forbidden" | "resource_changed" | "invalid_resource" | "recipient_changed" | "recipient_key_unavailable">> {
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
         select: { ownerAccountId: true, encryptionMode: true, revision: true },

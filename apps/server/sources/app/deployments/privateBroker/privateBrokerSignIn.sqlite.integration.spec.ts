@@ -49,7 +49,7 @@ it('settles concurrent Home sign-ins against the fixed scoped permission and con
         actionId,
         authenticationModeIds: { sso: ['manual', 'browser'] },
         async begin(input) {
-            await input.http.request({ url: `${input.destination}/configuration` });
+            await input.http.request({ url: `${input.destination}/configuration`, redirect: 'error' });
             const authorizationUrl = new URL(`${input.destination}/authorize`);
             authorizationUrl.search = new URLSearchParams({ state: input.state, code_challenge: input.pkce.challenge, redirect_uri: input.callbackUrl }).toString();
             return { authorizationUrl: authorizationUrl.href, attemptCredentials: { nonce: input.state } };
@@ -57,7 +57,7 @@ it('settles concurrent Home sign-ins against the fixed scoped permission and con
         async complete(input) {
             expect(input.attemptCredentials.nonce).toBe(input.state);
             expect(input.pkceVerifier).toBeTruthy();
-            const response = await input.http.request({ url: `${input.destination}/token/${input.code}`, headers: { authorization: input.credentialValues.secret! } });
+            const response = await input.http.request({ url: `${input.destination}/token/${input.code}`, redirect: 'error', headers: { authorization: input.credentialValues.secret! } });
             if (input.code === 'provider-refused') throw new PluginError({ code: 'identity_fixture_denied' });
             const profile = JSON.parse(new TextDecoder().decode(response.body));
             return { identity: { issuer, subject: profile.subject }, membership: profile.group === binding.group ? 'allowed' as const : 'denied' as const };

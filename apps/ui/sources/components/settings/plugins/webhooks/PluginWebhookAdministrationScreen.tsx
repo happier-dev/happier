@@ -231,7 +231,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             signal?.throwIfAborted();
             await Modal.alertAsync(t('settingsPlugins.webhookAdministration.credentialSecretTitle'),
                 t('settingsPlugins.webhookAdministration.credentialSecretBody', { secret: result.signingSecret }));
-            if (result.armingFailure) await alertWebhookOperationFailure(result.armingFailure.cause);
+            if ('armingFailure' in result) await alertWebhookOperationFailure(result.armingFailure.cause);
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
             await alertWebhookOperationFailure(error);

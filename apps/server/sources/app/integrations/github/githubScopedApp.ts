@@ -215,6 +215,8 @@ async function issueRepositoryCredential(input: z.output<typeof repositoryCreden
     }
 }
 
+type RepositoryCredentialRefusal = Extract<Awaited<ReturnType<typeof issueRepositoryCredential>>, { ok: false }>['code'];
+
 const repositoryCredentialOperation = defineBrokerHostedOperation({
     id: GITHUB_APP_BROKER_ACTIONS_V1.repositoryCredential,
     actionId: GITHUB_APP_BROKER_ACTIONS_V1.repositoryCredential,
@@ -231,7 +233,7 @@ const repositoryCredentialOperation = defineBrokerHostedOperation({
         if (!press || input.recipient.homeId !== press.homeId || input.recipient.accountId !== requester.accountId) {
             throw new PluginError({ code: 'target_unavailable' });
         }
-        const result = await issueGitHubRepositoryCredentialToInstallation({
+        const result = await issueGitHubRepositoryCredentialToInstallation<RepositoryCredentialRefusal>({
             purpose: input.purpose,
             recipient: { binding: input.binding, expected: input.recipient, accountMlDsa65Pk: press.signingPublicKey },
             async issue() {

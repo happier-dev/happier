@@ -1552,17 +1552,18 @@ describe('finite managed wake original Action authority (real storage)', () => {
             trustState: 'trusted', observedAt: new Date() } });
     }
 
-    it.each(['two claimants', 'sealed claim', 'sealed without key', 'manager reconnects', 'provider refuses',
+    it.each(['two claimants', 'sealed claim', 'sealed without key', 'manager reconnects', 'provider refuses', 'sealed provider refuses',
         'missing plugin on daemon', 'restricted', 'other Account', 'wake disabled', 'missing declaration'] as const)(
         'handles a cross-installation wake with %s', async scenario => {
-            const sealed = scenario === 'sealed claim' || scenario === 'sealed without key';
+            const sealed = scenario === 'sealed claim' || scenario === 'sealed without key' || scenario === 'sealed provider refuses';
+            const providerRefuses = scenario === 'provider refuses' || scenario === 'sealed provider refuses';
             const test = await setup(sealed ? 'e2ee' : 'plain');
             const previous = test.target.controller;
             let power: 'running' | 'stopped' = 'stopped';
             let destroyed = false;
             let observedAt = Date.now();
             const powerEffect = vi.fn((command: unknown) => {
-                if (scenario === 'provider refuses') return { kind: 'refused', code: 'native_permission_denied' } as const;
+                if (providerRefuses) return { kind: 'refused', code: 'native_permission_denied' } as const;
                 power = command && typeof command === 'object' && 'intent' in command && command.intent === 'stop' ? 'stopped' : 'running';
                 return { kind: 'confirmed' } as const;
             });
@@ -1686,7 +1687,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
                         const options = { requestId, context };
                         const purpose = { kind: 'accepted-input-start', target } as const;
                         const qualification = await driver.qualifyWakeTakeover(machine, purpose, options);
-                        return { candidate, driverInput, qualification, start: () => driver.executePolicy(machine, purpose, {
+                        return { candidate, driverInput, qualification, requestId, start: () => driver.executePolicy(machine, purpose, {
                             ...options, runPolicyAction: async (_reviewed, runApproved) => {
                                 if (++approvalCount === candidates.length) ready.resolve();
                                 await ready.promise;
@@ -1702,6 +1703,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
                         if (scenario === 'manager reconnects') await db.machine.update({ where: { id: previous.machineId },
                             data: { active: true, lastActiveAt: new Date() } });
                         const outcomes = await Promise.allSettled(attempts.map(attempt => attempt.start()));
+                        if (providerRefuses) {
+                            const wakeOperationId = attempts[0]!.requestId;
+                            expect(await readEventWakeOutcome({ homeId, machineId: test.guest.id, wakeOperationId, requesterAccountId: requester.id }))
+                                .toEqual({ kind: 'failed', errorCode: sealed ? 'native_action_failed' : 'native_permission_denied' });
+                        }
                         const successes = outcomes.flatMap((outcome, index) => outcome.status === 'fulfilled' ? [attempts[index]!] : []);
                         if (scenario === 'two claimants' || scenario === 'sealed claim') {
                             expect(successes, outcomes.map(result => result.status === 'rejected' && result.reason instanceof Error
@@ -1776,11 +1782,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
                     }
                 }
                 if (scenario !== 'two claimants' && scenario !== 'sealed claim') {
-                    expect(powerEffect).toHaveBeenCalledTimes(scenario === 'provider refuses' ? 1 : 0);
+                    expect(powerEffect).toHaveBeenCalledTimes(providerRefuses ? 1 : 0);
                     expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } }))
                         .toMatchObject({ controllerMachineId: previous.machineId, desired: 'stop', observation: { power: 'stopped' } });
                     expect(mapPendingActivationAuthorization(await db.session.findUniqueOrThrow({ where: { id: session.id } })))
-                        .toMatchObject({ status: scenario === 'provider refuses' ? 'failed' : 'waiting' });
+                        .toMatchObject({ status: providerRefuses ? 'failed' : 'waiting' });
                 }
                 if (scenario !== 'two claimants') expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }))
                     .toMatchObject([{ localId: message.localId, status: 'queued' }]);

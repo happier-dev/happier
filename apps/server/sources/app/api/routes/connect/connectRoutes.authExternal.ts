@@ -230,7 +230,8 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 return reply.send({ url });
             } catch (error) {
                 if (error instanceof BrokerOAuthStartError) {
-                    return reply.code(error.status).send({ error: error.message });
+                    reply.statusCode = error.status;
+                    return reply.send({ error: error.message });
                 }
                 if (
                     error instanceof Error
@@ -423,7 +424,8 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 : start);
         } catch (error) {
             if (error instanceof BrokerOAuthStartError) {
-                return reply.code(error.status).send({ error: error.message });
+                reply.statusCode = error.status;
+                return reply.send({ error: error.message });
             }
             if (error instanceof Error && error.message === OAUTH_NOT_CONFIGURED_ERROR) {
                 return reply.code(400).send({ error: OAUTH_NOT_CONFIGURED_ERROR });

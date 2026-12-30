@@ -24,6 +24,7 @@ import {
     readGitHubAppRegistrationRuntime,
     readGitHubAppRegistrationWriteRefusal,
     type BeginGitHubAppInstallationVerificationResult,
+    type CreateHomeGitHubAppRegistrationResult,
     type GitHubAppManagementAuthorizationInput,
     type GitHubAppRegistrationView,
     type GitHubAppRegistrationWriteRefusal,
@@ -362,10 +363,8 @@ export function renderGitHubAppManifestSubmissionPage(
 }
 
 export type CompleteGitHubAppManifestSetupResult =
-    | GitHubAppRegistrationWriteRefusal
-    | Readonly<{ status: "created"; registration: GitHubAppRegistrationView }>
-    | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" | "github_manifest_exchange_failed" }>
-    | Readonly<{ status: "github_app_already_registered" }>;
+    | CreateHomeGitHubAppRegistrationResult
+    | Readonly<{ status: "github_manifest_exchange_failed" }>;
 
 export async function completeGitHubAppManifestSetup(
     params: Partial<TeamOperationAuthenticationContext> & Readonly<{

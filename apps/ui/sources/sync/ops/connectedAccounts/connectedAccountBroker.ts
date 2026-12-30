@@ -346,7 +346,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             return pending.has(request) ? saveTyped(request)
                 : Promise.resolve({ status: 'unavailable', code: 'connected_account_authentication_reconciliation_unavailable' });
         },
-        async readPermission(target: Readonly<{ teamId: string; resourceId: string }>) {
+        async readPermission(target: Parameters<typeof teamCredentialDirectMaterialPathV1>[0]) {
             const path = teamCredentialDirectMaterialPathV1(target);
             const read = await material(`${path}?view=broker-permission`).catch(error => {
                 if (parseActionExecuteFailure(error)?.errorCode === 'resource_not_found') return null;

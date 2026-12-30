@@ -180,7 +180,6 @@ describe('GitHub webhook normalization', () => {
         pull_request: issueCommentPayload.issue,
         repository: issueCommentPayload.repository,
         comment: issueCommentPayload.comment,
-        sender: issueCommentPayload.sender,
       })),
       eventType: 'issue_comment',
       providerDeliveryId: 'delivery-inline',

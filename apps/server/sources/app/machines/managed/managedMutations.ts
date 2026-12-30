@@ -983,7 +983,9 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 || current.request.requestId !== pending.requestId || row.intentRevision !== pending.expectedIntentRevision
                 || (pending.intent !== 'start' && pending.intent !== 'resume')) return retained;
             if (canonical.result.kind === 'refused') {
-                return { ...retained, refusedStart: { intentRevision: row.intentRevision, errorCode: canonical.result.code } };
+                // Opaque reports keep the provider-specific refusal inside the encrypted preset.
+                const errorCode = 'code' in canonical.result ? canonical.result.code : 'native_action_failed';
+                return { ...retained, refusedStart: { intentRevision: row.intentRevision, errorCode } };
             }
             if (observation?.availability === 'present' && observation.power === 'running' && observation.storage !== 'lost') {
                 return { ...retained, currentAdmission: { ...current, wakeSettled: true as const } };
@@ -1315,15 +1317,18 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
     } : undefined);
 }
 
-function refusedManagedAcquireUpdate(row: StoredManagedMachine, code: string, requestAuthority: 'creation' | 'intent' = 'creation') {
+function refusedManagedAcquireUpdate(
+    row: StoredManagedMachine,
+    refusal: { kind: 'opaque' } | { kind: 'ordinary'; code: string; authority: 'creation' | 'intent' },
+) {
     const absent = { allocation: 'confirmed-absent' as const, cleanup: getActivePrismaRuntime().DbNull };
-    if (isStoredOpaquePresetMachine(row)) {
+    if (refusal.kind === 'opaque') {
         const { presetContentOverride: _override, ...admission } = readManagedAdmissionState(row.admittedInput);
         return { ...absent, admittedInput: withoutHostedTeardownCopyDataKey(admission) };
     }
-    if (requestAuthority === 'intent') return absent;
+    if (refusal.authority === 'intent') return absent;
     return { ...absent, admittedInput: { ...readManagedAdmissionState(row.admittedInput),
-        refusedStart: { errorCode: code, intentRevision: row.intentRevision } } };
+        refusedStart: { errorCode: refusal.code, intentRevision: row.intentRevision } } };
 }
 
 /** Only the successful unsubmitted -> may-exist transition permits native acquisition. */
@@ -1357,7 +1362,8 @@ export async function submitManagedAcquire(canonical: ManagedControllerSubmitInp
             // The controller can replace only the exact submission whose native effect was refused before allocation.
             ...(replacing ? { launch: { equals: readManagedJsonEqualityOperand(row.launch) } } : {}),
             ...(refusal ? { admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } } : {}),
-        }, data: refusal ? refusedManagedAcquireUpdate(row, refusal.code) : {
+        }, data: refusal ? refusedManagedAcquireUpdate(row, isStoredOpaquePresetMachine(row)
+            ? { kind: 'opaque' } : { kind: 'ordinary', code: refusal.code, authority: 'creation' }) : {
             allocation: "may-exist",
             ...(launch === undefined ? {} : { launch, admittedInput }),
             ...(privateProvision ? { admittedInput: { ...admittedInput, privateProvisionBroker: privateProvision } } : {}),
@@ -1483,7 +1489,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 resource: getActivePrismaRuntime().DbNull,
                 nativeOperationRef: getActivePrismaRuntime().DbNull,
                 recovery: getActivePrismaRuntime().DbNull,
-                ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, result.code) : { admittedInput: nextAdmission }),
+                ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, { kind: 'opaque' }) : { admittedInput: nextAdmission }),
                 ...(canonical.observation ? { observation: canonical.observation } : {}),
             } });
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
@@ -1564,7 +1570,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             // The found handle answers an earlier unknown result.
             ...(result.kind === "pending" ? { nativeOperationRef: result.nativeOperationRef, recovery: getActivePrismaRuntime().DbNull } : {}),
             ...(result.kind === "unknown" ? { recovery: result.recovery } : {}),
-            ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, result.code, requestAuthority) : {}),
+            ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, { kind: 'ordinary', code: result.code, authority: requestAuthority }) : {}),
             ...(canonical.observation ? { observation: canonical.observation } : {}),
         } });
         if (changed.count !== 1) throw new ManagedMachineError("intent_changed");

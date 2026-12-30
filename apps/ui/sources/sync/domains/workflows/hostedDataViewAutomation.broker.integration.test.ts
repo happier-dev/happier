@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createElement, Fragment } from 'react';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PLUGIN_MANIFEST as channelsManifest } from '@happier-dev/plugins-channels/manifest';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -44,7 +46,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { answerSourceDeclaredAccountPluginForHome } from '@/dev/testkit/harness/portableAccountPlugin';
 import { installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
@@ -71,7 +73,7 @@ it('retries the committed schedule and preserves report approvals through replac
     await home.reset();
     const manifest = PluginPortableReleaseManifestV1Schema.parse(channelsManifest);
     const contracts = normalizePluginAccountCollectionContractsV1({ pluginId: manifest.id, contributions: manifest.contributes.accountCollections });
-    installBundledPluginUiDeclarationsForTest([{ pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
+    installBundledPluginUiDeclarationsForTest([{ pluginId: manifest.id, pluginVersion: manifest.version, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName),
         packageName: '@happier-dev/plugins-channels', entriesById: {}, normalizedManifest: manifest, artifactGraphs: [],
         collectionContracts: contracts.map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
             ({ pluginId, collectionId, schemaVersion, contractDigest })),
@@ -173,7 +175,7 @@ it('retries the committed schedule and preserves report approvals through replac
         const listener = await createPrivateDeploymentBroker({
             databaseUrl: storage.url, brokerId: enrollment.binding.brokerId, submissionTokens: [{ homeId, token }], key,
             proofLifetimeMs: enrollment.proofLifetimeMs,
-            analyticsEnv: { HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: `http://127.0.0.1:${address.port}` },
+            analyticsEnv: { NODE_ENV: 'test', HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: `http://127.0.0.1:${address.port}` },
             resolveProviderAddresses: async () => ['1.1.1.1'],
             fetchProvider: async (target, init) => {
                 const [bot, method] = new URL(String(target)).pathname.slice(1).split('/');
@@ -292,7 +294,8 @@ it('retries the committed schedule and preserves report approvals through replac
             const signal = new AbortController().signal;
             const operation = { accountLifetime, signal };
             const initial = newHostedDataViewAutomationDraft(artifactId, delivery);
-            const identity = deriveWorkflowObservationTriggerIdentityV1(accountId, initial.actionRequestId);
+            const derivedIdentity = deriveWorkflowObservationTriggerIdentityV1(accountId, initial.actionRequestId);
+            const identity = { ...derivedIdentity, triggerId: AutomationTriggerIdSchema.parse(derivedIdentity.triggerId) };
             const { automationId } = identity;
             const target = draft.publication.target;
             const { source } = draft.publication;
@@ -353,7 +356,7 @@ it('retries the committed schedule and preserves report approvals through replac
                     triggers: created.triggers.map(item => ({ ...item, revision: 0 })) }, created.observationOnly));
                 let mode: 'refuse' | 'concurrent' | 'lost' | 'unreadable' | 'normal' = 'refuse';
                 let readLost = false;
-                const winnerCommitted = Promise.withResolvers<void>();
+                const winnerCommitted = createDeferred<void>();
                 let losingPermission: BrokerPermissionRefV1 | undefined;
                 const path = `/v3/automations/${automationId}`;
                 let heldRead: Promise<void> | undefined;
@@ -482,7 +485,7 @@ it('retries the committed schedule and preserves report approvals through replac
                     query: { operation: 'trend', input: { serverId, environmentId, since: 0, until: 60_000, bucketMs: 60_000 } } },
                     presentation: { kind: 'chart', measure: 'uniqueActors' } });
                 home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
-                    id: artifactId, isDecrypted: true, header: artifact.header, body: artifact.body,
+                    id: artifactId, isDecrypted: true, title: artifact.header.title, header: artifact.header, body: artifact.body,
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
                 }, accountId));
                 await home.setActionPolicy(serverId, ['artifact.get', DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, 'workflow.trigger.update', 'workflow.trigger.list'], 'ui', 'allowed');
@@ -575,7 +578,7 @@ it('retries the committed schedule and preserves report approvals through replac
                     createElement(OpenSavedReport), createElement(ModalProvider, null, null)));
                 const readPeriod = () => editorScreen.findAllByType(FieldValueItem)
                     .find(node => node.props.testID === 'workflows-column-trigger-popover-period');
-                const reviewRead = Promise.withResolvers<void>();
+                const reviewRead = createDeferred<void>();
                 try {
                     // The saved cadence can be changed while what it sends is still being read, and that read keeps the change.
                     heldRead = reviewRead.promise;

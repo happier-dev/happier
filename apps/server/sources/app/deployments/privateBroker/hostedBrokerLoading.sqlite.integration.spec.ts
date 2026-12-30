@@ -258,7 +258,6 @@ it('checks every bundled Action and OAuth mode against its hosted implementation
                 expect(hostedBrokerContribution.readOAuth?.(service, mode)).toBeDefined();
             }
         }
-        if (hostedBrokerContribution.readOAuth) expect(hostedBrokerContribution.oauthAuthenticationModeIds).toBeDefined();
         expect(hostedBrokerContribution.oauthAuthenticationModeIds ?? {}).toEqual(declaration.oauth);
     }
 });

@@ -134,6 +134,10 @@ function savedSecretResourceErrorHttpStatus<MissingResourceStatus extends 400 | 
     missingResourceStatus: MissingResourceStatus,
 ): 400 | 403 | MissingResourceStatus;
 function savedSecretResourceErrorHttpStatus<MissingResourceStatus extends 400 | 404>(
+    error: Exclude<SavedSecretResourceServiceError, 'broker_operation_unavailable'>,
+    missingResourceStatus: MissingResourceStatus,
+): 400 | 403 | 409 | MissingResourceStatus;
+function savedSecretResourceErrorHttpStatus<MissingResourceStatus extends 400 | 404>(
     error: SavedSecretResourceServiceError,
     missingResourceStatus: MissingResourceStatus,
 ): 400 | 403 | 409 | 503 | MissingResourceStatus;
