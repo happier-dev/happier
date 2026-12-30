@@ -285,6 +285,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
      */
     connectedServicesDefaultServiceIds?: readonly string[];
     resolvedSelection?: ResolvedExecutionRunConnectedServicesSelection | null;
+    onTeamPoolMember?: (member: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunTeamPoolMember) => void;
     launchAuthority: import('../requesterScope').ExecutionRunLaunchAuthority;
     cwd: string;
     modelId?: string;
@@ -346,6 +347,10 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
         ...(params.recovery ? { recovery: params.recovery } : {}),
     }, { signal: params.signal });
 
+    if (response && !response.ok && 'teamPoolMember' in response && params.onTeamPoolMember) {
+        params.onTeamPoolMember(response.teamPoolMember);
+        return null;
+    }
     if (!response || response.ok !== true || !('result' in response) || !response.result) {
         params.signal?.throwIfAborted();
         const errorMessage =
@@ -400,6 +405,14 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
         await cleanup();
         params.signal.throwIfAborted();
     }
+    const teamPoolMember = response.result.teamPoolMember;
+    if (teamPoolMember) {
+        if (!params.onTeamPoolMember) {
+            await cleanup().catch(() => undefined);
+            throw new ExecutionRunConnectedServicesError('Team pool member requires the Team provider launch');
+        }
+        params.onTeamPoolMember(teamPoolMember);
+    }
     // Env key names and selected identity only; credentials stay private.
     logger.info('[EXECUTION RUN] connected services: materialized', {
         runId: params.runId,
@@ -436,7 +449,9 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
             const replaced = await resolveExecutionRunConnectedServicesEnv({
                 ...params,
                 // Retain the admitted selection; Account defaults cannot retarget recovery.
-                resolvedSelection: selection,
+                resolvedSelection: teamPoolMember
+                    ? { ...selection, bindings: ConnectedServiceBindingsV2Schema.parse(response.result.connectedServicesBindings) }
+                    : selection,
                 recovery: { activationId: response.result.activationId, nativeResumeId },
             });
             if (!replaced) throw new ExecutionRunConnectedServicesError('Connected Account Run recovery lost its admitted selection');

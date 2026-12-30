@@ -1,3 +1,5 @@
+import type { ConnectedServiceRunTeamPoolMember } from '@/daemon/connectedServices/runs/materializeContract';
+
 import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
@@ -181,6 +183,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
+    prepareAutomaticPoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
+        signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -360,16 +364,15 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         && await isSignedInOnAnotherPersonsComputer()) return null;
                     throw error;
                 });
-            const prepareRunTeamCredentialProviderBinding = opts.teamCredentialModel
-                ? opts.prepareRunTeamCredentialProviderBinding
-                    ?? opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
-                : opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding;
-            let providerLaunch: PreparedExecutionRunProviderLaunch | null = null;
-            if (effectiveBackendTarget && (
-                opts.modelSelection || opts.teamCredentialModel || opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
-                || (connectedServicesSelection && hasConnectedExecutionRunBinding(connectedServicesSelection.bindings))
-            )) {
-                providerLaunch = await prepareExecutionRunRuntimeProviderLaunch({
+            const prepareProviderLaunch = async (
+                backendTarget: NonNullable<typeof effectiveBackendTarget>,
+                teamCredentialModel: TeamCredentialProviderModelSelectionV1 | undefined,
+                connectedServices: ConnectedServiceBindingsV2 | null,
+            ) => {
+                const prepareRunTeamCredentialProviderBinding = teamCredentialModel
+                    ? opts.prepareRunTeamCredentialProviderBinding ?? opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
+                    : opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding;
+                return await prepareExecutionRunRuntimeProviderLaunch({
                     signal,
                     ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
                     scope: opts.scope,
@@ -377,15 +380,13 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     controllerOccurrenceId: opts.controllerOccurrenceId,
                     ...(opts.modelSelection ? { selection: opts.modelSelection } : {}),
                     sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides,
-                    ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
-                    backendTarget: effectiveBackendTarget,
+                    ...(teamCredentialModel ? { teamCredentialModel } : {}),
+                    backendTarget,
                     runnerAgentTarget: opts.runnerAgentTarget,
                     machineId: opts.machineId,
                     agentId: engineResolution.agentId,
                     runId: String(opts.runId ?? '').trim(),
-                    connectedServices: usesProviderAccount
-                        ? opts.connectedServices ?? null
-                        : connectedServicesSelection?.bindings ?? null,
+                    connectedServices,
                     happyHomeDir:
                         opts.happyHomeDir ?? configuration.happyHomeDir,
                     resolveProvidersFeatureEnabled: opts.resolveProvidersFeatureEnabled,
@@ -402,8 +403,17 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         ? { prepareTeamCredentialProviderBinding: prepareRunTeamCredentialProviderBinding }
                         : {}),
                 });
+            };
+            let providerLaunch: PreparedExecutionRunProviderLaunch | null = null;
+            if (effectiveBackendTarget && (
+                opts.modelSelection || opts.teamCredentialModel || opts.sessionInteractionHost?.prepareRunTeamCredentialProviderBinding
+                || (connectedServicesSelection && hasConnectedExecutionRunBinding(connectedServicesSelection.bindings))
+            )) {
+                providerLaunch = await prepareProviderLaunch(effectiveBackendTarget, opts.teamCredentialModel,
+                    (usesProviderAccount ? opts.connectedServices : connectedServicesSelection?.bindings) ?? null);
             }
-            if (opts.backgroundTaskDirect && providerLaunch?.generateBackgroundTaskText) {
+            const prepareDirectBackgroundTask = async () => {
+                if (!opts.backgroundTaskDirect || !providerLaunch?.generateBackgroundTaskText) return null;
                 if (!opts.runId) {
                     throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_endpoint_unavailable'));
                 }
@@ -415,12 +425,11 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     return createBackgroundTaskRuntime(opts.runId, generate, bindDirectVoiceTurn(generate.createStreaming, generate.imageDestination));
                 }
                 return createBackgroundTaskRuntime(opts.runId, generate);
-            }
+            };
+            const directBackgroundTask = await prepareDirectBackgroundTask();
+            if (directBackgroundTask) return directBackgroundTask;
             const providerModel = providerLaunch?.providerBinding?.model;
-            const boundedOpenInputs = buildBoundedOpenInputs(providerModel ? providerModel.modelOptions ?? null : undefined);
-            if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
-                throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
-            }
+            let boundedOpenInputs = buildBoundedOpenInputs(providerModel ? providerModel.modelOptions ?? null : undefined);
             let materializedConnectedServicesSelection:
                 ResolvedExecutionRunConnectedServicesSelection | null =
                 providerLaunch?.providerBinding
@@ -488,6 +497,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         agentContribution: credentialResolution.agent.identity ?? null,
                     });
                 }
+                let teamPoolMember: ConnectedServiceRunTeamPoolMember | undefined;
+                const prepareTeamPool = opts.prepareAutomaticPoolTeamAccount;
                 connectedServicesEnv = await trace('connected_services_materialization', () => resolveExecutionRunConnectedServicesEnv({
                     signal,
                     runId: connectedServicesRunKey,
@@ -508,13 +519,34 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         : {}),
                     launchAuthority: opts.launchAuthority,
                     resolvedSelection: materializedConnectedServicesSelection,
+                    onTeamPoolMember: prepareTeamPool && effectiveBackendTarget
+                        ? member => { teamPoolMember = member; }
+                        : undefined,
                     cwd: opts.cwd,
-                    modelId: boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId,
+                    modelId: opts.teamCredentialModel?.modelId ?? boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId,
                 }));
                 activeConnectedServicesEnv = connectedServicesEnv;
                 signal.throwIfAborted();
+                if (teamPoolMember && prepareTeamPool && effectiveBackendTarget && materializedConnectedServicesSelection) {
+                    const chosen = await prepareTeamPool(teamPoolMember, materializedConnectedServicesSelection.bindings, signal);
+                    opts = { ...opts, ...chosen };
+                    providerLaunch = await prepareProviderLaunch(effectiveBackendTarget, chosen.teamCredentialModel, chosen.connectedServices);
+                    const teamModel = providerLaunch.providerBinding?.model;
+                    boundedOpenInputs = buildBoundedOpenInputs(teamModel ? teamModel.modelOptions ?? null : undefined);
+                }
                 if (connectedServicesEnv && opts.onConnectedServicesRegistration) {
                     await opts.onConnectedServicesRegistration(connectedServicesEnv.registration);
+                }
+                if (teamPoolMember) {
+                    const direct = await prepareDirectBackgroundTask();
+                    if (direct) {
+                        // A direct background task has no native consumer for the admitted sibling material.
+                        const sibling = connectedServicesEnv;
+                        return sibling ? withExecutionRunHostRuntimeCleanup(direct, () => sibling.cleanup()) : direct;
+                    }
+                }
+                if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
+                    throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
                 }
                 // A guest's own Session is signed in as the guest and holds only their values, so its Run is their own.
                 // The Agent's ordinary home there is still the computer owner's.
@@ -1001,6 +1033,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
+    prepareAutomaticPoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
+        signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -1115,6 +1149,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
                 ? { teamCredentialModel: opts.teamCredentialModel }
                 : {}),
             ...(opts.resolvePoolTeamAccount ? { resolvePoolTeamAccount: opts.resolvePoolTeamAccount } : {}),
+            ...(opts.prepareAutomaticPoolTeamAccount ? { prepareAutomaticPoolTeamAccount: opts.prepareAutomaticPoolTeamAccount } : {}),
             ...(opts.sessionConfigOptionOverrides
                 ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides }
                 : {}),

@@ -101,6 +101,7 @@ type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     | 'sessionDirectory'
     | 'vendorResumeId'
     | 'allowQuotaExhaustedPoolLaunch'
+    | 'admitTeamGroupMember'
     | 'resumeReachabilityRequired'
     | 'modelId'
     | 'resolveQualifiedPurposeBindingSnapshot'
@@ -1066,6 +1067,10 @@ export function createExecutionRunConnectedServicesBridge(
                         'Execution-run connected services runner identity is not current',
                     );
                 }
+                const teamHandoff: { selected?: Readonly<{
+                    member: import('./materializeContract').ConnectedServiceRunTeamPoolMember;
+                    soleSelection: boolean;
+                }> } = {};
                 let resolved: Awaited<ReturnType<ResolveAuthForSpawn>>;
                 try {
                     if (input.requesterHome) {
@@ -1085,6 +1090,13 @@ export function createExecutionRunConnectedServicesBridge(
                         materializationKey: runKey,
                         sessionDirectory: input.cwd,
                         vendorResumeId: nativeResumeId,
+                        ...(!input.modelId && !input.recovery && !runner.lentConnectedAccounts
+                            && !runner.requesterSessionBootstrap && runner.lentAccountsOwnMachine === true ? {
+                                admitTeamGroupMember: async (member, soleSelection) => {
+                                    teamHandoff.selected = { member, soleSelection };
+                                    return { deferred: true } as const;
+                                },
+                            } : {}),
                         allowQuotaExhaustedPoolLaunch: true,
                         resumeReachabilityRequired: Boolean(nativeResumeId
                             && (input.recovery || contributionLease.catalogEntry?.verifyResumeReachable)),
@@ -1218,11 +1230,16 @@ export function createExecutionRunConnectedServicesBridge(
                 }
 
                 if (!resolved) {
+                    const teamPoolMember = teamHandoff.selected?.soleSelection && contributionLease.isCurrent()
+                        ? teamHandoff.selected.member : undefined;
                     await cleanupUnadmittedMaterialization({
                         runKey,
                         cleanupFilesystem: null,
                         contributionLease,
                     });
+                    if (teamPoolMember && !signal?.aborted && runner.isCurrent()) {
+                        return { ...blocked('Team pool member requires the Team provider launch'), activationId: input.activationId, teamPoolMember };
+                    }
                     // The runner only asks when it holds a connected selection; an empty resolution means
                     // the selection could not be honored. Fail closed rather than silently running native.
                     return blocked('Connected services selection resolved no materialized auth');
@@ -1341,6 +1358,7 @@ export function createExecutionRunConnectedServicesBridge(
                         ...(resolved.secretValues?.length ? { secretValues: [...resolved.secretValues] } : {}),
                         connectedServicesBindings,
                         registration,
+                        ...(teamHandoff.selected ? { teamPoolMember: teamHandoff.selected.member } : {}),
                     };
                 } catch (error) {
                     if (entry) {

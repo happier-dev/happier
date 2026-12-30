@@ -218,7 +218,7 @@ import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, Exe
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority, narrowWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, isRestingExecutionRunAfterHostLoss, projectIdleEndedExecutionRun, projectInterruptedExecutionRun, type RetainedExecutionRunRecord } from './retainedState';
-import { areExecutionRunBackendTargetsEqual, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
+import { areExecutionRunBackendTargetsEqual, resolveExecutionRunCanonicalBackendTargetKey, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
   bindExecutionRunInputPermissionStore,
   createStandaloneExecutionRunPermissionStore,
@@ -2616,6 +2616,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     })();
     const poolRef = opts.modelSelection && isSessionModelRefSourceBound(opts.modelSelection) ? opts.modelSelection : undefined;
     const contributes = opts.engineRegistry?.contributions;
+    const canUsePool = opts.runId && canUseInstalledAccount && (launchAuthority === 'installed_account' || isUnnamedOwnerExecutionRun(run));
+    const automaticPoolAgent = !opts.modelSelection && !opts.modelId && !opts.teamCredentialModel
+      ? opts.runnerAgentTarget ?? opts.backendTarget
+      : undefined;
+    const recordPoolTeamAccount = (selection: TeamCredentialProviderModelSelectionV1 | undefined) => {
+      const current = this.runs.get(opts.runId!);
+      if (!selection && !current?.launch?.teamCredentialModel) return;
+      // The Home asks this owner to attest the account while the broker opens.
+      if (!current || current.status !== 'running') throw new Error('Execution-run pool account has no live run owner');
+      const { teamCredentialModel: _previous, ...launch } = current.launch ?? {};
+      this.runs.set(current.runId, { ...current, launch: { ...launch,
+        ...(selection ? { teamCredentialModel: selection } : {}) } });
+    };
     const runtime = createExecutionRunBridgeRuntime({
       launchAuthority,
       nativeSandbox: opts.nativeSandbox,
@@ -2692,7 +2705,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(sessionConfigurationMetadata ? { sessionConfigurationMetadata } : {}),
       ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
       // Only the pool's owner decides which of its accounts pays for a Run.
-      ...(poolRef && contributes && opts.runId && canUseInstalledAccount && (launchAuthority === 'installed_account' || isUnnamedOwnerExecutionRun(run)) ? {
+      ...(poolRef && contributes && canUsePool ? {
         resolvePoolTeamAccount: async (signal: AbortSignal) => {
           const [{ resolvePoolRunTeamAccount, readOfferingPoolTarget }, { createAccountServerActionDeps }] = await Promise.all([
             import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps')]);
@@ -2712,14 +2725,33 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               return { token: credentials.token,
                 homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction };
             } });
-          if (!decided.teamCredentialModel && !this.runs.get(opts.runId!)?.launch?.teamCredentialModel) return decided;
-          // The Home asks this owner to attest the account while the broker opens.
-          const current = this.runs.get(opts.runId!);
-          if (!current || current.status !== 'running') throw new Error('Execution-run pool account has no live run owner');
-          const { teamCredentialModel: _previous, ...launch } = current.launch ?? {};
-          this.runs.set(current.runId, { ...current, launch: { ...launch,
-            ...(decided.teamCredentialModel ? { teamCredentialModel: decided.teamCredentialModel } : {}) } });
+          recordPoolTeamAccount(decided.teamCredentialModel);
           return decided;
+        },
+      } : {}),
+      ...(automaticPoolAgent && contributes && canUsePool ? {
+        prepareAutomaticPoolTeamAccount: async (member, connectedServices, signal) => {
+          const agentId = resolveExecutionRunRuntimeBackendId(automaticPoolAgent);
+          const agentTargetKey = resolveExecutionRunCanonicalBackendTargetKey(automaticPoolAgent, contributes);
+          if (!agentTargetKey) throw new SessionTeamCredentialLaunchUnavailableError();
+          const [{ preparePoolTeamCredentialLaunch }, { createAccountServerActionDeps }, { pluginReloadController }] = await Promise.all([
+            import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps'), import('@/plugins/runtime/reload/singleton'),
+          ]);
+          const credentials = accountSnapshotResolver?.readOperationContext?.()?.credentials ?? await readStoredCredentials();
+          if (!credentials) throw new SessionTeamCredentialLaunchUnavailableError();
+          const lease = pluginReloadController.tryAcquireRuntimeRegistry();
+          if (!lease) throw new SessionTeamCredentialLaunchUnavailableError();
+          try {
+            const { teamModelRow, agentConnectedServices } = await preparePoolTeamCredentialLaunch({
+              active: member.resource, target: { kind: 'group', service: member.service, groupId: member.groupId },
+              connectedServices, lease, homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction,
+              directory: cwd, agentId, agentTargetKey, executionMachineId: this.machineId ?? undefined, signal,
+            });
+            recordPoolTeamAccount(teamModelRow.selection);
+            return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices };
+          } finally {
+            await lease.release().catch(error => logger.warnLocalFile('Could not release the Run model catalog lease', error));
+          }
         },
       } : {}),
       ...(opts.sessionConfigOptionOverrides
@@ -2791,6 +2823,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             // below: the Home asks this owner to attest the Run's own direct
             // Team material while that materialization is still running.
             onConnectedServicesSelection: (selection: ExecutionRunConnectedServicesSelectionReport) => {
+              if (automaticPoolAgent && canUsePool) recordPoolTeamAccount(undefined);
               const run = this.runs.get(opts.runId!);
               if (!run || run.status !== 'running') {
                 throw new Error('Execution-run connected-services selection has no live run owner');
@@ -2827,7 +2860,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                   ...run,
                   launch: {
                     ...(run.launch ?? {}),
-                    ...(opts.modelSelection && 'source' in opts.modelSelection
+                    ...((opts.modelSelection && 'source' in opts.modelSelection) || (automaticPoolAgent && run.launch?.teamCredentialModel)
                       ? {} : { connectedServicesSelection: registration.connectedServicesBindings }),
                     connectedServicesRegistration: registration,
                   },

@@ -53,6 +53,7 @@ import type {
   ConnectedServiceRunReleaseRequest,
   ConnectedServiceRunGenerationCurrentRequest,
   ConnectedServiceRunMaterializeSuccessResponse,
+  ConnectedServiceRunTeamPoolResponse,
 } from './connectedServices/runs/materializeContract';
 import type {
   PersistedTakeoverAdmissionPhase,
@@ -1013,6 +1014,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
   options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<
   | ConnectedServiceRunMaterializeSuccessResponse
+  | ConnectedServiceRunTeamPoolResponse
   | ExecutionRunConnectedServicesRefusal
 > {
   options.signal?.throwIfAborted();
@@ -1024,6 +1026,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
     {
       CONNECTED_SERVICE_RUN_MATERIALIZE_PATH,
       ConnectedServiceRunMaterializeSuccessResponseSchema,
+      ConnectedServiceRunTeamPoolResponseSchema,
       ConnectedServiceRunReleaseResultSchema,
     },
   ] = await Promise.all([
@@ -1044,6 +1047,8 @@ export async function requestExecutionRunConnectedServicesMaterialization(
   const identityMatches = parsed.success && parsed.data.result.activationId === activationId
     && parsed.data.result.registration.activationId === activationId;
   if (parsed.success && identityMatches && !options.signal?.aborted) return parsed.data;
+  const teamPool = ConnectedServiceRunTeamPoolResponseSchema.safeParse(response);
+  if (teamPool.success && teamPool.data.activationId === activationId && !options.signal?.aborted) return teamPool.data;
 
   // Keep cleanup independent of the ended observation and on the issuing daemon.
   // The canonical release owner distinguishes absence from retained cleanup failure.
@@ -1061,7 +1066,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
       runId: request.runId, activationId, errorCode,
     });
   }
-  if (parsed.success && !identityMatches) {
+  if ((parsed.success && !identityMatches) || (teamPool.success && teamPool.data.activationId !== activationId)) {
     return { ok: false, errorCode: 'connected_service_run_activation_mismatch',
       errorMessage: 'Execution-run connected-services activation did not match its request' };
   }

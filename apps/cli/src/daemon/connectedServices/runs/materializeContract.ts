@@ -2,6 +2,9 @@ import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/action
 import { SessionStartSelectionUnavailableV1Schema, type SessionStartSelectionUnavailableReasonV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from 'zod/mini';
+import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { TeamCredentialResourceRefV1Schema } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -93,6 +96,15 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
 });
 export type ConnectedServiceRunMaterializeRequest = z.infer<typeof ConnectedServiceRunMaterializeRequestSchema>;
 
+const ConnectedServiceRunTeamPoolMemberSchema = z.strictObject({
+    resource: z.extend(TeamCredentialResourceRefV1Schema, {
+        teamId: TeamCredentialResourceRefV1Schema.shape.teamId._zod.def.innerType,
+    }),
+    service: asProtocolZod(QualifiedConnectedAccountServiceRefSchema),
+    groupId: z.string().check(z.trim(), z.minLength(1)),
+});
+export type ConnectedServiceRunTeamPoolMember = z.infer<typeof ConnectedServiceRunTeamPoolMemberSchema>;
+
 export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObject({
     ok: z.literal(true),
     result: z.strictObject({
@@ -104,6 +116,7 @@ export const ConnectedServiceRunMaterializeSuccessResponseSchema = z.strictObjec
         secretValues: z.optional(z.array(z.string().check(z.minLength(1)))),
         connectedServicesBindings: z.unknown(),
         registration: ExecutionRunConnectedServicesRegistrationV1Schema,
+        teamPoolMember: z.optional(ConnectedServiceRunTeamPoolMemberSchema),
     }),
 });
 export type ConnectedServiceRunMaterializeSuccessResponse = z.infer<typeof ConnectedServiceRunMaterializeSuccessResponseSchema>;
@@ -216,6 +229,14 @@ export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictO
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
 });
 
+// The daemon opened no credential. The Run can use its existing Team provider launch for this member.
+export const ConnectedServiceRunTeamPoolResponseSchema = z.extend(ConnectedServiceRunMaterializationFailureResponseSchema, {
+    errorCode: z.literal(CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked),
+    activationId: z.string().check(z.uuid()),
+    teamPoolMember: ConnectedServiceRunTeamPoolMemberSchema,
+});
+export type ConnectedServiceRunTeamPoolResponse = z.infer<typeof ConnectedServiceRunTeamPoolResponseSchema>;
+
 /** `brought: null` says that none was sent. Anything that kept the daemon from looking is a failure with its own reason. */
 export const ConnectedServiceRunBroughtAgentsAnswerSchema = z.strictObject({
     brought: z.nullable(z.strictObject({ accountId: z.string().check(z.minLength(1)), agents: z.array(RunOwnAgentV1Schema) })),
@@ -263,7 +284,9 @@ export type ConnectedServiceRunMaterializationHandlerResult =
         secretValues?: readonly string[];
         connectedServicesBindings: unknown;
         registration: ExecutionRunConnectedServicesRegistrationV1;
+        teamPoolMember?: ConnectedServiceRunTeamPoolMember;
     }>
+    | ConnectedServiceRunTeamPoolResponse
     | z.infer<typeof ConnectedServiceRunMaterializationFailureResponseSchema>;
 
 export type ConnectedServiceRunMaterializationHandler = (

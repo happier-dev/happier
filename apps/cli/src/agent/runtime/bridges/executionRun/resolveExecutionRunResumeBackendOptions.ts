@@ -47,7 +47,11 @@ export type ExecutionRunResumeBackendOptions = Readonly<{
 export function readChosenTeamCredentialModel(
   launch: ExecutionRunState['launch'] | null | undefined,
 ): Pick<NonNullable<ExecutionRunState['launch']>, 'teamCredentialModel'> {
-  const fromPool = launch?.modelSelection && isSessionModelRefSourceBound(launch.modelSelection);
+  const fromPool = launch?.modelSelection
+    ? isSessionModelRefSourceBound(launch.modelSelection)
+    : !launch?.modelId && Object.values(launch?.connectedServicesSelection?.bindingsByServiceId ?? {}).some(
+        binding => binding.source === 'connected' && binding.selection === 'group',
+      );
   return launch?.teamCredentialModel && !fromPool ? { teamCredentialModel: launch.teamCredentialModel } : {};
 }
 

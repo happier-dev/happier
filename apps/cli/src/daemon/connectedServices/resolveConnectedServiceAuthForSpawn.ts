@@ -2,6 +2,7 @@ import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/o
 import { assertPersonalConnectedAccountMachinePlacement } from './connectedAccountMachinePlacement';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
@@ -667,13 +668,21 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   });
 }
 
+type AdmittedTeamGroupMember = Readonly<{
+  selection: Extract<ConnectedServiceBindingSelection, { kind: 'team_resource' }>;
+  purposes: AgentSpawnQualifiedPurposeBindingSnapshot | null;
+}>;
+
+type DeferredTeamGroupMember = Readonly<{
+  serviceId: ConnectedAccountServiceKey;
+  groupId: string;
+}>;
+
 type TeamGroupMemberAdmission = (input: Readonly<{
   resource: NonNullable<ReturnType<typeof readActiveTeamCredentialGroupMember>>['teamCredential'];
   service: QualifiedConnectedAccountServiceRef;
-}>) => Promise<Readonly<{
-  selection: Extract<ConnectedServiceBindingSelection, { kind: 'team_resource' }>;
-  purposes: AgentSpawnQualifiedPurposeBindingSnapshot | null;
-}>>;
+  groupId: string;
+}>, soleSelection: boolean) => Promise<AdmittedTeamGroupMember | Readonly<{ deferred: true }>>;
 
 async function resolveCredentialBindings(params: Readonly<{
   signal?: AbortSignal;
@@ -703,9 +712,11 @@ async function resolveCredentialBindings(params: Readonly<{
   admittedProfiles: ReadonlyMap<ConnectedAccountServiceKey, Awaited<ReturnType<typeof readQualifiedSpawnProfile>>>;
   preparedProfiles: ReadonlyMap<ConnectedAccountServiceKey, PreparedSpawnProfile>;
   qualifiedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
-  teamGroupMember: Awaited<ReturnType<TeamGroupMemberAdmission>> | undefined;
+  teamGroupMember: AdmittedTeamGroupMember | undefined;
+  deferredTeamGroupMember: DeferredTeamGroupMember | undefined;
 }>> {
-  let teamGroupMember: Awaited<ReturnType<TeamGroupMemberAdmission>> | undefined;
+  let teamGroupMember: AdmittedTeamGroupMember | undefined;
+  let deferredTeamGroupMember: DeferredTeamGroupMember | undefined;
   const credentialBindings: Array<{
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
@@ -728,7 +739,8 @@ async function resolveCredentialBindings(params: Readonly<{
     groupSelection?: Readonly<{ serviceId: ConnectedAccountServiceKey; selection: ConnectedServiceResolvedGroupSelection }>;
     admittedProfile?: Readonly<{ serviceId: ConnectedAccountServiceKey; profile: Awaited<ReturnType<typeof readQualifiedSpawnProfile>> }>;
     preparedProfile?: Readonly<{ serviceId: ConnectedAccountServiceKey; profile: PreparedSpawnProfile }>;
-    teamGroupMember?: Awaited<ReturnType<TeamGroupMemberAdmission>>;
+    teamGroupMember?: AdmittedTeamGroupMember;
+    deferredTeamGroupMember?: DeferredTeamGroupMember;
   }>;
 
   const resolveSelection = async (
@@ -824,9 +836,11 @@ async function resolveCredentialBindings(params: Readonly<{
           kind: 'resolution_unavailable', serviceId: selection.serviceId, groupId: selection.groupId,
         });
       }
-      const admittedTeamMember = await params.admitTeamGroupMember!({ resource: teamMember.teamCredential, service: qualifiedService });
+      const admittedTeamMember = await params.admitTeamGroupMember!({ resource: teamMember.teamCredential, service: qualifiedService, groupId: selection.groupId }, params.selections.length === 1);
       params.signal?.throwIfAborted();
-      return { teamGroupMember: admittedTeamMember };
+      return 'deferred' in admittedTeamMember
+        ? { deferredTeamGroupMember: { serviceId: selection.serviceId, groupId: selection.groupId } }
+        : { teamGroupMember: admittedTeamMember };
     }
     const listedAccounts = await qualifiedAccountApi.listAccounts({
       service: qualifiedService,
@@ -970,13 +984,22 @@ async function resolveCredentialBindings(params: Readonly<{
     if (settled.status === 'rejected') throw settled.reason;
     const outcome = settled.value;
     if (outcome.teamGroupMember !== undefined) teamGroupMember = outcome.teamGroupMember;
+    if (outcome.deferredTeamGroupMember) {
+      // A Run has one Team model payer. Keep all other purposes on their admitted accounts.
+      if (deferredTeamGroupMember) {
+        throw new ConnectedServiceSpawnAuthGroupAuthorityError({
+          kind: 'resolution_unavailable', ...outcome.deferredTeamGroupMember,
+        });
+      }
+      deferredTeamGroupMember = outcome.deferredTeamGroupMember;
+    }
     if (outcome.admittedProfile) admittedProfiles.set(outcome.admittedProfile.serviceId, outcome.admittedProfile.profile);
     if (outcome.preparedProfile) preparedProfiles.set(outcome.preparedProfile.serviceId, outcome.preparedProfile.profile);
     if (outcome.credentialBinding) credentialBindings.push(outcome.credentialBinding);
     if (outcome.groupSelection) groupSelections.set(outcome.groupSelection.serviceId, outcome.groupSelection.selection);
   }
 
-  return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi, teamGroupMember };
+  return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi, teamGroupMember, deferredTeamGroupMember };
 }
 
 type ConnectedServiceResolvedGroupSelection = Readonly<{
@@ -1461,6 +1484,7 @@ type SpawnAuthInput = Readonly<{
    */
   candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
+  admitTeamGroupMember?: TeamGroupMemberAdmission;
   resolveQualifiedPurposeBindingSnapshot?: (
     bindings: ConnectedServicesBindingsV2,
   ) => AgentSpawnQualifiedPurposeBindingSnapshot | null;
@@ -1477,8 +1501,8 @@ type SpawnAuthAdmissionInput = Pick<SpawnAuthInput,
   'signal' | 'agentId' | 'modelId' | 'connectedServicesBindingsRaw' | 'materializationKey' |
   'credentials' | 'ownMachine' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
   'sessionId' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'credentialRefreshService' |
-  'resolveQualifiedPurposeBindingSnapshot' | 'allowQuotaExhaustedPoolLaunch'
-> & Readonly<{ admitTeamGroupMember?: TeamGroupMemberAdmission }>;
+  'resolveQualifiedPurposeBindingSnapshot' | 'allowQuotaExhaustedPoolLaunch' | 'admitTeamGroupMember'
+>;
 
 export type ConnectedServiceSpawnAdmission = NonNullable<Awaited<ReturnType<typeof admitConnectedServiceAuthForSpawn>>>;
 
@@ -1529,9 +1553,22 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
   });
 
   const borrowed = resolvedBindings.teamGroupMember;
-  const selections = borrowed ? authoredSelections.map(selection =>
-    selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection) : authoredSelections;
-  const qualifiedPurposeBindingSnapshot = borrowed ? borrowed.purposes : authoredPurposeSnapshot;
+  const deferred = resolvedBindings.deferredTeamGroupMember;
+  let selections = authoredSelections;
+  let qualifiedPurposeBindingSnapshot = authoredPurposeSnapshot;
+  if (borrowed) {
+    selections = authoredSelections.map(selection =>
+      selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection);
+    qualifiedPurposeBindingSnapshot = borrowed.purposes;
+  } else if (deferred && admittedBindings) {
+    selections = authoredSelections.filter(selection => selection.serviceId !== deferred.serviceId);
+    if (!selections.length) return null;
+    const remaining = filterSuppressedConnectedServiceBindings({
+      bindings: admittedBindings,
+      suppressConnectedServiceIds: [deferred.serviceId],
+    }).bindings;
+    qualifiedPurposeBindingSnapshot = remaining ? params.resolveQualifiedPurposeBindingSnapshot?.(remaining) ?? null : null;
+  }
   assertQualifiedPurposeAuthorityForSelections({ selections, snapshot: qualifiedPurposeBindingSnapshot });
   return { selections, qualifiedPurposeBindingSnapshot, resolvedBindings, ownMachine };
 }

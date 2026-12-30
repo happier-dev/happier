@@ -11522,7 +11522,7 @@ export async function startDaemonSessionControlRuntime(
           );
         }, undefined, undefined, requesterSessionBootstrap);
       },
-      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, lentConnectedAccounts, lentAccountsOwnMachine, ...input }) => {
+      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, lentConnectedAccounts, lentAccountsOwnMachine, admitTeamGroupMember, ...input }) => {
         if (lentConnectedAccounts) {
           const { owner, credentialRevisionsByServiceId } = await openLentConnectedAccounts({ read: lentConnectedAccounts,
             connectedServices: input.connectedServicesBindingsRaw, ownMachine: lentAccountsOwnMachine, reloadController: pluginRuntimeController });
@@ -11546,6 +11546,7 @@ export async function startDaemonSessionControlRuntime(
           const resolved = await withSessionAccountHome(context, () =>
             resolveConnectedServiceAuthForLaunch({
               ...input,
+              admitTeamGroupMember: context ? undefined : admitTeamGroupMember,
               activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot, context),
               ...(parentSessionId ? { sessionId: parentSessionId } : {}),
               activeServerDir:

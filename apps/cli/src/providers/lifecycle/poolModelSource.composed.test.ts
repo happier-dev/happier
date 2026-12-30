@@ -59,6 +59,15 @@ import { SessionTeamCredentialBindingRejectedError } from '@/api/session/session
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
+import { Server as AccountUpdatesServer } from 'socket.io';
+import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { createPoolRunMaterializer } from './poolRunMaterializer.testkit';
+import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
 import { ConnectedAccountProviderSessionAdmissionV1Schema } from './connectedAccountProviderSessionAdmission';
 import { reopenManagedPurposeSession } from './managedPurposeLaunch';
@@ -67,6 +76,7 @@ import { createProviderLaunchResourceScope } from './resourceScope';
 
 const service = { pluginId: 'acme.shared-registry', localId: 'accounts' };
 const provider = { pluginId: 'acme.shared-registry', localId: 'gateway' };
+const siblingService = { pluginId: 'acme.managed-run', localId: 'sibling' };
 const purpose = { consumer: provider, purpose: 'upstream' };
 const revisions: Readonly<Record<string, string>> = {
   first: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
@@ -84,7 +94,8 @@ function dailyRefusal(resetAtMs: number) {
 }
 
 /** The Home's saved pool. Only its persistence is substituted. */
-function createSavedPool(accountIds: readonly string[], authenticationModeId = 'manual') {
+function createSavedPool(accountIds: readonly string[], authenticationModeId = 'manual', poolService = service, poolId = 'source-pool') {
+  const service = poolService;
   let active = 'first';
   let borrowed = false;
   let generation = 1;
@@ -93,7 +104,7 @@ function createSavedPool(accountIds: readonly string[], authenticationModeId = '
   const turnedOff = new Set<string>();
   const members = new Set(accountIds);
   const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
-    v: 1, ref: { service, groupId: 'source-pool' }, incarnation: 'pool-incarnation', displayName: 'Pool',
+    v: 1, ref: { service, groupId: poolId }, incarnation: 'pool-incarnation', displayName: 'Pool',
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
     activeConnectedAccountId: borrowed ? null : active, ...(borrowed ? { activeTeamCredentialMemberKey: 'team-member' } : {}), generation, runtimeStateRevision: stateRevision, state: {}, createdAt: 1, updatedAt: 1,
     members: [
@@ -191,8 +202,19 @@ async function openPoolQuotaReader(pool: ReturnType<typeof createSavedPool>, spe
 }
 
 /** The pool owner's Machine: real purpose, request-auth and switch owners around one vendor. */
-async function openPoolHost(homeDir: string, alternateModel = false, promoteBeforeRecording = false, anthropic = false, managedDailyResetAtMs?: number, readVendorQuota = false, threeAccounts = false) {
+async function openPoolHost(homeDir: string, alternateModel = false, promoteBeforeRecording = false, anthropic = false, managedDailyResetAtMs?: number, readVendorQuota = false, threeAccounts = false, nativeRun = false, multiple = false) {
   const vendorKeys: (string | undefined)[] = [];
+  const nativeVendor = nativeRun ? createServer((request, response) => {
+    request.resume();
+    vendorKeys.push(request.headers.authorization);
+    response.end(JSON.stringify({ output_text: 'The owned account answered.' }));
+  }) : null;
+  if (nativeVendor) {
+    nativeVendor.listen(0, '127.0.0.1');
+    await once(nativeVendor, 'listening');
+  }
+  const nativeAddress = nativeVendor?.address();
+  const nativeUrl = nativeAddress && typeof nativeAddress !== 'string' ? `http://127.0.0.1:${nativeAddress.port}` : null;
   const spent = new Set([alternateModel ? 'Bearer key-second' : 'Bearer key-first']);
   const vendor = (authorization: string | undefined) => {
     vendorKeys.push(authorization);
@@ -296,6 +318,10 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
   if (!address || typeof address === 'string') throw new Error('Expected a TCP gateway');
   const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
     physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1',
+    ...(nativeRun ? { readUpstreamAnswer: true, reviewEngine: true, connectedAccounts: [
+      { purpose: 'primary', service, required: false, credentialKinds: ['oauth'], materializationKinds: ['httpHeaders'] },
+      ...(multiple ? [{ purpose: 'sibling', service: siblingService, required: false, credentialKinds: ['token'] as const, materializationKinds: ['httpHeaders'] as const }] : []),
+    ] } : {}),
     ...(managedDailyResetAtMs !== undefined ? { requireBoundUpstream: true } : {}),
     ...(anthropic ? { agentProviderProtocol: 'anthropic', acceptedCredentialFormats: ['raw'] } : {}),
     upstreamUrl: `http://127.0.0.1:${address.port}/responses`,
@@ -304,11 +330,13 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
       requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home', hostAccountAgent: {
         accountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation' } }) } });
-  return { vendorKeys, vendorQuotaReads: quota?.vendorQuotaReads, vendor, spent, pool, owner, requestAuth, fixture, quotaGroups, finishLongAnswer: () => finishLongAnswer(),
+  return { vendorKeys, vendorQuotaReads: quota?.vendorQuotaReads, vendor, spent, pool, owner, requestAuth, fixture, quotaGroups, nativeUrl, finishLongAnswer: () => finishLongAnswer(),
     accountAuthority: { readCredentials: async () => ({ token: homeToken, encryption: null }), connectedAccountsOwner: owner,
       operationAuthority: fixture.gateway!.operationAuthority.forPurposeBindingOwner(owner) },
     async close() {
       await fixture.cleanup();
+      nativeVendor?.closeAllConnections();
+      if (nativeVendor) await new Promise<void>(resolve => nativeVendor.close(() => resolve()));
       managedGateway.closeAllConnections();
       await new Promise<void>(resolve => managedGateway.close(() => resolve()));
     } };
@@ -842,7 +870,20 @@ it.each([
   });
 });
 
-it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on the owner\'s %s with the shared account active in its pool, at the start and at every reopen', async road => {
+it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automatic attached',
+  'Automatic owned', 'Automatic mixed', 'Automatic named default', 'Review named default'] as const)(
+  'pays for a Run on the owner\'s %s with the shared account active in its pool', async road => {
+  const automatic = road.startsWith('Automatic') || road === 'Review named default';
+  const review = road === 'Review named default';
+  const named = road.endsWith('named default');
+  const owned = road === 'Automatic owned';
+  const mixed = road === 'Automatic mixed';
+  const sibling = createSavedPool(['first'], 'manual', siblingService, 'sibling-pool');
+  let siblingReads = 0;
+  const groupPath = '/v4/connect/qualified/group';
+  const poolTarget = { kind: 'group', service, groupId: 'source-pool' } as const;
+  let savedPurpose: unknown;
+  let offered: ReturnType<typeof TeamCredentialProviderModelCatalogEntryV1Schema.parse>[] = [];
   let pool: ReturnType<typeof createSavedPool> | undefined;
   let shared = true;
   let savedGateway: unknown = null;
@@ -850,22 +891,58 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
   const home = createServer(async (request, response) => {
     const path = request.url!.split('?')[0]!;
     homeReads.push(path);
-    request.resume();
+    let discoveryBody = '';
+    if (path === '/v1/teams/credential-resources/entitled/discover') {
+      for await (const chunk of request) discoveryBody += String(chunk);
+    } else request.resume();
     response.setHeader('content-type', 'application/json');
-    if (path === '/v4/connect/qualified/group') { response.end(JSON.stringify({ group: await pool!.readGroup() })); return; }
+    if (path === groupPath) {
+      const group = JSON.parse(new URL(request.url!, 'http://localhost').searchParams.get('group')!);
+      if (mixed && group.groupId === 'sibling-pool') {
+        siblingReads++;
+        if (siblingReads > 1) { response.writeHead(503).end('{}'); return; }
+        response.end(JSON.stringify({ group: await sibling.readGroup() }));
+        return;
+      }
+      if (owned && homeReads.filter(read => read === groupPath).length > 1) {
+        response.writeHead(503).end('{}');
+        return;
+      }
+      response.end(JSON.stringify({ group: await pool!.readGroup() }));
+      return;
+    }
+    if (path.endsWith('/connected-accounts/purposes')) {
+      response.end(JSON.stringify({ status: 'present', revision: 1,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [{ purpose: savedPurpose, target: poolTarget }] } } } }));
+      return;
+    }
+    if (path === '/v2/account/settings') {
+      response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
+      return;
+    }
     if (path === '/v1/account/encryption/currentness') { response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 })); return; }
     if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) { response.end(JSON.stringify({ status: 'present', revision: 1,
       content: { t: 'plain', v: savedGateway } })); return; }
     if (path.startsWith('/v1/teams/credential-resources/entitled/')) {
-      response.end(JSON.stringify({ nextCursor: null, failures: [], resources: shared ? [{ id: 'team-account', teamId: 'team', displayName: null,
+      const { applications } = discoveryBody ? JSON.parse(discoveryBody) as { applications?: typeof offered[number]['application'][] } : {};
+      const resource = { id: 'team-account', teamId: 'team', displayName: null,
         sourceOwnerDisplayName: 'Colleague', resourceRevision: 4, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-        directMaterialState: 'never_delivered', sessionUsePolicy: null, providerModels: [], connectedServiceSelections: [],
-        sourcePresentation: { kind: 'connected_service', service } }] : [] }));
+        directMaterialState: 'never_delivered', sessionUsePolicy: null, providerModels: offered, connectedServiceSelections: [],
+        sourcePresentation: { kind: 'connected_service', service } };
+      response.end(JSON.stringify({ nextCursor: null, ...(discoveryBody ? { failures: !shared && automatic
+        ? [{ teamId: 'team', error: 'not_found_or_not_visible' }] : [] } : {}),
+        resources: shared ? [resource] : [],
+        ...(applications ? { applicationPages: applications.map(application => ({ nextCursor: null, resources: shared ? [{
+          ...resource, providerModels: offered.filter(row => row.application.endpointTemplateId === application.endpointTemplateId
+            && row.application.protocol === application.protocol),
+        }] : [] })) } : {}),
+      }));
       return;
     }
     response.writeHead(404).end('{}');
   });
+  const updates = new AccountUpdatesServer(home, { path: '/v1/updates' });
   home.listen(0, '127.0.0.1');
   await once(home, 'listening');
   const homeAddress = home.address();
@@ -881,7 +958,8 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
     for await (const chunk of request) body += String(chunk);
     brokerBodies.push(body);
     response.setHeader('content-type', 'application/json');
-    response.end('{"output_text":"answered"}');
+    response.end(JSON.stringify({ output_text: review ? JSON.stringify({ findings: [], summary: 'The borrowed account answered.' })
+      : automatic ? 'The borrowed account answered.' : 'answered' }));
   });
   broker.listen(0, '127.0.0.1');
   await once(broker, 'listening');
@@ -889,7 +967,7 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
   if (!brokerAddress || typeof brokerAddress === 'string') throw new Error('Expected a TCP broker');
   try {
     await withConfiguredDaemonTestHome({ prefix: 'pool-run-', env: { HAPPIER_SERVER_URL: homeUrl } }, async ({ homeDir }) => {
-      const host = await openPoolHost(homeDir);
+      const host = await openPoolHost(homeDir, false, false, false, undefined, false, false, automatic, mixed);
       pool = host.pool;
       host.spent.clear();
       const { fixture, owner, requestAuth, accountAuthority, vendorKeys } = host;
@@ -901,10 +979,48 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
       savedGateway = { ...catalog.catalog, connections: catalog.catalog.connections.map(connection => ({ ...connection,
         purposeBindingDefaults: { upstream: { kind: 'group', service, groupId: 'source-pool' } } })) };
       setActiveAccountSettingsSnapshot({ ...fixture.snapshot, source: 'network', rawSettings: {}, scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      if (named) {
+        await writeCredentialsTokenOnly(credentials);
+        savedPurpose = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+          agentId: fixture.agentId, contributions: fixture.contributes,
+          catalogEntry: fixture.contributes.catalogEntriesById[fixture.agentId],
+        })?.authorizedPurposes[0]?.purpose;
+        expect(savedPurpose).toBeDefined();
+      }
+      const activeRuntime = vi.spyOn(pluginReloadController, 'getState').mockReturnValue({
+        ...pluginReloadController.getState(), activeRegistry: fixture.lease.registry,
+      });
+      const runtimeCurrent = vi.spyOn(pluginReloadController, 'isRuntimeRegistryCurrent').mockReturnValue(true);
       const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry });
       const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({
         resolveAgentIdentity: () => ({ pluginId: 'acme.managed-run', localId: 'agent' }) });
       const template = resolveProviderSourceFacts(fixture.record).endpointTemplates.find(candidate => candidate.id === 'api')!;
+      const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: provider,
+        endpointTemplateId: template.id, protocol: template.protocol };
+      const borrowed = { teamId: 'team', resourceId: 'team-account', expectedResourceRevision: 4, deliveryMode: 'brokered' as const, modelId: 'example' };
+      const facts = resolveProviderSourceFacts(fixture.record);
+      const sourceFacts = ProviderModelBindingSourceV1Schema.parse({
+        endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities },
+        credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides,
+      });
+      if (automatic) offered = [TeamCredentialProviderModelCatalogEntryV1Schema.parse({
+        selection: { kind: 'team_credential_provider_model', agentTargetKey: fixture.agentTargetKey, ...borrowed },
+        descriptor: { id: 'example', name: 'Example' }, application, sourceRevision: 'source-v1', availability: 'available', sourceFacts,
+      })];
+      const attached = road === 'Automatic attached' || named ? createMutableApiSessionClientFixture({
+        sessionId: 'parent-team-pool', metadata: createTestMetadata({ path: homeDir }),
+        overrides: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }) },
+      }) : undefined;
+      let readHost: () => ExecutionRunHostBridge | null = () => null;
+      const registrations: ReturnType<typeof readConnectedServiceChildSelectionsFromEnv>[] = [];
+      const daemon = automatic ? await createPoolRunMaterializer({
+        fixture, credentials, parentSessionId: attached?.sessionId ?? null,
+        listAccounts: ({ service: requested }) => buildQualifiedPluginContributionKey(requested) === buildQualifiedPluginContributionKey(siblingService)
+          ? sibling.listAccounts() : pool!.listAccounts(),
+        nativeUrl: host.nativeUrl!,
+        readHost: () => readHost(),
+        onRegistered: env => registrations.push(readConnectedServiceChildSelectionsFromEnv(env)),
+      }) : null;
       const opened: unknown[] = [];
       const readAccountSettingsSnapshot = createExecutionRunAccountSettingsSnapshotResolver({ machineId: fixture.machineId,
         serverHttpBaseUrl: homeUrl, readCredentials: async () => credentials, isOwnerCurrent: () => true, onSettings() {} });
@@ -920,9 +1036,13 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
               deliveryMode: 'brokered', agentTargetKey: fixture.agentTargetKey, modelId: 'example' },
             descriptor: { id: 'example', name: 'Example' }, application, sourceRevision: 'source-v1', availability: 'available' })),
         modelSettingsMutation: unused });
-      const inSession = road === 'pool in a Session';
+      const inSession = road === 'pool in a Session' || road === 'Automatic attached';
       const bridge: ExecutionRunHostBridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
         machineId: fixture.machineId, runtimeAccountId: 'owner', sendAcp: async () => {},
+        ...(attached ? { sessionInteractionHost: { session: attached, machineId: fixture.machineId,
+          permissionHandler: new ProviderEnforcedPermissionHandler(attached, { logPrefix: '[Team pool fixture]' }),
+          prepareRunTeamCredentialProviderBinding: async () => null,
+        } } : {}),
         resolveAccountSettingsSnapshot: readAccountSettingsSnapshot,
         prepareManagedEndpoint: createExecutionRunManagedProviderEndpointPreparer({ machineId: fixture.machineId, accountId: 'owner',
           readAccountSettingsSnapshot: async () => await readAccountSettingsSnapshot(), resolveManagedPurposeBindingIntent: owner.resolveBindingIntent,
@@ -942,8 +1062,6 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
         prepareRunTeamCredentialProviderBinding: async ({ runId, selection }) => {
           if (!selection) return null;
           opened.push({ selection, attested: bridge.resolveLiveBrokerAuthority({ v: 1, executionRunId: runId, expectedOccurrenceId: null }) });
-          const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: provider,
-            endpointTemplateId: template.id, protocol: template.protocol };
           const facts = resolveProviderSourceFacts(fixture.record);
           return await openSessionTeamCredentialProviderBinding({ consumer: { kind: 'execution_run', executionRunId: runId },
             machineId: fixture.machineId, agentId: fixture.agentId, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
@@ -967,25 +1085,76 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
             openTunnel: async () => ({ localPort: brokerAddress.port, localCapability: 'c'.repeat(64), observedPath: 'relay',
               retire: async () => {}, close: async () => {} }) });
         } });
+      readHost = () => bridge;
       const choice = road === 'gateway' ? { providerConnectionId: 'run-gateway', agentTargetKey: fixture.agentTargetKey, modelId: 'example' }
-        : { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId: 'example' };
+        : automatic ? { providerConnectionId: null, agentTargetKey: fixture.agentTargetKey, modelId: 'default' }
+          : { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId: 'example' };
       // A gateway names its pool itself; the Run binds no Account.
       const connectedServices = { v: 2 as const, bindingsByServiceId: road === 'gateway' ? {} : {
-        'acme.shared-registry/accounts': { source: 'connected' as const, selection: 'group' as const, groupId: 'source-pool' } } };
+        'acme.shared-registry/accounts': { source: 'connected' as const, selection: 'group' as const, groupId: 'source-pool' },
+        ...(mixed ? { 'acme.managed-run/sibling': { source: 'connected' as const, selection: 'group' as const, groupId: 'sibling-pool' } } : {}) } };
       const started: string[] = [];
       const start = async (accountId: string, turn: string, direct?: TeamCredentialProviderModelSelectionV1) => {
-        const run = await bridge.start({ sessionId: null, intent: 'agent',
-        backendTarget: convertBackendTargetRefV2ToV1({ kind: 'backend', backendId: fixture.agentId }), instructions: turn,
-        ...(direct ? { teamCredentialModel: direct } : { modelSelection: choice, connectedServices }),
-        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+        const run = await bridge.start({ sessionId: attached?.sessionId ?? null, intent: review ? 'review' : 'agent', notifyParentOnCompletion: false,
+        backendTarget: convertBackendTargetRefV2ToV1({ kind: 'backend', backendId: review ? 'acme.managed-run/engine' : fixture.agentId }),
+        ...(review ? { runnerAgentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } } } : {}),
+        ...(review ? { roleId: 'reviewer', resolvedRole: resolveExecutionRunRoleV1({
+          roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
+        })!, requestedBy: 'account_owner' as const } : {}),
+        instructions: turn,
+        ...(direct ? { teamCredentialModel: direct } : { modelSelection: choice, ...(named
+          ? { connectedServicesDefaultServiceIds: [buildQualifiedPluginContributionKey(service)] } : { connectedServices }) }),
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: automatic ? 'bounded' : 'long_lived',
         ioMode: 'request_response', requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: fixture.machineId, installationId: 'installation' } });
         started.push(run.runId);
         return run;
       };
       const answered = async (count: number) => await vi.waitFor(() => expect(brokerBodies.length + vendorKeys.length,
         JSON.stringify({ runs: started.map(id => bridge.get(id)?.error ?? bridge.get(id)?.status), homeReads, opened })).toBe(count), { timeout: 15_000 });
-      const borrowed = { teamId: 'team', resourceId: 'team-account', expectedResourceRevision: 4, deliveryMode: 'brokered', modelId: 'example' };
       try {
+        if (owned) {
+          const run = await start('owner', 'Ask the owned account');
+          await bridge.waitForTerminal(run.runId);
+          expect(homeReads.filter(read => read === groupPath)).toHaveLength(1);
+          expect(bridge.get(run.runId)).toMatchObject({ status: 'succeeded', summary: 'The owned account answered.' });
+          expect(vendorKeys).toEqual(['Bearer key-first']);
+          expect(opened).toEqual([]);
+          return;
+        }
+        if (automatic) {
+          pool.removeMember('first');
+          pool.removeMember('second');
+          pool.makeBorrowedActive();
+          const run = await start('owner', 'Ask the borrowed account');
+          await bridge.waitForTerminal(run.runId);
+          if (mixed) {
+            expect(siblingReads, JSON.stringify({ homeReads, error: bridge.getPublic(run.runId)?.error })).toBe(1);
+            expect(registrations).toHaveLength(1);
+            expect([...registrations[0]!.keys()]).toEqual([buildQualifiedPluginContributionKey(siblingService)]);
+            expect([...registrations[0]!.values()]).toMatchObject([{ groupId: 'sibling-pool', activeProfileId: 'first' }]);
+          }
+          expect(bridge.get(run.runId), JSON.stringify({ homeReads, error: bridge.getPublic(run.runId)?.error })).toMatchObject({
+            status: 'succeeded', summary: 'The borrowed account answered.',
+          });
+          expect(homeReads.filter(read => read === groupPath)).toHaveLength(mixed ? 2 : 1);
+          expect(brokerBodies.map(body => JSON.parse(body))).toEqual([
+            expect.objectContaining({ input: expect.stringContaining('Ask the borrowed account'), model: 'example' }),
+          ]);
+          expect(bridge.getPublic(run.runId)?.resolvedSelection).toMatchObject({ connectedServices });
+          expect(bridge.getPublic(run.runId)?.resolvedSelection?.teamCredentialModel).toBeUndefined();
+          expect(vendorKeys).toEqual([]);
+          expect(opened).toEqual([{ selection: expect.objectContaining(borrowed), attested: expect.objectContaining({ status: 'current',
+            teamCredentialProviderModel: { resourceId: 'team-account', deliveryMode: 'brokered' } }) }]);
+          shared = false;
+          siblingReads = 0;
+          const refused = await start('owner', 'After withdrawal');
+          await bridge.waitForTerminal(refused.runId);
+          expect(bridge.getPublic(refused.runId)?.error).toMatchObject({
+            code: 'session_team_credential_binding_rejected', details: { reason: 'access_removed' },
+          });
+          expect(brokerBodies).toHaveLength(1);
+          return;
+        }
         const { runId } = await start('owner', 'own first');
         await answered(1);
         const send = async (message: string, count: number) => {
@@ -1045,12 +1214,22 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
         expect(brokerBodies.length + vendorKeys.length).toBe(7);
       } finally {
         await bridge.dispose();
+        if (daemon) {
+          const closed = daemon.close();
+          daemon.server.closeAllConnections();
+          await closed;
+        }
         resetActiveAccountSettingsSnapshotForTests();
         runtimeRegistry.mockRestore();
+        activeRuntime.mockRestore();
+        runtimeCurrent.mockRestore();
         await host.close();
       }
     });
   } finally {
-    for (const server of [home, broker]) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+    updates.disconnectSockets(true);
+    home.closeAllConnections();
+    await updates.close();
+    for (const server of [broker]) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
   }
 });

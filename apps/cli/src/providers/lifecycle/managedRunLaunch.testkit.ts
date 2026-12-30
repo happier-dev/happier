@@ -182,7 +182,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     const response = await fetch((endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint) + '/responses', { method: 'POST',
       headers: { [${JSON.stringify(input.runtimeCredentialHeader?.name ?? 'authorization')}]: ${input.runtimeCredentialHeader?.format === 'raw'
         ? 'request.launchEnvironment.values.RUN_PROVIDER_TOKEN' : "'Bearer ' + request.launchEnvironment.values.RUN_PROVIDER_TOKEN"}, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: request.providerBinding.model.id, input: input.text,
+      body: JSON.stringify({ model: request.providerBinding?.model.id, input: input.text,
         reasoning_effort: request.configuration?.options?.reasoning_effort?.value }), signal });
     if (!response.ok) throw new Error('Managed Run endpoint refused: ' + response.status);
     const body = await response.text();

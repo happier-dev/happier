@@ -120,6 +120,7 @@ import {
   type ConnectedServiceRunRejectedStartHandler,
   ConnectedServiceRunMaterializeRequestSchema,
   ConnectedServiceRunMaterializeSuccessResponseSchema,
+  ConnectedServiceRunTeamPoolResponseSchema,
   ConnectedServiceRunReleaseRequestSchema,
   ConnectedServiceRunReleaseResultSchema,
   ConnectedServiceRunGenerationCurrentRequestSchema,
@@ -3272,7 +3273,7 @@ export function createDaemonControlApp({
     schema: {
       body: ConnectedServiceRunMaterializeRequestSchema,
       response: {
-        200: ConnectedServiceRunMaterializeSuccessResponseSchema,
+        200: z.union([ConnectedServiceRunMaterializeSuccessResponseSchema, ConnectedServiceRunTeamPoolResponseSchema]),
         401: authSchema401,
         403: ConnectedServiceRunMaterializationFailureResponseSchema,
         501: z.object({
@@ -3293,6 +3294,7 @@ export function createDaemonControlApp({
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     try {
       const result = await materializeConnectedServicesForExecutionRun(request.body, lifetime.signal);
+      if (!result.ok && 'teamPoolMember' in result) return result;
       if (!result.ok) {
         reply.code(403);
         return {
