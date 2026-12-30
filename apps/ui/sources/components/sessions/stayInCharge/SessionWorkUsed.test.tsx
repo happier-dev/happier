@@ -10,7 +10,8 @@ import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecord
 import { readOrdinarySessionListCoverageForHome, readOrdinarySessionListLifecycle } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 
-import { useSessionWorkSourcesOwner } from '@/components/sessions/work/sessionWorkSources';
+import { SessionSurfacePresenceProvider, type SessionSurfaceHostPresence } from '@/components/sessions/shell/sessionSurfacePresence';
+import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner } from '@/components/sessions/work/sessionWorkSources';
 import {
     createSessionFixture, createSessionListRenderableSessionFixture, renderScreen, renderScreenWithHappierUi, standardCleanup,
 } from '@/dev/testkit';
@@ -24,6 +25,7 @@ import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { useSessionWorkUsed, WorkUsed } from './SessionWorkUsed';
+import { SessionWorkUsedInHead } from './SessionWorkUsedInHead';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -55,6 +57,20 @@ function WorkMenu({ scope, inHead = false }: Readonly<{ scope: ServerAccountScop
         {page}
         {page ? <Pressable testID="work-used-close" onPress={close} /> : null}
     </>;
+}
+
+const PRESENTED: SessionSurfaceHostPresence = {
+    sessionId: 'lead', focusedOverride: true, visibleOverride: true, sceneActive: null, routeAnchorOverride: null, presentedWhileVisible: true,
+};
+
+function ChatWithWork({ scope }: Readonly<{ scope: ServerAccountScope }>) {
+    const [work, setWork] = React.useState(false);
+    const address = { sessionId: 'lead', serverId: scope.serverId };
+    const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity: useSessionAgentActivity(address), ownerMetadata: null });
+    return <SessionSurfacePresenceProvider {...PRESENTED}><SessionWorkSourcesProvider value={sources}>
+        <SessionWorkUsedInHead onOpenWork={() => setWork(true)} />
+        {work ? <WorkMenu scope={scope} /> : null}
+    </SessionWorkSourcesProvider></SessionSurfacePresenceProvider>;
 }
 
 async function setupHome({ rejectUsage = false, hasMoreSessions = false } = {}) {
@@ -251,6 +267,22 @@ describe('What it used', () => {
             await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
             await screen.pressByTestIdAsync('session-work-used-amount');
             await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    it('says the amount in the chat\'s head too, opens the page in Work from there, and reads Usage once for both', async () => {
+        const home = await setupHome();
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const screen = await renderScreenWithHappierUi(<ChatWithWork scope={home.scope} />);
+            await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
+            expect(screen.findByTestId('session-work-used')).toBeNull();
+            await screen.pressByTestIdAsync('session-work-used-amount');
+            await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
+            expect(home.requests()).toHaveLength(1);
             await screen.unmount();
         } finally {
             await home.dispose();

@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
 
+import { SessionWorkUsedInHead } from '@/components/sessions/stayInCharge/SessionWorkUsedInHead';
 import { SessionHeaderActionMenu } from '@/components/sessions/actions/SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from '@/components/sessions/actions/pluginHeaderActions';
 import { SessionHeaderIconWithCount } from '@/components/sessions/actions/SessionHeaderIconWithCount';
@@ -149,6 +150,8 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     navigateWithBlurOnWeb: (action: () => void) => void;
     handleHeaderExtraItemSelect: NonNullable<React.ComponentProps<typeof SessionHeaderActionMenu>['onSelectExtraItem']>;
     headerMenuExtraItems?: ReadonlyArray<DropdownMenuItem>;
+    /** Shows Work, for the job's amount in the head. */
+    openWork?: () => void;
     collaborationHeader?: Readonly<{
         target: SessionAddress;
     }>;
@@ -446,7 +449,8 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         pluginHeaderActionPlacement: pluginHeaderActionPlacement,
         collaborationHeader: input.collaborationHeader,
         destinationsInMenu: destinationsInMenu,
-        beforeMenu: destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} /> : null,
+        beforeMenu: destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} />
+            : input.openWork && session.owner === undefined ? <SessionWorkUsedInHead onOpenWork={input.openWork} /> : null,
     };
     const next: SessionViewHeaderProps = {
         title,

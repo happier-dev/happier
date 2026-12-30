@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { create } from 'zustand';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { UsageAnalyticsContribution, UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -14,6 +15,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     readSessionPresentationInputDisplay, readSessionPresentationRecord,
@@ -115,32 +117,36 @@ function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers }: 
 }
 
 /** The amount alone, for a head that names the job; a press opens the page. Draws nothing until it is known. */
-function WorkUsedAmount({ read, onPress }: Readonly<{ read: () => SessionWorkUsedReadingProps; onPress: () => void }>) {
+function WorkUsedAmount({ read, onPress, quiet = false }: Readonly<{ read: () => SessionWorkUsedReadingProps; onPress: () => void; quiet?: boolean }>) {
     const { theme } = useUnistyles();
     const { scope, sessionId, workers, omitsJobMembers } = React.useMemo(read, [read]);
     const members = React.useMemo(() => workers.map(({ sessionId, accountId }): SessionJobUsageMember => ({ sessionId, accountId, machineId: null })), [workers]);
     const { tokens: { amount } } = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers });
     if (!amount) return null;
     const words = formatWithCachedNumberFormatter(amount, undefined, { notation: 'compact', compactDisplay: 'long', maximumFractionDigits: 1 });
-    return <RoundButton testID="session-work-used-amount" size="small" display="secondary" title={words} accessibilityLabel={`${t('stayInCharge.usedTitle')}, ${words}`}
+    return <RoundButton testID="session-work-used-amount" size="small" display={quiet ? 'ghost' : 'secondary'} title={words} accessibilityLabel={`${t('stayInCharge.usedTitle')}, ${words}`}
         leading={<Icon name="stack" size={14} color={theme.colors.text.secondary} />} onPress={onPress} />;
 }
 
-/** "What it used" of the Work pane, for a job of the person's own with helpers in chats of their own: its menu row, and the page it opens in the pane's place. */
-export function useSessionWorkUsed({
-    sessionId, agentId, reportIds, scope, recordingPrivacyWithheld, archivedReports,
-}: Readonly<{
+/** The job whose page the chat's head asked for; Work, which may only be opening now, takes it from here. */
+const useAskedWorkUsed = create<Readonly<{ key: string | null }>>(() => ({ key: null }));
+export function askForWorkUsed(address: SessionAddress): void {
+    useAskedWorkUsed.setState({ key: sessionAddressKey(address) });
+}
+
+type JobInput = Readonly<{
     sessionId: string;
-    agentId: string | null;
+    agentId?: string | null;
     reportIds: readonly string[] | undefined;
     scope: ServerAccountScope | null;
     recordingPrivacyWithheld: boolean;
     archivedReports: Pick<ReturnType<typeof useSessionArchivedReports>, 'readingMembership' | 'coverageComplete'>;
-}>): Readonly<{ action: ItemAction | null; amount: React.ReactElement | null; page: React.ReactElement | null; close: () => void }> {
+}>;
+
+/** Reads who is on the job when it is called; null while that isn't known. */
+function useReadJob({ sessionId, agentId = null, reportIds, scope, recordingPrivacyWithheld, archivedReports }: JobInput) {
     const { readingMembership, coverageComplete } = archivedReports;
-    const [opened, setOpened] = React.useState<SessionWorkUsedReadingProps | null>(null);
-    const close = React.useCallback(() => setOpened(null), []);
-    const read = React.useMemo(() => {
+    return React.useMemo(() => {
         if (!scope || !reportIds?.length || readingMembership) return null;
         return (): SessionWorkUsedReadingProps => {
             const { sessions, sessionListRowsByServerId } = getStorage().getState();
@@ -166,7 +172,30 @@ export function useSessionWorkUsed({
             return { scope, sessionId, workers, omitsJobMembers };
         };
     }, [agentId, coverageComplete, recordingPrivacyWithheld, readingMembership, reportIds, scope, sessionId]);
+}
+
+/** The amount for the chat's head. It asks what Work's asks, so both share one reading. */
+export function useSessionWorkUsedAmount({ onPress, ...job }: JobInput & Readonly<{ onPress: () => void }>): React.ReactElement | null {
+    const read = useReadJob(job);
+    // While the members are read again the amount that is known stays.
+    const [known, setKnown] = React.useState<Readonly<{ sessionId: string; read: () => SessionWorkUsedReadingProps }> | null>(null);
+    React.useEffect(() => { if (read) setKnown({ sessionId: job.sessionId, read }); }, [job.sessionId, read]);
+    return known?.sessionId === job.sessionId && !job.recordingPrivacyWithheld ? <WorkUsedAmount quiet read={known.read} onPress={onPress} /> : null;
+}
+
+/** "What it used" of the Work pane, for a job of the person's own with helpers in chats of their own: its menu row, and the page it opens in the pane's place. */
+export function useSessionWorkUsed(job: JobInput): Readonly<{ action: ItemAction | null; amount: React.ReactElement | null; page: React.ReactElement | null; close: () => void }> {
+    const { sessionId, scope, recordingPrivacyWithheld } = job;
+    const [opened, setOpened] = React.useState<SessionWorkUsedReadingProps | null>(null);
+    const close = React.useCallback(() => setOpened(null), []);
+    const read = useReadJob(job);
     const open = React.useCallback(() => setOpened(read?.() ?? null), [read]);
+    const asked = useAskedWorkUsed(state => state.key !== null && scope !== null && state.key === sessionAddressKey({ sessionId, serverId: scope.serverId }));
+    React.useEffect(() => {
+        if (!asked || !read) return;
+        open();
+        useAskedWorkUsed.setState({ key: null });
+    }, [asked, open, read]);
     const action = React.useMemo(() => read ? {
         id: 'work.used', icon: 'stack', title: t('stayInCharge.usedTitle'), inlineTestID: 'session-work-more.used', onPress: open,
     } as const : null, [open, read]);

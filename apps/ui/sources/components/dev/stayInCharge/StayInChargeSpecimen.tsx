@@ -6,6 +6,7 @@ import { buildComposerBannerHideAction } from '@/components/sessions/composerBan
 import { AgentInputChipPickerSurface } from '@/components/sessions/agentInput/components/AgentInputChipPickerSurface';
 import { AgentPickerHelpersNote } from '@/components/sessions/agentPicker/AgentPickerHelpersNote';
 import { Text } from '@/components/ui/text/Text';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionWorkSourcesProvider } from '@/components/sessions/work/sessionWorkSources';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { WorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
@@ -53,6 +54,11 @@ const pausing: readonly WorkItem[] = [
     workflow('r3', 'Prices', 'Waiting', { action: 'resume', runId: 'r3', expectedRevision: 1, workingWithinCount: 0, workingBesideCount: 0 }),
 ];
 
+const limitIssue: SessionRuntimeIssueV1 = {
+    v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', agentId: 'claude', occurredAt: FIXTURE_NOW, sanitizedPreview: 'Usage limit reached',
+    usageLimit: { v: 1, recoverability: 'switch_account', quotaScope: 'account', resetAtMs: FIXTURE_RESET_AT, retryAfterMs: null, connectedService: { serviceId: 'claude-subscription', profileId: 'nora', groupId: null } },
+};
+
 const usedWorkers = [['lead', 'Leading', 'claude'], ['page', 'Page', 'claude'], ['checkout', 'Checkout', 'claude'], ['email', 'Email', 'codex'], ['codes', 'Codes', 'codex'], ['tests', 'Tests', 'codex']]
     .map(([key, title, agentId]) => ({ key: key!, title: title!, agentId: agentId!, sessionId: key!, accountId: 'me' }));
 const usedRow = (sessionId: string, agentId: string, total: number, viaProvider: boolean): React.ComponentProps<typeof WorkUsed>['rows'][number] => ({
@@ -72,16 +78,17 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
     const shows = (scene: string) => only === null || only === scene;
     return (
         <ScrollView style={styles.page} contentContainerStyle={styles.content}>
-            {shows('limit') ? <SessionWorkSourcesProvider value={limitedWork}><View style={styles.scene}>
-                <SessionUsageLimitRecoveryCard serverId={null} leadAgentId="claude" testID="specimen-limit" actionTestID="specimen-limit-wait"
-                    title={t('session.usageLimitRecovery.banner.title')} body={t('session.usageLimitRecovery.banner.body')}
-                    resetAtMs={FIXTURE_RESET_AT}
-                    actionLabel={t('session.usageLimitRecovery.actions.enable')} onActionPress={noop}
+            {shows('limit') ? <SessionWorkSourcesProvider value={limitedWork}>{[false, true].map(waiting => <View key={String(waiting)} style={styles.scene}>
+                <SessionUsageLimitRecoveryCard serverId={null} leadAgentId="claude" testID="specimen-limit" actionTestID="specimen-limit-wait" runtimeIssue={limitIssue} waiting={waiting}
+                    title={t(waiting ? 'session.usageLimitRecovery.banner.waitingTitle' : 'session.usageLimitRecovery.banner.title')}
+                    body={t(waiting ? 'session.usageLimitRecovery.banner.waitingBody' : 'session.usageLimitRecovery.banner.body')}
+                    resetAtMs={FIXTURE_RESET_AT} onUseAnotherAccount={noop} onActionPress={noop}
+                    actionLabel={t(waiting ? 'session.usageLimitRecovery.actions.cancel' : 'session.usageLimitRecovery.actions.enable')}
                     secondaryActions={[
                         buildComposerBannerHideAction({ bannerTestID: 'specimen-limit', accessibilityLabel: t('session.usageLimitRecovery.actions.hideBanner'), onPress: noop }),
-                        { key: 'use-another-account', label: t('session.pendingActivation.actions.chooseAccount'), accessibilityLabel: t('session.pendingActivation.actions.chooseAccount'), testID: 'specimen-limit-account', onPress: noop },
+                        ...(waiting ? [{ key: 'check_now', label: t('session.usageLimitRecovery.actions.checkNow'), accessibilityLabel: t('session.usageLimitRecovery.actions.checkNow'), testID: 'specimen-limit-check', onPress: noop }] : []),
                     ]} />
-            </View></SessionWorkSourcesProvider> : null}
+            </View>)}</SessionWorkSourcesProvider> : null}
             {shows('agents') ? <View style={styles.scene}>
                 <AgentInputChipPickerSurface testID="specimen-agents" title="" showCloseButton={false} options={agentOptions} selectedOptionId="Claude"
                     onSelect={noop} onRequestClose={noop} detailContentOwnsScroll maxHeight={440} footer={<AgentPickerHelpersNote count={5} />} />

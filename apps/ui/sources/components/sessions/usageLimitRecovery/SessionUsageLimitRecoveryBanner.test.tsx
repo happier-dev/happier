@@ -371,6 +371,30 @@ describe('overload recovery countdown', () => {
         expect(screen.getTextContent()).not.toContain('retrying in');
     });
 
+    it('offers the wait and its end quietly beside the other account while a reset is awaited, and keeps the card', async () => {
+        const cancel = vi.fn(), openAccounts = vi.fn();
+        const action = (key: string) => ({ key, label: key, accessibilityLabel: key, testID: `limit-${key}`, onPress: vi.fn() });
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            agentId: 'claude', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Usage limit reached',
+            usageLimit: { v: 1, recoverability: 'switch_account', quotaScope: 'account', resetAtMs: futureReset(), retryAfterMs: null,
+                connectedService: { serviceId: 'claude-subscription', profileId: 'first', groupId: null } },
+        });
+        const card = (waiting: boolean) => <SessionUsageLimitRecoveryBanner testID="limit" title="Waiting" body="" runtimeIssue={issue} waiting={waiting}
+            actionLabel="Cancel wait" actionTestID="limit-cancel" onActionPress={cancel} onUseAnotherAccount={openAccounts}
+            secondaryActions={[action('hide'), action('check_now')]} />;
+        const screen = await renderScreen(card(true));
+        const order = () => screen.findByTestId('limit-actions-row')!.findAll(node => typeof node.type === 'string' && /^limit-(?!actions)/.test(String(node.props.testID ?? '')))
+            .map(node => node.props.testID);
+        expect(order()).toEqual(['limit-check_now', 'limit-cancel', 'limit-switch-account']);
+        await screen.pressByTestIdAsync('limit-cancel');
+        await screen.pressByTestIdAsync('limit-switch-account');
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(openAccounts).toHaveBeenCalledOnce();
+        await screen.update(card(false));
+        expect(order()).toContain('limit-hide');
+    });
+
     it('keeps its sentence and offers nothing while the window above it asks', async () => {
         const card = (deciding: boolean) => <SessionUsageLimitRecoveryBanner testID="recovery" title="Usage limit reached" body="Waiting" deciding={deciding}
             actionLabel="Check now" actionTestID="recovery-check" onActionPress={() => undefined} onUseAnotherAccount={() => undefined}

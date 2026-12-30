@@ -104,8 +104,11 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     // One primary and one secondary: the account recovery when offered, else the first recovery the caller
     // ranked. A running wait adds a quieter Check now or Retry now. The quiet Hide is the composer banner's own dismissal, not a recovery.
     const onAccountAction = switchPool ?? onUseAnotherAccount;
-    const accountAction = accountRecoveryLabel && onAccountAction && !accountRecoveryIsPrimary ? {
-        key: 'use-another-account', label: accountRecoveryLabel, accessibilityLabel: accountRecoveryLabel,
+    // Opening the window where another account is chosen is named by what it does; moving a pool on keeps its own words.
+    const accountLabelShown = accountRecoveryLabel && !switchPool && !hasPinnedPool && !onManagePool
+        ? t('stayInCharge.anotherTitle') : accountRecoveryLabel;
+    const accountAction = accountLabelShown && onAccountAction && !accountRecoveryIsPrimary ? {
+        key: 'use-another-account', label: accountLabelShown, accessibilityLabel: accountLabelShown, variant: 'raised' as const,
         testID: `${props.testID}-switch-account`, disabled: props.disabled, onPress: onAccountAction,
     } : null;
     const callerActions = props.secondaryActions ?? [];
@@ -115,8 +118,16 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     const recoveryAction = waitAction ?? accountAction ?? (onManagePool ? undefined : recoveryActions[0]);
     const immediateAction = waiting ? recoveryActions.find(action =>
         action.key === 'check_now' || action.key === 'retry_temporary_throttle') : undefined;
-    const secondaryActions = [...callerActions.filter(action => action.key === 'hide'),
+    // The wait for a reset is already the person's choice, so what they may still want is the other account:
+    // ending the wait steps back beside it, and the card stays while the wait does.
+    const waitsForReset = waiting && !temporaryThrottle;
+    const quietPrimary = waitsForReset && accountAction && recoveryAction === accountAction && props.onActionPress && props.actionLabel && props.actionTestID ? {
+        key: 'primary', label: props.actionLabel, accessibilityLabel: props.actionAccessibilityLabel ?? props.actionLabel,
+        testID: props.actionTestID, disabled: props.disabled, onPress: props.onActionPress, variant: 'quiet' as const,
+    } : null;
+    const secondaryActions = [...(waitsForReset ? [] : callerActions.filter(action => action.key === 'hide')),
         ...(immediateAction && immediateAction !== recoveryAction ? [{ ...immediateAction, variant: 'quiet' as const }] : []),
+        ...(quietPrimary ? [quietPrimary] : []),
         ...(onManagePool ? [{ key: 'manage-pool', label: t('multiProviderPools.manage'), accessibilityLabel: t('multiProviderPools.manage'),
             testID: `${props.testID}-manage-pool`, onPress: onManagePool }] : []),
         ...(recoveryAction ? [recoveryAction] : [])];
@@ -128,7 +139,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
                 caret={disclosure.renderCaret(detailsOpen)} renderLabel={disclosure.renderLabel} focusColor={disclosure.focusColor} />
             {detailsOpen ? <DisclosedCodeText testID={`${props.testID}-details-code`}>{details}</DisclosedCodeText> : null}
         </> : null}</>}
-        onActionPress={deciding ? undefined : accountRecoveryIsPrimary && !switchPool && onUseAnotherAccount ? onUseAnotherAccount : props.onActionPress}
+        onActionPress={deciding || quietPrimary ? undefined : accountRecoveryIsPrimary && !switchPool && onUseAnotherAccount ? onUseAnotherAccount : props.onActionPress}
         secondaryActions={deciding ? undefined : secondaryActions}
         title={props.title && overloadDeadline !== null && seconds > 0
             ? t('session.usageLimitRecovery.retryCountdown', { title: props.title, seconds, attempt })
