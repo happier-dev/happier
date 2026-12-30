@@ -14,6 +14,12 @@ import { fillRecording } from './recordings/fill';
 import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types';
 
+// The native fixture owns TMPDIR. Keep its OS-user startup lock there.
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
+});
+
 const MODEL = 'gpt-6.2-sol';
 const DEFAULT_EFFORT = 'medium';
 const CONNECTED_ACCOUNT_ID = 'fixture-codex-account';

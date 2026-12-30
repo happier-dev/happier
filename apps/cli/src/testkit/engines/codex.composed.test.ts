@@ -38,12 +38,6 @@ import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
 import { EXECUTION_RUN_GET_PRESENTATION } from '@/cli/commands/session/run/executionRunPresentation';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 // The replay uses the App's presentation models without a native runtime.
 vi.mock('expo-updates', async () => (
   await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')

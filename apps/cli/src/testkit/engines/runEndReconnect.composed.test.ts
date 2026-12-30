@@ -1,5 +1,4 @@
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, EphemeralUpdateSchema, SessionTurnMutationV1Schema } from '@happier-dev/protocol';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -40,12 +39,6 @@ vi.mock('@/daemon/controlHttp', async importOriginal => {
     return { ...actual, daemonPost: async (...args: Parameters<typeof actual.daemonPost>) =>
         args[0] === EXECUTION_RUN_ADMISSION_PATH ? { admitted: true } : actual.daemonPost(...args) };
 });
-// Keep the vendor client's startup lock out of the signed-in OS user's home.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: tmpdir() }) };
-});
-
 it('relays the latest attached Run state when the link silently drops the terminal update', async () => {
     await withTempDir('happier-run-reconnect-', async directory => {
         vi.stubEnv('HAPPIER_HOME_DIR', directory);
