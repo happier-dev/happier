@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
+import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 
 import { buildBulkSessionResultRowData } from '@/components/sessions/authoring/bulk/bulkSessionResultRows';
 import {
@@ -47,7 +47,7 @@ export function BulkSessionResults(
     compact: boolean;
     /** Under the list its sessions were chosen in: as tall as its rows, within half a pane. */
     inline?: boolean;
-    onRetry: (target: ActionSessionAddressV1) => void;
+    onRetry: (target: BulkSessionChangeRow['target']) => void;
     onRetryFailed: () => void;
     onDone: () => void;
     onOpenSession: (href: string) => void;
@@ -178,7 +178,7 @@ const ResultRow = React.memo(function ResultRow(
     row: BulkSessionChangeRow;
     compact: boolean;
     busy: boolean;
-    onRetry: (target: ActionSessionAddressV1) => void;
+    onRetry: (target: BulkSessionChangeRow['target']) => void;
     onOpenSession: (href: string) => void;
     agentTitles?: ReadonlyMap<string, string>;
     /** Injected by the group: another row follows this one. */
@@ -198,10 +198,14 @@ const ResultRow = React.memo(function ResultRow(
       ),
     [row],
   );
+  const { runId, sessionId, serverId, title } = row.target;
+  const targetId = runId ?? sessionId;
+  const runHref = runId === undefined ? null : buildSessionExecutionRunRouteHref({ sessionId, serverId, runId });
+  const destination = runId && runHref ? { name: title ?? runId, href: runHref } : undefined;
   const action =
     data.canRetry ? (
       <RoundButton
-        testID={`bulk-compose-retry:${row.target.sessionId}`}
+        testID={`bulk-compose-retry:${targetId}`}
         size="small"
         display="secondary"
         title={t('common.retry')}
@@ -210,7 +214,7 @@ const ResultRow = React.memo(function ResultRow(
       />
     ) : row.state === 'approval_pending' ? (
       <RoundButton
-        testID={`bulk-compose-review:${row.target.sessionId}`}
+        testID={`bulk-compose-review:${targetId}`}
         size="small"
         display="secondary"
         title={t('session.participants.bulk.review')}
@@ -220,8 +224,9 @@ const ResultRow = React.memo(function ResultRow(
   return (
     <View style={styles.rowInset}>
       <SessionAskTargetRow
-        testID={`bulk-compose-result:${row.target.sessionId}`}
+        testID={`bulk-compose-result:${targetId}`}
         target={data.target}
+        destination={destination}
         serverId={row.target.serverId}
         reply="none"
         state={describeBulkRowState(row)}

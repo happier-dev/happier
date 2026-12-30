@@ -96,14 +96,18 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
                 <IconButton testID="work-selection-end" iconName="x" variant="plain" accessibilityLabel={t('stepIn.endSelecting')} onPress={selection.end} />
             </View>
             <PieceVerbs verbs={verbs} total={chosenPieces.length} lead={lead} />
-            {lead && controls && controls.sessionTargets.length > 0 ? (
+            {lead && controls && (controls.sessionTargets.length > 0 || controls.runMessageTargets.length > 0) ? (
                 <BulkSessionComposer seed={{ targets: controls.sessionTargets }} bar={{
                     onDone: selection.end,
-                    describeSend: count => count < selection.keys.size
-                        ? t('stepIn.coverage', { what: t('session.collaboration.discussion.quote.message'), applies: count, total: selection.keys.size })
-                        : t('stepIn.getMessage', { count }),
+                    describeSend: (count, coverage) => {
+                        const { applies, total } = coverage ?? { applies: count, total: selection.keys.size };
+                        return applies < total
+                            ? t('stepIn.coverage', { what: t('session.collaboration.discussion.quote.message'), applies, total })
+                            : t('stepIn.getMessage', { count });
+                    },
                     describeApplicability: counts => <WorkChangeCoverage counts={counts} />,
-                    work: { serverId: lead.serverId, expectedAccountId: lead.expectedAccountId, selection: controls.workSelection },
+                    work: { serverId: lead.serverId, expectedAccountId: lead.expectedAccountId,
+                        selection: controls.workSelection, runMessageTargets: controls.runMessageTargets },
                 }} />
             ) : null}
         </View>

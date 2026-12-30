@@ -290,6 +290,7 @@ export function SessionAskTargetRow(props: Readonly<{
   target: SessionMessageInvocationTarget;
   serverId: string | null;
   reply: 'none' | 'wait' | 'return';
+  destination?: Readonly<{ name: string; href: string }>;
   /** Overrides the chip for a state the invocation read cannot express (waking, switched, skipped). */
   state?: SessionAskTargetRowState;
   reason?: string | null;
@@ -314,7 +315,7 @@ export function SessionAskTargetRow(props: Readonly<{
       </View>
       <View style={styles.targetRowBody}>
         <View style={styles.targetRowTitle}>
-          <View style={styles.targetRowName}><TargetName target={props.target} serverId={props.serverId} navigate={props.navigate} /></View>
+          <View style={styles.targetRowName}><TargetName target={props.target} serverId={props.serverId} navigate={props.navigate} destination={props.destination} /></View>
           {props.compact ? chip : null}
         </View>
         {props.reason ? (
@@ -346,6 +347,7 @@ function TargetName(
     /** A line under a group header: the agent mark and a step smaller than the header's name. */
     mark?: boolean;
     testID?: string;
+    destination?: Readonly<{ name: string; href: string }>;
     /** Outside a transcript (bulk compose results) the host says how a name opens its Session. */
     navigate?: ((href: string) => void) | null;
   }>,
@@ -357,10 +359,11 @@ function TargetName(
     props.target.target.serverId ?? props.serverId,
   );
   const ref = props.target.resultRef;
+  const label = props.destination?.name ?? identity.name;
   const open = navigate
     ? () =>
         navigate(
-          buildScopedSessionRouteHref(
+          props.destination?.href ?? buildScopedSessionRouteHref(
             ref?.kind === 'session'
               ? {
                   sessionId: ref.session.sessionId,
@@ -381,7 +384,7 @@ function TargetName(
       numberOfLines={1}
       style={{ color: theme.colors.text.primary }}
     >
-      {identity.name}
+      {label}
     </Text>
   );
   return (
@@ -393,7 +396,7 @@ function TargetName(
         <HappierPressable
           testID={props.testID}
           accessibilityRole="link"
-          accessibilityLabel={identity.name}
+          accessibilityLabel={label}
           onPress={open}
           style={({ pressed }) => ({
             opacity: pressed ? 0.7 : 1,

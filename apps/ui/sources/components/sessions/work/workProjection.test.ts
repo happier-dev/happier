@@ -162,11 +162,11 @@ describe('projectWork', () => {
         const selection = new Set([...pieces.map(({ key }) => key), 'agent:listed']);
         const selected = projectSelectedWorkChanges({ lead, workers, pieces, selection });
         expect(selected.sessionTargets).toEqual([{ serverId: 'home', sessionId: 'helper' }]);
-        expect(selected.runMessageTargets).toEqual([{ serverId: 'home', sessionId: 'lead', runId }]);
+        expect(selected.runMessageTargets).toEqual([expect.objectContaining({ serverId: 'home', sessionId: 'lead', runId })]);
         expect(selected.stopTargets.map(target => target.key)).toEqual(['session:helper', 'agent:listed']);
         expect(selected.selectedWorkerKeys).toEqual(['session:helper', 'agent:listed']);
         expect(selected.workSelection).toEqual({
-            targetsByRow: [[selected.sessionTargets[0]], [selected.sessionTargets[0]], [], [selected.runMessageTargets[0]]],
+            targetsByRow: [[selected.sessionTargets[0]], [selected.sessionTargets[0]], [], [{ serverId: 'home', sessionId: 'lead', runId }]],
             stopApplies: 3,
         });
         const reader = projectWork({ ...source, canSendAgentMessages: false, runStops: undefined }, projection);

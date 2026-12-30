@@ -25,7 +25,7 @@ import {
   type BulkSessionComposerSeed,
 } from '@/components/sessions/authoring/bulk/bulkSessionComposerHandoff';
 import { useBulkSessionComposer } from '@/components/sessions/authoring/bulk/useBulkSessionComposer';
-import type { BulkWorkSelection, readBulkWorkChangeApplicability } from '@/components/sessions/authoring/bulk/executeBulkSessionChanges';
+import type { BulkRunMessageTarget, BulkWorkSelection, readBulkWorkChangeApplicability } from '@/components/sessions/authoring/bulk/executeBulkSessionChanges';
 import { useHydratedBulkSessionAuthoringFacts } from '@/components/sessions/authoring/bulk/useHydratedBulkSessionAuthoringFacts';
 import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
@@ -129,12 +129,13 @@ export function BulkSessionComposer(
     seed: BulkSessionComposerSeed;
     bar?: Readonly<{
       onDone: () => void;
-      describeSend?: (applies: number) => string;
+      describeSend?: (recipients: number, coverage?: ReturnType<typeof readBulkWorkChangeApplicability>['message']) => string;
       describeApplicability?: (counts: ReturnType<typeof readBulkWorkChangeApplicability>) => React.ReactNode;
       work?: Readonly<{
         serverId: string;
         expectedAccountId: string;
         selection: BulkWorkSelection;
+        runMessageTargets: readonly BulkRunMessageTarget[];
       }>;
     }>;
   }>,
@@ -167,6 +168,7 @@ export function BulkSessionComposer(
   );
   const composer = useBulkSessionComposer({
     targets: planningTargets,
+    runMessageTargets: bar?.work?.runMessageTargets,
     skippedTargets,
     initialText: props.seed.text,
     workSelection: bar?.work?.selection,
@@ -367,7 +369,7 @@ export function BulkSessionComposer(
     [bar, toChip, unavailableChips],
   );
 
-  const readyCount = planningTargets.length;
+  const readyCount = planningTargets.length + (bar?.work?.runMessageTargets.length ?? 0);
   const send = useEventCallback(() => {
     setSubmittedText(composer.textStore.getPrompt());
     void composer.send();
@@ -449,7 +451,7 @@ export function BulkSessionComposer(
         {enginePickerOpen ? enginePicker.readinessDemand : null}
         {input}
         <View style={styles.consequence}>
-          <BulkConsequenceLine consequences={composer.consequences} targetCount={readyCount} message={bar.describeSend?.(readyCount)} />
+          <BulkConsequenceLine consequences={composer.consequences} targetCount={readyCount} message={bar.describeSend?.(readyCount, composer.consequences.messages > 0 ? composer.applicability?.message : undefined)} />
           {composer.applicability ? bar.describeApplicability?.(composer.applicability) : null}
         </View>
       </View>

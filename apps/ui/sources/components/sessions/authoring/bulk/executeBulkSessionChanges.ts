@@ -17,7 +17,10 @@ import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { selectedTargetActionFailure } from '@/components/sessions/actions/selectedTargetOutcome';
 
-export type BulkChangeTarget = ActionSessionAddressV1 & Readonly<{ runId?: string }>;
+export type BulkRunMessageTarget = ActionSessionAddressV1 & Readonly<{ runId: string; title: string }>;
+export type BulkChangeTarget = ActionSessionAddressV1 & Readonly<{ runId?: string; title?: string }>;
+type BulkSessionChangeStage = Omit<ExistingSessionChangeStage, 'targets'> & Readonly<{ targets: readonly BulkChangeTarget[] }>;
+export type BulkSessionChangePlan = Omit<ExistingSessionChangePlan, 'stages'> & Readonly<{ stages: readonly BulkSessionChangeStage[] }>;
 
 export type BulkSessionChangeRow = Readonly<{
     target: BulkChangeTarget;
@@ -36,7 +39,7 @@ export function bulkChangeTargetKey(target: BulkChangeTarget): string {
 }
 
 export function projectBulkSessionInitialRows(
-    plan: ExistingSessionChangePlan,
+    plan: BulkSessionChangePlan,
     targets: readonly BulkChangeTarget[],
 ): BulkSessionChangeRow[] {
     const firstActions = new Map<string, ActionId>();
@@ -90,7 +93,7 @@ export function orderBulkSessionChangeRows(rows: readonly BulkSessionChangeRow[]
 
 /** Each Home admits its own targets for each planner stage. The executor alone enumerates effects. */
 export async function executeBulkSessionChanges(input: Readonly<{
-    plan: ExistingSessionChangePlan;
+    plan: BulkSessionChangePlan;
     executeConfirmed: ReturnType<typeof createDefaultActionExecutor>['executeConfirmed'];
     context?: UiActionExecutorContext;
     onSendStarted?: (row: BulkSessionChangeRow) => void;
@@ -111,8 +114,7 @@ export async function executeBulkSessionChanges(input: Readonly<{
         });
         if (!targets.length) continue;
         const completed = new Set<string>();
-        const accept = (address: ActionSessionAddressV1, result: ActionExecuteResult) => {
-            const target = address;
+        const accept = (target: BulkChangeTarget, result: ActionExecuteResult) => {
             const key = bulkChangeTargetKey(target);
             if (completed.has(key)) return;
             completed.add(key);
@@ -130,21 +132,25 @@ export async function executeBulkSessionChanges(input: Readonly<{
             if (row.state === 'sent' && row.target.runId === undefined) recordHelperWorkEvent({ kind: 'wrote', sessionId: target.sessionId, serverId: target.serverId });
             input.onResult?.(row);
         };
-        const targetsByHome = new Map<string, ActionSessionAddressV1[]>();
+        const targetsByHome = new Map<string, BulkChangeTarget[]>();
         for (const target of targets) {
             const homeTargets = targetsByHome.get(target.serverId);
             if (homeTargets) homeTargets.push(target);
             else targetsByHome.set(target.serverId, [target]);
         }
         await Promise.all([...targetsByHome].map(async ([serverId, homeTargets]) => {
+            // A Run stage addresses one recipient through its Session's message queue. The Home's
+            // Session address in callbacks identifies the queue, while the result row identifies the Run.
+            const single = homeTargets[0];
+            const runTarget = single?.runId === undefined ? undefined : single;
             let result: ActionExecuteResult;
             try {
                 result = await input.executeConfirmed(stage.actionId, { ...stage.input,
-                    sessionId: { selector: 'sessions', addresses: homeTargets } }, { ...input.context, serverId,
+                    sessionId: runTarget ? runTarget.sessionId : { selector: 'sessions', addresses: homeTargets } }, { ...input.context, serverId,
                     onSessionTargetStart: event => {
                         input.context?.onSessionTargetStart?.(event);
                         if (event.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || !event.accountId || !input.onSendStarted) return;
-                        const target = event.target;
+                        const target = runTarget ?? event.target;
                         const prior = rows.get(bulkChangeTargetKey(target));
                         input.onSendStarted({ target, actionId: event.actionId, state: 'applying',
                             sendRequest: { requestId: event.requestId, accountId: event.accountId },
@@ -153,13 +159,13 @@ export async function executeBulkSessionChanges(input: Readonly<{
                     },
                     onSessionTargetResult: event => {
                         input.context?.onSessionTargetResult?.(event);
-                        accept(event.target, event.result);
+                        accept(runTarget ?? event.target, event.result);
                     } });
             } catch (error) {
                 result = parseActionExecuteFailure(error) ?? projectUnexpectedActionFailureV1(null);
             }
             const fanout = result.ok ? ActionSessionFanoutResultV1Schema.safeParse(result.result) : null;
-            if (fanout?.success) for (const leaf of fanout.data.results) accept(leaf.target, leaf.result);
+            if (fanout?.success) for (const leaf of fanout.data.results) accept(runTarget ?? leaf.target, leaf.result);
             else for (const target of homeTargets) accept(target, result);
         }));
     }
@@ -167,12 +173,12 @@ export async function executeBulkSessionChanges(input: Readonly<{
 }
 
 /** Counts distinct recipients, not grouped Action calls; BC-D localizes these facts. */
-function collectBulkChangeTargets(plan: ExistingSessionChangePlan, applies: (stage: ExistingSessionChangeStage) => boolean): Set<string> {
+function collectBulkChangeTargets(plan: BulkSessionChangePlan, applies: (stage: BulkSessionChangeStage) => boolean): Set<string> {
     return new Set(plan.stages.filter(applies)
         .flatMap(stage => stage.targets.map(target => bulkChangeTargetKey(target))));
 }
 
-export function summarizeBulkSessionChanges(plan: ExistingSessionChangePlan) {
+export function summarizeBulkSessionChanges(plan: BulkSessionChangePlan) {
     const count = (actionId: ActionId) => collectBulkChangeTargets(plan, stage => stage.actionId === actionId).size;
     const settingsTargets = new Set(plan.stages.filter(stage => stage.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1)
         .flatMap(stage => stage.targets.map(target => bulkChangeTargetKey(target)))).size;
@@ -189,7 +195,7 @@ export type BulkWorkSelection = Readonly<{
 }>;
 
 /** Project actual planned recipients against the entire selection, including work with no eligible worker yet. */
-export function readBulkWorkChangeApplicability(plan: ExistingSessionChangePlan, selection: BulkWorkSelection) {
+export function readBulkWorkChangeApplicability(plan: BulkSessionChangePlan, selection: BulkWorkSelection) {
     const total = selection.targetsByRow.length;
     const keysByRow = selection.targetsByRow.map(targets => targets.map(bulkChangeTargetKey));
     const applies = (action: ActionId, transitionFields?: readonly string[]) => {

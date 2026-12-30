@@ -3,10 +3,13 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -82,13 +85,17 @@ beforeEach(async () => {
     });
     connection = await restoreServerAccountForTest({
         serverUrl: 'https://work-piece-verbs.test', serverIdentityId: 'srv_work_piece_verbs', accountId: 'nora',
-        request: async url => {
+        request: createSessionReadBatchFetchBoundary(async url => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v2/sessions/helper') return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({
+                id: 'helper', active: true, metadataVersion: 1,
+                metadata: { flavor: 'codex', machineId: 'mac', path: '/work/shop', host: 'mac' },
+            }) });
             return Response.json({}, { status: 404 });
-        },
+        }),
     });
     initial = storage.getState();
     const mac = createMachineFixture({ id: 'mac', active: true, activeAt: Date.now() });
@@ -104,9 +111,9 @@ afterEach(async () => {
 
 const keyOf = (taskId: string) => readWorkPieceKey({ kind: 'task', ownerAccountId: 'nora', taskId });
 let choose: (titles: readonly string[]) => void = () => {};
-function Chooser() {
+function Chooser({ rowKey = keyOf }: { rowKey?: (id: string) => string } = {}) {
     const { select } = useWorkSelection();
-    choose = titles => select(titles.map(keyOf));
+    choose = titles => select(titles.map(rowKey));
     return null;
 }
 /** The Tasks as this pane holds them, and as pieces of the lead's work. */
@@ -314,3 +321,107 @@ it.each([false, true])('acts on what is chosen over the whole width in one bar, 
     await act(async () => { await vi.waitFor(() => expect(inPage(TRAY)).toBe(1), { timeout: 30_000 }); });
     expect([tasks.Cart!.state, bars(), inPage('work-message')]).toEqual(['completed', 0, 1]);
 }, 180_000);
+
+function WritePane() {
+    const { serverId } = connection;
+    const activity = useSessionAgentActivity({ sessionId: 'lead', serverId });
+    const sources = useSessionWorkSourcesOwner({ sessionId: 'lead', serverId,
+        ownerMetadata: storage.getState().sessions.lead?.metadata ?? null, agentActivity: activity });
+    const item = (id: string, run: boolean, writable = true): WorkItem => ({
+        key: id, title: id, agentId: 'codex', kind: run ? 'background_run' : 'session',
+        facts: [], level: 0, parentKey: null, progress: null, status: { bucket: 'working', state: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+        open: run ? { kind: 'agent_activity', entryId: id, subagentId: null, runId: id } : { kind: 'session', sessionId: id },
+        ...(writable ? { changeAddress: { leadSessionId: 'lead', expectedAccountId: 'nora',
+            target: run ? { serverId, sessionId: 'lead', runId: id } : { serverId, sessionId: id } } } : { takesMessages: false }),
+    });
+    const workers = [item('helper', false), item('scribe', true), item('reviewer', true), item('quiet', true, false)];
+    const rows = new Map(workers.map(worker => [worker.key, worker]));
+    const { taskItems, read } = readTasks(sources);
+    const pieces = read.pieces.filter(piece => piece.title === 'Table' || piece.title === 'Search')
+        .map(piece => ({ ...piece, workerKeys: ['scribe'] }));
+    return <SessionWorkSourcesProvider value={{ ...sources, taskItems }}>
+        <WorkSelectionProvider rowKeys={new Set([...rows.keys(), ...pieces.map(piece => piece.key)])}>
+            <WorkStopsProvider sessionId="lead" binding={sources.operationBinding} rows={rows}>
+                <Chooser rowKey={id => id} /><WorkSelectionBar groups={{ needsYou: [], working: workers, recent: [], archived: [] }} pieces={pieces} />
+            </WorkStopsProvider>
+        </WorkSelectionProvider>
+    </SessionWorkSourcesProvider>;
+}
+
+function openWriter() {
+    return renderScreen(<WritePane />, {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+    });
+}
+
+type MessageCall = {
+    sessionId: string | { selector: 'sessions'; addresses: { serverId: string; sessionId: string }[] };
+    recipient?: { kind: 'execution_run'; runId: string };
+    message: string;
+    localId: string;
+};
+
+function answerMessages(failFirst?: string) {
+    const recipients: { sessionId: string; runId?: string; message: string; localId: string }[] = [];
+    starts = (action, value) => {
+        if (action !== SESSION_MESSAGE_SEND_ACTION_ID_V1) return undefined;
+        const input = value as MessageCall;
+        const addresses = typeof input.sessionId === 'string'
+            ? [{ sessionId: input.sessionId, serverId: connection.serverId }] : input.sessionId.addresses;
+        const results = addresses.map(target => {
+            const runId = input.recipient?.runId;
+            const fail = runId !== undefined && runId === failFirst && !recipients.some(row => row.runId === runId);
+            recipients.push({ sessionId: target.sessionId, ...(runId ? { runId } : {}), message: input.message, localId: input.localId });
+            return { target, result: fail ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }
+                : { ok: true, result: { status: 'accepted', localId: input.localId } } };
+        });
+        return typeof input.sessionId === 'string' ? results[0]!.result : { ok: true, result: { kind: 'fanout', results } };
+    };
+    return recipients;
+}
+
+async function draftFor(screen: Awaited<ReturnType<typeof openWriter>>) {
+    const { AgentInput } = await import('@/components/sessions/agentInput');
+    const composer = () => screen.findByType<typeof AgentInput>(AgentInput).props;
+    expect(screen.findByTestId('bulk-compose-bar')).not.toBeNull();
+    await act(async () => { composer().onChangeText('Please send your findings'); });
+    await expect.poll(() => composer().isSendDisabled).toBe(false);
+    return composer;
+}
+
+it('writes to two Runs in the lead without writing to the lead or to a helper that cannot receive input', async () => {
+    const deliveries = answerMessages();
+    const screen = await openWriter();
+    await pick('quiet');
+    expect(screen.findByTestId('bulk-compose-bar')).toBeNull();
+    await pick(keyOf('Table'), keyOf('Search'), 'reviewer', 'quiet');
+    const composer = await draftFor(screen);
+    await act(async () => {
+        const send = composer().onSend;
+        send?.();
+        send?.();
+    });
+    expect(deliveries.map(({ sessionId, runId, message }) => [sessionId, runId, message])).toEqual([
+        ['lead', 'scribe', 'Please send your findings'], ['lead', 'reviewer', 'Please send your findings'],
+    ]);
+    expect(new Set(deliveries.map(({ localId }) => localId)).size).toBe(2);
+    expect(screen.findByTestId('bulk-compose-results')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('scribe');
+    expect(screen.getTextContent()).toContain('reviewer');
+});
+
+it('writes to Sessions and Runs together and retries only the Run that failed', async () => {
+    const deliveries = answerMessages('reviewer');
+    const screen = await openWriter();
+    await pick('helper', 'scribe', 'reviewer', 'quiet');
+    const composer = await draftFor(screen);
+    await act(async () => { composer().onSend?.(); });
+    expect(deliveries.map(({ sessionId, runId }) => [sessionId, runId])).toEqual([
+        ['helper', undefined], ['lead', 'scribe'], ['lead', 'reviewer'],
+    ]);
+    const attempted = deliveries[2];
+    expect(screen.findByTestId('bulk-compose-retry:scribe')).toBeNull();
+    await screen.pressByTestIdAsync('bulk-compose-retry:reviewer');
+    expect(deliveries.slice(3)).toEqual([attempted]);
+    expect(screen.findByTestId('bulk-compose-retry:reviewer')).toBeNull();
+});

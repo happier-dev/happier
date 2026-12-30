@@ -1,10 +1,8 @@
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
-import type { BulkWorkSelection } from '@/components/sessions/authoring/bulk/executeBulkSessionChanges';
+import type { BulkRunMessageTarget, BulkWorkSelection } from '@/components/sessions/authoring/bulk/executeBulkSessionChanges';
 import { readSelectedWorkStopTarget, type SelectedWorkStopLead, type SelectedWorkStopTarget } from './selectedWorkStop';
 import type { WorkItem } from './workProjection';
 import type { WorkPiece } from './workPieces';
-
-type WorkRunMessageTarget = ActionSessionAddressV1 & Readonly<{ runId: string }>;
 
 export type WorkChangeAddress = Readonly<{
     leadSessionId: string;
@@ -20,7 +18,7 @@ export function projectSelectedWorkChanges(input: Readonly<{
     selection: ReadonlySet<string>;
 }>): Readonly<{
     sessionTargets: readonly ActionSessionAddressV1[];
-    runMessageTargets: readonly WorkRunMessageTarget[];
+    runMessageTargets: readonly BulkRunMessageTarget[];
     stopTargets: readonly SelectedWorkStopTarget[];
     selectedWorkerKeys: readonly string[];
     workSelection: BulkWorkSelection;
@@ -29,7 +27,7 @@ export function projectSelectedWorkChanges(input: Readonly<{
     const choices = [...input.selection].map(key => pieces.get(key) ?? [key]);
     const workerKeys = new Set(choices.flat());
     const sessionTargets: ActionSessionAddressV1[] = [];
-    const runMessageTargets: WorkRunMessageTarget[] = [];
+    const runMessageTargets: BulkRunMessageTarget[] = [];
     const stopTargets: SelectedWorkStopTarget[] = [];
     const changeByWorker = new Map<string, WorkChangeAddress['target']>();
     const stoppable = new Set<string>();
@@ -48,7 +46,7 @@ export function projectSelectedWorkChanges(input: Readonly<{
         const { runId, serverId, sessionId } = change.target;
         changeByWorker.set(item.key, change.target);
         if (runId === undefined) sessionTargets.push({ serverId, sessionId });
-        else runMessageTargets.push({ serverId, sessionId, runId });
+        else runMessageTargets.push({ serverId, sessionId, runId, title: item.title });
     }
     return { sessionTargets, runMessageTargets, stopTargets, selectedWorkerKeys: [...selectedWorkerKeys], workSelection: {
         targetsByRow: choices.map(keys => keys.flatMap(key => changeByWorker.get(key) ?? [])),
