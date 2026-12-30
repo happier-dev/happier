@@ -7,6 +7,7 @@ import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile, stat } from 'node:fs/promises';
+import { createPluginTypeScriptCandidateScope, loadVerifiedPluginModule } from '../../../../../../apps/cli/src/plugins/runtime/loadPluginModule.js';
 import { ImapFlow } from 'imapflow';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountCredentialStore, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError, type ComposerAttachmentResolveResultV1, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
@@ -880,24 +881,15 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
     let createLoadedTransport: typeof createImapSmtpTransport;
 
     beforeAll(async () => {
-      // Bootstrap the real CLI loader from its package, then let that owner load
-      // the transport. Keep both TLS protocol servers real.
-      const { createJiti } = createRequire(new URL('../../../../../../apps/cli/package.json', import.meta.url))('jiti') as {
-        createJiti: (filename: string, options: { alias: Record<string, string>; interopDefault: boolean }) => {
-          import: (filename: string) => Promise<{
-            createPluginTypeScriptCandidateScope(options: { rootPath: string }): Promise<object>;
-            loadVerifiedPluginModule(options: { entryPath: string; loadMode: 'source-ts'; generationScope: object }): Promise<{ createImapSmtpTransport: typeof createImapSmtpTransport }>;
-          }>;
-        };
-      };
-      const cliSource = fileURLToPath(new URL('../../../../../../apps/cli/src/', import.meta.url));
-      const bootstrap = createJiti(fileURLToPath(import.meta.url), { alias: { '@': cliSource }, interopDefault: false });
-      const loader = await bootstrap.import(fileURLToPath(new URL('../../../../../../apps/cli/src/plugins/runtime/loadPluginModule.ts', import.meta.url)));
-      const loaded = await loader.loadVerifiedPluginModule({
+      // Vitest imports the CLI loader. The loader itself still loads the source transport.
+      const loaded = await loadVerifiedPluginModule({
         entryPath: fileURLToPath(new URL('./client.ts', import.meta.url)), loadMode: 'source-ts',
-        generationScope: await loader.createPluginTypeScriptCandidateScope({ rootPath: fileURLToPath(new URL('../../../', import.meta.url)) }),
+        generationScope: await createPluginTypeScriptCandidateScope({ rootPath: fileURLToPath(new URL('../../../', import.meta.url)) }),
       });
-      createLoadedTransport = loaded.createImapSmtpTransport;
+      if (typeof loaded.createImapSmtpTransport !== 'function') {
+        throw new Error('The development transport did not export createImapSmtpTransport');
+      }
+      createLoadedTransport = loaded.createImapSmtpTransport as typeof createImapSmtpTransport;
     });
 
     it.each(['password', 'oauth2'] as const)('authenticates with %s', async mode => {
