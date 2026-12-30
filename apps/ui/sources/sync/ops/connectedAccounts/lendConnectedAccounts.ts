@@ -282,13 +282,7 @@ export async function readInitialReviewRunSignInsInContext(account: LazyActionAc
     return { reviewer: choice.reviewer, selection: choice.selection, signIns };
 }
 
-export async function readReviewRunnerSignInsInContext(account: LazyActionAccountContext, reviewer: ReviewEngineReviewerSelectionV1,
-    computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    const selection = readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
-    return selection ? await readReviewRunSignIns(account, selection, computer, signal) : undefined;
-}
-
-async function readReviewRunSignIns(account: LazyActionAccountContext, selection: NonNullable<ReturnType<typeof readReviewEngineRunSelectionV1>>,
+export async function readReviewRunSignIns(account: LazyActionAccountContext, selection: NonNullable<ReturnType<typeof readReviewEngineRunSelectionV1>>,
     computer: OtherComputer, signal?: AbortSignal, readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember'],
     preparedDefaults?: Record<string, ConnectedServiceBindingsV2>): Promise<WorkflowRunSignInsV1> {
     const needs = readBackgroundRunSignInNeedsV1(selection);

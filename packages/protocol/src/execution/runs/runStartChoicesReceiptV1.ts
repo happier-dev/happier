@@ -4,8 +4,11 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PromptStackEntryV1Schema } from '../../prompts/library/promptStacksV1.js';
 import { SessionCapabilitySelectionV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { RunStartEnvironmentSelectorV1Schema } from '../../workflows/workflowRunSignInsV1.js';
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { readReviewEngineRunSelectionV1 } from '../../actions/executor/review/engineRunSelection.js';
 import { deriveExecutionRunIdFromActionRequestId } from './runPrimitives.js';
+import type { prepareBorrowedBackgroundRunModelV1 } from './borrowedPoolModelV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { ReviewReviewerChangeV1Schema, type ReviewEngineReviewerSelectionV1 } from '../../reviews/reviewStart.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -85,6 +88,36 @@ export function readReviewRoundStartSelectionV1(
     ...(promptStack === undefined ? {} : { promptStack }),
   };
   return { reviewer, start, input: { ...selection, ...start } };
+}
+
+type ReviewRoundStartSelection = NonNullable<ReturnType<typeof readReviewRoundStartSelectionV1>>;
+
+/** Carry a borrowed pool's model in the same reviewer selection used for an explicit change. */
+export async function prepareBorrowedReviewRoundModelV1(
+  selection: ReviewRoundStartSelection,
+  selectBorrowedModel: (input: ReviewRoundStartSelection['input']) => ReturnType<typeof prepareBorrowedBackgroundRunModelV1>,
+) {
+  const picked = await selectBorrowedModel(selection.input);
+  const { defaultsByAgentTargetKey } = picked;
+  if (!picked.input) return { selection, defaultsByAgentTargetKey };
+
+  const { connectedServices, connectedServicesDefaultServiceIds, teamCredentialModel } = picked.input;
+  if (Array.isArray(connectedServicesDefaultServiceIds) && connectedServicesDefaultServiceIds.length > 0) {
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: 'connected_service_run_materialization_failed',
+      error: `No stored connected-service default for '${connectedServicesDefaultServiceIds[0]}'`,
+      effectAttempted: false,
+    });
+  }
+  const { modelSelection: authoredModel, ...originalReviewer } = selection.reviewer;
+  const reviewer = ReviewReviewerChangeV1Schema.parse({
+    ...originalReviewer, connectedServices, teamCredentialModel, modelId: readRecord(teamCredentialModel).modelId,
+  });
+  const input = readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
+  if (!input) throw new Error('The borrowed Team model does not match the Review runner');
+  return { selection: { reviewer, start: selection.start, input: { ...input, ...selection.start } },
+    requestReviewer: reviewer, defaultsByAgentTargetKey };
 }
 
 export function openRunStartChoicesReceiptV1(

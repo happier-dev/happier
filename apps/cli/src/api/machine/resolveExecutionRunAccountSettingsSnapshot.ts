@@ -303,6 +303,8 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                         openMcpRequestAuth: input.bindMcpRequestAuth?.(custody),
                     }) : Object.assign(readWithoutPrivateSettings, {
                         readAgentExecutionContext: readAgentContext,
+                        ...(actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+                            ? { readOperationContext: () => custody.savedSecretOperationContext } : {}),
                         ...(runSignIns ? { readScopedRunProvider: createScopedRunProviderReader(
                             runSignIns, requesterBinding.accountId, current) } : {}),
                     }),

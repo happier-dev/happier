@@ -55,7 +55,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
+import { openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -2772,6 +2772,36 @@ async function prepareOriginalAccountAction(
       return projectRequesterSealFailure(error, input.signal);
     }
   }
+  const round = reviewRun?.kind === 'new_round' ? ReviewNewRoundInputV1Schema.safeParse(input.input) : undefined;
+  const detachedReviewRound = round?.success && 'target' in round.data && round.data.target.kind === 'detached' ? round.data : undefined;
+  let roundStart: { contentRoot: Uint8Array; selection: NonNullable<ReturnType<typeof readReviewRoundStartSelectionV1>> } | undefined;
+  if (detachedReviewRound && directDetachedMachineAction && detachedMachine?.accessClass === 'full'
+    && receiverMachineId && input.serverIdentityId && accountId && !scopedController
+    && !input.executeOnRequester && !automationCeiling && !input.managedContinuation && !input.scopedSessionSource
+    && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token') {
+    try {
+      const account = await phase('account_write_currentness', readAccountStorage);
+      if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) {
+        return fail('requester_account_material_unavailable');
+      }
+      const contentRoot = account.material.contentRoot;
+      const selected = readReviewRoundStartSelectionV1(contentRoot, {
+        serverIdentityId: input.serverIdentityId, accountId, installationId: detachedMachine.installationId, runId: detachedReviewRound.runId,
+      }, input.reviewNewRoundChoicesReceipt, detachedReviewRound.reviewer);
+      if (!selected) return { ...fail('requester_agent_credential_isolation_unavailable'),
+        error: 'Choose your own Agent sign-in to start this Review.' };
+      const { prepareCliBorrowedBackgroundRunModel } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+      const prepared = await prepareBorrowedReviewRoundModelV1(selected, async selection => {
+        borrowedReviewModel = await prepareCliBorrowedBackgroundRunModel({ credentials: input.credentials,
+          accountMode: account.mode, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal }, selection, receiverMachineId);
+        return borrowedReviewModel;
+      });
+      if (prepared.requestReviewer) startInput = { ...readRecord(startInput), reviewer: prepared.requestReviewer };
+      roundStart = { contentRoot, selection: prepared.selection };
+    } catch (error) {
+      return projectRequesterSealFailure(error, input.signal);
+    }
+  }
   let plainDetachedProviderSignIns: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').readPlainDetachedStartProviderSignIns>>;
   if (mode.mode === 'plain' && receiverMachineId && detachedMachine
     && (scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
@@ -3262,20 +3292,12 @@ async function prepareOriginalAccountAction(
     if (encryptedForeignRun || preparesScopedRunStart) {
       if (!plainRestrictedStart && !startRecipient) return fail('admission_unavailable', 'dispatch.background_run_recipient');
       try {
-        const round = reviewRun?.kind === 'new_round' ? ReviewNewRoundInputV1Schema.safeParse(input.input) : undefined;
-        if (round?.success && 'target' in round.data && round.data.target.kind === 'detached'
-          && installationRecipient?.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
-          const account = await phase('account_write_currentness', readAccountStorage);
-          if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) {
-            return fail('requester_account_material_unavailable');
-          }
-          const contentRoot = account.material.contentRoot;
-          const selected = readReviewRoundStartSelectionV1(contentRoot, { ...root, runId: round.data.runId },
-            input.reviewNewRoundChoicesReceipt, round.data.reviewer);
-          if (!selected) return { ...fail('requester_agent_credential_isolation_unavailable'),
-            error: 'Choose your own Agent sign-in to start this Review.' };
+        if (detachedReviewRound && installationRecipient?.accessClass === 'full'
+          && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
+          if (!roundStart) return fail('requester_account_material_unavailable');
+          const { contentRoot, selection: selected } = roundStart;
           const lender = { credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: root.custodianAccountId,
-            accountMode: account.mode, isCurrent, signal: input.signal };
+            accountMode: mode.mode, isCurrent, signal: input.signal };
           const [{ readBackgroundRunSignIns }, { readCliRequesterRoles }, { createRequesterAgentReads },
             { readRequesterReviewerRoleRefusalV1 }, { prepareCliRestrictedRunStartContent }] = await Promise.all([
             import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts'), import('@/session/roles/roleSources'),
@@ -3283,7 +3305,7 @@ async function prepareOriginalAccountAction(
             import('@/session/creation/restrictedSessionStart'),
           ]);
           const requesterReads = createRequesterAgentReads(lender);
-          const signIns = await readBackgroundRunSignIns(lender, selected.input, root.machineId);
+          const signIns = await readBackgroundRunSignIns(lender, selected.input, root.machineId, borrowedReviewModel);
           roundRoles = await readCliRequesterRoles({ ...lender, roleIds: 'reviewer', readOperation: requesterReads.readOperation });
           const refusal = readRequesterReviewerRoleRefusalV1(roundRoles);
           if (refusal) return refusal;

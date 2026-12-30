@@ -935,6 +935,10 @@ const guestReviewStart = { sessionId: 'shared-session', intent: 'review', backen
   permissionMode: 'read_only', instructions: 'Review the work without edits.', connectedServices: { v: 2, bindingsByServiceId: {} },
   intentInput: { reviewRound: { reviewId: 'discussion-1', roundOrdinal: 1 } } };
 const guestNewRound = { sessionId: 'shared-session', runId: 'run-1' };
+const detachedGuestNewRound = { target: { kind: 'detached' }, runId: 'previous-review-run' };
+const roundTeamModel = { kind: 'team_credential_provider_model', teamId: 'round-team', resourceId: 'round-credential',
+  expectedResourceRevision: 3, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'round-model', deliveryMode: 'brokered' } as const;
+const roundPoolService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 it.each([
   { name: 'a start brings its Discussion’s key', actionId: 'execution.run.start', input: guestReviewStart, sent: true },
   { name: 'a detached Review brings its key and unreadable capabilities', actionId: 'execution.run.start',
@@ -943,8 +947,16 @@ it.each([
   { name: 'a new round brings the key of the Review the person pressed', actionId: 'review.new_round', input: guestNewRound,
     reviewDiscussionId: 'discussion-1', sent: true },
   { name: 'a detached new round prepares the previous directory again', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
-    input: { target: { kind: 'detached' }, runId: 'previous-review-run' },
-    replay: true, reviewDiscussionId: 'discussion-1', sent: true },
+    input: detachedGuestNewRound, replay: true, reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a detached new round uses a shared member of the saved reviewer pool', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: detachedGuestNewRound, replay: true, roundPool: 'shared', reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a detached new round carries the newly selected Team model unchanged', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: detachedGuestNewRound, replay: true, roundPool: 'explicit', reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a detached new round retains the previously selected Team model', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: detachedGuestNewRound, replay: true, roundPool: 'retained', reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a Restricted computer cannot admit a detached new round with an explicit Team model', actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: detachedGuestNewRound, replay: true, roundPool: 'retained', reviewDiscussionId: 'discussion-1',
+    accessClass: 'restricted' as const, refused: 'admission_unavailable' },
   { name: 'a Review whose key copy also counts for their Workflows stops here', actionId: 'execution.run.start', input: guestReviewStart,
     keyPurpose: 'artifact' as const, refused: 'review_record_unavailable' },
   { name: 'a new round that names no Review stops here', actionId: 'review.new_round', input: guestNewRound, refused: 'review_record_unavailable' },
@@ -968,7 +980,7 @@ it.each([
     accessClass: null, refused: 'requester_account_material_unavailable' },
   { name: 'a background program is not the person', actionId: 'execution.run.start', input: guestReviewStart,
     authority: 'account_automation' as const, refused: 'requester_account_material_unavailable' },
-])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, detached, replay, sent, refused }) => {
+])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, keyPurpose, servedHeader, sealedByOther, withoutAccountKey, unsealed, accessClass, authority, detached, replay, roundPool, sent, refused }) => {
   const secret = new Uint8Array(32).fill(23);
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
     encryption: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } };
@@ -1007,7 +1019,25 @@ it.each([
         environmentBindings: { v: 1, bindings: { PROJECT_TOKEN: { ref: formatSharedSavedSecretRefV1('deleted-review-token'), revision: 1 } } },
       } }) });
   }
-  const target = await home('e2ee', events, { originalOwnAction: ActionIdSchema.parse(actionId), artifacts, switchedRequesterFingerprint, switchedRequesterInput: replay ? expect.objectContaining({ target: { kind: 'detached' } }) : input,
+  const groupReads: string[] = [];
+  const target = await home('e2ee', events, { originalOwnAction: ActionIdSchema.parse(actionId), artifacts, switchedRequesterFingerprint,
+    switchedRequesterInput: replay ? expect.objectContaining({ target: { kind: 'detached' } }) : input,
+    onRequestPath: path => { if (path?.startsWith('/v4/connect/qualified/group?')) groupReads.push(path); },
+    ...(roundPool === 'shared' ? { teamPoolDiscovery: (value: unknown) => {
+      const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
+      const applicationPages = (applications ?? (application ? [application] : [])).map(query => ({ nextCursor: null,
+        resources: !('kind' in query) && query.protocol === 'openai-responses' ? [{
+          id: roundTeamModel.resourceId, teamId: roundTeamModel.teamId, resourceRevision: roundTeamModel.expectedResourceRevision,
+          displayName: null, sourceOwnerDisplayName: null, readiness: { kind: 'available' as const }, recoveryAction: null,
+          mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
+          sessionUsePolicy: 'personal_allowed' as const, connectedServiceSelections: [],
+          sourcePresentation: { kind: 'connected_service' as const, service: roundPoolService },
+          providerModels: [{ selection: roundTeamModel, application: query, descriptor: { id: roundTeamModel.modelId, name: 'Round model' },
+            sourceRevision: 'round-source', availability: 'available' as const }],
+        }] : [],
+      }));
+      return { resources: applicationPages.flatMap(page => page.resources), applicationPages, nextCursor: null, failures: [] };
+    } } : {}),
     // Their Sessions run there without their sign-in, as for everybody with the new encryption.
     publishedMachineContent: true, sessionsWithoutSignIn: true, ...(accessClass === undefined ? {} : { machineAccessClass: accessClass }),
     ...(detached || replay ? { requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({
@@ -1021,10 +1051,16 @@ it.each([
       read: (url: URL) => url.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1 ? { status: 'listed', rows: [] }
         : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? { status: 'listed', coverage: 'complete', rows: projectRows }
         : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [] }
-        : undefined,
-      observeGrants: async () => { throw new Error('Empty reviewer selection sends no connected-account grants'); },
+        : roundPool === 'shared' && url.pathname === '/v4/connect/qualified/group' ? { group: {
+          v: 1, ref: { service: roundPoolService, groupId: 'review-pool' }, incarnation: 'review-pool-incarnation',
+          displayName: 'Review pool', policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'shared',
+          generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+          members: [{ v: 1, memberKey: 'shared', teamCredential: { teamId: roundTeamModel.teamId, resourceId: roundTeamModel.resourceId },
+            state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
+        } } : undefined,
+      observeGrants: async () => { throw new Error('The reviewer should send no connected-account grants'); },
     } } : {}),
-    ...(unsealed ? {} : { backgroundRunInstallation: replay
+    ...(unsealed || replay && accessClass === 'restricted' ? {} : { backgroundRunInstallation: replay
       ? { ...receiver.installation, accessClass: 'full' as const } : receiver.installation }) });
   try {
     const { sealReviewRunnerChoiceV1, openRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
@@ -1032,19 +1068,29 @@ it.each([
     const scope = { accountId: 'bob', serverIdentityId: homeIdentityId, installationId: 'alice-installation',
       requestId: 'previous-review', runId: deriveExecutionRunIdFromActionRequestId('previous-review') };
     const reviewer = { kind: 'engine' as const, engineId: 'codex' as const,
-      runnerAgentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+      runnerAgentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      ...(roundPool === 'shared' ? { connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'review-pool' },
+      } } } : roundPool === 'retained' ? { connectedServices: null, teamCredentialModel: roundTeamModel, modelId: roundTeamModel.modelId } : {}) };
     const start = { cwd: '/repo' };
     const root = deriveAccountContentRootV2(secret);
     const reviewNewRoundChoicesReceipt = replay ? sealReviewRunnerChoiceV1(root, scope, reviewer, nacl.randomBytes, start) : undefined;
     if (reviewNewRoundChoicesReceipt) expect(openRunStartChoicesReceiptV1(root, scope, reviewNewRoundChoicesReceipt)).toEqual([{ reviewer, start }]);
+    const selectedReviewer = roundPool === 'explicit' || replay && accessClass === 'restricted'
+      ? { ...reviewer, connectedServices: null, teamCredentialModel: roundTeamModel, modelId: roundTeamModel.modelId }
+      : undefined;
     // The computer never sees which Review the person named: `target` compares the request with `input`.
-    const result = await dispatchOriginalAccountAction({ actionId, input: reviewDiscussionId ? { ...input, ...(replay ? { runId: scope.runId } : {}), continuedReviewId: reviewDiscussionId } : input, requestId: 'request-1',
+    const result = await dispatchOriginalAccountAction({ actionId, input: reviewDiscussionId
+      ? { ...input, ...(replay ? { runId: scope.runId } : {}),
+          ...(selectedReviewer ? { reviewer: selectedReviewer } : {}), continuedReviewId: reviewDiscussionId }
+      : input, requestId: 'request-1',
       ...(reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt } : {}),
       target: { kind: 'machine', machineId: 'alice-machine' }, credentials: withoutAccountKey ? { ...credentials, encryption: null } : credentials,
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: authority ?? 'present_user' });
     if (!sent) {
       expect(result).toMatchObject({ ok: false, errorCode: refused, effectAttempted: false });
       expect(target.readReceived()).toBeUndefined();
+      expect(groupReads).toHaveLength(0);
       return;
     }
     expect(events, JSON.stringify(result)).toContain('dispatch');
@@ -1061,8 +1107,23 @@ it.each([
         expect(opened.runSignIns.startContent.content.project?.grant.secrets).toBeUndefined();
       }
       const receipt = opened?.runSignIns?.reviewChoicesReceipt;
+      const admittedReviewer = roundPool === 'shared'
+        ? { ...reviewer, connectedServices: null, teamCredentialModel: roundTeamModel, modelId: roundTeamModel.modelId }
+        : selectedReviewer ?? reviewer;
       expect(receipt && openRunStartChoicesReceiptV1(root, { ...scope, runId: deriveExecutionRunIdFromActionRequestId('request-1') }, receipt))
-        .toEqual([{ reviewer, start }]);
+        .toEqual([{ reviewer: admittedReviewer, start }]);
+      const { envelope, executionAuthorization } = received;
+      if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the signed, encrypted round');
+      const material = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
+        machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
+      if (!material) throw new Error('Expected the computer to open the round');
+      expect(openExternalActionRequestV2({ envelope, binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
+        material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input).toEqual({
+        target: { kind: 'detached' }, runId: scope.runId,
+        ...(roundPool === 'shared' || selectedReviewer ? { reviewer: admittedReviewer } : {}),
+      });
+      if (roundPool) expect(opened?.runSignIns?.accounts).toEqual([]);
+      expect(groupReads).toHaveLength(roundPool === 'shared' ? 1 : 0);
     }
     // The one Discussion's key goes along, and still no Account key.
     expect(opened?.reviewRunKey).toEqual({ discussionId: 'discussion-1', reviewDataKey: encodeBase64(resource.dataKey),

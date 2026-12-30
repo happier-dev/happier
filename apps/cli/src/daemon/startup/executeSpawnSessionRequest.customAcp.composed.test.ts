@@ -6290,6 +6290,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     reopenShares?: Parameters<typeof createHomeForBrokeredModelRetry>[0]['revoke'];
     /** The person has Restricted access here, so their sign-in stays on their device. */
     restricted?: true;
+    workflowStep?: true;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
     presetKeyName?: string;
     presetKeyValue?: string;
@@ -6366,7 +6367,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
           // The installation signs the Session's socket and its detail read; nothing else.
           [bindRestrictedSessionSocketSigningPathV1(sessionId), `/v2/sessions/${sessionId}`].includes(path)
             ? { ...socketProof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: `installed-signature ${path}` } : { 'x-test-action-proof': 'member' } } };
-    if (!input.plainAccount) retainRestrictedSessionBirthCarrier(authorization, { birth, ...(input.actionChoices ? { invocation: { surface: 'ui' as const, authority: 'present_user' as const,
+    if (!input.plainAccount) retainRestrictedSessionBirthCarrier(authorization, { birth,
+      ...(input.workflowStep ? { workflowStep: { runId: 'workflow-run', workDepth: 1, recipientFingerprint: 'a'.repeat(43),
+        publish: async () => { throw new Error('The refused Session must not publish grants'); } } } : {}),
+      ...(input.actionChoices ? { invocation: { surface: 'ui' as const, authority: 'present_user' as const,
       caller: { kind: 'host' as const }, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId: binding.requestId, approvalRequired: false,
         actionChoices: input.actionChoices } } } : {}) });
     // The member's device sealed their picked account to this installation for this Session, under the Session's own key.
@@ -6891,6 +6895,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
     expect({ teamReads, ownerReads, teamModelMaterial }).toEqual({ teamReads: [], ownerReads: [], teamModelMaterial: undefined });
     expect(Object.values(launched ?? {})).not.toContain(teamKey);
+  });
+
+  it("refuses an explicit brokered Team model on a Workflow's Restricted Session step before birth", async () => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({
+      grant: 'served', teamModel: 'brokered', restricted: true, workflowStep: true,
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: unusableCredential.errorDetail });
+    expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: [], ownerReads: [] });
   });
 
   it("opens a member's stopped Session again on the brokered Team model their Home has now", async () => {

@@ -43,6 +43,8 @@ import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatch
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 
 // Load the publication policy before replacing its filesystem boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -699,6 +701,28 @@ describe('Machine Execution Run owner account snapshot', () => {
                         .rejects.toMatchObject({ executionRunErrorCode: 'placement_cannot_use_provider' });
                 } else {
                     expect(capture.read.readScopedRunProvider).toBeUndefined();
+                }
+                if (actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+                    const openTeamBinding = vi.fn(async () => { throw new SessionTeamCredentialLaunchUnavailableError(); });
+                    const prepareTeamCredentialProviderBinding = createDetachedRunTeamCredentialProviderBindingPreparer(
+                        openTeamBinding, () => machineId);
+                    const startTeamReview = () => prepareExecutionRunRuntimeProviderLaunch({
+                        scope: 'detached', runId: 'new-round-run', agentId: 'codex', machineId,
+                        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                        teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'revoked-offer',
+                            expectedResourceRevision: 1, agentTargetKey: selection.agentTargetKey, modelId: 'review-model',
+                            deliveryMode: 'brokered' },
+                        connectedServices: null, happyHomeDir: f.directory, resolveAccountSettingsSnapshot: capture.read,
+                        prepareTeamCredentialProviderBinding,
+                    });
+                    await expect(startTeamReview()).rejects.toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
+                    expect(openTeamBinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        consumer: { kind: 'execution_run', executionRunId: 'new-round-run' },
+                        providerSettingsOperationContext: expect.objectContaining({
+                            credentials: expect.objectContaining({ token: requester.token }),
+                            serverHttpBaseUrl,
+                        }),
+                    }));
                 }
                 expect(requesterSettingsReads).toBe(0);
                 expect(readInstalledCredentials).not.toHaveBeenCalled();

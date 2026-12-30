@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1 } from './runStartChoicesReceiptV1.js';
+import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
+import { prepareBorrowedBackgroundRunModelV1 } from './borrowedPoolModelV1.js';
+import { prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1 } from './runStartChoicesReceiptV1.js';
 import { deriveExecutionRunIdFromActionRequestId } from './runPrimitives.js';
 
 describe('Review round start selection', () => {
@@ -21,5 +23,29 @@ describe('Review round start selection', () => {
       { kind: 'engine', engineId: 'agent:claude', cwd: '/second' });
     expect(next?.start.cwd).toBe('/second');
     expect(next?.input).toMatchObject({ cwd: '/second' });
+  });
+
+  it.each([true, false])('keeps the neighboring named Account choice when borrowing a Team model (saved=%s)', async saved => {
+    const neighborService = 'happier.agent.codex/openai';
+    const neighbor = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+      [neighborService]: { source: 'connected', selection: 'profile', profileId: 'my-account' },
+    } });
+    const round = readReviewRoundStartSelectionV1(contentRoot, scope, receipt, { kind: 'engine', engineId: 'agent:codex',
+      connectedServices: ['happier.agent.codex/openai-codex:group:review-pool', neighborService] });
+    if (!round) throw new Error('Expected the new reviewer');
+    const prepare = prepareBorrowedReviewRoundModelV1(round, input => prepareBorrowedBackgroundRunModelV1(input, {
+      readDefault: async () => saved ? neighbor : null,
+      readPoolMember: async () => ({ kind: 'shared', poolName: 'Review pool',
+        teamCredential: { teamId: 'team', resourceId: 'round-offer' } }),
+      selectBorrowedPoolModel: async ({ teamId, resourceId }, agent) => ({ kind: 'team_credential_provider_model',
+        teamId, resourceId, agentTargetKey: agent.key, modelId: 'review-model', expectedResourceRevision: 1, deliveryMode: 'brokered' }),
+    }));
+    if (!saved) {
+      await expect(prepare).rejects.toMatchObject({ errorCode: 'connected_service_run_materialization_failed' });
+      return;
+    }
+    const selected = await prepare;
+    expect(selected.requestReviewer).toMatchObject({ connectedServices: neighbor, teamCredentialModel: { modelId: 'review-model' } });
+    expect(selected.selection.input.connectedServices).toEqual(neighbor);
   });
 });

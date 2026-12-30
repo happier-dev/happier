@@ -122,7 +122,7 @@ import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/wo
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
+import { openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
     type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -1917,6 +1917,37 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const reviewRun = reviewRequest?.kind === 'follow_up' && !params.reviewDiscussionId ? null : reviewRequest;
     const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : params.reviewDiscussionId;
     if (reviewRun && !reviewDiscussionId) return failure('review_record_unavailable');
+    const round = reviewRun?.kind === 'new_round' && binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+        ? ReviewNewRoundInputV1Schema.safeParse(input) : undefined;
+    const detachedReviewRound = round?.success && 'target' in round.data && round.data.target.kind === 'detached' ? round.data : undefined;
+    let roundStart: { contentRoot: Uint8Array; selection: NonNullable<ReturnType<typeof readReviewRoundStartSelectionV1>> } | undefined;
+    if (detachedReviewRound && receivingMachineId && custody?.accessClass === 'full' && binding.target.kind === 'machine'
+        && params.authority === 'present_user' && !params.pluginInvocation && !params.invocation?.reviewedParent
+        && !params.reviewedChild && !params.managedContinuation && !params.workflowPlacement) {
+        try {
+            const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
+            if (!contentRoot) return failure('requester_account_material_unavailable');
+            const selection = readReviewRoundStartSelectionV1(contentRoot,
+                { ...binding, installationId: custody.installationId, runId: detachedReviewRound.runId },
+                params.reviewNewRoundChoicesReceipt, detachedReviewRound.reviewer);
+            if (!selection) return { ...failure('requester_agent_credential_isolation_unavailable'),
+                error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false };
+            if (retainedRunStart) {
+                roundStart = { contentRoot, selection };
+            } else {
+                const prepared = await prepareBorrowedReviewRoundModelV1(selection,
+                    start => startPools.selectBorrowedModel(start, receivingMachineId));
+                if (prepared.requestReviewer) {
+                    input = projectNativeJsonValueForTransport({ ...readRecord(input), reviewer: prepared.requestReviewer });
+                }
+                preparedRunDefaults = prepared.defaultsByAgentTargetKey;
+                roundStart = { contentRoot, selection: prepared.selection };
+            }
+        } catch (error) {
+            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+            return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+        }
+    }
     const selection = params.invocation?.selectedActionInput;
     if (selection) {
         const projected = projectPrivateMountedDatabaseReadInputV1(input);
@@ -2341,7 +2372,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainGuestBackgroundStart
             ? { providers: plainDetachedProviderSignIns.providers } : plainDetachedProviderSignIns } : {}),
         ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}) });
-    const keepStartPools = foreignRunStart || borrowedReviewModel;
+    const keepStartPools = foreignRunStart || borrowedReviewModel || Boolean(roundStart);
     if (params.sentRequest && !retainedRoot && !resent && (sealed.v === 2 || keepStartPools)) {
         const requestKey = codecMaterial ?? transportMaterial;
         params.sentRequest.sent = { binding, input, envelope: sealed, ...(requestKey ? { requestKey } : {}),
@@ -2586,21 +2617,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         reviewRunKey = key;
                     }
                     // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
-                    const round = binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
-                        ? ReviewNewRoundInputV1Schema.safeParse(params.input) : undefined;
-                    if (round?.success && 'target' in round.data && round.data.target.kind === 'detached'
-                        && installationRecipient.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
-                        const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
-                        if (!contentRoot) return failure('requester_account_material_unavailable');
-                        const selected = readReviewRoundStartSelectionV1(contentRoot, { ...root, runId: round.data.runId },
-                            params.reviewNewRoundChoicesReceipt, round.data.reviewer);
-                        if (!selected) return { ...failure('requester_agent_credential_isolation_unavailable'),
-                            error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false };
-                        const { reviewer, start, input: startInput } = selected;
-                        const { readReviewRunnerSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                        runSignIns = await readReviewRunnerSignInsInContext(account, reviewer,
-                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
-                        if (!runSignIns) return { ...failure('requester_account_material_unavailable'), effectAttempted: false };
+                    if (detachedReviewRound && installationRecipient.accessClass === 'full'
+                        && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
+                        if (!roundStart) return failure('requester_account_material_unavailable');
+                        const { contentRoot, selection: { reviewer, start, input: startInput } } = roundStart;
+                        const { readReviewRunSignIns } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                        runSignIns = await readReviewRunSignIns(account, startInput,
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal,
+                            startPools.readPoolMember, preparedRunDefaults);
                         roundRoles = await readReviewerRoles();
                         const { content, omissions } = await prepareRestrictedRunStartContentV1(startInput, root.machineId,
                             createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));

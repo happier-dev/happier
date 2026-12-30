@@ -5032,7 +5032,8 @@ describe('captured Account Action response decoding', () => {
         }
     }
 
-    it('lends only the guest-chosen reviewer sign-in and asks when there is no usable receipt', async () => {
+    it.each(['personal reviewer sign-in', 'shared pool in a changed reviewer'] as const)(
+    'prepares a detached Review round with a %s', async variant => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
@@ -5202,9 +5203,11 @@ describe('captured Account Action response decoding', () => {
             return { body: {} };
         } });
         const { takeNamedReviewV1 } = await import('@happier-dev/protocol/reviews/reviewRoundBindingV1');
-        const launchRound = (runId: string, reviewChoicesReceipt?: string) =>
+        const changedReviewerSelection = { ...chosenReviewer, connectedServices: ownCodexPool('pool') };
+        const launchRound = (runId: string, reviewChoicesReceipt?: string, reviewer?: typeof changedReviewerSelection) =>
             executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
-                ...takeNamedReviewV1(actionId, { target: { kind: 'detached' }, runId, continuedReviewId: discussionId }),
+                ...takeNamedReviewV1(actionId, { target: { kind: 'detached' }, runId, continuedReviewId: discussionId,
+                    ...(reviewer ? { reviewer } : {}) }),
                 reviewNewRoundChoicesReceipt: reviewChoicesReceipt,
                 authority: 'present_user', machineCustody: { ...custody, accessClass: 'full' } });
         for (const [runId, receipt] of [[hostHeader.runId, undefined], ['another-run', hostHeader.reviewChoicesReceipt]] as const) {
@@ -5213,12 +5216,19 @@ describe('captured Account Action response decoding', () => {
             });
         }
         expect(carried).not.toHaveBeenCalled();
-        await launchRound(hostHeader.runId, hostHeader.reviewChoicesReceipt);
+        const borrowed = variant === 'shared pool in a changed reviewer'
+            ? answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' })
+            : undefined;
+        const expectedReviewer = borrowed ? {
+            kind: chosenReviewer.kind, engineId: chosenReviewer.engineId, runnerAgentTarget: chosenReviewer.runnerAgentTarget,
+            connectedServices: null, teamCredentialModel: borrowed, modelId: borrowed.modelId,
+        } : chosenReviewer;
+        await launchRound(hostHeader.runId, hostHeader.reviewChoicesReceipt, borrowed ? changedReviewerSelection : undefined);
         expect(homes.requestsFor(authorizationPath).at(-1)?.input).toMatchObject({ reviewNewRoundId: discussionId });
         expect(carried.mock.calls).toEqual([[{
-            input: { runId: hostHeader.runId, target: { kind: 'detached' } },
+            input: { runId: hostHeader.runId, target: { kind: 'detached' }, ...(borrowed ? { reviewer: expectedReviewer } : {}) },
             discussionId, overrides: expect.objectContaining({ status: 'ready' }),
-            accounts: ['own-account'], receipt: expect.any(String),
+            accounts: borrowed ? [] : ['own-account'], receipt: expect.any(String),
             startContent: expect.objectContaining({ kind: 'direct', content: expect.objectContaining({
                 project: { directory, grant: { rows: expect.objectContaining({ workspaceRefs: [before] }) } },
             }) }),
@@ -5231,7 +5241,7 @@ describe('captured Account Action response decoding', () => {
         const receipt = carried.mock.calls[0]?.[0].receipt;
         expect(openRunStartChoicesReceiptV1(currentRoot, { ...root, installationId, runId: hostHeader.runId }, receipt)).toBeNull();
         expect(openRunStartChoicesReceiptV1(currentRoot, { ...root, installationId,
-            runId: deriveExecutionRunIdFromActionRequestId(root.requestId) }, receipt)).toEqual([{ reviewer: chosenReviewer, start: { cwd: directory } }]);
+            runId: deriveExecutionRunIdFromActionRequestId(root.requestId) }, receipt)).toEqual([{ reviewer: expectedReviewer, start: { cwd: directory } }]);
         if (!roundAuthorization) throw new Error('Expected the App’s admitted encrypted round');
         await expect(readGuestRoundRolesOnComputer({ authorization: roundAuthorization, installationPrivateKey,
             currentness: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials) }))
