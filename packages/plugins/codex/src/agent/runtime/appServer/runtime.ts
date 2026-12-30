@@ -420,7 +420,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   backgroundTask?: AgentSessionOpenRequest['backgroundTask'];
   codeModePreference?: CodexCodeModePreference;
   resolveCurrentPolicy?: () => CodexAppServerPolicy | null;
-  observeGoal?: (payload: Readonly<{ kind: 'present'; goal: Readonly<Record<string, unknown>> }> | Readonly<{ kind: 'absent' }>) => void | Promise<void>;
+  observeGoal?: (payload: CodexGoalPayload) => void | Promise<void>;
   observePlan?: (entries: readonly SessionTaskSnapshotEntry[]) => Promise<void>;
   goalProjection?: CodexGoalProjection;
 }>;
