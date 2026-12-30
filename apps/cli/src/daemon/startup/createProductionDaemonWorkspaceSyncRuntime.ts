@@ -2390,9 +2390,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         ? (signal?: AbortSignal) => refreshRows({ credentials: requesterRows.credentials,
           sessionCustody: requesterRows.accountRowsCustody, serverId: semanticServerId, ...(signal ? { signal } : {}) })
         : refreshInstalledProjectRows;
-    const baseMutate = createProjectAccountSnapshotMutation(retirementRows ?? (requester
-      ? { credentials: requester.credentials, sessionCustody: requester.accountRowsCustody, serverId: semanticServerId }
-      : { credentials: input.credentials, serverId: localProfileId, publication: 'installed' }));
+    const mutationRows: ProjectAccountRowsInput | undefined = retirementRows ?? (requester
+      ? requester.credentials && { credentials: requester.credentials, sessionCustody: requester.accountRowsCustody, serverId: semanticServerId }
+      : { credentials: input.credentials, serverId: localProfileId, publication: 'installed' });
+    const baseMutate = mutationRows
+      ? createProjectAccountSnapshotMutation(mutationRows)
+      : async () => { throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable'); };
     const releaseTarget = async (
       relationship: WorkspaceSyncRelationshipV1, reason: 'abort' | 'relationship_committed',
       holder: RetainedWorkspaceSyncPrivateExecution | undefined = retained, requesterTarget?: WorkspaceSyncRequesterTarget,

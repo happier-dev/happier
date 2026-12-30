@@ -775,7 +775,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const admittedRequester = params.context.admittedReplayRequester ?? callingRunRequester;
       const authorizationRequester = usesAttachedAgentDefault ? admittedRequester : callingRunRequester;
       const attachedRequesterAuthorization = sessionId === null || invocation?.appliedSessionSelection ? undefined : params.context.attachedRequesterAuthorization
-        ?? (authorizationRequester ? authorizationRequester.executionAuthorization
+        ?? (authorizationRequester ? (authorizationRequester === callingRunRequester ? callingRunRequester?.executionAuthorization : undefined)
           : actionOptions?.externalActionExecutionAuthorization ?? (usesAttachedAgentDefault ? caller?.callerInputAuthorization : undefined));
       const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
       const claimedWorkflow = readClaimedWorkflowWorkProof(caller);

@@ -268,6 +268,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       && binding.machineId === params.machineActionDirectTargetTransport?.machineId
       && binding.installationId === params.externalActionMachineInstallationId
       && isAdmittedReviewStartBindingV1(binding)) return { authorization, requesterHttpProjection };
+    return undefined;
   };
 
   const readAdmittedAttachedReview = (sessionId: string, method: string, request: unknown,

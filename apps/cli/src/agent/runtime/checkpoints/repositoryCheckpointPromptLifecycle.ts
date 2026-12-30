@@ -240,6 +240,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         for (const entry of bindingsByMessageId) {
             if (entry[1].turnId === turnId) return entry;
         }
+        return undefined;
     }
 
     function resolveAttributionScope(binding: ActiveCheckpointBinding, asOfMs?: number): RepositoryCheckpointAttributionScope {

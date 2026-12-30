@@ -6513,13 +6513,14 @@ export class ApiMachineClient {
             // exact logical child route at the receiving installed controller.
             ({ content } = await sealToDestination(destination, routing, destination.recipient));
         } else {
+            if (!credentials) throw unavailable();
             const options = input.signal ? { signal: input.signal } : undefined;
             const parent = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, async () => {
                 if (this.lifecycleDependencies.readWorkspaceSyncParentMachine) {
-                    return this.lifecycleDependencies.readWorkspaceSyncParentMachine(input.credentials, input.machineId, options);
+                    return this.lifecycleDependencies.readWorkspaceSyncParentMachine(credentials, input.machineId, options);
                 }
                 const { ApiClient } = await import('./api');
-                return (await ApiClient.create(input.credentials)).getMachine(input.machineId, options);
+                return (await ApiClient.create(credentials)).getMachine(input.machineId, options);
             });
             if (!parent || this.socket !== socket || !socket.connected
                 || this.projectionSchedulingClosed) throw unavailable();

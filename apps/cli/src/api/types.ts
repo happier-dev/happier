@@ -691,7 +691,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'replaySeedV1' | 'moveRecapV1'>
   & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1' | 'cloudStopAcceptedTurnId' | 'tellLeadWhenQuietAfterMs'>
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'forkV1'>
-  & Pick<SessionOwnerCompatibilityViewV1, 'actionConfirmationsV1'> & {
+  & Pick<SessionOwnerCompatibilityViewV1, 'actionConfirmationsV1' | 'agentPresentation'> & {
   path: string,
   host: string,
   version?: string,

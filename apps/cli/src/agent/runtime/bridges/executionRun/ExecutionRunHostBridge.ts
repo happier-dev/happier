@@ -4408,7 +4408,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     } else if (startCaller?.heldStartEnvironment) {
       environments = [startCaller.heldStartEnvironment];
     }
-    const broughtEnvironment = startCaller?.heldCrewStart?.environment ?? selectRunStartEnvironmentV1(environments, {
+    const broughtEnvironment: RunStartEnvironmentV1 | undefined = startCaller?.heldCrewStart?.environment ?? selectRunStartEnvironmentV1(environments, {
       profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,
     });
     const broughtPreset = broughtEnvironment?.launchProfile ?? workflowPreset;
