@@ -334,7 +334,8 @@ describe('maximum encoded value derivation', () => {
         // Its allocation follows the current shared result schemas; retained
         // configured-instance fields keep their separate storage bound.
         expect(derivedMaxima).toEqual({
-            getInput: 82_474,
+            // 9882f1dcdff adds the optional summaryOnly field (19 encoded bytes).
+            getInput: 82_493,
             prepareReviewWorkspaceInput: 90_507,
             administrationInput: 62_149,
         });
