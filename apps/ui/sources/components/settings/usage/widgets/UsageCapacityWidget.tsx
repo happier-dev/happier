@@ -65,6 +65,7 @@ import {
   readUsagePoolAccount, readUsagePoolExhaustion, readUsagePoolMembers, UsagePoolHead, UsagePoolQueue, UsagePoolSteps,
   type UsagePoolExhaustion,
 } from './plans/UsagePoolOrder';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatConnectedServiceQuotaAllowance } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
@@ -490,7 +491,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const shownReset = tightest?.window.resetAtMs ?? null;
   // A used-up allowance always answers "until when", also when the provider gave no time.
   const heroReset = shownReset !== null ? shownReset <= nowMs ? t('usage.board.plans.resetPassed')
-    : t('usage.board.plans.capacityResets', { time: formatMoment(shownReset, nowMs) })
+    : formatLimitReset(shownReset, nowMs)
     : heroPercent === 0 ? t('usage.board.plans.resetNotGiven') : null;
   // Beside other widgets one line under the meter says the rest: the reset (or, when every reading is old, only how old
   // it is: a reset read days ago is the hover's detail), then the other accounts (82D Limits: one line, not three).
@@ -959,7 +960,7 @@ function LimitsAccountRows(props: Readonly<{
         </>;
         return <View key={account.key} testID={`${props.instanceTestID}.account.${account.accountId}`} role="listitem" accessible
           accessibilityLabel={[name.title, remaining == null ? left : t('usage.board.plans.cellLeft', { percent: left }),
-            passed || notGiven ? resetAt : resetAt && t('usage.board.plans.capacityResets', { time: resetAt })]
+            passed || notGiven ? resetAt : resetAtMs === null ? resetAt : formatLimitReset(resetAtMs, props.nowMs)]
             .filter(Boolean).join(' · ')}
           style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: LIMITS_ROW_INSET_PX }
             : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: LIMITS_ROW_INSET_PX }}>

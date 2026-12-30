@@ -12,7 +12,7 @@ import {
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 
 import { readSessionAgentLabel, useSessionContextUsageFacts } from '../summary/useSessionSummaryModel';
 
@@ -91,7 +91,7 @@ export function UsageGlance(
                 } : {})}
                 detail={
                   expiredAsOf !== undefined && resetAt != null
-                    ? `${gauge.valueLabel} · ${t('usage.board.plans.capacityResets', { time: formatMoment(resetAt, Date.now()) })}`
+                    ? `${gauge.valueLabel} · ${formatLimitReset(resetAt, Date.now())}`
                     : gauge.resetLabel && gauge.tone !== 'neutral'
                       ? `${gauge.valueLabel} · ${gauge.resetLabel}`
                       : gauge.remainingPct === 0 && !gauge.resetLabel

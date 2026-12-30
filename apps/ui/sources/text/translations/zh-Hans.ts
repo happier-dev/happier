@@ -19655,6 +19655,7 @@ settingsSession: {
             limitsMoreAboveHalf: ({ count }: { count: number }) => `另有 ${count} 个，都在一半以上`,
             limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `另有 ${count} 个，最低 ${percent}`,
             capacityResets: ({ time }: { time: string | number }) => `${time} 重置`,
+            resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => [day, time ?? date].filter(Boolean).join(' '),
             capacityAccounts: ({ count }: { count: string | number }) => `已读取 ${count} 个账号`,
             capacityReading: ({ count }: { count: string | number }) => `正在读取 ${count} 个账号…`,
             capacityNotRead: ({ count }: { count: string | number }) => `${count} 个账号尚未读取`,

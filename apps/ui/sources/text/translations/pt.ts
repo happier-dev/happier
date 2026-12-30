@@ -20105,6 +20105,7 @@ settingsSession: {
             limitsMoreAboveHalf: ({ count }: { count: number }) => `${count} mais, todas acima da metade`,
             limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `${count} mais, a mais baixa com ${percent}`,
             capacityResets: ({ time }: { time: string | number }) => `renova ${time}`,
+            resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => date ? `em ${date}` : `${day ? `${day} ` : ''}às ${time}`,
             capacityAccounts: ({ count }: { count: string | number }) => `${count} contas lidas`,
             capacityReading: ({ count }: { count: string | number }) => `Lendo ${count} contas…`,
             capacityNotRead: ({ count }: { count: string | number }) => `${count} contas ainda não lidas`,

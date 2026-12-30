@@ -126,7 +126,7 @@ import type { PendingMessageWithdrawRecoveryResult } from '@/components/sessions
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { doesUsageLimitWaitHoldMessagesV1, isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 import { shallow } from 'zustand/shallow';
 import { readPendingStartupDiagnosticLocalId } from './pendingMessageVisualState';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
@@ -890,7 +890,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             // The Session's limit, in the words and with the reset its card has.
             : visualState.queuedReason === 'waiting_for_quota_reset'
                 ? [t('session.usageLimitRecovery.banner.waitingTitle'), usageLimitWait?.resetAtMs == null ? null
-                    : t('usage.board.plans.capacityResets', { time: formatMoment(usageLimitWait.resetAtMs, Date.now()) })]
+                    : formatLimitReset(usageLimitWait.resetAtMs, Date.now())]
                     .filter(Boolean).join(' · ')
             : visualState.queuedReason === 'steer_unavailable_waiting_for_turn'
                 ? t('session.pendingMessages.queuedReasons.steerUnavailableWaitingForTurn')

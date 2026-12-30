@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER } from '@/components/settings/connectedServices/account/accountBlockFormatters';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatResetCountdown, readResetCountdownWakeAtMs } from '@/sync/domains/connectedServices/formatResetCountdown';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 const ALWAYS_FOCUSED = Object.freeze({ get: () => true, subscribe: () => () => {} });
@@ -96,7 +97,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         : t('session.usageLimitRecovery.banner.accountReached', { account: accountLabel });
     const accountLine = [accountCopy,
         resetAtMs === undefined || resetElapsed ? null : resetAtMs === null ? (quotaDuration === null ? t('usage.board.plans.resetNotGiven') : null)
-            : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, nowMs) })]
+            : formatLimitReset(resetAtMs, nowMs)]
         .filter(Boolean).join(' · ');
     const body = [localizedCause !== props.title ? localizedCause : null,
         // Without an account the reset starts the line, so it starts with a capital.

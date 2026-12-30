@@ -19885,6 +19885,7 @@ settingsSession: {
             limitsMoreAboveHalf: ({ count }: { count: number }) => `${count} de plus, tous au-dessus de la moitié`,
             limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `${count} de plus, le plus bas à ${percent}`,
             capacityResets: ({ time }: { time: string | number }) => `réinitialisé ${time}`,
+            resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => date ? `le ${date}` : `${day ? `${day} ` : ''}à ${time}`,
             capacityAccounts: ({ count }: { count: string | number }) => `${count} comptes lus`,
             capacityReading: ({ count }: { count: string | number }) => `Lecture de ${count} comptes…`,
             capacityNotRead: ({ count }: { count: string | number }) => `${count} comptes pas encore lus`,

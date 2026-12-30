@@ -20003,6 +20003,7 @@ settingsSession: {
             limitsMoreAboveHalf: ({ count }: { count: number }) => `${count} más, todas por encima de la mitad`,
             limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `${count} más, la más baja con ${percent}`,
             capacityResets: ({ time }: { time: string | number }) => `se restablece ${time}`,
+            resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => date ? `el ${date}` : `${day ? `el ${day} ` : ''}a las ${time}`,
             capacityAccounts: ({ count }: { count: string | number }) => `${count} cuentas leídas`,
             capacityReading: ({ count }: { count: string | number }) => `Leyendo ${count} cuentas…`,
             capacityNotRead: ({ count }: { count: string | number }) => `${count} cuentas sin leer todavía`,

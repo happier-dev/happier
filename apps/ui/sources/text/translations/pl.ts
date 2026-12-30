@@ -20384,6 +20384,7 @@ settingsSession: {
       limitsMoreAboveHalf: ({ count }: { count: number }) => `${count} więcej, wszystkie powyżej połowy`,
       limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `${count} więcej, najniższe: ${percent}`,
       capacityResets: ({ time }: { time: string | number }) => `odnowienie ${time}`,
+      resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => date ?? `${day ? `${day} ` : ''}o ${time}`,
       capacityAccounts: ({ count }: { count: string | number }) => `Odczytane konta: ${count}`,
       capacityReading: ({ count }: { count: string | number }) => `Odczytywanie kont: ${count}…`,
       capacityNotRead: ({ count }: { count: string | number }) => `Konta jeszcze nieodczytane: ${count}`,

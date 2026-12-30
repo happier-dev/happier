@@ -20290,6 +20290,7 @@ settingsSession: {
             limitsMoreAboveHalf: ({ count }: { count: number }) => `ほか ${count} 件、すべて半分以上`,
             limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `ほか ${count} 件、最少は ${percent}`,
             capacityResets: ({ time }: { time: string | number }) => `${time}にリセット`,
+            resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => [day, time ?? date].filter(Boolean).join(' '),
             capacityAccounts: ({ count }: { count: string | number }) => `${count} 件のアカウントを読み込み済み`,
             capacityReading: ({ count }: { count: string | number }) => `${count} 件のアカウントを読み込み中…`,
             capacityNotRead: ({ count }: { count: string | number }) => `${count} 件のアカウントは未読込`,

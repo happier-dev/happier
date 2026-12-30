@@ -19948,6 +19948,7 @@ settingsSession: {
             limitsMoreAboveHalf: ({ count }: { count: number }) => `Ещё ${count}, у всех больше половины`,
             limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `Ещё ${count}, меньше всего: ${percent}`,
             capacityResets: ({ time }: { time: string | number }) => `сброс ${time}`,
+            resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => date ?? `${day ? `${day} ` : ''}в ${time}`,
             capacityAccounts: ({ count }: { count: string | number }) => `прочитано аккаунтов: ${count}`,
             capacityReading: ({ count }: { count: string | number }) => `Чтение аккаунтов: ${count}…`,
             capacityNotRead: ({ count }: { count: string | number }) => `Ещё не прочитано аккаунтов: ${count}`,

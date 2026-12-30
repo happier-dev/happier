@@ -45,7 +45,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
-import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 import { nowServerMs } from '@/sync/runtime/time';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -1232,7 +1232,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recovery: issue?.usageLimit?.connectedService ? t('session.usageLimitRecovery.actions.switchAccountNow') : null,
         reset: resetAtMs !== null && resetNowMs !== null && !hasSessionUsageLimitResetElapsed(resetAtMs, resetNowMs)
             && Number.isFinite(new Date(resetAtMs).getTime())
-            ? t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, resetNowMs) })
+            ? formatLimitReset(resetAtMs, resetNowMs)
             : null,
     };
 }

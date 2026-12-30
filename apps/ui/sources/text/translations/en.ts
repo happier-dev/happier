@@ -22472,6 +22472,8 @@ const enUsage = {
       limitsMoreAboveHalf: ({ count }: { count: number }) => `${count} more, all above half`,
       limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `${count} more, the lowest ${percent}`,
       capacityResets: ({ time }: { time: string | number }) => `resets ${time}`,
+      /** When a limit resets, inside `capacityResets`: a clock time, a near day with its time, or a date alone. */
+      resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => [day, time ?? date].filter(Boolean).join(' '),
       capacityAccounts: ({ count }: { count: string | number }) => `${count} ${Number(count) === 1 ? 'account' : 'accounts'} read`,
       capacityReading: ({ count }: { count: string | number }) => `Reading ${count} ${Number(count) === 1 ? 'account' : 'accounts'}…`,
       capacityNotRead: ({ count }: { count: string | number }) => `${count} ${Number(count) === 1 ? 'account' : 'accounts'} not read yet`,

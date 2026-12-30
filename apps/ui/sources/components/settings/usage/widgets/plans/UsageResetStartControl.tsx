@@ -23,7 +23,7 @@ import {
 import type { UsagePlanAccountName } from './useUsagePlans';
 import { useUsagePlanAction } from './UsagePlanActions';
 import { UsagePlanSectionHead, usePlanText } from './UsagePlanParts';
-import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 
 type ResetOption = Readonly<{
   id: string;
@@ -62,7 +62,7 @@ function useResetOptions({ accounts, nameOf, nowMs }: ResetStartSectionProps) {
         options.push({
           id: window.key,
           title: `${nameOf(account).title} · ${window.label}`,
-          subtitle: t('usage.board.plans.capacityResets', { time: formatMoment(window.resetAtMs, nowMs) }),
+          subtitle: formatLimitReset(window.resetAtMs, nowMs),
           reset: binding.reset,
         });
       }

@@ -20185,6 +20185,7 @@ settingsSession: {
             limitsMoreAboveHalf: ({ count }: { count: number }) => `${count} weitere, alle über der Hälfte`,
             limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `${count} weitere, am wenigsten: ${percent}`,
             capacityResets: ({ time }: { time: string | number }) => `wird ${time} zurückgesetzt`,
+            resetMoment: ({ time, day, date }: { time?: string; day?: string; date?: string }) => date ? `am ${date}` : `${day ? `${day} ` : ''}um ${time}`,
             capacityAccounts: ({ count }: { count: string | number }) => `${count} Konten gelesen`,
             capacityReading: ({ count }: { count: string | number }) => `${count} Konten werden gelesen…`,
             capacityNotRead: ({ count }: { count: string | number }) => `${count} Konten noch nicht gelesen`,

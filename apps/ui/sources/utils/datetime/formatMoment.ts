@@ -16,8 +16,8 @@ export function formatExactChartTime(atMs: number, locale?: Intl.LocalesArgument
   return formatWithCachedDateTimeFormatter(atMs, locale, EXACT_TIMESTAMP_OPTIONS);
 }
 
-/** A moment near now in the app's language: today's clock time, a nearby weekday and time, else its calendar date. */
-export function formatMoment(atMs: number, nowMs: number): string {
+/** What a moment near now is said with: today's clock time, a nearby weekday and time, else its calendar date. */
+export function readMomentParts(atMs: number, nowMs: number): Readonly<{ time?: string; day?: string; date?: string }> {
   const when = new Date(atMs);
   const now = new Date(nowMs);
   // The language's own short clock ("7:27 PM", "07:27"): a padded hour is a convention of some languages only.
@@ -25,14 +25,20 @@ export function formatMoment(atMs: number, nowMs: number): string {
   if (when.getFullYear() === now.getFullYear()
     && when.getMonth() === now.getMonth()
     && when.getDate() === now.getDate())
-    return time;
+    return { time };
   if (Math.abs(atMs - nowMs) < 6 * DAY_MS)
-    return `${formatWithCachedDateTimeFormatter(when, undefined, { weekday: 'short' })} ${time}`;
-  return formatWithCachedDateTimeFormatter(when, undefined, {
+    return { time, day: formatWithCachedDateTimeFormatter(when, undefined, { weekday: 'short' }) };
+  return { date: formatWithCachedDateTimeFormatter(when, undefined, {
     day: 'numeric',
     month: 'short',
     ...(when.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
-  });
+  }) };
+}
+
+/** A moment near now in the app's language, on its own ("Fri 7:27 PM"). */
+export function formatMoment(atMs: number, nowMs: number): string {
+  const { time, day, date } = readMomentParts(atMs, nowMs);
+  return date ?? (day ? `${day} ${time}` : time!);
 }
 
 function sameDay(a: number, b: number): boolean {

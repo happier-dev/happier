@@ -69,6 +69,7 @@ import {
 } from './plans/UsagePlanParts';
 import { readUsagePersonalPaceTarget, selectUsageWindowsAboveTarget } from './plans/usagePacingTarget';
 import { UsageDailyQuotaHistory } from './plans/UsageDailyQuotaHistory';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatWithCachedDateTimeFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
@@ -369,13 +370,13 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     figure: formatMoment(runOutAt, projectionNowMs),
     unit: t('usage.board.plans.projectionRunsOutLabel'),
     sentence: joinUsageCaption(depleting.name.title, depleting.window.label, depleting.window.resetAtMs === null
-      ? null : t('usage.board.plans.capacityResets', { time: formatMoment(depleting.window.resetAtMs, projectionNowMs) })) || undefined,
+      ? null : formatLimitReset(depleting.window.resetAtMs, projectionNowMs)) || undefined,
     tone: 'danger',
   } : focus && focusName && forecast?.kind === 'at_reset' ? {
     figure: `~${formatPlanPercent(focus.window.pace!.projectedRemainingFraction)}`,
     unit: t('usage.board.plans.projectionLeftUnit'),
     sentence: joinUsageCaption(focusName.title, focus.window.label, focus.window.resetAtMs === null
-      ? null : t('usage.board.plans.capacityResets', { time: formatMoment(focus.window.resetAtMs, projectionNowMs) })) || undefined,
+      ? null : formatLimitReset(focus.window.resetAtMs, projectionNowMs)) || undefined,
   } : null);
   if (accounts.length === 0) {
     return (
@@ -686,7 +687,7 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
     range ?? t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
     pace.qualification === 'estimated' ? t('usage.board.plans.projectionProviderEstimate') : null,
     props.window.resetAtMs !== null && !props.statedAbove
-      ? t('usage.board.plans.capacityResets', { time: formatMoment(props.window.resetAtMs, props.nowMs) })
+      ? formatLimitReset(props.window.resetAtMs, props.nowMs)
       : null,
   ].filter(Boolean).join(' · ');
   const basis = basisOf(props.range);

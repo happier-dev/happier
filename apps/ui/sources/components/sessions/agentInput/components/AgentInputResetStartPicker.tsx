@@ -12,7 +12,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useUsagePlans } from '@/components/settings/usage/widgets/plans/useUsagePlans';
 import { resolveUsageResetStartBinding } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { t } from '@/text';
-import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatLimitReset } from '@/utils/datetime/formatLimitReset';
 
 type Props = Readonly<{
     sessionId: string;
@@ -53,9 +53,7 @@ function ResetStartOptions(props: Props & Readonly<{
         const name = plans.nameOf(account);
         return [{ id: window.key, testID: `agent-input-reset-start-option.${window.key}`,
             label: `${name.primaryLabel ?? name.title} · ${window.label}`,
-            subtitle: [name.qualifier, t('usage.board.plans.capacityResets', {
-                time: formatMoment(window.resetAtMs, plans.nowMs),
-            })].filter(Boolean).join(' · '),
+            subtitle: [name.qualifier, formatLimitReset(window.resetAtMs, plans.nowMs)].filter(Boolean).join(' · '),
             onPress: () => {
                 // Selection can outlive its displayed reading; only the shared admission owner decides.
                 const current = resolveUsageResetStartBinding(account, window.meterId, Date.now());
