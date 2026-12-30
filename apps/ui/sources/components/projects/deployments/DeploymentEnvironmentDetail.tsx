@@ -1002,7 +1002,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         })
       : null;
     const deployAction = props.deploy;
-    const deploy: typeof props.deploy = deployAction ? async (...args) => {
+    const deploy = deployAction ? async (...args: Parameters<typeof deployAction>) => {
       const [input] = args;
       // Unsaved Compose and Variables edits are part of what the person deploys: a save that is refused or waits stops here.
       if (environmentEditing && definitionDocument.changed && detail.content?.definition.kind === 'stored') {

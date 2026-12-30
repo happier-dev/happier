@@ -5406,7 +5406,7 @@ describe('Project deployments page', () => {
     // The page already holds the opened content; only a Save reads these back.
     const account = options.encrypted ? null : await captureLazyActionAccountContext(serverId);
     if (account) try {
-      await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+      await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
         header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
       await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
         header: { kind: 'deployment-target-link.v1', title: 'Vercel App' }, body: JSON.stringify(provider) });
