@@ -20,7 +20,7 @@ import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1, pr
 
 import { readActionOutputDiagnostic, invalidActionOutputFailure } from './actionFailureDiagnostic.js';
 import type { ActionOutputDiagnostic } from './actionFailureDiagnostic.js';
-import { readCarriedActionFailureCause } from './normalizeActionExecutorThrownError.js';
+import { readCarriedActionFailureCause } from './carriedActionFailureCause.js';
 export { normalizeActionExecutorThrownError } from './normalizeActionExecutorThrownError.js';
 export { readActionOutputDiagnostic, invalidActionOutputFailure, withActionFailureDiagnostic, carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 export type { ActionOutputDiagnostic, ActionFailureDiagnosticInput } from './actionFailureDiagnostic.js';

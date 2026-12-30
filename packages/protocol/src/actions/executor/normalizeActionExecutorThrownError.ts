@@ -1,7 +1,7 @@
 import { isRpcError } from '../../rpc/errors.js';
 import { readFiniteCommandFailureDetailsV1 } from '../operations/finiteCommandFailureV1.js';
-import { isPluginError } from '../../plugins/errors.js';
-import { readPluginActionError, readPluginActionFailureAuthorPayload } from '../../plugins/actions/invocation.js';
+import { readPluginActionError } from '../../plugins/actions/handlerFailure.js';
+import { readPluginActionFailureAuthorPayload } from '../../plugins/actions/failureAuthorPayload.js';
 import { ApprovalRequestConflict, ApprovalRequestInvalid } from '../../approvals/creationErrors.js';
 import { RegistryFetchErrorV1, RegistrySourceStatusV1Schema } from '../../registries/registryListV1.js';
 import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registryRpcV1.js';
@@ -17,7 +17,7 @@ import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvision
 import { ActionCatalogUnavailableError } from '../actionCatalogFailure.js';
 import { readRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { readSshCommandFailure, readRemoteEnrollmentCommandFailure, readHomeAuthorityMismatchFailure } from '../../ssh/commandFailure.js';
-import { ActionOperationFailureV1Schema, ManagedAgentStartFailureDetailsV1Schema, ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema, ManagedGuestHomeFailureDetailsV1Schema } from '../operations/v1.js';
+import { ActionOperationErrorCodeV1Schema, ManagedAgentStartFailureDetailsV1Schema, ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema, ManagedGuestHomeFailureDetailsV1Schema, ManagedMachineFailureDetailsV1Schema, managedMachineFailureDetailsMatchCodeV1 } from '../operations/managedMachineFailureV1.js';
 import { SessionListUnavailableQueryV1Schema } from '../../sessions/listing/query.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, readActionFailureCauseV1,
@@ -26,20 +26,8 @@ import { redactBugReportSensitiveText } from '../../bugs/reports/redaction.js';
 import { ExternalActionAuthorizationRefusalPhaseSchema, HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '../externalActionAuthorizationRefusalPhase.js';
 import { carryActionFailureDiagnostic, withActionFailureCauseDiagnostic } from './actionFailureDiagnostic.js';
 
-/** Read the existing typed carrier, including old daemons' actionException details. */
-export function readCarriedActionFailureCause(error: unknown): ActionFailureCauseV1 | undefined {
-  try {
-    const record: Readonly<Record<string, unknown>> = isPluginError(error) ? error.data : readRecord(error);
-    if (record.failureCause !== undefined) return projectActionFailureCauseV1(record);
-    // Observed on the loaded 0.2 daemon: details carries the same closed cause
-    // with an actionException discriminator. No exception text enters this projection.
-    const { kind, ...legacyCause } = readRecord(record.details);
-    if (kind === 'actionException') {
-      return readActionFailureCauseV1(legacyCause);
-    }
-  } catch { /* A diagnostic carrier accessor cannot replace the original Action failure. */ }
-  return undefined;
-}
+import { readCarriedActionFailureCause } from './carriedActionFailureCause.js';
+export { readCarriedActionFailureCause } from './carriedActionFailureCause.js';
 
 export function normalizeActionExecutorThrownError(error: unknown, phase?: string, fallbackErrorCode: ActionExecuteFailure['errorCode'] = 'action_failed'): Readonly<{ errorCode: string; error: string; requestId?: string; details?: unknown; failureCause: ActionFailureCauseV1; effectAttempted?: boolean }> {
   // An adapter may retain a child's public failure as its standard Error cause.
@@ -184,15 +172,17 @@ function classifyActionExecutorThrownError(
   if (rawCodes[0] && (readRecord(rawDetails).kind === 'managedBootstrap' || readRecord(rawDetails).kind === 'managedService' || readRecord(rawDetails).kind === 'managedAgentIsolation'
     || ManagedGuestHomeFailureDetailsV1Schema.shape.kind.safeParse(readRecord(rawDetails).kind).success
     || ManagedAgentStartFailureDetailsV1Schema.shape.kind.safeParse(readRecord(rawDetails).kind).success)) {
-    const failure = ActionOperationFailureV1Schema.safeParse({ errorCode: rawCodes[0], error: rawCodes[0], details: rawDetails });
-    if (failure.success) {
-      const details = failure.data.details;
-      if (details && 'kind' in details && details.kind === 'managedService' && 'stderrTail' in details) {
-        return withClassifiedCause({ ...failure.data, details: { ...details, stderrTail: redactBugReportSensitiveText(details.stderrTail) } });
+    const code = ActionOperationErrorCodeV1Schema.safeParse(rawCodes[0]);
+    const managedDetails = ManagedMachineFailureDetailsV1Schema.safeParse(rawDetails);
+    if (code.success && managedDetails.success && managedMachineFailureDetailsMatchCodeV1(managedDetails.data, code.data)) {
+      const details = managedDetails.data;
+      if (details.kind === 'managedService' && 'stderrTail' in details) {
+        return withClassifiedCause({ errorCode: code.data, error: code.data, details: { ...details, stderrTail: redactBugReportSensitiveText(details.stderrTail) } });
       }
-      return withClassifiedCause(details && 'kind' in details && details.kind === 'managedAgentIsolation' && details.phase === 'machines.agentIsolation.set'
-        ? { ...failure.data, error: `Agent isolation requires a fresh review (reviewed metadata version ${details.expectedMetadataVersion}, current ${details.metadataVersion}). Review the Machine's Agent isolation settings before applying.` }
-        : failure.data);
+      return withClassifiedCause({ errorCode: code.data, details,
+        error: details.kind === 'managedAgentIsolation' && details.phase === 'machines.agentIsolation.set'
+          ? `Agent isolation requires a fresh review (reviewed metadata version ${details.expectedMetadataVersion}, current ${details.metadataVersion}). Review the Machine's Agent isolation settings before applying.`
+          : code.data });
     }
     if (rawCodes[0] === 'bootstrap_effect_unconfirmed' && readRecord(rawDetails).kind === 'managedBootstrap') {
       return withClassifiedCause({ errorCode: rawCodes[0], error: rawCodes[0] });

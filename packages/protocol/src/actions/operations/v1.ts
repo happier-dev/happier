@@ -1,6 +1,5 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { LocalServiceStartFailureDetailsV1Schema } from '../../local/services/launcher/v1.js';
-import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import { DeploymentReceiptSettlementFailureDetailsV1Schema, readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema } from '../../deployments/deploymentReceiptEventsV1.js';
 import { ActionActorV1Schema } from '../actionRequestAttributionV1.js';
@@ -47,7 +46,7 @@ import { ProjectCommandSourceV1Schema, ProjectPackageManagerVersionV1Schema } fr
 import { LocalServiceManagedServiceActionTargetV1Schema, ProjectServiceDeclarationRefV1Schema } from '../../local/services/actions/v1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
-import { ManagedResourceV1Schema, MachineProvisionerNativeCauseV1Schema, ManagedGuestHomeNetworkHintV1Schema } from '../../machines/managed/providerFactsV1.js';
+import { ManagedResourceV1Schema } from '../../machines/managed/providerFactsV1.js';
 import { MachineAdministratorUsernameV1Schema } from '../../machines/adminAccessV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationCredentialUseV1Schema, ActionFailureCauseV1Schema,
   ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, readActionFailureCauseV1,
@@ -56,12 +55,10 @@ import { WorkspaceExecutionConfigAddressV1Schema } from '../../workspaces/projec
 import { ActionOperationIdentifierV1Schema, ACTION_OPERATION_REQUEST_ID_MAX_LENGTH_V1 } from './identifierV1.js';
 import { ActionOperationProgressPhaseV1Schema } from './progressV1.js';
 import { FiniteCommandFailureDetailsV1Schema } from './finiteCommandFailureV1.js';
-import { MachineAgentIsolationReadyPreviewV1Schema, MachineAgentIsolationUnavailableStatusV1Schema, MachineAgentIsolationPolicyV1Schema,
-  MachineAgentIsolationSetResultV1Schema } from '../../machines/agentIsolationV1.js';
+import { MachineAgentIsolationReadyPreviewV1Schema, MachineAgentIsolationSetResultV1Schema } from '../../machines/agentIsolationV1.js';
 import { DeploymentTargetLinkProvisionedResultV1Schema, projectDeploymentTargetLinkFailureV1 } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '../../deployments/deploymentTemplateInstantiationV1.js';
 import { HomeAuthorityMismatchFailureDetailsV1Schema } from '../../ssh/homeAuthorityMismatch.js';
-import { GuestServiceFailureFactsV1Schema, HomeEnrollmentCarrierFailureV1Schema } from '../../ssh/commandFailure.js';
 import { OpenProjectRefusalV1Schema } from '../../projects/openProjectV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from '../../deployments/deploymentDomainFailureV1.js';
 import { MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityConfigureResultV1Schema } from '../../machines/reachability/actionsV1.js';
@@ -77,6 +74,23 @@ export { ActionOperationIdentifierV1Schema, ACTION_OPERATION_REQUEST_ID_MAX_LENG
 export { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from './methodsV1.js';
 export { ACTION_OPERATION_PROGRESS_PHASE_MAX_LENGTH_V1, ActionOperationProgressPhaseV1Schema } from './progressV1.js';
 export { FiniteCommandFailureDetailsV1Schema, type FiniteCommandFailureDetailsV1 } from './finiteCommandFailureV1.js';
+import { ActionOperationErrorCodeV1Schema, ManagedMachineFailureDetailsV1Schema, managedMachineFailureDetailsMatchCodeV1 } from './managedMachineFailureV1.js';
+export {
+  ManagedControllerRequestFailureDetailsV1Schema,
+  type ManagedControllerRequestFailureDetailsV1,
+  ManagedNativeFailureDetailsV1Schema,
+  type ManagedNativeFailureDetailsV1,
+  ManagedBootstrapFailureDetailsV1Schema,
+  type ManagedBootstrapFailureDetailsV1,
+  ManagedServiceFailureDetailsV1Schema,
+  type ManagedServiceFailureDetailsV1,
+  ManagedAgentIsolationFailureDetailsV1Schema,
+  type ManagedAgentIsolationFailureDetailsV1,
+  ManagedAgentStartFailureDetailsV1Schema,
+  ManagedGuestHomeFailureDetailsV1Schema,
+  ManagedMachineFailureDetailsV1Schema,
+  type ManagedMachineFailureDetailsV1,
+} from './managedMachineFailureV1.js';
 
 /** Existing operations that may hold their original Project setup invocation. */
 export function canRetainProjectSetupReviewV1(actionId: string): boolean {
@@ -99,7 +113,6 @@ export const ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1 = 'action-operation-up
 
 export const ACTION_OPERATION_PROGRESS_LABEL_MAX_LENGTH_V1 = 1_000;
 const ACTION_OPERATION_TITLE_MAX_LENGTH_V1 = 10_000;
-const ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1 = 200;
 const ACTION_OPERATION_ERROR_MAX_LENGTH_V1 = 10_000;
 
 
@@ -205,96 +218,6 @@ export const ActionOperationProgressV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type ActionOperationProgressV1 = Readonly<z.infer<typeof ActionOperationProgressV1Schema>>;
 
-/** Public, redacted projection of the canonical terminal Action failure. */
-const ActionOperationErrorCodeV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1)));
-/** Credential-free controller diagnostics on the current operation read epoch. */
-export const ManagedControllerRequestFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedControllerRequest'),
-  path: z.string().check(z.regex(/^\/v1\/machines\/(?:managed\/(?:controller|actions)\/[a-z.-]+|setup\/report)$/)),
-  category: z.enum(['transport', 'status', 'schema', 'currentness']),
-  status: z.optional(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
-  code: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_-]*$/i), z.maxLength(ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1))),
-  schemaIssuePath: z.optional(z.array(z.union([z.string(), z.int().check(z.gte(0))]))),
-}));
-export type ManagedControllerRequestFailureDetailsV1 = Readonly<z.infer<typeof ManagedControllerRequestFailureDetailsV1Schema>>;
-export const ManagedNativeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedNative'), nativeCause: MachineProvisionerNativeCauseV1Schema,
-}));
-export type ManagedNativeFailureDetailsV1 = Readonly<z.infer<typeof ManagedNativeFailureDetailsV1Schema>>;
-/** Interpreter process facts only; native output and submitted plans never cross this seam. */
-export const ManagedBootstrapFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedBootstrap'),
-  phase: z.enum(['check', 'apply']),
-  response: z.enum(['missing_result', 'invalid_response', 'result']),
-  exitStatus: z.number().check(z.int()),
-  stdoutPresent: z.boolean(),
-  stderrPresent: z.boolean(),
-  resultStatus: z.optional(z.enum(['checked', 'applied', 'plan_changed', 'unsupported', 'unavailable', 'failed', 'cancelled', 'outcome_unknown'])),
-  reason: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_]*$/i), z.maxLength(ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1))),
-}).check(z.refine(value => value.response === 'result'
-  ? value.resultStatus !== undefined
-  : value.resultStatus === undefined && value.reason === undefined)));
-export type ManagedBootstrapFailureDetailsV1 = Readonly<z.infer<typeof ManagedBootstrapFailureDetailsV1Schema>>;
-/** Service CLI failures carry closed JSON facts; retain stored/native-process tails. */
-export const ManagedServiceFailureDetailsV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  kind: z.literal('managedService'),
-  step: z.enum(['install', 'restart']),
-  exitStatus: z.number().check(z.int()),
-  cause: z.nullable(GuestServiceFailureFactsV1Schema),
-}), z.strictObject({
-  kind: z.literal('managedService'),
-  step: z.enum(['install', 'restart', 'start']),
-  exitStatus: z.number().check(z.int()),
-  stderrTail: z.string(),
-})]));
-export type ManagedServiceFailureDetailsV1 = Readonly<z.infer<typeof ManagedServiceFailureDetailsV1Schema>>;
-/** Preserve the isolation owner's closed refusal without native output or recovery payloads. */
-export const ManagedAgentIsolationFailureDetailsV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  kind: z.literal('managedAgentIsolation'),
-  phase: z.literal('machines.agentIsolation.preview'),
-  status: MachineAgentIsolationUnavailableStatusV1Schema,
-}), z.strictObject({
-  kind: z.literal('managedAgentIsolation'),
-  phase: z.literal('machines.agentIsolation.set'),
-  code: z.enum(['conflict', 'plan_changed']),
-  expectedMetadataVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  metadataVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  expectedPolicy: MachineAgentIsolationPolicyV1Schema,
-  policy: MachineAgentIsolationPolicyV1Schema,
-})]));
-export type ManagedAgentIsolationFailureDetailsV1 = Readonly<z.infer<typeof ManagedAgentIsolationFailureDetailsV1Schema>>;
-/** Exact enrolled target needed by the existing Agent setup recovery. */
-export const ManagedAgentStartFailureDetailsV1Schema: z.ZodMiniObject<{
-    kind: z.ZodMiniLiteral<"managedAgentStart">;
-    machineId: z.ZodMiniString<string>;
-    agentId: z.ZodMiniString<string>;
-    failure: z.ZodMiniOptional<typeof SessionSpawnNewActionResultV1Schema>;
-}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedAgentStart'),
-  machineId: z.string().check(z.minLength(1)),
-  agentId: z.string().check(z.minLength(1)),
-  failure: z.optional(SessionSpawnNewActionResultV1Schema),
-}));
-/** Selected, credential-free application carrier for guest reachability failures. */
-export const ManagedGuestHomeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedGuestHome'), homeOrigin: HttpsOrLoopbackApplicationOriginV1Schema,
-  reason: z.optional(ManagedGuestHomeNetworkHintV1Schema),
-  carrierFailure: z.optional(HomeEnrollmentCarrierFailureV1Schema),
-}));
-export const ManagedMachineFailureDetailsV1Schema: z.ZodMiniUnion<readonly [
-    typeof ManagedControllerRequestFailureDetailsV1Schema,
-    typeof ManagedNativeFailureDetailsV1Schema,
-    typeof ManagedBootstrapFailureDetailsV1Schema,
-    typeof ManagedServiceFailureDetailsV1Schema,
-    typeof ManagedAgentIsolationFailureDetailsV1Schema,
-    typeof ManagedAgentStartFailureDetailsV1Schema,
-    typeof ManagedGuestHomeFailureDetailsV1Schema,
-]> = lazyZodSchema(() => z.union([
-  ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema,
-  ManagedBootstrapFailureDetailsV1Schema, ManagedServiceFailureDetailsV1Schema, ManagedAgentIsolationFailureDetailsV1Schema,
-  ManagedAgentStartFailureDetailsV1Schema, ManagedGuestHomeFailureDetailsV1Schema,
-]));
-export type ManagedMachineFailureDetailsV1 = Readonly<z.infer<typeof ManagedMachineFailureDetailsV1Schema>>;
 /** Pre-native Setup availability facts only; no Account, installation or native content. */
 export const MachineSetupTargetUnavailableFailureV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('target_unavailable'),
@@ -388,22 +311,10 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
   ? failure.details.errorCode === failure.errorCode
   : failure.details.kind === 'refused'
   ? failure.details.code === failure.errorCode
-  : failure.details.kind === 'managedControllerRequest'
-  ? !failure.details.code || failure.details.code === failure.errorCode
-  : failure.details.kind === 'managedNative'
-  ? true
-  : failure.details.kind === 'managedGuestHome'
-  ? failure.errorCode === 'home_not_guest_reachable'
-  : failure.details.kind === 'managedAgentStart'
-  ? !failure.details.failure || failure.details.failure.type === 'error'
-    && failure.details.failure.code === failure.errorCode && 'agentId' in failure.details.failure
-    && failure.details.failure.agentId === failure.details.agentId
-  : failure.details.kind === 'managedBootstrap'
-  ? /^bootstrap_effect_[a-z_]+$/u.test(failure.errorCode)
-  : failure.details.kind === 'managedService'
-  ? failure.errorCode === 'background_service_failed'
-  : failure.details.kind === 'managedAgentIsolation'
-  ? (failure.details.phase === 'machines.agentIsolation.preview' ? failure.details.status.code : failure.details.code) === failure.errorCode
+  : failure.details.kind === 'managedControllerRequest' || failure.details.kind === 'managedNative'
+    || failure.details.kind === 'managedGuestHome' || failure.details.kind === 'managedAgentStart'
+    || failure.details.kind === 'managedBootstrap' || failure.details.kind === 'managedService' || failure.details.kind === 'managedAgentIsolation'
+  ? managedMachineFailureDetailsMatchCodeV1(failure.details, failure.errorCode)
   : failure.details.kind === 'homeAuthorityMismatch'
   ? failure.errorCode === 'HOME_AUTHORITY_MISMATCH' || failure.errorCode === 'remote_command_failed'
   : failure.details.kind === 'pendingApproval'
