@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
@@ -12,6 +12,9 @@ import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/Uni
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createWorkflowRunRecentSummaryFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { SIDEBAR_DEFAULT_WIDTH_PX } from '@/components/navigation/shell/sidebarSizing';
 
 /**
  * The Workflows home as a browser lays it out (lab `nav-N1`): the page title, every section title
@@ -34,6 +37,7 @@ installWebLayoutBridge();
 
 // A case holds the saved library's first page here to measure its loading state, then releases it.
 let definitionsAnswer: Promise<void> | null = null;
+let queuedRun: ReturnType<typeof createWorkflowRunSummaryFixture> | null = null;
 const fixtureResponse = async (actionId: string) => {
     if (actionId === 'workflow.definition.list') await definitionsAnswer;
     if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
@@ -41,7 +45,12 @@ const fixtureResponse = async (actionId: string) => {
         metadata: { title: 'Saved workflow' }, ownerAccountId: 'account-a', access: 'owner',
         contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
     }] } };
-    if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+    if (actionId === 'workflow.run.summaries') return { ok: true, result: {
+        summaries: queuedRun === null ? [] : [{
+            sourceArtifactId: 'saved', lastRun: null, needsYouCount: 0, needsYouRunId: null,
+            recent: [createWorkflowRunRecentSummaryFixture({ runId: queuedRun.id, state: 'queued', workflowCustodyState: 'pending' })],
+        }], remainingSourceArtifactIds: [],
+    } };
     if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
     throw new Error(`Unexpected workflow HTTP fixture request: ${actionId}`);
 };
@@ -90,6 +99,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
     definitionsAnswer = null;
+    queuedRun = null;
     await act(async () => root?.unmount());
     root = null;
     host?.remove();
@@ -128,6 +138,73 @@ describe('Workflows home, as a browser lays it out', () => {
         const steps = text.indexOf(t('workflows.examples.stepCount', { count: 1 }));
         expect(trigger).toBeGreaterThanOrEqual(0);
         expect(steps).toBeGreaterThan(trigger);
+    });
+
+    it('keeps the complete queued computer wait inside its State cell beside the run strip', async ({ onTestFinished }) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+        const { profileScope, applyMachines, upsertWorkflowRuns } = storage.getState();
+        const shop = createMachineFixture({
+            id: 'shop', active: false, metadata: createMachineMetadataFixture({ displayName: 'Shop computer' }),
+        });
+        applyMachines([shop], false, { sourceServerId: profileScope?.serverId });
+        queuedRun = createWorkflowRunSummaryFixture({
+            state: 'queued', origin: { kind: 'direct' }, machineId: shop.id, ownerAccountId: 'account-a', sourceArtifactId: 'saved',
+        });
+        upsertWorkflowRuns([workflowRunRowFromSummary(queuedRun)], profileScope);
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        const sentence = 'Waits for Shop computer to come online';
+        const rowId = 'workflows-home:row:saved';
+        const find = (suffix: string) => host!.querySelector(`[data-testid="${rowId}:${suffix}"]`);
+        // Match the native-web viewport read to the Chromium viewport for the Table presentation.
+        const dimensions = vi.spyOn(Dimensions, 'get');
+        onTestFinished(() => { dimensions.mockRestore(); });
+        for (const width of [1440, 1100]) {
+            const viewport = { width, height: 3200 };
+            dimensions.mockReturnValue({ ...viewport, scale: 1, fontScale: 1 });
+            await act(async () => {
+                root!.render(<View style={{ width: width - SIDEBAR_DEFAULT_WIDTH_PX }}>
+                    <InjectedAuthProvider credentials={boundary!.credentials}>
+                        <UniversalSearchRuntimeProvider value={searchRuntime}><WorkflowsLibraryHome /></UniversalSearchRuntimeProvider>
+                    </InjectedAuthProvider>
+                </View>);
+            });
+            const measure = () => measureWebLayout(host!, {
+                viewport, texts: [sentence], settle: replay => act(replay),
+            });
+            await measure();
+            await act(async () => {
+                await vi.waitFor(() => {
+                    expect(find('state:label')?.textContent).toBe(sentence);
+                    expect(find('strip')).not.toBeNull();
+                });
+            });
+            const cell = find('state')!.parentElement!;
+            const stripCell = find('strip')!.parentElement!;
+            expect(stripCell).not.toBe(cell);
+            expect(cell.parentElement === stripCell.parentElement, 'State and the run strip occupy sibling cells').toBe(true);
+            cell.setAttribute('data-testid', `${rowId}:state-cell`);
+
+            const layout = await measure();
+            const stateCell = layout.rect(`${rowId}:state-cell`);
+            const strip = layout.rect(`${rowId}:strip`);
+            const label = layout.rect(`${rowId}:state:label`);
+            const [text] = layout.textRects(sentence);
+            const fragments = text?.textFragments ?? [];
+            const lineTops = new Set(fragments.map(fragment => fragment.top));
+            expect(lineTops.size, `rendered lines at ${width}px`).toBeGreaterThan(0);
+            expect.soft(lineTops.size, `rendered lines at ${width}px (label ${label.width}px, State cell ${stateCell.width}px)`).toBeLessThanOrEqual(2);
+            expect.soft(label.clipped, `clipped text at ${width}px`).toBe(false);
+            for (const line of fragments) {
+                expect.soft(line.left, `line starts outside State at ${width}px`).toBeGreaterThanOrEqual(stateCell.left);
+                expect.soft(line.right, `line ends outside State at ${width}px`).toBeLessThanOrEqual(stateCell.right + 1);
+                expect.soft(line.left, `line touches the run strip at ${width}px`).toBeGreaterThan(strip.right);
+                expect.soft(line.bottom, `line extends below the label or State cell at ${width}px`)
+                    .toBeLessThanOrEqual(Math.min(label.bottom, stateCell.bottom));
+            }
+        }
     });
 
     it.each([1440, 390])('holds the library rows in their own geometry while the first page loads at %i px', async (width) => {

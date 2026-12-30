@@ -46,6 +46,8 @@ export interface MachineSelectorProps {
     showRecent?: boolean;
     showSearch?: boolean;
     presentation?: 'list' | 'dropdown';
+    /** The room a list has inside the caller's own menu; it is then drawn as the menu and stands only as tall as its rows. */
+    maxHeight?: number;
     /**
      * When true, show small CLI glyphs per machine row.
      *
@@ -254,7 +256,7 @@ function MachineSelectorWithListModel(props: MachineSelectorProps & Readonly<{
         id: option.id, testID: option.testID, title: option.label, subtitle: option.subtitle, disabled: option.disabled, category,
     })), [dropdownOptions]);
     const selectedTitle = model.selectedOption?.label ?? (clearOption?.current ? clearOption.title : null);
-    if (presentation !== 'dropdown') return renderList();
+    if (presentation !== 'dropdown') return renderList(props.maxHeight);
     return renderMachineSelectorDropdown(props, {
         open: dropdownOpen,
         onOpenChange: changeDropdownOpen,

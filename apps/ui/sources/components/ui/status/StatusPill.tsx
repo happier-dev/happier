@@ -128,6 +128,8 @@ const stylesheet = StyleSheet.create(() => ({
     truncating: {
         flexShrink: 1,
         minWidth: 0,
+        // An end-aligned table cell sizes the pill by its words; it still ends at the cell.
+        maxWidth: '100%',
     },
     // Ordinary 11px chrome type, matching the status text a phrase pill sits beside.
     phraseLabel: {

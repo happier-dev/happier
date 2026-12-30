@@ -325,6 +325,8 @@ export const WorkflowLibraryStateWord = React.memo(
       state: WorkflowLibraryRowState;
       needsYouRunId: string | null;
       queuedRunId?: string | null;
+      /** How many lines a wait that names its computer may take. */
+      lines?: number;
       onOpenRun?: (runId: string) => void;
       testID?: string;
     }>,
@@ -335,7 +337,7 @@ export const WorkflowLibraryStateWord = React.memo(
     const word = readWorkflowLibraryStateWord(props.state);
     if (word === null) return null;
     if (props.state === 'queued') {
-      return <StatusPill testID={props.testID} variant="neutral" chrome="plain" label={computerStart ?? word} labelVariant="phrase" labelNumberOfLines={1}
+      return <StatusPill testID={props.testID} variant="neutral" chrome="plain" label={computerStart ?? word} labelVariant="phrase" labelNumberOfLines={props.lines ?? 1}
         leading={<WorkflowRunStateMark presentation={describeWorkflowRunState('queued')} size={ICON_SIZE.xs} />} />;
     }
     if (props.state === 'needsYou') {
@@ -461,7 +463,9 @@ export function buildWorkflowLibraryFields(
     {
       key: 'state',
       title: t('workflows.destination.columns.state'),
-      minWidth: 96,
+      // A wait names its computer: two lines hold it, and it stands on one where there is room.
+      minWidth: 152,
+      maxWidth: 224,
       priority: 7,
       align: 'end',
       control: true,
@@ -472,6 +476,7 @@ export function buildWorkflowLibraryFields(
             state={facts.state}
             needsYouRunId={facts.needsYouRunId}
             queuedRunId={facts.queuedRunId}
+            lines={2}
             onOpenRun={openRun}
             testID={`workflows-home:row:${row.key}:${facts.state === 'needsYou' ? 'needsYou' : 'state'}`}
           />

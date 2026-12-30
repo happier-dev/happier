@@ -66,7 +66,7 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
             {props.movable ? <DropdownMenu testID={`${testID}:machines`} open={open} onOpenChange={setOpen}
                 items={NO_ITEMS} onSelect={ignoreItem} matchTriggerWidth={false} minWidth={MENU_WIDTH_PX}
                 popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflows.waiting.runThisOneOn')}
-                renderContent={() => <OtherMachines testID={testID} serverId={props.serverId} accountLifetime={accountLifetime}
+                renderContent={({ maxHeight }) => <OtherMachines maxHeight={maxHeight} testID={testID} serverId={props.serverId} accountLifetime={accountLifetime}
                     automationId={summary.origin.kind === 'automation' ? summary.origin.automationId : ''}
                     // A computer that gave the date back can take it again once the Project is there.
                     leftOutMachineId={summary.state === 'queued' ? summary.machineId : null} onSelect={move} />}
@@ -85,13 +85,13 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
 
 /** New Session's own computer list without the one this date waits for; one that is off or lacks the Project stays in sight and can't be chosen. */
 function OtherMachines(props: Readonly<{ testID: string; serverId: string; accountLifetime: ServerAccountScopeLifetime | null; automationId: string;
-    leftOutMachineId: string | null; onSelect: (machine: Machine) => void }>) {
+    leftOutMachineId: string | null; maxHeight: number; onSelect: (machine: Machine) => void }>) {
     const machines = useMachineListForServer(props.serverId);
     const others = React.useMemo(() => machines?.filter(machine => machine.id !== props.leftOutMachineId) ?? [], [machines, props.leftOutMachineId]);
     // A phone's sheet already has this title in its header.
     const phone = useDeviceType() === 'phone';
     const resolveUnavailableReason = useMissingProjectReason(props.automationId, props.accountLifetime);
-    return <MachineSelector presentation="list" purpose="workflow" machines={others} selectedMachine={null} serverId={props.serverId}
+    return <MachineSelector presentation="list" maxHeight={props.maxHeight} purpose="workflow" machines={others} selectedMachine={null} serverId={props.serverId}
         onSelect={props.onSelect} resolveMachineUnavailableReason={resolveUnavailableReason} showFavorites={false} showRecent={false} showSearch={others.length > 8} showCliGlyphs={false}
         allSectionTitle={phone ? '' : t('workflows.waiting.runThisOneOn')} noItemsMessage={t('workflows.waiting.noOtherMachine')} testIdPrefix={props.testID} />;
 }
