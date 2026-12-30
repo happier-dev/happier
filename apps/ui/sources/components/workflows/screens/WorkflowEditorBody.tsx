@@ -82,6 +82,7 @@ import { WorkflowWhenItRunsCard } from '../editor/WorkflowWhenItRunsCard';
 import { NO_DISCLOSURE, resolveWorkflowInspectorGroupExpanded } from '../editor/workflowInspectorGroup';
 import { formatWorkflowSummaryLine } from '../presentation/workflowSummaryLine';
 import {
+    isWorkflowProjectTarget,
     type WorkflowAuthoringTarget,
 } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -585,7 +586,8 @@ export type WorkflowEditorBodyProps = Readonly<{
     resolveActionFieldOptions?: ResolveSessionActionFieldOptions;
     /** This workflow's saved reference, which a Run a workflow step cannot call. */
     currentWorkflowRef?: string | null;
-    repositoryWorkflowRef?: string;
+    /** The file these steps are saved in; `null` for a new one, which its first Save names. */
+    repositoryWorkflowRef?: string | null;
     repositoryBranch?: string | null;
     pinWorkflowId?: string;
     testIDPrefix?: string;
@@ -839,7 +841,7 @@ function WorkflowEditorIdentity(props: Readonly<{
         : props.suite ? countSuiteTests(draft) === 0 ? null : joinWorkflowMeta([t('workflowSuites.page.testCount', { count: countSuiteTests(draft) }), trigger ?? undefined])
             : formatWorkflowSummaryLine(draft, { trigger }));
     const description = joinWorkflowMeta([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
-    const title = name.trim().length > 0 ? name : t('workflows.page.untitled');
+    const title = name.trim().length > 0 ? name : t(props.suite ? 'workflowSuites.page.newSuite' : 'workflows.page.untitled');
     const { band, titleEditor } = props;
     const { theme } = useUnistyles();
     // The reason under the band starts on the name's edge: past the mark, and Back where the page has one.
@@ -1195,6 +1197,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         setSuiteStepsDraftId(null);
         setDetailsCompanion(null);
     }, []);
+    // A suite that was never saved has one thing to press: its first Save makes it. Run takes that place afterwards.
+    const createsSuite = suitePage && (props.savePending === true || onSave !== undefined && documentEditable)
+        && (props.repositoryWorkflowRef === undefined ? (props.currentWorkflowRef ?? null) === null : props.repositoryWorkflowRef === null);
     const shownView = suitePage ? 'suite' : props.view;
     const stepsHidden = shownView !== 'steps';
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
@@ -1948,7 +1953,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             readout={saveReadout}
             state={props.saveConflict && props.saveStatus?.kind !== 'checkingAutomations'
                 ? { kind: 'conflict', conflict: props.saveConflict } : (props.saveStatus ?? { kind: 'notSaved' })}
-            {...(onSave === undefined ? {} : { onSave: submitSave })}
+            {...(onSave === undefined || createsSuite ? {} : { onSave: submitSave })}
             {...(props.onChangeProjectTarget === undefined ? {} : { onChooseWhere: revealWhere })}
             {...(props.history === undefined ? {} : { onUndo: props.history.undo })}
             onSaveAsCopy={props.onSaveAsCopy ?? (() => {})}
@@ -1990,7 +1995,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
             testID: `${testIDPrefix}-test-run`, disabled: testRunPending === true,
             onSelect: props.onTestRun }] : []),
-        ...(onRunNow !== undefined && runsTests ? [{ id: 'choose-tests', title: t('workflows.start.tests.choose'),
+        ...(onRunNow !== undefined && runsTests && !createsSuite ? [{ id: 'choose-tests', title: t('workflows.start.tests.choose'),
             testID: `${testIDPrefix}-choose-tests`, disabled: runUnavailable, onSelect: () => requestRun(true) }] : []),
         ...(suitePage ? [{ id: 'edit-steps', title: t('workflowSuites.page.editSteps'), testID: `${testIDPrefix}-edit-steps`, onSelect: editSuiteSteps }]
             // Wide, the way back stands in the band.
@@ -2020,7 +2025,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         </View>
     );
     const menu = backToRun === null ? pageMenu : <>{backToRun}{pageMenu}</>;
-    const runNowButton = props.runNowAction ?? (onRunNow === undefined ? null : (
+    const runNowButton = createsSuite ? (
+        <RoundButton testID={`${testIDPrefix}-save`} title={t('workflowSuites.page.create')} shortcutCommandId="workflow.save"
+            loading={savePending === true} preserveFocusOnPress onPress={submitSave} />
+    ) : props.runNowAction ?? (onRunNow === undefined ? null : (
         <View ref={props.runNowAnchorRef} collapsable={false}>
         <RoundButton
             testID={`${testIDPrefix}-run-now`}
@@ -2287,6 +2295,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         );
     }
 
+    const suiteRepository = props.repositoryWorkflowRef === undefined || !props.accountLifetime || !props.projectTarget
+        || !isWorkflowProjectTarget(props.projectTarget) ? undefined : {
+            project: props.projectTarget, accountLifetime: props.accountLifetime,
+            ...(props.repositoryWorkflowRef === null ? {} : { workflow: props.repositoryWorkflowRef }),
+        };
     const suitePageContent = !suitePage ? null : (
         <View style={styles.document}>
             <WorkflowSuitePage
@@ -2304,6 +2317,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 currentWorkflowRef={props.currentWorkflowRef}
                 accountLifetime={props.accountLifetime}
                 repositoryRuns={repositorySource ? repositoryWindow : null}
+                {...(suiteRepository === undefined ? {} : { repository: suiteRepository })}
                 place={<WorkflowSuitePlace draftStore={draftStore} onChange={onChange} editable={documentEditable} whereRef={whereRef} testIDPrefix={testIDPrefix}
                     target={{ accountLifetime: props.accountLifetime, target: props.projectTarget, machineName: props.machineName,
                         ...(props.projectMachines === undefined ? {} : { machines: props.projectMachines }),
@@ -2381,7 +2395,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 <PagePinnedBar testID={`${testIDPrefix}-suite-run-bar`}>
                     <View style={styles.suiteRunBar}>
                         <View style={styles.suiteRunButton}>{runNowButton}</View>
-                        {onRunNow === undefined ? null : (
+                        {onRunNow === undefined || createsSuite ? null : (
                             <IconButton testID={`${testIDPrefix}-suite-choose-tests`} iconName="sliders-horizontal" variant="plain"
                                 accessibilityLabel={t('workflows.start.tests.choose')} disabled={runUnavailable} onPress={() => requestRun(true)} />
                         )}

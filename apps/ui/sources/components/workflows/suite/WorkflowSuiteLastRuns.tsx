@@ -31,8 +31,7 @@ function formatRunMoment(at: number, now: number): string {
 
 /** The suite's newest Runs, each with what its tests came to. A row opens that Run. */
 export function WorkflowSuiteLastRuns(props: Readonly<{
-    /** `null`: the suite was never saved, so it can't have run. */
-    runs: WorkflowRunWindow | null;
+    runs: WorkflowRunWindow;
     results: WorkflowSuiteRunResults;
     expanded: boolean;
     onChangeExpanded: (expanded: boolean) => void;
@@ -41,9 +40,9 @@ export function WorkflowSuiteLastRuns(props: Readonly<{
     const { runs } = props;
     const { theme } = useUnistyles();
     const router = useRouter();
-    const rows = runs?.rows ?? [];
+    const { rows } = runs;
     const shown = props.expanded ? rows : rows.slice(0, SHOWN_SUITE_RUNS);
-    const more = rows.length > SHOWN_SUITE_RUNS || runs?.hasMore === true;
+    const more = rows.length > SHOWN_SUITE_RUNS || runs.hasMore;
     const now = Date.now();
     const testID = `${props.testIDPrefix}-runs`;
     return (
@@ -53,9 +52,9 @@ export function WorkflowSuiteLastRuns(props: Readonly<{
                     title={t(props.expanded ? 'workflowSuites.page.seeLess' : 'workflowSuites.page.seeAll')}
                     onPress={() => props.onChangeExpanded(!props.expanded)} />
             )}>
-            {rows.length > 0 ? null : runs?.status === 'failed' ? (
+            {rows.length > 0 ? null : runs.status === 'failed' ? (
                 <ItemLoadStateRows testID={`${testID}-failed`} state={{ kind: 'failed', reason: t('workflowSuites.page.runsUnavailable'), onRetry: runs.retry }} />
-            ) : runs === null || runs.status === 'loaded' && !runs.hasMore ? (
+            ) : runs.status === 'loaded' && !runs.hasMore ? (
                 <Item testID={`${testID}-none`} mode="info" title={t('workflowSuites.page.noRuns')} titleStyle={{ color: theme.colors.text.secondary }} showChevron={false} />
             ) : <ItemLoadStateRows testID={`${testID}-loading`} state={{ kind: 'loading' }} />}
             {shown.map((row) => {
@@ -79,10 +78,10 @@ export function WorkflowSuiteLastRuns(props: Readonly<{
                         subtitle={finished === null ? undefined : formatElapsedDuration(finished - started)}
                         detail={words} detailStyle={failed ? { color: theme.colors.state.danger.textForeground } : undefined}
                         accessibilityLabel={`${moment} · ${words}`}
-                        onPress={() => router.push(createWorkflowRunListRowRoute(row, runs?.serverId, runs?.accountLifetime?.scope.accountId) as never)} />
+                        onPress={() => router.push(createWorkflowRunListRowRoute(row, runs.serverId, runs.accountLifetime?.scope.accountId) as never)} />
                 );
             })}
-            {!props.expanded || runs === null || !runs.hasMore ? null : (
+            {!props.expanded || !runs.hasMore ? null : (
                 <Item testID={`${testID}-more`} title={runs.loadMoreFailed ? t('common.retry') : t('automations.detail.loadMoreRuns')} loading={runs.loadingMore}
                     quietTitle showChevron={false} onPress={() => { void runs.loadMore(); }} />
             )}

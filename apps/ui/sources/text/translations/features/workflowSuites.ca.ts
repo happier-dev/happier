@@ -101,6 +101,11 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         name: 'Posa nom a aquesta suite',
         otherWorkflows: 'Altres workflows',
         inSuite: 'En aquesta suite',
+        newSuite: 'Suite nova',
+        newSuiteNote: 'Executa diverses proves desades, una rere l’altra',
+        create: 'Crea la suite',
+        addToSuite: 'Afegeix a una suite…',
+        addInSteps: 'Les seves proves són dins d’altres passos. Obre la suite i afegeix-hi aquesta amb «Edita els passos».',
     },
     start: {
         title: 'Estat inicial',

@@ -101,6 +101,11 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         name: 'Nazwij ten zestaw',
         otherWorkflows: 'Inne workflow',
         inSuite: 'W tym zestawie',
+        newSuite: 'Nowy zestaw',
+        newSuiteNote: 'Uruchamia kilka zapisanych testów, jeden po drugim',
+        create: 'Utwórz zestaw',
+        addToSuite: 'Dodaj do zestawu…',
+        addInSteps: 'Jego testy są wewnątrz innych kroków. Otwórz zestaw i dodaj ten test przez „Edytuj kroki”.',
     },
     start: {
         title: 'Stan początkowy',

@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { createWorkflowSuiteDraft } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Platform, ScrollView, View } from 'react-native';
 import { useDestinationInstanceIdentity } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -41,6 +42,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { t, tLoose } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
 import { projectWorkflowTestStepInputSeed, takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
+import { showAddTestToSuite } from '../suite/AddTestToSuiteSheet';
 import { showWorkflowRepositoryCopySheet } from '../library/WorkflowRepositoryCopySheet';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -226,6 +228,8 @@ export type WorkflowSavedEntryIntent = 'run' | 'schedule';
 export type WorkflowEditorSource =
     | Readonly<{
         kind: 'new';
+        /** An empty suite of tests instead of a Workflow with its first step. */
+        purpose?: 'suite';
         teamCreation?: TeamAddress;
         /** A public, read-only catalog selection; Save is the only persistence effect. */
         exampleKey?: string;
@@ -362,6 +366,7 @@ function workflowEditorSourceKey(source: WorkflowEditorSource): string {
                 source.exampleKey ?? '',
                 source.builtinId ?? '',
                 source.requestImport === true ? 'import' : 'author',
+                ...(source.purpose === undefined ? [] : [source.purpose]),
                 ...(source.teamCreation ? [teamAddressKey(source.teamCreation)] : []),
             ].join('\u0000');
         case 'saved':
@@ -600,6 +605,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             definition: builtinSeed === undefined ? catalogSeed.definition
                                 : localizeWorkflowBuiltinDefinition(builtinSeed.id, builtinSeed.definition),
                         })
+                        : newSource?.purpose === 'suite' ? createWorkflowSuiteDraft(randomUUID())
                         : createWorkflowEditorDraft({ draftId: randomUUID() })
     );
 
@@ -2599,6 +2605,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const selectDraftIsEmpty = React.useCallback((value: WorkflowEditorDraft | null) => {
         if (value === null) return true;
         if (isSaved || hasDescription) return false;
+        if (value.purpose === 'suite') return workflowEditorSnapshotsEqual(value, createWorkflowSuiteDraft(value.draftId));
         if (value.name.length > 0 || value.inputs.length > 0 || value.blocks.length !== 1
             || value.captureProvenance !== undefined || value.observationFingerprint !== undefined) {
             return false;
@@ -3116,6 +3123,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (saved !== null && accessResolved) actions.push({ id: 'copyTo', title: t('artifacts.browser.actions.copyTo'),
             testID: 'workflow-editor-menu-copy-to', opensChooser: true, disabled: savePending,
             onSelect: handleCopyTo });
+        if (saved?.definition.purpose === 'test' && accountLifetime) actions.push({ id: 'add-to-suite', title: t('workflowSuites.page.addToSuite'),
+            testID: 'workflow-editor-menu-add-to-suite', opensChooser: true,
+            onSelect: (intent) => showAddTestToSuite({ lifetime: accountLifetime, anchor: intent?.anchor,
+                test: { workflowRef: saved.definitionId, name: saved.metadata.title }, onOpen: route => router.pushRetainingCurrent(route as never) }) });
         if (saved !== null && currentStoreCopyUpdate !== null) {
             if (currentStoreCopyUpdate.state === 'update_available' || currentStoreCopyUpdate.state === 'needs_choice') {
                 if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdateKeepSeparate',
@@ -3199,7 +3210,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return actions;
     }, [accountLifetime, activeAccountScope, accessResolved, applyStoreCopyUpdate, canEditDefinition, compareStoreCopyUpdate, detailsPaneAvailable,
         canManagePersonalTriggers, definitionAccess, editWithAgent, handleCopyDocument, handleDelete, handleCopyTo, handlePasteWorkflow, mention, presentDraftCommand, readShareName,
-        currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyRefusal, storeCopyUpdatePending]);
+        currentStoreCopyUpdate, routeDraftDirty, router, savePending, deletePending, saved, storeCopyRefusal, storeCopyUpdatePending]);
 
     React.useEffect(() => {
         if (newSource?.requestImport !== true || importRequestedRef.current) return;

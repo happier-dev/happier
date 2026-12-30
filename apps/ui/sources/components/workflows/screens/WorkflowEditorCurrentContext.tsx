@@ -8,6 +8,7 @@ import { workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
 import type { WorkflowEditorView } from './WorkflowEditorBody';
 
 const readName = (draft: WorkflowEditorDraft) => draft.name;
+const readUntitled = (draft: WorkflowEditorDraft) => draft.purpose === 'suite' ? 'workflowSuites.page.newSuite' as const : 'workflows.page.untitled' as const;
 const readDraftId = (draft: WorkflowEditorDraft) => draft.draftId;
 
 /** The mounted editor lends its address; reads and edits retain the existing draft Action owner. */
@@ -20,6 +21,7 @@ export function WorkflowEditorCurrentContext(props: Readonly<{
 }>): null {
     const name = useWorkflowEditorSelector(props.draftStore, readName);
     const draftId = useWorkflowEditorSelector(props.draftStore, readDraftId);
+    const untitled = useWorkflowEditorSelector(props.draftStore, readUntitled);
     const serverId = props.scope?.serverId;
     const accountId = props.scope?.accountId;
     const { workflowId, view, selectedBlockId } = props;
@@ -28,11 +30,11 @@ export function WorkflowEditorCurrentContext(props: Readonly<{
         recordScope: { serverId, accountId },
         entity: {
             kind: 'workflow',
-            label: name.trim() || t('workflows.page.untitled'),
+            label: name.trim() || t(untitled),
             reference: { scope: { serverId, accountId }, draftId, view, selectedBlockId,
                 ...(workflowId === undefined ? {} : { workflowId }) },
         },
-    } : null, [serverId, accountId, draftId, name, workflowId, view, selectedBlockId]);
+    } : null, [serverId, accountId, draftId, name, untitled, workflowId, view, selectedBlockId]);
     usePublishCurrentUiContext(enrichment);
     return null;
 }

@@ -175,6 +175,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
     openNewSession: () => void;
     openNewWindow?: () => void | Promise<void>;
     openNewWorkflow?: () => void;
+    openNewSuite?: () => void;
     /** Reopens the canonical Search surface in its content source, retaining exact invocation scope. */
     openFileSearch?: (mode: UniversalSearchFileSearchMode) => void;
     /** Opens the shared device-pairing panel while retaining the current page. */
@@ -447,6 +448,8 @@ export function buildCommandPaletteCommands(
   if (features.workflowsEnabled === true) {
     if (nav.openNewWorkflow) cmds.push({ id: 'workflow.new', title: t('workflows.newWorkflow'), icon: 'plus',
       category: t('commandPalette.commands.actionsCategory'), shortcut: params.shortcutLabels?.['workflow.new'], action: nav.openNewWorkflow });
+    if (nav.openNewSuite) cmds.push({ id: 'workflow.newSuite', title: t('workflowSuites.page.newSuite'), subtitle: t('workflowSuites.page.newSuiteNote'), icon: 'stack',
+      category: t('commandPalette.commands.actionsCategory'), action: nav.openNewSuite });
   }
 
   if (features.petsCompanionEnabled === true) {

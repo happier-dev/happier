@@ -101,6 +101,11 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         name: '為此套件命名',
         otherWorkflows: '其他工作流程',
         inSuite: '已在此套件中',
+        newSuite: '新增套件',
+        newSuiteNote: '依序執行多個已儲存的測試',
+        create: '建立套件',
+        addToSuite: '加入套件…',
+        addInSteps: '它的測試位於其他步驟中。請開啟套件，透過「編輯步驟」加入此測試。',
     },
     start: {
         title: '起始狀態',

@@ -2107,6 +2107,12 @@ comes from the base branch, so a pull request can't change its own tests. A pull
 request from a fork waits for your approval. The Run shows the pull request and
 both commits.
 
+To make a suite of tests, choose **New suite** in Workflows, or open a saved test
+and choose **Add to a suite…** in its menu. Add tests, say where they run and
+name the suite in any order, then choose **Create suite**. While the library
+shows a Project's Workflow files, the suite becomes a file of that Project and
+runs there. Otherwise it is saved in your Account.
+
 For a suite of tests, the trigger can run all tests or a selection. The commit
 shows a pending status while the Run works and its result when it ends. If a test
 failed or couldn't be set up, Happier also writes one comment. It names the tests,

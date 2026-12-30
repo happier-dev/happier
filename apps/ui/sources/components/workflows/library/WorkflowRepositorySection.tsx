@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { WORKFLOW_LIBRARY_MIN_WIDTH_PX } from './workflowLibraryMetrics';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { useIsPresented, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -10,6 +10,7 @@ import { seedAndOpenProjectDraft } from '@/components/projects/activation/projec
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -31,6 +32,7 @@ import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { createProjectSuiteRoute } from '../workflowsRoutes';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
 import { repositoryWorkflowStatus } from '../presentation/repositoryWorkflowPresentation';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
@@ -134,6 +136,7 @@ export function WorkflowRepositorySection(props: Readonly<{
     presentation?: 'table' | 'list';
     onNewWorkflow: () => void;
 }>) {
+    const { theme } = useUnistyles();
     const router = useRouter();
     const presented = useIsPresented();
     const [selection, setSelection] = React.useState<{ lifetime: ServerAccountScopeLifetime | null; target: WorkflowAuthoringTarget }>();
@@ -202,8 +205,14 @@ export function WorkflowRepositorySection(props: Readonly<{
     const problem = catalog.failure ? resolveWorkflowProblemPresentation(catalog.failure) : null;
     const empty = project !== null && !catalog.loading && !problem && rows.length === 0;
     return <><ItemGroup testID="workflows-home:repository" title={t('workflows.destination.repository.title')}
-        action={project && !problem ? <RoundButton size="small" display="inverted" title={t('common.refresh')}
-            onPress={() => { catalog.retry(); runs.retry(); }} disabled={catalog.loading} /> : undefined}>
+        action={project && !problem ? <View style={styles.actions}>
+            <RoundButton size="small" display="inverted" title={t('common.refresh')}
+                onPress={() => { catalog.retry(); runs.retry(); }} disabled={catalog.loading} />
+            {/* What the library's own "New suite" saves in the Account, this one saves among these files. */}
+            {project.workspaceRefId && scope ? <RoundButton testID="workflow-repository:new-suite" size="small" display="inverted" title={t('workflowSuites.page.newSuite')}
+                leading={<Icon name="stack" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
+                onPress={() => router.push(createProjectSuiteRoute(project.workspaceRefId, scope.serverId) as never)} /> : null}
+        </View> : undefined}>
         {/* The checkout leads the section as its chip row; what it holds (a state, the files) follows on the sheet. */}
         <WorkflowRepositoryTarget testID="workflow-repository:choose" presentation="chips" target={target} lifetime={props.lifetime}
             onChange={target => setSelection({ lifetime: props.lifetime, target })} />
@@ -232,6 +241,7 @@ export function WorkflowRepositorySection(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
+    actions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     truncated: { color: theme.colors.text.secondary },
     checkout: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
     checkoutFacts: { color: theme.colors.text.secondary, flexShrink: 1 },

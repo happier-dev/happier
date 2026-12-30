@@ -9,15 +9,17 @@ import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs
 import { t } from '@/text';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 
+const NO_TESTS = { tests: [] };
 type Seed = Parameters<typeof storeRepositoryWorkflowTargetSeed>[0];
 
 /**
- * A Workflow file addressed by its checkout's id and its reference. The folder and the computer are not in the URL:
+ * A Workflow file addressed by its checkout's id and its reference, or a new suite addressed by the checkout alone. The folder and the computer are not in the URL:
  * the Account's own row for the checkout answers them.
  */
 export function WorkflowRepositoryAddressRoute(props: Readonly<{
     projectSourceId: string;
-    workflow: string;
+    /** Absent: a new suite of this checkout, which has no file yet. */
+    workflow?: string;
     lifetime: ServerAccountScopeLifetime;
     onOpenCollection: () => void;
     children: (seedId: string) => React.ReactElement;
@@ -34,8 +36,8 @@ export function WorkflowRepositoryAddressRoute(props: Readonly<{
     if (placement?.kind !== 'machine') {
         return <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" onOpenCollection={props.onOpenCollection} />;
     }
-    return <SeededRepositoryEditor key={`${projectSourceId}\n${workflow}`} project={placement.target} workflow={workflow}
-        lifetime={lifetime}>{props.children}</SeededRepositoryEditor>;
+    return <SeededRepositoryEditor key={`${projectSourceId}\n${workflow ?? ''}`} project={placement.target}
+        {...(workflow === undefined ? { workflow: '', newSuite: NO_TESTS } : { workflow })} lifetime={lifetime}>{props.children}</SeededRepositoryEditor>;
 }
 
 /** The editor keeps one draft for as long as its address stays open, so the seed is made once. */
@@ -43,6 +45,6 @@ function SeededRepositoryEditor(props: Seed & Readonly<{
     lifetime: ServerAccountScopeLifetime; children: (seedId: string) => React.ReactElement;
 }>): React.ReactElement {
     const [seedId] = React.useState(() => storeRepositoryWorkflowTargetSeed(
-        { project: props.project, workflow: props.workflow }, props.lifetime));
+        { project: props.project, workflow: props.workflow, ...(props.newSuite ? { newSuite: props.newSuite } : {}) }, props.lifetime));
     return props.children(seedId);
 }

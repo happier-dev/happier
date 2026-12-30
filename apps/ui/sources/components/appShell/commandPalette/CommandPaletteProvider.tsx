@@ -8,6 +8,7 @@ import { WorkspaceRecentPlacesBridge } from '@/components/appShell/workspace/Wor
 import { CommandPalettePluginActionProjectionDemand, useCommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
 import { KeyboardCommandPaletteBridge } from './KeyboardCommandPaletteBridge';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { WORKFLOWS_NEW_SUITE_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { buildBoardCommands, buildSessionCommands, setSessionCommandPalettePresented, type SessionCommandDemand } from './sessionCommands';
 import type { KeyboardCommandControls } from './buildCommandPaletteCommands';
 export { useCommandPalettePluginActionPresentation, type CommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
@@ -222,6 +223,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     }, [savedWorkflows.commands]);
     const { start: startAskHappier } = useAskHappierStarter();
     const openNewWorkflow = useCallback(() => { router.push('/workflows/new' as never); }, [router]);
+    const openNewSuite = useCallback(() => { router.push(WORKFLOWS_NEW_SUITE_ROUTE as never); }, [router]);
     const compactAppDestinations = useCompactAppDestinations();
     // Search is this palette's own runtime, so it is not listed as a command inside it.
     const paletteDestinations = useMemo(
@@ -461,6 +463,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 openNewSession,
                 ...(desktopWindowCommands.available ? { openNewWindow: desktopWindowCommands.open } : {}),
                 openNewWorkflow,
+                openNewSuite,
                 openAskHappier: async (context) => {
                     await startAskHappier({ lifetime: askHappierLifetime, context, currentUiContext: askHappierCurrentContext });
                 },
@@ -479,7 +482,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, voiceEndOnly, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, voiceEndOnly, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openNewSuite, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;

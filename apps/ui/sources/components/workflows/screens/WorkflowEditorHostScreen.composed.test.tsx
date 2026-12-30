@@ -1679,6 +1679,101 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readArtifactMutation(boundary.updates[0]).request.definition.blocks).toEqual(definition.blocks);
     });
 
+    /** The Account's stored Workflows and the editor at whatever address its own links and saves lead to. */
+    async function openSuiteAddress(address: string) {
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const boundary = await serveMountedDraftActionHome(createCompleteWorkflowDefinitionFixture(), true, undefined, undefined, 'plain',
+            [], [], undefined, undefined, undefined, undefined, artifacts);
+        artifacts.replaceStoredRow(boundary.artifact);
+        getStorage().setState({ settings: { ...settingsDefaults, experiments: true,
+            featureToggles: { ...settingsDefaults.featureToggles, automations: true } } });
+        const place = { href: address };
+        function EditorAtAddress() {
+            const [href, setHref] = React.useState(place.href);
+            const open = (destination: string | { pathname: string; params?: Record<string, string> }) => {
+                const next = typeof destination === 'string' ? destination
+                    : `${destination.pathname}?${new URLSearchParams(destination.params).toString()}`;
+                void runGuardedNavigation(() => { place.href = next; setHref(next); });
+            };
+            routerSpy.replace.mockImplementation(open);
+            routerSpy.push.mockImplementation(open);
+            const url = new URL(href, 'https://app.test');
+            nativeRouteBoundary.pathname = url.pathname;
+            nativeRouteBoundary.params = { ...Object.fromEntries(url.searchParams),
+                ...(url.pathname === '/workflows/new' ? {} : { id: url.pathname.split('/').at(-1) }) };
+            return <WorkflowEditorRoute />;
+        }
+        return { artifacts, place, open: () => renderRunEditor(<EditorAtAddress />) };
+    }
+    const nameSuite = async (screen: Awaited<ReturnType<typeof renderHostScreen>>, name: string) => {
+        const title = screen.findAll((node) => node.props?.titleEditor?.onChangeText !== undefined)[0]!.props.titleEditor;
+        await act(async () => { title.onChangeText(name); title.onCommit(); });
+    };
+    const addToSuiteMenuEntry = (screen: Awaited<ReturnType<typeof renderHostScreen>>) =>
+        (screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!
+            .props.actions as readonly { id: string; onSelect: () => void }[]).find((action) => action.id === 'add-to-suite');
+
+    it('creates a suite from its own address and opens it again as a suite with its test', async () => {
+        const { artifacts, place, open } = await openSuiteAddress('/workflows/new?purpose=suite');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const screen = await open();
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite')).not.toBeNull());
+        // The one primary control creates; nothing can run yet.
+        expect(screen.findByTestId('workflow-editor-save')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-run')).toBeNull();
+        await nameSuite(screen, 'Nightly');
+        await screen.pressByTestIdAsync('workflow-editor-suite-tests-add');
+        await settlePopoverLayout(screen);
+        const choice = `selection-list:test-root:option:workflow-editor-suite-tests-add-workflow:${SAVED_TRIGGER_WORKFLOW_ID}`;
+        await vi.waitFor(() => expect(screen.findByTestId(choice), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync(choice);
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(artifacts.list()).toHaveLength(2));
+        const suiteId = artifacts.list().find(row => row.id !== SAVED_TRIGGER_WORKFLOW_ID)!.id;
+        await vi.waitFor(() => expect(place.href).toBe(`/workflows/${suiteId}`));
+        await screen.unmount();
+
+        expect(await getWorkflowDefinition({ definitionId: suiteId })).toMatchObject({ metadata: { title: 'Nightly' }, definition: {
+            purpose: 'suite', blocks: [{ kind: 'workflow', workflowRef: SAVED_TRIGGER_WORKFLOW_ID, name: 'Saved workflow' }] } });
+        const reopened = await open();
+        await vi.waitFor(() => expect(reopened.findByTestId('workflow-editor-suite')).not.toBeNull());
+        expect(reopened.getTextContent()).toContain('Saved workflow');
+        expect(readBodyProps()!.draftStore.get().name).toBe('Nightly');
+    });
+
+    it('adds a saved test to a suite from the test itself, then to a new one', async () => {
+        const { artifacts, place, open } = await openSuiteAddress(`/workflows/${SAVED_TRIGGER_WORKFLOW_ID}`);
+        const { createWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const screen = await open();
+        await vi.waitFor(() => expect(readBodyProps(), screen.getTextContent()).not.toBeNull());
+        const suite = await createWorkflowDefinition({ definition: createWorkflowDefinitionFixture({ purpose: 'suite',
+            blocks: [WorkflowDefinitionV1Schema.shape.blocks.parse([suiteTest('orders', 'Order history')])[0]!] }), metadata: { title: 'Shop tests' } });
+        const test = { kind: 'workflow', workflowRef: SAVED_TRIGGER_WORKFLOW_ID, name: 'Saved workflow' };
+        const choose = async (choice: string) => {
+            await act(async () => { addToSuiteMenuEntry(screen)!.onSelect(); });
+            await vi.waitFor(() => expect(screen.findByTestId(`workflow-add-to-suite:${choice}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`workflow-add-to-suite:${choice}`);
+        };
+        await choose(suite.definitionId);
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite')).not.toBeNull());
+        expect(new URL(place.href, 'https://app.test').pathname).toBe(`/workflows/${suite.definitionId}`);
+        expect((await getWorkflowDefinition({ definitionId: suite.definitionId })).definition).toMatchObject({ purpose: 'suite',
+            blocks: [{ id: 'orders' }, test] });
+        // A suite is no test, so it can't be added to one.
+        expect(addToSuiteMenuEntry(screen)).toBeUndefined();
+
+        await act(async () => { routerSpy.push(`/workflows/${SAVED_TRIGGER_WORKFLOW_ID}`); });
+        await vi.waitFor(() => expect(addToSuiteMenuEntry(screen)).toBeDefined());
+        await choose('new');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite')).not.toBeNull());
+        await nameSuite(screen, 'Before a release');
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(artifacts.list()).toHaveLength(3));
+        const created = artifacts.list().find(row => row.id !== SAVED_TRIGGER_WORKFLOW_ID && row.id !== suite.definitionId)!.id;
+        expect(await getWorkflowDefinition({ definitionId: created })).toMatchObject({ metadata: { title: 'Before a release' },
+            definition: { purpose: 'suite', blocks: [test] } });
+    });
+
     it('keeps every step of a suite editable in the ordinary editor and finds its way back', async () => {
         await serveMountedDraftActionHome(createWorkflowDefinitionFixture({ purpose: 'suite',
             blocks: [{ kind: 'workflow', id: 'sign-in', name: 'Sign in', workflowRef: 'builtin:keep-going', input: {} }] }));

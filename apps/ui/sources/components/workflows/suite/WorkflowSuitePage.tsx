@@ -61,6 +61,7 @@ export function WorkflowSuitePage(props: Readonly<{
     /** A saved suite's own reference; its Runs are read by it. */
     currentWorkflowRef: string | null | undefined;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
+    repository?: React.ComponentProps<typeof WorkflowSuiteTests>['repository'];
     /** The Runs of a suite that is a file in a repository, which only its host can tell apart. */
     repositoryRuns: WorkflowRunWindow | null;
     place: React.ReactNode;
@@ -87,10 +88,12 @@ export function WorkflowSuitePage(props: Readonly<{
     return (
         <View testID={prefix}>
             <ListPresentationProvider value="page" pageInsets="contained">
-                <WorkflowSuiteLastRuns runs={runs} results={results} expanded={allRuns} onChangeExpanded={setAllRuns} testIDPrefix={prefix} />
+                {/* A suite nobody saved yet has no Runs to speak of. */}
+                {runs === null ? null : <WorkflowSuiteLastRuns runs={runs} results={results} expanded={allRuns} onChangeExpanded={setAllRuns} testIDPrefix={prefix} />}
                 <WorkflowSuiteTests draftStore={draftStore} onChange={props.onChange} onBlockRemoved={props.onBlockRemoved} onSelect={props.onSelectBlock}
                     onOpenStep={props.onOpenStep} onEditSteps={props.onEditSteps} editable={props.editable} lastResults={newest === undefined ? null : results.get(newest) ?? null}
-                    issues={issues} composerScope={props.composerScope} currentWorkflowRef={currentWorkflowRef} accountLifetime={accountLifetime} testIDPrefix={`${prefix}-tests`} />
+                    issues={issues} composerScope={props.composerScope} currentWorkflowRef={currentWorkflowRef} accountLifetime={accountLifetime} testIDPrefix={`${prefix}-tests`}
+                    {...(props.repository === undefined ? {} : { repository: props.repository })} />
                 <WorkflowSuiteStartingSteps draftStore={draftStore} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />
                 <ItemGroup title={t('workflowSuites.page.runsOn')} surface="none" constrainToContentWidth={false}>{props.place}</ItemGroup>
                 {props.triggers === undefined || props.triggers === null ? null : (

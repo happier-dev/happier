@@ -519,12 +519,13 @@ describe('buildCommandPaletteCommands', () => {
 
   it('offers the gated Workflow editor entry without duplicating the library’s Create with an agent entry', async () => {
     const openNewWorkflow = vi.fn();
+    const openNewSuite = vi.fn();
     const input: Parameters<typeof buildCommandPaletteCommands>[0] = {
       sessionsById: {}, isDev: false, activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false, workflowsEnabled: true },
       nav: {
         openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
-        push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow,
+        push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow, openNewSuite,
       },
       actions: { execute: vi.fn() }, alert: vi.fn(),
     };
@@ -537,6 +538,8 @@ describe('buildCommandPaletteCommands', () => {
       .map(command => command.id)).not.toContain('workflow.createWithAgent');
     await create?.action();
     expect(openNewWorkflow).toHaveBeenCalledOnce();
+    await commands.find((command) => command.id === 'workflow.newSuite')?.action();
+    expect(openNewSuite).toHaveBeenCalledOnce();
     expect(buildCommandPaletteCommands({ ...input, features: { ...input.features, workflowsEnabled: false } })
       .some((command) => command.id.startsWith('workflow.'))).toBe(false);
   });

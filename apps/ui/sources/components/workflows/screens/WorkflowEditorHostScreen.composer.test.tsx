@@ -1031,6 +1031,137 @@ describe('editor workflow composer', () => {
     });
 
 
+    /** One Project's checkout whose Workflow files the machine lists, reads and writes. */
+    async function serveSuiteRepository(files: Map<string, import('@happier-dev/protocol/workflows/workflowDocumentV1').WorkflowDocumentV1>) {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { serializeWorkflowDocumentYamlV1, parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+        const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+        const { WorkflowEditorRoute } = await import('./WorkflowEditorRoute');
+        const { router } = await import('expo-router');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const checkout = { id: 'shop-checkout', machineId: 'repository-machine', rootPath: '/repository' };
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ ...checkout, projectKey: 'shop', serverId: appliedHome.serverId,
+            label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const digests = new Map([...files.keys()].map(workflow => [workflow, 'a'.repeat(64)]));
+        const receipt = (workflow: string) => ({ workflow, path: workflow.slice('repo:'.length), digest: digests.get(workflow)!, consent: 'review_required' });
+        const writes: { workflow: string; expectedHash: string | null }[] = [];
+        const machine = { machineId: checkout.machineId, tokenEpoch: 0 };
+        const atProject = (target: unknown) => expect(target).toMatchObject({ kind: 'machine', machineId: checkout.machineId, project: { directory: checkout.rootPath } });
+        const boundaries = [
+            await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.list',
+                execute: (_input, { target }) => { atProject(target); return { definitions: [], repoWorkflows: [...files].map(([workflow, document]) => ({
+                    ...receipt(workflow), status: 'available', title: document.title, purpose: document.definition.purpose })) }; } }),
+            await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.get',
+                execute: async (input, { target }) => { atProject(target); const { workflow } = input as { workflow: string }; const document = files.get(workflow)!;
+                    return { ...receipt(workflow), document, yaml: await serializeWorkflowDocumentYamlV1(document) }; } }),
+            await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.update',
+                execute: async (input, { target }) => {
+                    atProject(target);
+                    const { workflow, expectedHash, yaml, definition, title } = input as { workflow: string; expectedHash: string | null; yaml?: string; definition?: unknown; title?: string };
+                    expect(expectedHash).toBe(digests.get(workflow) ?? null);
+                    writes.push({ workflow, expectedHash });
+                    const parsed = yaml === undefined ? undefined : await parseWorkflowDocumentYamlIngressV1(yaml);
+                    files.set(workflow, parsed?.ok ? parsed.document
+                        : { kind: 'happier.workflow', version: 1, ...(title ? { title } : {}), definition: WorkflowDefinitionV1Schema.parse(definition) });
+                    digests.set(workflow, String(writes.length).repeat(64));
+                    return receipt(workflow);
+                } }),
+        ];
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...boundaries[0]!,
+            async handle(url, init) {
+                for (const boundary of boundaries) { const response = await boundary.handle(url, init); if (response) return response; }
+                return null;
+            } });
+        type Address = Readonly<{ pathname: string; params: Record<string, string> }>;
+        let place: Address = { pathname: '/workflows/new', params: {} };
+        function EditorAtAddress() {
+            const [address, setAddress] = React.useState(place);
+            const open = (next: unknown) => { place = next as Address; setAddress(place); };
+            vi.mocked(router.push).mockImplementation(open);
+            vi.mocked(router.replace).mockImplementation(open);
+            routeBoundary.pathname = address.pathname;
+            routeBoundary.params = address.params;
+            return <AppPaneProvider><WorkflowEditorRoute key={JSON.stringify(address)} /></AppPaneProvider>;
+        }
+        const project = { serverId: appliedHome.serverId, projectSourceId: checkout.id };
+        return { writes, project, address: () => place, open: (params: Record<string, string>) => {
+            place = { pathname: '/workflows/new', params: { ...project, ...params } };
+            return renderScreen(<EditorAtAddress />, { createNodeMock: () => ({
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }) });
+        } };
+    }
+    const repositorySignIn = 'repo:.happier/workflows/sign-in.yaml';
+    const repositoryTest = (title: string) => ({ kind: 'happier.workflow' as const, version: 1 as const, title,
+        definition: { ...savedAgentDefinition(), purpose: 'test' as const } });
+
+    it('creates a suite as a file of the Project its address names and opens that file again', async () => {
+        const files = new Map([[repositorySignIn, repositoryTest('Sign in')]]) as Parameters<typeof serveSuiteRepository>[0];
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { writes, address, open } = await serveSuiteRepository(files);
+        const prefix = 'workflow-repository-editor';
+        const screen = await open({ purpose: 'suite' });
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-suite`)).not.toBeNull());
+            expect(writes).toEqual([]);
+            const body = screen.root.findByType(WorkflowEditorBody);
+            // "Runs on" is this Project's folder from the start.
+            expect(body.props.projectTarget).toMatchObject({ machineId: 'repository-machine', directory: '/repository' });
+            await act(async () => body.props.onChange({ ...body.props.draftStore.get(), name: 'Nightly' }));
+            await screen.pressByTestIdAsync(`${prefix}-suite-tests-add`);
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            const choice = `selection-list:test-root:option:${prefix}-suite-tests-add-workflow:${repositorySignIn}`;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(choice)).not.toBeNull());
+            await screen.pressByTestIdAsync(choice);
+            await screen.pressByTestIdAsync(`${prefix}-save`);
+            const created = 'repo:.happier/workflows/nightly.yaml';
+            await waitForHomeGovernance(() => expect(address().params).toMatchObject({ projectSourceId: 'shop-checkout', workflow: created }));
+            expect(writes).toEqual([{ workflow: created, expectedHash: null }]);
+            expect(files.get(created)).toMatchObject({ title: 'Nightly', definition: { purpose: 'suite',
+                blocks: [{ kind: 'workflow', workflowRef: repositorySignIn, name: 'Sign in' }] } });
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)[0]?.props.draftStore.get().name).toBe('Nightly'));
+            expect(screen.findByTestId(`${prefix}-suite`)).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('adds a test file to a suite of the same Project, then to a new one', async () => {
+        const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const shop = 'repo:.happier/workflows/shop.yaml';
+        const files = new Map([[repositorySignIn, repositoryTest('Sign in')], [shop, { kind: 'happier.workflow', version: 1, title: 'Shop',
+            definition: WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', defaults: {}, blocks: [
+                { kind: 'workflow', id: 'orders', name: 'Orders', workflowRef: 'repo:.happier/workflows/orders.yaml', input: {} }] }) }],
+        ]) as Parameters<typeof serveSuiteRepository>[0];
+        const { writes, address, open } = await serveSuiteRepository(files);
+        const prefix = 'workflow-repository-editor';
+        const added = { kind: 'workflow', workflowRef: repositorySignIn, name: 'Sign in' };
+        for (const target of [shop, 'new']) {
+            const screen = await open({ workflow: repositorySignIn });
+            try {
+                await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+                const entry = screen.root.findByType(WorkflowEditorBody).props.menuActions.find((action: { id: string }) => action.id === 'add-to-suite');
+                await act(async () => { await entry.onSelect(); });
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`workflow-add-to-suite:${target}`)).not.toBeNull());
+                await screen.pressByTestIdAsync(`workflow-add-to-suite:${target}`);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-suite`)).not.toBeNull());
+                if (target === 'new') {
+                    const body = screen.root.findByType(WorkflowEditorBody);
+                    await act(async () => body.props.onChange({ ...body.props.draftStore.get(), name: 'Nightly' }));
+                    await screen.pressByTestIdAsync(`${prefix}-save`);
+                    await waitForHomeGovernance(() => expect(address().params.workflow).toBe('repo:.happier/workflows/nightly.yaml'));
+                }
+            } finally {
+                await screen.unmount();
+            }
+        }
+        expect(files.get(shop)?.definition).toMatchObject({ purpose: 'suite', blocks: [{ id: 'orders' }, added] });
+        expect(files.get('repo:.happier/workflows/nightly.yaml')).toMatchObject({ title: 'Nightly', definition: { purpose: 'suite', blocks: [added] } });
+        expect(writes.map(write => write.expectedHash)).toEqual(['a'.repeat(64), null]);
+    });
+
     it.each(['save and undo', 'paste a read-only document'] as const)('repository Canvas can %s', async scenario => {
         viewport.width = 1440;
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');

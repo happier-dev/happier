@@ -98,6 +98,10 @@ export type WorkflowSuiteCopy = Readonly<{
         name: string;
         otherWorkflows: string;
         inSuite: string;
+        newSuite: string; newSuiteNote: string; create: string;
+        addToSuite: string;
+        /** A suite whose tests can't be arranged on its page takes another one only among its steps. */
+        addInSteps: string;
     }>;
     /** The result of a Run didn't reach its pull request. It never changes the test result. */
     publication: Readonly<{

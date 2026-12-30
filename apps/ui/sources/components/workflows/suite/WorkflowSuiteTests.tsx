@@ -1,5 +1,6 @@
 import type { WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { collectWorkflowBlockIds, createWorkflowLeafBlock, moveWorkflowBlock, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { moveWorkflowBlock, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
@@ -19,10 +20,12 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { addSuiteTest, moveSuiteTest, readSuiteStartingState, removeSuiteTest } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { moveSuiteTest, readSuiteStartingState, removeSuiteTest } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { addWorkflowSuiteTest } from '@/sync/domains/workflows/workflowSuiteDraft';
+import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { t } from '@/text';
 
-import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
+import { WorkflowAddBlockMenu, type WorkflowAddTestRepository } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import { removeWorkflowBlockAction, type WorkflowBlockEditActionContext } from '../editor/workflowBlockEditActions';
 import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
@@ -77,6 +80,8 @@ export function WorkflowSuiteTests(props: Readonly<{
     composerScope: AuthoringComposerScope;
     currentWorkflowRef: string | null | undefined;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
+    /** The checkout this suite is a file of: its other files can be its tests, and open there. */
+    repository?: WorkflowAddTestRepository;
     testIDPrefix: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -140,7 +145,9 @@ export function WorkflowSuiteTests(props: Readonly<{
         const only = read?.length === 1 ? read[0]!.outcome : null;
         const mark = read === undefined ? null : describeWorkflowSuiteTestStatus(only ?? (result?.failed ? 'failed' : read.every((row) => row.outcome === 'passed') ? 'passed' : 'not_run'));
         const subtitle = lost ? t('workflowSuites.page.testUnavailableNote') : issue ?? (test ? undefined : workflowBlockCardSubtitle(block, name) ?? undefined);
-        const opensTest = test && ref !== '' && !lost;
+        const inRepository = parseWorkflowDefinitionRefV1(ref)?.kind === 'repo';
+        const testRoute = !test || ref === '' || lost ? null : !inRepository ? createWorkflowDefinitionRoute(ref)
+            : props.repository ? createRepositoryWorkflowEditorRoute({ project: props.repository.project, workflow: ref }, props.repository.accountLifetime) : null;
         return (
             <Item
                 key={block.id}
@@ -162,7 +169,7 @@ export function WorkflowSuiteTests(props: Readonly<{
                     rightElementOutsidePressable: true,
                     rightElement: <RowMenu label={name} actions={actionsOf(entry)} testID={`${props.testIDPrefix}-line-${block.id}-menu`} />,
                 } : {})}
-                onPress={() => opensTest ? router.push(createWorkflowDefinitionRoute(ref) as never) : props.onOpenStep(block.id, listRef)}
+                onPress={() => testRoute !== null ? router.push(testRoute as never) : props.onOpenStep(block.id, listRef)}
             />
         );
     };
@@ -188,15 +195,13 @@ export function WorkflowSuiteTests(props: Readonly<{
                     <WorkflowAddBlockMenu
                         purpose="test"
                         includedRefs={refs}
+                        {...(props.repository === undefined ? {} : { repository: props.repository })}
                         scopeLabel={t('workflowSuites.tests')}
                         composerScope={props.composerScope}
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         testID={`${props.testIDPrefix}-add`}
                         onAdd={(request) => {
-                            if (request.kind !== 'workflow') return;
-                            const current = props.draftStore.get();
-                            const leaf = createWorkflowLeafBlock(request, collectWorkflowBlockIds(current));
-                            if (leaf.kind === 'workflow') props.onChange(addSuiteTest(current, leaf));
+                            if ('workflowRef' in request) props.onChange(addWorkflowSuiteTest(props.draftStore.get(), request));
                         }}
                         renderTrigger={({ open, toggle, anchorRef }) => (
                             <View ref={anchorRef} collapsable={false}>

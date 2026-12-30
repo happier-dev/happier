@@ -2161,7 +2161,7 @@ describe('workflow library page anatomy', () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const addMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.testID === 'workflows-column:add:menu')!;
         expect(addMenu).toBeDefined();
-        expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'schedule', 'agent', 'example', 'import']);
+        expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'suite', 'trigger', 'schedule', 'agent', 'example', 'import']);
         await act(async () => { addMenu.props.onSelect('blank'); });
         expect(routerPush).toHaveBeenCalledWith('/workflows/new');
     });
@@ -2190,7 +2190,7 @@ describe('workflow library page anatomy', () => {
             expect(screen.findHostByTestId('workflows-home:agent')).toBeNull();
             const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
             const addMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.testID === 'workflows-column:add:menu');
-            expect(addMenu?.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'trigger', 'schedule', 'agent', 'example', 'import']);
+            expect(addMenu?.props.items.map((item: { id: string }) => item.id)).toEqual(['blank', 'suite', 'trigger', 'schedule', 'agent', 'example', 'import']);
         } finally {
             windowSize.width = 800;
         }

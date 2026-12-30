@@ -435,27 +435,29 @@ describe('WorkflowsColumn', () => {
         await pressView(screen, 'runs');
         expect(screen.findHostByTestId('workflows-column:view:runs')?.props.accessibilityState).toMatchObject({ selected: true });
     });
-    it('offers the four Workflow starts, automatic setup, and schedule creation directly (FIN-JOURNEY F10)', async () => {
+    it('offers the Workflow starts, a new suite, automatic setup, and schedule creation directly (FIN-JOURNEY F10)', async () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { WorkflowsColumnActions } = await import('./WorkflowsColumnActions');
-        const { WORKFLOWS_NEW_ROUTE } = await import('../workflowsRoutes');
+        const { WORKFLOWS_NEW_ROUTE, WORKFLOWS_NEW_SUITE_ROUTE } = await import('../workflowsRoutes');
         const screen = await renderScreen(<WorkflowsColumnActions canCreate />, { wrapper: TestAuth,
             createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 40, 120, 40) }),
         });
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflows-column:add:menu')!;
         const items = menu.props.items as readonly import('@/components/ui/forms/dropdown/DropdownMenu').DropdownMenuItem[];
-        expect(items.map(item => item.id)).toEqual(['blank', 'trigger', 'schedule', 'agent', 'example', 'import']);
+        expect(items.map(item => item.id)).toEqual(['blank', 'suite', 'trigger', 'schedule', 'agent', 'example', 'import']);
         await act(async () => menu.props.onSelect('blank'));
         expect(routerPush).toHaveBeenCalledWith(WORKFLOWS_NEW_ROUTE);
+        await act(async () => menu.props.onSelect('suite'));
+        expect(routerPush).toHaveBeenLastCalledWith(WORKFLOWS_NEW_SUITE_ROUTE);
         await act(async () => menu.props.onSelect('trigger'));
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-builder')).not.toBeNull());
-        expect(routerPush).toHaveBeenCalledTimes(1);
+        expect(routerPush).toHaveBeenCalledTimes(2);
         await screen.pressByTestIdAsync('workflow-builder-cancel');
         await screen.update(<WorkflowsColumnActions canCreate={false} />);
         const more = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflows-column:more:menu')!;
         await act(async () => more.props.onSelect('trigger'));
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-builder')).not.toBeNull());
-        expect(routerPush).toHaveBeenCalledTimes(1);
+        expect(routerPush).toHaveBeenCalledTimes(2);
     });
     it('lists saved and Account Workflows as one Library and opens each at its own target (Q7)', async () => {
         const definitionId = await answerSavedAndAccountWorkflows();

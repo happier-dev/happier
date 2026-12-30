@@ -101,6 +101,11 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         name: 'Назовите этот набор',
         otherWorkflows: 'Другие рабочие процессы',
         inSuite: 'В этом наборе',
+        newSuite: 'Новый набор',
+        newSuiteNote: 'Запускает несколько сохранённых тестов один за другим',
+        create: 'Создать набор',
+        addToSuite: 'Добавить в набор…',
+        addInSteps: 'Его тесты находятся внутри других шагов. Откройте набор и добавьте этот тест через «Изменить шаги».',
     },
     start: {
         title: 'Начальное состояние',

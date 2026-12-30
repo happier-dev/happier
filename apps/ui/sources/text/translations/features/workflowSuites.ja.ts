@@ -101,6 +101,11 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         name: 'スイートに名前を付ける',
         otherWorkflows: 'その他のワークフロー',
         inSuite: 'このスイートに含まれています',
+        newSuite: '新しいスイート',
+        newSuiteNote: '保存したテストを順番に実行します',
+        create: 'スイートを作成',
+        addToSuite: 'スイートに追加…',
+        addInSteps: 'このスイートのテストは他のステップの中にあります。スイートを開き、「ステップを編集」で追加してください。',
     },
     start: {
         title: '開始時の状態',
