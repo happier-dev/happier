@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -26,7 +28,8 @@ const id = 'coordinationHelperQuietReport';
 const row = `session-bot-settings-${id}`;
 const sessionId = 'c123456789012345678901234';
 
-async function renderBot() {
+/** `source`: the Bot works in a Project somebody shares under this name, which has its own 20 minutes. */
+async function renderBot(source?: string) {
     const credentials = { token: createAccountTokenForTests('bot-owner', { currentAccount: true }) };
     const serverUrl = 'https://bot-settings-section.test';
     const serverId = await homes.addHome({ name: 'Bot Home', serverUrl, accountId: 'bot-owner', currentAccount: true, accountEncryptionMode: 'plain', credentials });
@@ -36,7 +39,13 @@ async function renderBot() {
         body: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
     });
     homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
-    const metadata = { path: '/repo', host: 'host', bot: { kind: 'bot' as const } };
+    if (source) {
+        const shared = { id: 'source-web', revision: 1, name: source, owner: { kind: 'account', accountId: 'bot-owner' }, audience: [], createdByAccountId: 'bot-owner' };
+        homes.answer(serverId, '/v1/projects/sources/source-web', { body: { ok: true, source: shared, canManage: true,
+            sessionDefaults: { revision: 1, defaults: { settings: { [id]: { afterMinutes: 20 } } } } } });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { body: { status: 'absent' } });
+    }
+    const metadata = { path: '/repo', host: 'host', bot: { kind: 'bot' as const }, ...(source ? { machineId: 'computer' } : {}) };
     let record = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata, metadataVersion: 4 });
     const home = { refuses: false };
     for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, {
@@ -52,7 +61,9 @@ async function renderBot() {
     } });
     connection = await restoreServerAccountForTest({ serverUrl, accountId: 'bot-owner', credentials, request: homes.request });
     getStorage().getState().activateProfileScope({ serverId, accountId: 'bot-owner' });
-    const session = createSessionFixture({ id: sessionId, serverId, metadata, metadataVersion: 4 });
+    if (source) await act(async () => applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ id: 'checkout', serverId, projectKey: 'web',
+        machineId: 'computer', rootPath: '/repo', label: null, createdAtMs: 1, lastOpenedAtMs: null, source: { sourceId: 'source-web', revision: 1 } }] }));
+    const session = createSessionFixture({ id: sessionId, serverId, metadata, metadataVersion: 4, ...(source ? { projectKey: 'web' } : {}) });
     getStorage().setState({ sessions: { [sessionId]: session }, sessionLocalStateScope: { serverId, accountId: 'bot-owner' } });
     function Info() {
         const current = getStorage()(state => state.sessions[sessionId]);
@@ -77,6 +88,17 @@ it('stores each setting of a Bot at once, and takes it out again', async () => {
     await screen.pressByTestIdAsync(`${row}.takeOut`);
     await act(async () => { await vi.waitFor(() => expect(stored() ?? {}).toEqual({})); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(row)).toBeNull()); });
+});
+
+it('calls the Project what its lists do, not what its shared source is called', async () => {
+    const { screen } = await renderBot('Storefront');
+    await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`${row}.source`)).not.toBeNull()); });
+    await screen.pressByTestIdAsync(`${row}.source`);
+    const layOut = () => screen.findByTestId(`${row}.sheets`)?.props.onLayout?.({ nativeEvent: { layout: { width: 664, height: 150, x: 0, y: 0 } } });
+    await vi.waitFor(async () => { await act(async () => layOut()); expect(screen.findByTestId(`${row}.sheets.project`)).not.toBeNull(); }, { timeout: 10_000 });
+    expect(screen.getTextContent()).toContain('repo');
+    expect(screen.getTextContent()).not.toContain('Storefront');
 });
 
 it('goes back to what is stored when the Home refuses a change, and says so', async () => {

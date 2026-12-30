@@ -242,6 +242,21 @@ describe('Project session defaults', () => {
         expect(save).not.toHaveBeenCalled();
     });
 
+    it('calls the Project by its page title in every line, not by its shared source', async () => {
+        const named = { ...view, projectName: 'web', editable: true, save: async () => {}, data: ProjectSessionDefaultsGetOutputV1Schema.parse({ ...data,
+            source: { ...data.source, name: 'Storefront' },
+            context: { projectDefaults: { startAsPresetId: 'builtin:work', placement: { kind: 'machine', target: { serverId: 'home', machineId: 'computer' } } } },
+            crewAttachments: [{ purpose: 'crew', ref: { kind: 'crew', artifactId: 'crew-web' } }] }) };
+        const mine = await renderScreen(<ProjectSessionDefaultsView {...named} scope="me" defaults={{}} />);
+        expect(mine.getTextContent()).toContain(t('projects.sessionDefaults.inheritedFrom', { source: 'web' }));
+        expect(mine.getTextContent()).not.toContain('Storefront');
+        await mine.unmount();
+        const shared = await renderScreen(<ProjectSessionDefaultsView {...named} scope="project" defaults={{ startAsPresetId: 'builtin:work', subagentsCrewId: 'web' }} />);
+        expect(shared.getTextContent()).toContain(t('projects.sessionDefaults.startAsSet', { project: 'web' }));
+        expect(shared.getTextContent()).toContain(t('projects.sessionDefaults.subagentsSet', { project: 'web' }));
+        expect(shared.getTextContent()).not.toContain('Storefront');
+    });
+
     it('can clear a personal Start as override while preserving the personal Subagents choice', async () => {
         const save = vi.fn(async () => {});
         const screen = await renderScreen(<ProjectSessionDefaultsView {...view} scope="me" editable

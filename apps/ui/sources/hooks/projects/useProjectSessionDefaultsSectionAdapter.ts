@@ -7,6 +7,8 @@ import type { ProjectSourceIdentityV1 } from '@happier-dev/protocol/projects/sou
 import { withApprovalProfile } from '@/components/settings/teams/defaults/memberDefaults';
 import { isProjectSessionDefaultsEditUnchanged } from '@/sync/ops/actions/projectSessionDefaultsActions';
 
+import { projectNameOnPage } from './projectNameOnPage';
+
 /** The whole shared editor writes through its selected scope; every pick is one edit. */
 export type ProjectSessionDefaultsSectionInput = Readonly<{
     defaults: ProjectSessionDefaultsV1;
@@ -40,7 +42,7 @@ export function useProjectSessionDefaultsSectionAdapter(input: ProjectSessionDef
         && isProjectSessionDefaultsEditUnchanged(defaults, failedPick.base) ? failedPick : null;
     const names = React.useMemo<ManagedDefaultSourceNamesV1>(() => ({
         teamName: input.teamName,
-        projectName: input.source?.name ?? input.projectName,
+        projectName: projectNameOnPage(input.projectName, input.source?.name),
         organization: input.context?.policyDefaults?.organization,
     }), [input.teamName, input.source?.name, input.projectName, input.context?.policyDefaults?.organization]);
     const inheritance = React.useMemo<ProjectSessionDefaultsInheritance>(() => {

@@ -88,10 +88,10 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState<'preset' | 'crew' | 'attach' | null>(null);
     const [failure, setFailure] = React.useState<Readonly<{ cause: unknown; code: string }> | null>(null);
-    const { data, defaults, scope, editable, busy, testID } = props;
+    const { data, defaults, scope, editable, busy, testID, projectName } = props;
     const inherited = React.useMemo(() => resolveInheritedManagedSessionDefaults({ ...data?.context, scope,
-        names: { projectName: data?.source?.name ?? props.projectName, teamName: data?.teamName,
-            organization: data?.context.policyDefaults?.organization } }), [data?.context, data?.source?.name, data?.teamName, scope, props.projectName]);
+        names: { projectName, teamName: data?.teamName,
+            organization: data?.context.policyDefaults?.organization } }), [data?.context, data?.teamName, scope, projectName]);
     const inheritedPreset = inherited.startAsPresetId.value ?? DEFAULT_SESSION_PRESET_ID;
     const inheritedCrew = inherited.subagentsCrewId.value;
     const presetId = defaults.startAsPresetId ?? inheritedPreset;
@@ -143,7 +143,6 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     };
     const managedCrewLabel = inheritedCrew ? crewLabel(inheritedCrew)
         : t(shared ? 'projects.sessionDefaults.eachPersonsSubagents' : 'projects.sessionDefaults.yourSubagents');
-    const projectName = data?.source?.name ?? props.projectName;
     const presetRefused = presetMissing && lockedPreset === null;
     const inheritedLine = (decision: Parameters<typeof describeInheritedDefaultSource>) => {
         const source = describeInheritedDefaultSource(...decision);

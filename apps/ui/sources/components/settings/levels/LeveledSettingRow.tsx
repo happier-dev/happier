@@ -13,6 +13,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { projectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import type { LeveledSettingState } from '@/hooks/settings/useLeveledSetting';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -56,7 +57,7 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const [whyOpen, setWhyOpen] = React.useState(false);
     const [bindingOpen, setBindingOpen] = React.useState(false);
     const { state, takeOut, words, testID, shared = false } = props;
-    const names = { ...state.names, projectName: props.projectName ?? state.names.projectName };
+    const names = { ...state.names, projectName: projectNameOnPage(props.projectName, state.names.projectName) };
     const answer = readLeveledSettingAnswer({ state, words, names, started: props.started });
     const source = shared ? null : answer.source;
     const ask = useLeveledSettingAsk({ state, title: props.title, words, mine: answer.mine, open: whyOpen && source !== null && !props.started });

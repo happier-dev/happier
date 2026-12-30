@@ -33,15 +33,18 @@ describe('project defaults whole-editor adapter', () => {
 
     it('projects the next inherited scope through the defaults resolver', async () => {
         const input: ProjectSessionDefaultsSectionInput = { defaults: { placement }, save: async () => {}, scope: 'personal-project',
-            teamName: 'Acme', source: { id: 'source-a', revision: 1, name: 'acme/web', owner: { kind: 'team', teamId: 'team-acme' } }, projectName: 'local alias',
+            teamName: 'Acme', source: { id: 'source-a', revision: 1, name: 'acme/web', owner: { kind: 'team', teamId: 'team-acme' } }, projectName: 'web',
             context: { personalProjectDefaults: { placement },
                 projectDefaults: { placement: { kind: 'machine' as const, target: { serverId: 'home-a', machineId: 'project-machine' } } },
                 memberDefaults: { placement: { kind: 'machine' as const, target: { serverId: 'home-a', machineId: 'member-machine' } } } } };
         const hook = await renderHook(useProjectSessionDefaultsSectionAdapter, { initialProps: input });
         expect(hook.getCurrent()).toMatchObject({ inheritance: { placement: {
             source: 'project', value: { kind: 'machine', target: { machineId: 'project-machine' } },
-            names: { teamName: 'Acme', projectName: 'acme/web' },
+            names: { teamName: 'Acme', projectName: 'web' },
         } } });
+        // A page without a title of its own says the shared source's name.
+        await hook.rerender({ ...input, projectName: undefined });
+        expect(hook.getCurrent().inheritance.placement.names).toMatchObject({ projectName: 'acme/web' });
         await hook.rerender({ ...input, scope: 'project' });
         expect(hook.getCurrent().inheritance.placement).toMatchObject({
             source: 'member', value: { target: { machineId: 'member-machine' } },

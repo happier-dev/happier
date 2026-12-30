@@ -9,13 +9,13 @@ import { AuthoredLeveledSettings, type LeveledSettingsOfBot } from '@/components
 import { LeveledSettingPlacesContext } from '@/components/settings/levels/leveledSettingPlaces';
 import { OFFERED_LEVELED_SETTING_IDS, type OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
 import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
+import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
 import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { t } from '@/text';
-import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 const FACE_PX = 17;
@@ -46,7 +46,8 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
         setFailed({ edit: next, failure: result });
     }, [serverId, session.id]);
 
-    const { ownerMetadata, read, projectRead, scope } = useSessionManagedDefaults({ session, serverId, enabled: Object.keys(settings ?? {}).length > 0 || failed !== null });
+    const { ownerMetadata, read, projectRead, projectSelection, scope } = useSessionManagedDefaults({ session, serverId, enabled: Object.keys(settings ?? {}).length > 0 || failed !== null });
+    const projectName = useProjectNameOnPage({ project: projectSelection.project, path: ownerMetadata?.path, sourceName: projectRead.data?.source?.name });
     const groupNames = useLeveledSettingGroupNames(scope, read.context, OFFERED_LEVELED_SETTING_IDS);
     const openTeam = useOpenTeamDefaults(serverId, read.context.primaryTeamId);
     const places = React.useMemo(() => ({ openTeam }), [openTeam]);
@@ -55,7 +56,7 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
     const bot: LeveledSettingsOfBot = {
         context: read.context, scope, groupNames,
         names: {
-            projectName: projectRead.data?.source?.name ?? (ownerMetadata?.path ? inferProjectTitleFromPath(ownerMetadata.path) : undefined), teamName: projectRead.data?.teamName ?? read.context.teamName,
+            projectName, teamName: projectRead.data?.teamName ?? read.context.teamName,
             organization: read.context.policyDefaults?.organization, botName: botName ?? undefined,
         },
         write: { saving, failure: failed?.failure ?? null, retry: async () => { if (failed) await save(failed.edit); } },
