@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListHttpBodyV1Schema, ReviewListResponseV1Schema, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -52,8 +53,7 @@ describe('one Document’s Reviews', () => {
                     header: await codec.encryptHeader(header),
                     body: await codec.encryptBody({ body: JSON.stringify(body) }),
                 });
-                const contentArtifact = artifacts.read(reviewId);
-                if (!contentArtifact) throw new Error('Review fixture was not stored');
+                const contentArtifact = ArtifactHttpReadV1Schema.parse(artifacts.read(reviewId));
                 return {
                     reviewId, projectSourceId: null, workflowId: null, workflowRunId: null, subjectKind: 'document', sourceKind: 'direct',
                     state: 'completed', currentRoundOrdinal, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,

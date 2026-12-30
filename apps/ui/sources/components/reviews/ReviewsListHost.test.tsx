@@ -3,6 +3,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Dimensions, Platform, StyleSheet } from 'react-native';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -646,7 +647,7 @@ describe('/reviews live host', () => {
                 createdAt: 1, updatedAt: 3, counts: { total: 0, needsDecision: 0 },
                 needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
-                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId)!,
+                roundEvidence: { contentArtifact: ArtifactHttpReadV1Schema.parse(homes.artifacts(serverId).read(reviewId)),
                     rounds: [{ roundOrdinal: ordinal, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] },
             }], cursor: null } };
         } });
@@ -695,7 +696,7 @@ describe('/reviews live host', () => {
                 createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
                 needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
-                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId)!,
+                roundEvidence: { contentArtifact: ArtifactHttpReadV1Schema.parse(homes.artifacts(serverId).read(reviewId)),
                     rounds: [{ roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] } };
         });
         homes.answer(serverId, 'POST /v1/reviews/list', { select: (_rawInput, request) => {
@@ -818,7 +819,7 @@ describe('/reviews live host', () => {
                 createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
                 needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
-                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId)!,
+                roundEvidence: { contentArtifact: ArtifactHttpReadV1Schema.parse(homes.artifacts(serverId).read(reviewId)),
                     rounds: [{ roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] } };
         });
         homes.answer(serverId, 'POST /v1/reviews/list', { select: (_rawInput, request) => {

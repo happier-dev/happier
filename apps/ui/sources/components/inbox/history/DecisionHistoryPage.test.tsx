@@ -338,7 +338,7 @@ it('keeps Workflow reviews to their Project and out of the History of one Sessio
         keyCensusByRunId: { ...releasePage.keyCensusByRunId, ...sessionPage.keyCensusByRunId },
         invocationProgressByRunId: { [run.id]: [finished(run.id)], [fromSession.id]: tooLarge ? null : [finished(fromSession.id)] },
     });
-    const isIncomplete = () => Object.values(storage.getState().workflowRunListWindows).some(window => window.answeredReviewsIncomplete);
+    const isIncomplete = () => Object.values(storage.getState().workflowRunListWindows).some(window => window?.answeredReviewsIncomplete);
     const routeParams = (scope: DecisionHistoryRouteScope) =>
         Object.fromEntries(new URL(decisionHistoryRoute(scope), 'https://history-page.test').searchParams);
     await withRenderedHistory((_key, serverId) => routeParams({ serverId, workspaceRefId: 'release-checkout' }), async screen => {

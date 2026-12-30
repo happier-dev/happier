@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol';
+import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -33,7 +34,7 @@ async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; as
     const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home',
         serverUrl: `https://closed-${lens}.test`, accountId: 'sam', accountEncryptionMode: 'plain' });
     const account = await captureLazyActionAccountContext(serverId);
-    const environments = [];
+    const environments: DeploymentEnvironmentHeaderV1[] = [];
     for (const [id, title] of [['production', 'Production'], ['test', 'Test']] as const) {
         const owned = createDeploymentEnvironmentHeaderV1({ id, serverId: serverIdentityId, projectSourceId: 'site', owner: { kind: 'account', accountId: 'sam' }, contentArtifactId: `art-${id}` });
         const { revision } = await account.createArtifactDocument({ artifactId: owned.contentArtifactId, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title }, body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment: owned }).content) });

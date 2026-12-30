@@ -114,7 +114,7 @@ async function readDocumentReviewList(scope: ServerAccountScope, documentArtifac
     let cursor: string | null = null;
     do {
         // Home can filter by subject kind. The exact Document is only in the opened round.
-        const page = await readReviewListPage(scope, {
+        const page = await readReviewListPage<ReviewListResponseV1['cursor']>(scope, {
             subjectKind: 'document', includeRoundEvidence: true, limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1,
             ...(cursor === null ? {} : { cursor }),
         }, signal, async response => {
