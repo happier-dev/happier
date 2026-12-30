@@ -19,7 +19,7 @@ import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/prot
 import { AutomationEncryptedTriggerEvidenceEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { automationReplyHandoffIdForRunV1 } from '@happier-dev/protocol/automations/automationReplyHandoffIdentityV1';
 import { type AutomationConversationScopedTriggerRefV1 } from '@happier-dev/protocol/automations/result-delivery';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -1582,7 +1582,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const manualWorkflowIds = [...new Set(eligibleAdmissions.flatMap(({ request, cause }) => {
         const workflow = workflowRecipes.get(request.automationId)?.workflow;
         if (cause.kind !== "manual" || !workflow) return [];
-        const inline = workflow.t === "plain" ? workflow.v.inlineDefinition : undefined;
+        const inline = workflow.t === "plain"
+            ? AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(workflow.v).data?.inlineDefinition : undefined;
         // Only a calendar input can use the schedule zone. Named or encrypted definitions are opened later.
         if (inline && !inline.inputs.some(input => typeof input.defaultFrom === "object")) return [];
         return [request.automationId];
