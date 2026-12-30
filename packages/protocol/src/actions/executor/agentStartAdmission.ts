@@ -41,6 +41,7 @@ import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
 import { ProfileOwnerReadResultV1Schema, parseProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
+import { resolveRoleDefinitionV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isUnapprovedWorkForAnotherPersonV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '../actionRequestAttributionV1.js';
@@ -257,7 +258,16 @@ export async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorD
             return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable',
                 details: { roleId, ...(parsed.success ? { name: parsed.data.role.name } : {}) } };
         }
-        return { ok: true as const, role: { ...parsed.data.role, roleId: parsed.data.roleId } };
+        const opened = parsed.data;
+        if (!opened.override) return { ok: true as const, role: { ...opened.role, roleId: opened.roleId } };
+        const resolved = resolveRoleDefinitionV1({
+            roleId: opened.roleId,
+            settingsRoles: { [opened.roleId]: opened.role },
+            settingsOverrides: { [opened.roleId]: opened.override },
+        });
+        if (!resolved.ok) return { ok: false as const, errorCode: resolved.refusal.code, error: resolved.refusal.code,
+            details: resolved.refusal };
+        return { ok: true as const, role: resolved.selection };
     } catch (error) {
         const failure = projectAccountRoleActionRefusalV1(error);
         if (failure) return failure;

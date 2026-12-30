@@ -2,7 +2,7 @@ import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/ac
 import { projectRequesterRolesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
+import { readPromptLibraryCatalogRowsProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { PluginRoleDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/roles';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -38,9 +38,11 @@ export function createUiAccountRoleSourceReader(account: LazyActionAccountContex
 }
 
 export async function readUiAccountRoleOverrides(account: LazyActionAccountContext, signal?: AbortSignal): Promise<AccountRoleOverridesReadV1> {
-  const { catalog, rawSettings } = await readPromptLibraryCatalogProjectionInContext(account, signal);
-  const read = readPromptLibraryCatalogRecordV1({ catalog, key: 'role-overrides', rawSettings });
-  return read.status === 'ready' && read.record.key === 'role-overrides'
+  const row = await readPromptLibraryCatalogRowsProjectionInContext(account, ['role-overrides'], { activateMissing: true, signal });
+  if (!row) return { status: 'unavailable', reason: 'source-unavailable' };
+  const read = readPromptLibraryCatalogRecordV1({ ...row.projection, key: 'role-overrides' });
+  if (read.status === 'unavailable') return read;
+  return read.record.key === 'role-overrides'
     ? { status: 'ready', overrides: read.record.value.overrides } : { status: 'unavailable', reason: 'source-unavailable' };
 }
 

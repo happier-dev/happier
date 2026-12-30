@@ -253,7 +253,7 @@ import { createAccountRoleActionExecutorV1, createRoleSourceReaderV1, prepareSes
 import { applySessionRoleEditToMetadata, SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { isRoleActionIdV1, isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
+import { readUiAccountRoleOverrides, readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
 import { isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { resolveExecutorActionsSettingsV1, resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
@@ -2336,6 +2336,7 @@ function deferActionPort<T>(create: () => T): () => T {
   } : null);
   const readAccountRoleAction = deferActionPort(() => accountContext ? createAccountRoleActionExecutorV1({
     ...readRoleSourcePorts()!,
+    readSettingsOverrides: signal => readUiAccountRoleOverrides(accountContext, signal),
     mutateRawAccountSettings: async (mutate, signal) => { await accountContext.mutateRawSettings(mutate, { signal }); },
     mutateAccountRoleOverrides: async (mutation, context) => {
       try {

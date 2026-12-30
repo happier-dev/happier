@@ -6,6 +6,8 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -19,6 +21,7 @@ import { createHydratedPlainMachineFixture, createMachineMetadataFixture } from 
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -130,6 +133,64 @@ it.each(['e2ee', 'plain'] as const)('starts placed and plain Crew rows from a %s
     const message = resolveSessionSpawnNewActionFailureMessage(missing, 'details', { crewRow: true });
     expect(message).toMatch(/folder/i);
     expect(message).toMatch(/choose .*setup/i);
+});
+
+it('uses the saved Orchestrator Hands-off override when starting a Crew lead', async () => {
+    const serverIdentityId = 'srv_crew_role_override';
+    const serverUrl = 'https://crew-role-override.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await homes.addHome({ name: 'Crew Home', serverUrl, accountId, serverIdentityId,
+        accountEncryptionMode: 'plain', currentAccount: true, credentials });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const catalog = createPromptLibraryCatalogBoundary();
+    for (const [method, path] of [['GET', PROMPT_LIBRARY_ROWS_ROUTE_V1],
+        ['GET', `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`], ['POST', `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`]]) {
+        homes.answer(serverId, `${method} ${path}`, { select: async (_body, request) => {
+            const response = await catalog.handle(path, request.init);
+            if (!response) throw new Error('Expected the Prompt Library request');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+
+    const admittedRoles: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'session.spawn_new', tokenEpoch: 0, machineId: 'machine-a', requesterInvocation: 'optional',
+        execute: (_input, { invocation }) => {
+            admittedRoles.push(invocation?.admittedSessionRolesV1);
+            return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+        },
+    });
+    await publishMachineInventoryForTest({ serverId, accountId }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId })]);
+
+    const execute = createDefaultActionExecutor().execute;
+    const context = { surface: 'ui' as const, serverId, expectedAccountId: accountId };
+    const crewId = 'b7426790-6ceb-4d3c-88e8-c5e98c9647ff';
+    expect(await execute('crews.create', { crewId, crew: { name: 'Release delivery',
+        lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: 'Coordinate the release',
+            setup: { kind: 'custom', setup: { preferredAgentTargetKey: buildBackendTargetKeyV2({
+                kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            }) } } }, members: [],
+    } }, context)).toMatchObject({ ok: true, result: { crewId } });
+
+    async function startLead(key: string) {
+        const creationKey = SessionCreationKeyV1Schema.parse(key);
+        const result = await executeSessionSpawnNewAction({ creationKey, crewId,
+            executionTarget: { serverId, machineId: 'machine-a' }, directory: { kind: 'path', path: '/release' },
+        }, { ...context, actionRequestId: creationKey });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+
+    await startLead('hands-off-on');
+    expect(await execute('roles.override.set', { roleId: 'orchestrator', workspaceWrites: 'allow' }, context))
+        .toMatchObject({ ok: true });
+
+    await startLead('hands-off-off');
+    expect(admittedRoles).toMatchObject([
+        { roleId: 'orchestrator', sessionRoles: { orchestrator: { workspaceWrites: 'deny' } } },
+        { roleId: 'orchestrator', sessionRoles: { orchestrator: { workspaceWrites: 'allow' } } },
+    ]);
 });
 
 it('saves the folder entered for a Custom Crew member and starts it there', async () => {
