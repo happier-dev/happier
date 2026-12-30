@@ -278,10 +278,17 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
   };
   const renderContent = (
     state: HappierPressableStyleState,
-    content: Readonly<{ icon?: ReactNode; children: ReactNode; spinnerTestID?: string; singleLine?: boolean; opensChoice?: Readonly<{ open: boolean }> }>,
+    content: Readonly<{
+      icon?: ReactNode;
+      children: ReactNode;
+      spinnerTestID?: string;
+      singleLine?: boolean;
+      opensChoice?: Readonly<{ open: boolean }>;
+      keepContentWhileBusy?: boolean;
+    }>,
   ): ReactElement => {
     const surfaceState = resolveThemeSurfaceState('button', state);
-    const spinnerOver = state.busy && !keepsBusyLabel;
+    const spinnerOver = state.busy && !keepsBusyLabel && !content.keepContentWhileBusy;
     const rootSurface = bindSurface({ surface: 'button', part: 'root', state: surfaceState });
     const labelSurface = bindSurface({ surface: 'button', part: 'label', state: surfaceState });
     const iconSurface = bindSurface({ surface: 'button', part: 'icon', state: surfaceState });

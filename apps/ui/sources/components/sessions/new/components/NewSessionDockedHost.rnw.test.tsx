@@ -41,15 +41,158 @@ const { NewSessionShellHostProvider, useNewSessionShellHost, useOpenNewSession }
     await import('../navigation/newSessionEntry');
 const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
-const { View, Text, TextInput } = await import('react-native');
+const { Dimensions, View, Text, TextInput } = await import('react-native');
 const { SessionCockpitChromeRegistryProvider, useSessionCockpitPageBottomClearance } =
     await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { KeyboardShortcutProvider, useKeyboardCommand, useKeyboardShortcutHandlers } = await import('@/keyboard/KeyboardShortcutProvider');
 const { TabBarNewSessionButton } = await import('@/components/ui/navigation/TabBarNewSessionButton');
 const { usePaneRegionFocusBoundary } = await import('@/components/appShell/panes/paneRegion');
+const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
+const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../../packages/plugin-ui/src/presentationHost/context');
+const { createHostApiStub, createSurfaceContext } = await import('../../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { createPluginOpenNewSessionHostApiHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
 await import('../NewSessionScreen');
 
 afterEach(async () => { await account.reset(); });
+
+it.each(['menu row', 'review face'] as const)('seats a New Session from the split %s under its detail and returns focus', async (entry) => {
+    viewport.width = 1440;
+    const scope = await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+    const context = createSurfaceContext();
+    const present = createPluginUiPrivatePresentationHost({ displayName: 'Task actions' });
+    const handle = createPluginOpenNewSessionHostApiHandler({
+        pluginId: context.pluginId,
+        contributionLocalId: context.contributionId,
+        accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        isCurrent: () => true,
+        executeSelectedOperation: async () => { throw new Error('An ordinary seed needs no operation'); },
+    });
+    const hostApi = createHostApiStub(context, {
+        openNewSession: async (payload) => {
+            expect(await handle({ version: 1, method: 'openNewSession', payload, requestId: 'draft', surface: context })).toBeNull();
+        },
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+    const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const id = this.getAttribute('data-testid');
+        if (id === 'multi-pane-main-column') return new DOMRect(80, 0, 530, 900);
+        if (id === 'multi-pane-details-docked') return new DOMRect(610, 0, 830, 900);
+        return new DOMRect(750, 100, 180, 40);
+    });
+    const previousResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const preparation = Promise.withResolvers<void>();
+    const launch = Promise.withResolvers<void>();
+    const modes: string[] = [];
+    function LaunchControl() {
+        const [pending, setPending] = React.useState(false);
+        return <AgentActionButton
+            title="Start with Claude"
+            launchMode={entry === 'menu row' ? 'start' : 'review'}
+            pending={pending}
+            onLaunch={async mode => {
+                modes.push(mode);
+                await preparation.promise;
+                setPending(true);
+                await launch.promise;
+                try {
+                    await hostApi.openNewSession({ prompt: 'Task instructions' });
+                } finally {
+                    setPending(false);
+                }
+            }}
+        />;
+    }
+    try {
+        await React.act(async () => root.render(
+            <NavigationContext.Provider value={createNavigationPropMock()}>
+                <HeaderHeightContext.Provider value={0}>
+                    <KeyboardShortcutProvider handlers={{}}>
+                        <NewSessionShellHostProvider>
+                            <SessionCockpitChromeRegistryProvider>
+                                <NewSessionDockedHost>
+                                    <nav><TabBarNewSessionButton /></nav>
+                                    <div data-testid="multi-pane-main-column" />
+                                    <div data-testid="multi-pane-details-docked">
+                                        <PluginUiProvider hostApi={hostApi} context={context}>
+                                            <PluginUiPresentationHostProviderInternal host={present}>
+                                                <LaunchControl />
+                                            </PluginUiPresentationHostProviderInternal>
+                                        </PluginUiProvider>
+                                    </div>
+                                </NewSessionDockedHost>
+                            </SessionCockpitChromeRegistryProvider>
+                        </NewSessionShellHostProvider>
+                    </KeyboardShortcutProvider>
+                </HeaderHeightContext.Provider>
+            </NavigationContext.Provider>,
+        ));
+        const arrow = host.querySelector<HTMLElement>('[aria-haspopup="menu"]')!;
+        const detail = byId('multi-pane-details-docked');
+        const face = detail.querySelector<HTMLElement>('[aria-label="Start with Claude"]')!;
+        const opener = entry === 'menu row' ? arrow : face;
+        const arrowTabIndex = arrow.tabIndex;
+        await React.act(async () => { opener.focus(); opener.click(); });
+        if (entry === 'menu row') {
+            const choice = await vi.waitFor(() => {
+                const row = [...document.querySelectorAll<HTMLElement>('[data-testid^="dropdown-option-"]')]
+                    .find(item => item.hasAttribute('tabindex') && item.textContent?.includes('Add instructions'));
+                expect(row).toBeDefined();
+                return row!;
+            });
+            expect(detail.contains(choice)).toBe(false);
+            expect(choice.closest('[data-testid="popover-phone-sheet"]')).toBeNull();
+            await React.act(async () => {
+                choice.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1 }));
+                choice.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+                choice.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+            });
+            expect(choice.isConnected).toBe(false);
+        }
+        await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+        expect(modes).toEqual(['review']);
+        await React.act(async () => preparation.resolve());
+        expect(arrow.getAttribute('aria-disabled')).toBe('true');
+        expect(arrow.matches(':disabled')).toBe(false);
+        // jsdom can keep activeElement when RNW removes the tab stop.
+        expect(arrow.tabIndex).toBe(arrowTabIndex);
+        expect(arrow.getAttribute('aria-busy')).toBe('true');
+        expect(arrow.querySelectorAll('[role=progressbar]')).toHaveLength(1);
+        expect(document.activeElement).toBe(opener);
+        await React.act(async () => {
+            arrow.click();
+            arrow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            arrow.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+        });
+        expect(arrow.getAttribute('aria-expanded')).toBe('false');
+        expect(modes).toEqual(['review']);
+        await React.act(async () => launch.resolve());
+        await vi.waitFor(() => expect(byId('new-session-composer-input')?.contains(document.activeElement)).toBe(true));
+        await vi.waitFor(() => expect(byId('new-session-docked-composer-layer').querySelector('[style*="margin-left: 610px"]')).not.toBeNull());
+        await React.act(async () => byId('new-session-composer-close').click());
+        expect(document.activeElement).toBe(opener);
+
+        await React.act(async () => byId('tabbar-start-new-session').click());
+        await vi.waitFor(() => expect(byId('new-session-composer-input')?.contains(document.activeElement)).toBe(true));
+        await vi.waitFor(() => expect(byId('new-session-docked-composer-layer').querySelector('[style*="margin-left: 80px"]')).not.toBeNull());
+    } finally {
+        await React.act(async () => root.unmount());
+        host.remove();
+        dimensions.mockRestore();
+        layout.mockRestore();
+        globalThis.ResizeObserver = previousResizeObserver;
+    }
+});
 
 function SessionPage() {
     const open = useOpenNewSession();

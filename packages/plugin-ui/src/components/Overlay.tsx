@@ -170,7 +170,12 @@ type TriggerControl = Readonly<{
   triggerControlRef?: ((node: HappierFocusable | null) => void) | undefined;
 }>;
 
-type PopoverPresentationProps = PopoverProps & TriggerControl & Readonly<{
+type BusyMenuTrigger = Readonly<{
+  /** A pending trigger refuses activation, keeps keyboard focus on web, and uses custom trigger content as supplied. */
+  triggerBusy?: boolean;
+}>;
+
+type PopoverPresentationProps = PopoverProps & TriggerControl & BusyMenuTrigger & Readonly<{
   /** Private composition flag: menus ask the incumbent host to focus their first item. */
   autoFocusOnOpen?: boolean;
   triggerMode?: OverlayTriggerMode;
@@ -255,6 +260,7 @@ function PopoverPresentation({
   triggerDetail,
   triggerMarks,
   triggerContent,
+  triggerBusy,
   contentAccessibilityLabel: requestedContentAccessibilityLabel,
   floatingRole: _floatingRole,
   children,
@@ -396,6 +402,7 @@ function PopoverPresentation({
         onLongPress={triggerMode === 'context' ? openContextMenu : undefined}
         onContextMenu={triggerMode === 'context' ? openContextMenu : undefined}
         disabled={disabled}
+        busy={triggerBusy}
         readOnly={fieldReadOnly}
         selected={open}
         expanded={open}
@@ -523,6 +530,7 @@ function PopoverPresentation({
               icon: <PluginUiIconGlyph name={triggerIcon} size={resolveHappierIconSize('small')} color={buttonFace.foreground} />,
             }),
           children: triggerContent ?? trigger,
+          keepContentWhileBusy: triggerBusy === true && triggerContent !== undefined,
           ...(triggerDisclosure && triggerAppearance === 'control' ? { opensChoice: { open } } : {}),
         }) : triggerDisclosure && !iconOnly ? (
           <View style={disclosureTriggerStyle}>
@@ -705,7 +713,7 @@ type MenuContentProps =
       groups: readonly MenuGroup[];
     }>;
 
-export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuContentProps & Readonly<{
+export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuContentProps & BusyMenuTrigger & Readonly<{
   /** One controlled selected id per named radio group; radio rows never own checks locally. */
   radioGroups?: readonly MenuRadioGroup[];
   /** Draws each named group's heading above its rows (a Filters menu of labelled checkbox groups). */

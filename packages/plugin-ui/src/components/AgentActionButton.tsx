@@ -161,7 +161,8 @@ export function AgentActionButton(
         triggerContent={
           props.pending === true ? <HappierSpinner size={12} color={ink} /> : <HappierChevron direction="down" size={12} color={ink} />
         }
-        disabled={props.disabled === true || (props.pending === true && props.launchDisabledReason === undefined)}
+        disabled={props.disabled === true}
+        triggerBusy={props.pending === true && props.launchDisabledReason === undefined}
         sheet={{ title: props.actionName ?? props.title }}
         items={items}
         {...(groups.length === 0 ? {} : { groups, showGroupLabels: props.showGroupLabels ?? true })}
