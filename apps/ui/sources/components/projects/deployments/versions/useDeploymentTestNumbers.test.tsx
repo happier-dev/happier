@@ -3,6 +3,7 @@ import type { VersionComparisonInputV1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -43,7 +44,7 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: (raw) => {
         const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
         if (query.operation !== 'versionComparison') throw new Error('Expected the version comparison operation');
-        const { detail }: VersionComparisonInputV1 = query.input;
+        const { detail } = TELEMETRY_ANALYTICS_SCHEMAS_V1.versionComparison.hostedInput.parse(query.input);
         if (detail?.kind === 'way' && wayRefused) return { status: 404, body: { ok: false, code: 'deployment_content_unavailable' } };
         if (detail?.kind === 'way') return { body: { ok: true, result: { kind: 'way', status: 'ready', steps: [['$pageview', 900], ['field_pressed', 300], ['signed_up', 90]].map(([event, reached]) =>
             ({ step: { event }, versions: ids.map((id) => ({ version: id, reached })) })) } } };

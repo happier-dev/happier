@@ -5,6 +5,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -79,7 +80,7 @@ it.each([
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: raw => {
         const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
         if (query.operation !== 'versionComparison') throw new Error('Expected the version comparison operation');
-        const { detail }: VersionComparisonInputV1 = query.input;
+        const { detail } = TELEMETRY_ANALYTICS_SCHEMAS_V1.versionComparison.hostedInput.parse(query.input);
         const result = detail?.kind === 'breakdown' ? { kind: 'breakdown', status: 'ready', hasMore: false, rows: [] }
             : detail?.kind === 'way' ? { kind: 'way', status: 'no-funnel' } : comparison;
         return { body: { ok: true, result } };
