@@ -160,7 +160,8 @@ describe("Account erasure resource census cost", () => {
                 blobs: { create: { id: "coverage-design-picture", storageKey: "coverage/design-picture.png",
                     encryptionMode: "plain", storedSizeBytes: 1n } },
                 designBuilds: { create: { number: 1, requestId: "coverage-build", manifest: Buffer.from([1]),
-                    blobIds: ["coverage-design-picture"], storedSizeBytes: 1n } },
+                    decisions: Buffer.from([2]), decisionVersion: 1,
+                    blobIds: ["coverage-design-picture"], storedSizeBytes: 2n } },
             } });
             const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
             const session = await db.session.create({

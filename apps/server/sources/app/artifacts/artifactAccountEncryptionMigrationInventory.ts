@@ -13,9 +13,11 @@ import { projectArtifactAccountEncryptionMigrationAudience, readArtifactAccountE
     type ArtifactAccountEncryptionMigrationRow } from './artifactWriteService';
 import { isReleasedEncryptedAccountJsonKv } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { openArtifactStoredContentPair, openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from './artifactStoredContent';
+import {
+    openArtifactStoredContentPair, openArtifactStoredContentBytes, openArtifactProvenanceBytes,
+    artifactStoredProvenanceMatchesAccountMode, openArtifactDesignBuildManifest, openArtifactDesignBuildDecisions,
+} from './artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
-import { openArtifactDesignBuildManifest } from './artifactStoredContent';
 import { addArtifactDesignBuildBlobIds } from './artifactDesignBuildReferences';
 
 const releasedEncryptedArtifactWhere = {
@@ -99,10 +101,12 @@ async function projectArtifactAccountEncryptionMigrationRowInTx(tx: Tx, accountI
     }
     const designBuilds: NonNullable<ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['designBuilds']> = [];
     for (const build of row.designBuilds) {
-        const manifest = openArtifactDesignBuildManifest({ accountId, artifactId: row.id, number: build.number, mode, content: build.manifest });
+        const scope = { accountId, artifactId: row.id, number: build.number, mode };
+        const manifest = openArtifactDesignBuildManifest({ ...scope, content: build.manifest });
+        const decisions = build.decisions ? openArtifactDesignBuildDecisions({ ...scope, content: build.decisions }) : undefined;
         const blobIds = [...addArtifactDesignBuildBlobIds(new Set(), [build])];
-        if (!manifest || !Array.isArray(build.blobIds) || blobIds.length !== build.blobIds.length) return null;
-        designBuilds.push({ number: build.number, manifest, blobIds });
+        if (!manifest || decisions === null || !Array.isArray(build.blobIds) || blobIds.length !== build.blobIds.length) return null;
+        designBuilds.push({ number: build.number, manifest, blobIds, ...(decisions ? { decisions } : {}) });
     }
     const ownership: ArtifactAccountEncryptionMigrationOwnershipV1 | null = classification.kind === 'ordinary'
         ? { kind: 'ordinary' }

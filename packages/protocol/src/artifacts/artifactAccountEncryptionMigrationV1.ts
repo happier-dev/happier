@@ -48,6 +48,7 @@ function designBuildNumbersAreUnique(builds: readonly { number: number }[]): boo
 const ArtifactDesignBuildAccountEncryptionMigrationInventoryV1Schema = z.array(z.strictObject({
   number: ArtifactDesignBuildNumberV1Schema,
   manifest: StoredJsonContentEnvelopeSchema,
+  decisions: z.optional(StoredJsonContentEnvelopeSchema),
   blobIds: z.array(z.string().check(z.uuid())).check(z.refine(
     ids => new Set(ids).size === ids.length, { message: 'Artifact Design Build blob ids must be unique' },
   )),
@@ -57,6 +58,10 @@ export const ArtifactDesignBuildAccountEncryptionMigrationReplacementV1Schema = 
   number: ArtifactDesignBuildNumberV1Schema,
   expectedManifest: StoredJsonContentEnvelopeSchema,
   manifest: StoredJsonContentEnvelopeSchema,
+  decisions: z.optional(z.strictObject({
+    expected: StoredJsonContentEnvelopeSchema,
+    replacement: StoredJsonContentEnvelopeSchema,
+  })),
 })).check(z.refine(designBuildNumbersAreUnique, { message: 'Artifact Design Build numbers must be unique' }));
 
 /** Account-transition inventory V1: authority and content envelopes are closed. */

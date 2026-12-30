@@ -653,7 +653,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     });
                     assertCurrent();
                 }
-                body = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId, titleContent: titleContent.content,
+                body = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId, replayOnly: args.replayOnly, titleContent: titleContent.content,
                     creationEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
                         anchor: args.anchor, participants,
                         firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget } })),
@@ -664,7 +664,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         replyTarget: args.firstMessage.replyTarget,
                         requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget })) } });
                 const references = readDiscussionAttachmentReferencesV1(content);
-                if (references.length > 0) byteUpload = prepareDiscussionAttachmentUpload({ operation: 'create', body, references,
+                if (!args.replayOnly && references.length > 0) byteUpload = prepareDiscussionAttachmentUpload({ operation: 'create', body, references,
                     sources: options.attachmentSources ?? [], mode: key.mode,
                     encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null, assertCurrent });
             } else if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
@@ -802,7 +802,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const value = DiscussionCreateResponseV1Schema.parse(payload);
                 if (value.firstMessage.discussionId !== value.discussion.id || createdId && value.discussion.id !== createdId) throw refusal('outcome_unknown');
                 const args = DiscussionCreateInputV1Schema.parse(input);
-                if (!value.discussion.taskKey && discussionCreateHasOtherReadersV1({
+                if (!args.replayOnly && !value.discussion.taskKey && discussionCreateHasOtherReadersV1({
                     creatorAccountId: options.scope.accountId,
                     artifactOwnerAccountId: sourceRecipientKeyEnvelopes?.length ? undefined : artifactOwnerAccountId,
                     participants: args.participants })) {

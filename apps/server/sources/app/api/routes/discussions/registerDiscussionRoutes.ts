@@ -61,6 +61,7 @@ export function statusForDiscussionFailure(error: DiscussionFailureCode): Discus
         case "discussions_unavailable":
             return 404;
         case "discussion_not_found":
+        case "discussion_creation_required":
         case "discussion_read_denied":
             return 404;
         case "discussion_post_denied":

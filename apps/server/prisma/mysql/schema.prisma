@@ -5082,6 +5082,8 @@ model ArtifactDesignBuild {
     number Int
     requestId String
     manifest Bytes @db.LongBlob
+    decisions Bytes? @db.LongBlob
+    decisionVersion Int @default(0)
     blobIds Json
     storedSizeBytes BigInt
     createdAt DateTime @default(now())

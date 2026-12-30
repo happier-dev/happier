@@ -1,10 +1,12 @@
 import { z } from 'zod/mini';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
+import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactDesignBuildDecisionWriteV1Schema,
+    ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
     ArtifactDesignBuildStoredV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { deleteArtifactDesignBuild } from '@/app/artifacts/artifactDesignBuildDelete';
-import { listArtifactDesignBuilds, readArtifactDesignBuild } from '@/app/artifacts/artifactDesignBuildService';
+import { listArtifactDesignBuilds, putArtifactDesignBuildDecisions, readArtifactDesignBuild } from '@/app/artifacts/artifactDesignBuildService';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '../../types';
@@ -49,11 +51,34 @@ export function registerArtifactDesignBuildRoutes(app: Fastify): void {
     });
 
     app.get('/v1/artifacts/:id/design-builds/:number', {
-        preHandler, config, schema: { params: addressed, response: { 200: ArtifactDesignBuildStoredV1Schema, ...refusalResponses } },
+        preHandler, config, schema: { params: addressed,
+            querystring: z.object({ includeDecisions: z.optional(z.enum(['true', 'withLaterBuilds'])) }),
+            response: { 200: ArtifactDesignBuildStoredV1Schema, ...refusalResponses } },
     }, async (request, reply) => {
-        const result = await readArtifactDesignBuild({ ...buildRequest(request), number: request.params.number });
+        const result = await readArtifactDesignBuild({ ...buildRequest(request), number: request.params.number,
+            includeDecisions: request.query.includeDecisions !== undefined,
+            includeLaterBuilds: request.query.includeDecisions === 'withLaterBuilds' });
         return result.ok ? reply.send(result.build)
             : reply.code(statusFor(result.error)).send({ error: result.error });
+    });
+
+    app.put('/v1/artifacts/:id/design-builds/:number/decisions', {
+        preHandler, config, schema: { params: addressed, body: ArtifactDesignBuildDecisionWriteV1Schema, response: {
+            204: z.undefined(), ...refusalResponses,
+            409: z.strictObject({ error: z.literal('artifact_design_build_decisions_conflict') }),
+            413: ArtifactQuotaExceededV1Schema,
+        } },
+    }, async (request, reply) => {
+        const result = await putArtifactDesignBuildDecisions({
+            ...buildRequest(request), number: request.params.number, ...request.body,
+        });
+        if (result.ok) return reply.code(204).send();
+        if (result.error === 'artifact_design_build_decisions_conflict') return reply.code(409).send({ error: result.error });
+        if (result.error === 'quota_exceeded') {
+            const { error, budget, limitBytes, usedBytes } = result;
+            return reply.code(413).send({ error, budget, limitBytes, usedBytes });
+        }
+        return reply.code(statusFor(result.error)).send({ error: result.error });
     });
 
     app.delete('/v1/artifacts/:id/design-builds/:number', {

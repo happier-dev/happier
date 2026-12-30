@@ -296,9 +296,10 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         const manifest = Buffer.from(JSON.stringify({ t: 'encrypted', c: Buffer.from([2, 1]).toString('base64') }));
         await db.artifactDesignBuild.createMany({ data: [1, 2].map(number => ({
             number, artifactId: artifact.id, requestId: randomUUID(), manifest,
-            blobIds: [picture.blobId], storedSizeBytes: BigInt(manifest.byteLength),
+            decisions: manifest, decisionVersion: 1,
+            blobIds: [picture.blobId], storedSizeBytes: 2n * BigInt(manifest.byteLength),
         })) });
-        expect(await storedBytes()).toBe(initialBytes + 2 * manifest.byteLength);
+        expect(await storedBytes()).toBe(initialBytes + 4 * manifest.byteLength);
         await db.artifactRevision.deleteMany({ where: { artifactId: artifact.id } });
         await cleanupArtifactOrphanBlobs(artifact.id);
         const read = () => readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id, blobId: picture.blobId });
@@ -310,18 +311,18 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         const bytesWithBothBuilds = await storedBytes();
         expect(await deleteBuild(1)).toEqual({ ok: true, number: 1 });
         expect(await read()).toEqual(retained);
-        expect(await storedBytes()).toBe(bytesWithBothBuilds - manifest.byteLength);
+        expect(await storedBytes()).toBe(bytesWithBothBuilds - 2 * manifest.byteLength);
         expect(await deleteBuild(2)).toEqual({ ok: true, number: 2 });
         expect(await read()).toEqual({ ok: false, error: 'artifact_not_found' });
         expect(await db.artifactBlob.findUnique({ where: { id: picture.blobId } })).toBeNull();
-        expect(await storedBytes()).toBe(bytesWithBothBuilds - 2 * manifest.byteLength - picture.bytes.length);
+        expect(await storedBytes()).toBe(bytesWithBothBuilds - 4 * manifest.byteLength - picture.bytes.length);
         expect(await db.artifactDesignBuild.findMany({ where: { artifactId: artifact.id }, orderBy: { number: 'asc' } }))
-            .toMatchObject([1, 2].map(number => ({ number, deletedAt: expect.any(Date), blobIds: [], storedSizeBytes: 0n })));
+            .toMatchObject([1, 2].map(number => ({ number, deletedAt: expect.any(Date), decisions: null, blobIds: [], storedSizeBytes: 0n })));
         expect(await deleteArtifact({ actorUserId: owner.id, artifactId: artifact.id })).toMatchObject({ ok: true });
         expect(await db.artifactDesignBuild.count({ where: { artifactId: artifact.id } })).toBe(0);
     });
 
-    it('converts an independently retained Build manifest and its shared picture in both Account modes', async () => {
+    it('converts Build manifests, decisions, and shared pictures in both Account modes', async () => {
         const { owner, artifact, blobs, targetRecipient } = await sourceFixture();
         const head = blobs[0]!;
         const picture = blobs[1]!;
@@ -334,15 +335,28 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         const encrypted = { t: 'encrypted' as const, c: 'AgE=' };
         const plain = { t: 'plain' as const, v: { views: [{ reference: descriptor, built: descriptor }] } };
         const bytes = Buffer.from(JSON.stringify(encrypted));
+        const decisionId = 'distinct-observation-id-retained-on-account-conversion';
+        const sourceDecisions = { t: 'encrypted' as const, c: 'AgM=' };
+        const targetDecisions = { t: 'plain' as const, v: {
+            v: 1, decisions: { [decisionId]: 'accepted' },
+            repairs: [{ kind: 'repair', sessionId: 'repair-session', at: 1, observationId: decisionId }],
+            failedLook: { kind: 'failedLook', sessionId: 'repair-session', at: 2,
+                title: 'No picture', reason: 'The app did not start', viewIds: [] },
+        } };
+        const decisionBytes = Buffer.from(JSON.stringify(sourceDecisions));
         await db.artifactDesignBuild.createMany({ data: [1, 2].map(number => ({
             number, artifactId: artifact.id, requestId: randomUUID(), manifest: bytes,
-            blobIds: [picture.blobId], storedSizeBytes: BigInt(bytes.byteLength),
+            ...(number === 1 ? { decisions: decisionBytes, decisionVersion: 7 } : {}),
+            blobIds: [picture.blobId], storedSizeBytes: BigInt(bytes.byteLength + (number === 1 ? decisionBytes.byteLength : 0)),
         })) });
-        const buildTransfers = [1, 2].map(number => ({ number, expectedManifest: encrypted, manifest: plain }));
+        const buildTransfers = [1, 2].map(number => ({ number, expectedManifest: encrypted, manifest: plain,
+            ...(number === 1 ? { decisions: { expected: sourceDecisions, replacement: targetDecisions } } : {}),
+        }));
         const inventory = () => inTx(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: owner.id, limit: 10 }));
         const read = () => readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id, blobId: picture.blobId });
         expect((await inventory())?.items).toMatchObject([{ id: artifact.id, designBuilds: [1, 2].map(number => ({
             number, manifest: encrypted, blobIds: [picture.blobId],
+            ...(number === 1 ? { decisions: sourceDecisions } : {}),
         })) }]);
         const stages = await Promise.all(blobs.map(blob => stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id,
             artifactId: artifact.id, blobId: blob.blobId, content: { t: 'plain', v: Buffer.from(blob.bytes).toString('base64') } })));
@@ -364,10 +378,15 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
             });
         };
         expect(await convert({ ...item, designBuilds: buildTransfers.slice(0, 1) }, 'e2ee', 'plain')).toEqual({ status: 'migration_incomplete' });
+        const staleDecisionTransfers = buildTransfers.map(build => build.decisions ? { ...build, decisions: {
+            ...build.decisions, expected: { t: 'encrypted' as const, c: 'AgQ=' },
+        } } : build);
+        expect(await convert({ ...item, designBuilds: staleDecisionTransfers }, 'e2ee', 'plain'))
+            .toEqual({ status: 'migration_incomplete' });
         expect(await convert(item, 'e2ee', 'plain')).toEqual({ status: 'applied' });
         expect(await read()).toMatchObject({ ok: true, value: { content: { t: 'plain', v: Buffer.from(picture.bytes).toString('base64') } } });
         expect((await inventory())?.items).toMatchObject([{ designBuilds: [
-            { number: 1, manifest: plain }, { number: 2, manifest: plain },
+            { number: 1, manifest: plain, decisions: targetDecisions }, { number: 2, manifest: plain },
         ] }]);
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
         const grant = await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account',
@@ -379,19 +398,36 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         await db.artifactGrant.delete({ where: { id: grant.id } });
         const rows = await db.artifactDesignBuild.findMany({ where: { artifactId: artifact.id } });
         expect(rows.every(row => !Buffer.from(row.manifest).includes(Buffer.from(picture.blobId)))).toBe(true);
+        const withDecisions = rows.find(row => row.number === 1)!;
+        expect(withDecisions).toMatchObject({
+            decisionVersion: 7,
+            storedSizeBytes: BigInt(withDecisions.manifest.byteLength + withDecisions.decisions!.byteLength),
+        });
+        expect(Buffer.from(withDecisions.decisions!).includes(Buffer.from(decisionId))).toBe(false);
+        expect(rows.find(row => row.number === 2)).toMatchObject({ decisions: null, decisionVersion: 0 });
         const rekeyed = { t: 'encrypted' as const, c: 'Agk=' };
+        const rekeyedDecisions = { t: 'encrypted' as const, c: 'Ago=' };
         const encryptedStages = await Promise.all(blobs.map(blob => stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id,
             artifactId: artifact.id, blobId: blob.blobId, content: { t: 'encrypted', c: Buffer.from(blob.bytes).toString('base64') } })));
         expect(await convert({ ...item, expectedHeaderVersion: 2, expectedBodyVersion: 3,
             expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, dataEncryptionKey: item.expectedDataEncryptionKey,
             header: 'AgQ=', body: 'AgU=',
-            designBuilds: [1, 2].map(number => ({ number, expectedManifest: plain, manifest: rekeyed })),
+            designBuilds: [1, 2].map(number => ({ number, expectedManifest: plain, manifest: rekeyed,
+                ...(number === 1 ? { decisions: { expected: targetDecisions, replacement: rekeyedDecisions } } : {}),
+            })),
             blobs: blobs.map((blob, index) => ({ blobId: blob.blobId, expectedContentSha256: hash(blob.bytes), content: encryptedStages[index]! })),
         }, 'plain', 'e2ee')).toEqual({ status: 'applied' });
         expect(await read()).toMatchObject({ ok: true, value: { content: { t: 'encrypted', c: Buffer.from(picture.bytes).toString('base64') } } });
         expect((await inventory())?.items).toMatchObject([{ designBuilds: [
-            { number: 1, manifest: rekeyed }, { number: 2, manifest: rekeyed },
+            { number: 1, manifest: rekeyed, decisions: rekeyedDecisions }, { number: 2, manifest: rekeyed },
         ] }]);
+        const converted = await db.artifactDesignBuild.findUniqueOrThrow({
+            where: { artifactId_number: { artifactId: artifact.id, number: 1 } },
+        });
+        expect(converted).toMatchObject({
+            decisionVersion: 7,
+            storedSizeBytes: BigInt(converted.manifest.byteLength + converted.decisions!.byteLength),
+        });
     });
 
     it('keeps incomplete conversion unchanged, atomically converts every retained blob, binds exact replay, and cancels only unconsumed stages', async () => {

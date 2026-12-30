@@ -258,6 +258,7 @@ export function validateDiscussionDocContentSource(input: Readonly<{
     const parsed = DiscussionMessageContentV1StoredSchema.safeParse(input.content.v);
     if (!parsed.success) return false;
     const value = parsed.data;
+    if (!('kind' in value) && value.canvasBuildPicture) return input.root && input.source?.kind === 'canvas';
     if ('kind' in value && (value.kind === 'canvas_node_comment' || value.kind === 'canvas_edit_proposal')) {
         const node = value.kind === 'canvas_node_comment' ? value.node : value.proposal.target;
         return input.source?.kind === 'canvas' && node.ref.artifactId === input.source.ref.artifactId

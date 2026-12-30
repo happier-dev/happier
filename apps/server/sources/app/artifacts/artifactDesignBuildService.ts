@@ -1,5 +1,5 @@
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import type { ArtifactDesignBuildStoredV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { DesignBuildDecisionsV1Schema, type ArtifactDesignBuildStoredV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -16,7 +16,8 @@ import { cleanupRejectedArtifactBlobUploads, completeArtifactBlobCandidateCustod
     prepareArtifactBlobCandidate, prepareArtifactBlobWrite, storeArtifactBlobCandidate, type PreparedArtifactBlobWrite } from './artifactBlobService';
 import { addArtifactDesignBuildBlobIds, readArtifactDesignBuildBlobIdsInTx, readArtifactDesignBuildManifestBlobReferences } from './artifactDesignBuildReferences';
 import { checkArtifactDesignBuildAppendBudgetInTx } from './artifactStorageService';
-import { openArtifactDesignBuildManifest, storeArtifactDesignBuildManifest } from './artifactStoredContent';
+import { openArtifactDesignBuildDecisions, openArtifactDesignBuildManifest, sealArtifactDesignBuildDecisions,
+    storeArtifactDesignBuildManifest } from './artifactStoredContent';
 
 type BuildRequest = Readonly<{
     actorAccountId: string;
@@ -196,15 +197,96 @@ export async function listArtifactDesignBuilds(input: BuildRequest) {
     });
 }
 
-export async function readArtifactDesignBuild(input: BuildRequest & Readonly<{ number: number }>) {
+export async function readArtifactDesignBuild(input: BuildRequest & Readonly<{ number: number; includeDecisions?: boolean; includeLaterBuilds?: boolean }>) {
     return inReadSnapshot(async tx => {
         const admitted = await admitDesignInTx(tx, input);
         if (!admitted.ok) return admitted;
         const row = await tx.artifactDesignBuild.findUnique({ where: { artifactId_number: { artifactId: input.artifactId, number: input.number } },
-            select: buildProjection });
+            select: { ...buildProjection, decisions: input.includeDecisions === true, decisionVersion: input.includeDecisions === true } });
         if (!row) return missingBuild;
         if (row.deletedAt) return deletedBuild;
-        const projected = await projectBuildsInTx(tx, admitted.artifact, [row]);
-        return projected.ok ? { ok: true as const, build: projected.builds[0]! } : projected;
+        const { artifact } = admitted;
+        const projected = await projectBuildsInTx(tx, artifact, [row]);
+        if (!projected.ok) return projected;
+        const build = projected.builds[0]!;
+        if (!input.includeDecisions) return { ok: true as const, build };
+
+        const scope = { owner: artifact.owner, artifactId: input.artifactId, mode: artifact.encryptionMode };
+        const decisions = row.decisions
+            ? openArtifactDesignBuildDecisions({ ...scope, number: row.number, content: row.decisions }) : undefined;
+        const decisionSnapshot = !row.decisions || decisions
+            ? { version: row.decisionVersion, ...(decisions ? { decisions } : {}) }
+            : undefined;
+        const earlier = [];
+        let incomplete = false;
+        const decidedRows = await tx.artifactDesignBuild.findMany({
+            where: { artifactId: input.artifactId, number: { lt: row.number }, deletedAt: null, decisions: { not: null } },
+            select: { number: true, manifest: true, decisions: true },
+        });
+        for (const prior of decidedRows) {
+            const address = { ...scope, number: prior.number };
+            const manifest = openArtifactDesignBuildManifest({ ...address, content: prior.manifest });
+            const priorDecisions = prior.decisions && openArtifactDesignBuildDecisions({ ...address, content: prior.decisions });
+            if (!manifest || !priorDecisions) incomplete = true;
+            else earlier.push({ number: prior.number, manifest, decisions: priorDecisions });
+        }
+        const laterEntries = [];
+        let laterIncomplete = false;
+        if (input.includeLaterBuilds) {
+            const laterRows = await tx.artifactDesignBuild.findMany({
+                where: { artifactId: input.artifactId, number: { gt: row.number }, deletedAt: null },
+                orderBy: { number: 'asc' }, select: { number: true, createdAt: true, manifest: true },
+            });
+            for (const later of laterRows) {
+                const manifest = openArtifactDesignBuildManifest({ ...scope, number: later.number, content: later.manifest });
+                if (!manifest) {
+                    laterIncomplete = true;
+                    break;
+                }
+                laterEntries.push({ number: later.number, createdAt: later.createdAt.getTime(), manifest });
+            }
+        }
+        return { ok: true as const, build: {
+            ...build, ...(decisionSnapshot ? { decisionSnapshot } : {}), decisionHistory: { earlier, incomplete },
+            ...(input.includeLaterBuilds ? { laterBuilds: { entries: laterEntries, incomplete: laterIncomplete } } : {}),
+        } };
+    });
+}
+
+/** Replace the selected Build's decisions only if the editor opened the current version. */
+export async function putArtifactDesignBuildDecisions(input: BuildRequest & Readonly<{
+    number: number;
+    expectedVersion: number;
+    decisions: StoredJsonContentEnvelope;
+}>) {
+    return inTx(async tx => {
+        await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.actorAccountId]);
+        const admitted = await admitDesignInTx(tx, input);
+        if (!admitted.ok) return admitted;
+        const { artifact } = admitted;
+        if (!hasResourceAccessLevelV1(artifact.access, 'edit')) return { ok: false, error: ARTIFACT_VIEW_ONLY_V1 } as const;
+        const key = { artifactId_number: { artifactId: input.artifactId, number: input.number } };
+        const row = await tx.artifactDesignBuild.findUnique({ where: key,
+            select: { deletedAt: true, decisionVersion: true, decisions: true, storedSizeBytes: true } });
+        if (!row) return missingBuild;
+        if (row.deletedAt) return deletedBuild;
+        if (row.decisionVersion !== input.expectedVersion) {
+            return { ok: false as const, error: 'artifact_design_build_decisions_conflict' as const };
+        }
+
+        if (input.decisions.t === 'plain' && !DesignBuildDecisionsV1Schema.safeParse(input.decisions.v).success) return unavailable;
+        const decisions = sealArtifactDesignBuildDecisions({ owner: artifact.owner, artifactId: input.artifactId,
+            number: input.number, mode: artifact.encryptionMode, decisions: input.decisions });
+        if (!decisions) return unavailable;
+        const additionalStoredBytes = decisions.byteLength - (row.decisions?.byteLength ?? 0);
+        const quota = await checkArtifactDesignBuildAppendBudgetInTx(tx, { owner: artifact.owner, artifactId: input.artifactId,
+            kind: DESIGN_WORK_ARTIFACT_KIND_V1, additionalStoredBytes });
+        if (quota) return { ok: false as const, ...quota };
+        await tx.artifactDesignBuild.update({ where: key, data: {
+            decisions, decisionVersion: { increment: 1 }, storedSizeBytes: row.storedSizeBytes + BigInt(additionalStoredBytes),
+        } });
+        await markAccountsChanged(tx, { accountIds: await resolveArtifactAudienceInTx(tx, input.artifactId),
+            kind: 'artifact', entityId: input.artifactId });
+        return { ok: true as const };
     });
 }

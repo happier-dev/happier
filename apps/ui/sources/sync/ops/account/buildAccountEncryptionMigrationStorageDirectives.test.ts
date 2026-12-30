@@ -779,7 +779,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(stages).toBe(0);
     });
 
-    it('converts Build manifests and each distinct retained picture with the replacement Artifact key', async () => {
+    it('converts Build manifests, decisions, and each distinct retained picture with the replacement Artifact key', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const artifactId = '11111111-1111-4111-8111-111111111111';
         const payloads = [new Uint8Array([0, 255, 128]), new Uint8Array([1, 0, 254, 12]),
@@ -803,8 +803,14 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             }],
             note,
         });
+        const decisions = { t: 'plain' as const, v: {
+            v: 1, decisions: { first: 'accepted', later: 'reopened' },
+            repairs: [{ kind: 'repair', sessionId: 'repair-session', at: 1, observationId: 'first' }],
+            failedLook: { kind: 'failedLook', sessionId: 'repair-session', at: 2,
+                title: 'No picture', reason: 'The app did not start', viewIds: [] },
+        } };
         const designBuilds = [
-            { number: 1, manifest: { t: 'plain' as const, v: manifest(0, 2, 'First look') },
+            { number: 1, manifest: { t: 'plain' as const, v: manifest(0, 2, 'First look') }, decisions,
                 blobIds: [references[0]!.blobId, references[2]!.blobId] },
             { number: 3, manifest: { t: 'plain' as const, v: manifest(2, 3, 'After repair') },
                 blobIds: [references[2]!.blobId, references[3]!.blobId] },
@@ -859,6 +865,11 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             if (build.manifest.t !== 'encrypted') throw new Error('Build manifest is unsealed');
             await expect(codec.decryptHeaderRaw(build.manifest.c)).resolves.toEqual(designBuilds[index]!.manifest.v);
         }));
+        const encryptedDecisions = encryptedBuilds[0]!.decisions!;
+        expect(encryptedDecisions.expected).toEqual(decisions);
+        if (encryptedDecisions.replacement.t !== 'encrypted') throw new Error('Build decisions are unsealed');
+        await expect(codec.decryptHeaderRaw(encryptedDecisions.replacement.c)).resolves.toEqual(decisions.v);
+        expect(encryptedBuilds[1]!.decisions).toBeUndefined();
         for (const blob of item.blobs) {
             const index = references.findIndex(reference => reference.blobId === blob.blobId);
             expect(blob.expectedContentSha256).toBe(references[index]!.sha256);
@@ -874,7 +885,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption, targetEncryption: null,
             sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
             artifacts: await readInventory('e2ee', { ...row, header: item.header, body: item.body, dataEncryptionKey: item.dataEncryptionKey,
-                designBuilds: designBuilds.map((build, index) => ({ ...build, manifest: encryptedBuilds[index]!.manifest })),
+                designBuilds: designBuilds.map(({ decisions, ...build }, index) => ({
+                    ...build, manifest: encryptedBuilds[index]!.manifest,
+                    ...(decisions ? { decisions: encryptedDecisions.replacement } : {}),
+                })),
                 revisions: item.revisions.map(revision => ({ bodyVersion: revision.bodyVersion, body: revision.body })) }),
             readArtifactBlob: async (_id, blobId) => ({ blobId, content: encryptedBlobs.get(blobId)! }),
         });
@@ -882,6 +896,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         if (plainDirective.action !== 'migrate') throw new Error('Missing plain directive');
         expect(plainDirective.items[0]!.designBuilds).toEqual(designBuilds.map((build, index) => ({
             number: build.number, expectedManifest: encryptedBuilds[index]!.manifest, manifest: build.manifest,
+            ...(build.decisions ? { decisions: { expected: encryptedDecisions.replacement, replacement: build.decisions } } : {}),
         })));
         expect([...stagedIds].sort()).toEqual(references.map(ref => ref.blobId));
         for (const [index, reference] of references.entries()) {

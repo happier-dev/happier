@@ -53,7 +53,7 @@ const buildFacts = {
 };
 export const DesignBuildManifestV1Schema = z.strictObject({
     v: z.literal(1), design: artifact,
-    author: ArtifactSavedByV1Schema,
+    author: ArtifactSavedByV1Schema, sessionId: z.optional(designId),
     ...buildFacts,
     views: z.array(z.strictObject({ ...viewFacts, reference: storedPicture.optional(),
         built: storedPicture.extend(builtPictureFacts).optional() })),

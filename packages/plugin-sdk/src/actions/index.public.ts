@@ -29,10 +29,19 @@ export {
     CanvasDiscussionNoteV1Schema,
     CanvasEditDecisionInputV1Schema,
     CanvasEditProposeInputV1Schema,
+    DiscussionCanvasBuildPictureFieldsV1Schema,
     DocEditDecisionResultV1Schema,
     prepareCanvasDiscussionMutationV1,
 } from './canvasCollaboration.js';
 export type { CanvasDiscussionNoteV1, PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
+export {
+    DesignBuildDecisionsV1Schema,
+    DesignBuildFailedLookV1Schema,
+    DesignBuildRepairV1Schema,
+    type DesignBuildDecisionsV1,
+    type DesignBuildFailedLookV1,
+    type DesignBuildRepairV1,
+} from '../services/artifactDesignBuilds.js';
 export {
     DiscussionCreateInputV1Schema,
     DiscussionCreateResultV1Schema,

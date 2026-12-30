@@ -5920,7 +5920,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return {
                 save: input => run(service => service.save(input)),
                 list: design => run(service => service.list(design)),
-                read: (design, number, selectPicture) => run(service => service.read(design, number, selectPicture)),
+                read: (design, number, selectPicture, options) => run(service => service.read(design, number, selectPicture, options)),
+                putDecisions: input => run(service => service.putDecisions(input)),
                 delete: (design, number) => run(service => service.delete(design, number)),
             };
         },

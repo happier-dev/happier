@@ -31,7 +31,7 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import { ArtifactDesignBuildAudienceWidenedV1Schema, ArtifactDesignBuildUploadV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
-import { ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -2682,15 +2682,16 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         return response.data;
       };
-      const readBuildData = async (artifactId: string, number?: number) => {
-        const url = artifactContentUrl(artifactId, number === undefined ? 'design-builds' : `design-builds/${number}`);
+      const readBuildData = async (artifactId: string, number?: number, readOptions?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>) => {
+        const leaf = number === undefined ? 'design-builds' : `design-builds/${number}`;
+        const url = artifactContentUrl(artifactId, readOptions?.includeDecisions ? `${leaf}?includeDecisions=${readOptions.includeLaterBuilds ? 'withLaterBuilds' : 'true'}` : leaf);
         const config = await authorizedArtifactRequestConfig(url, 'GET', options.signal, options.authorizationHeaders);
         return checkedData(await axios.get<unknown>(url, config));
       };
       const listStoredBuilds = async (artifactId: string) =>
         ArtifactDesignBuildListV1Schema.parse(await readBuildData(artifactId)).builds;
       const openBuild = (codec: Codec, build: ReturnType<typeof ArtifactDesignBuildStoredV1Schema.parse>) => ({
-        ...build, manifest: openArtifactAssociatedContent(codec, build.manifest),
+        number: build.number, createdAt: build.createdAt, bytes: build.bytes, manifest: openArtifactAssociatedContent(codec, build.manifest),
       });
       return {
         async save({ design, requestId, sessionId, images, manifest, reusableReferences }) {
@@ -2752,14 +2753,33 @@ export function createAccountArtifactStore(params: Readonly<{
           const codec = await openBuildCodec(design.artifactId);
           return builds.map(build => openBuild(codec, build));
         },
-        async read(design, number, selectPicture) {
+        async read(design, number, selectPicture, readOptions) {
           await options.verifyHome(design.serverId);
-          const stored = ArtifactDesignBuildStoredV1Schema.parse(await readBuildData(design.artifactId, number));
+          const stored = ArtifactDesignBuildStoredV1Schema.parse(await readBuildData(design.artifactId, number, readOptions));
           const codec = await openBuildCodec(design.artifactId);
           const build = openBuild(codec, stored);
-          if (!selectPicture) return build;
+          if (!selectPicture) return { ...build, ...await openArtifactDesignBuildDecisionData(stored, content => {
+            try { return openArtifactAssociatedContent(codec, content); }
+            catch (error) {
+              if (error instanceof ArtifactEncryptionMaterialUnavailableError) return undefined;
+              throw error;
+            }
+          }) };
           const picture = await openArtifactBinary(design.artifactId, selectPicture(build.manifest), codec, options);
           return { ...build, picture };
+        },
+        async putDecisions({ design, number, expectedVersion, decisions }) {
+          await options.verifyHome(design.serverId);
+          const codec = await openBuildCodec(design.artifactId);
+          const body = ArtifactDesignBuildDecisionWriteV1Schema.parse({
+            expectedVersion, decisions: sealArtifactAssociatedContent(codec, decisions),
+          });
+          const url = artifactContentUrl(design.artifactId, `design-builds/${number}/decisions`);
+          const config = await authorizedArtifactRequestConfig(url, 'PUT', options.signal, options.authorizationHeaders, body);
+          const response = await axios.put<unknown>(url, body, { ...config, headers: {
+            ...config.headers, ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}),
+          } });
+          checkedData(response);
         },
         async delete(design, number) {
           await options.verifyHome(design.serverId);

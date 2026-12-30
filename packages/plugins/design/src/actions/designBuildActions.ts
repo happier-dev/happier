@@ -1,11 +1,14 @@
 import { z } from 'zod/v4';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema,
+    type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
 import { designSessionImageAccess } from './designSourceActions.js';
 import { designId } from '../artifacts/designMarkup.js';
+import { readBuildObservationDispositions, readBuildRightSince, setBuildFollowup, setBuildObservationDecision,
+    type BuildDecisionBasis, type DesignBuildDisposition, type LaterBuildDecisionBasis } from '../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
     DesignBuildSaveInputV1Schema, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
 
@@ -13,9 +16,17 @@ const readInput = DesignBuildNumberAddressV1Schema.extend({
     picture: z.strictObject({ viewId: designId, kind: z.enum(['reference', 'built']) }).optional(),
 });
 
+const acceptInput = z.union([
+    DesignBuildNumberAddressV1Schema.extend({ observationId: designId, accepted: z.boolean().default(true) }),
+    DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildRepairV1Schema, remove: z.boolean().default(false) }),
+    DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildFailedLookV1Schema }),
+]);
+
 function fail(code: string): never { throw new PluginError({ code }); }
 
-function buildHost(context: PluginAccountActionContext) {
+type BuildHost = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
+
+function buildHost(context: PluginAccountActionContext): BuildHost {
     if (!context.services.designBuilds) fail('artifact_content_unavailable');
     return context.services.designBuilds;
 }
@@ -58,7 +69,7 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
         manifest(author, pictures) {
             let at = 0;
             return DesignBuildManifestV1Schema.parse({
-                v: 1, design: designArtifactRef, author, ...facts,
+                v: 1, design: designArtifactRef, author, sessionId, ...facts,
                 views: views.map(({ reference, built, capture, wholePage, seen, measuredViewport, ...view }) => ({
                     ...view,
                     ...(reference ? { reference: pictures[at++] } : {}),
@@ -84,18 +95,108 @@ async function listDesignBuilds({ designArtifactRef }: z.infer<typeof DesignBuil
     }) };
 }
 
+export function selectDesignBuildPicture(manifest: z.output<typeof DesignBuildManifestV1Schema>,
+    picture: NonNullable<z.output<typeof readInput>['picture']>) {
+    return manifest.views.find(view => view.id === picture.viewId)?.[picture.kind]
+        ?? fail('artifact_design_build_picture_not_found');
+}
+
+type OpenedBuild = Awaited<ReturnType<BuildHost['read']>>;
+
+function openCurrentDecisionBasis(opened: OpenedBuild, manifest: DesignBuildManifestV1) {
+    const snapshot = opened.decisionSnapshot;
+    if (!snapshot) return undefined;
+    const parsed = snapshot.decisions === undefined ? undefined : DesignBuildDecisionsV1Schema.safeParse(snapshot.decisions);
+    if (parsed && !parsed.success) return undefined;
+    return {
+        version: snapshot.version,
+        current: { number: opened.number, manifest, decisions: parsed?.data } satisfies BuildDecisionBasis,
+    };
+}
+
+function openEarlierDecisionBases(history: OpenedBuild['decisionHistory']): BuildDecisionBasis[] | undefined {
+    if (!history || history.incomplete) return undefined;
+    const earlier: BuildDecisionBasis[] = [];
+    for (const entry of history.earlier) {
+        const manifest = DesignBuildManifestV1Schema.safeParse(entry.manifest);
+        const decisions = DesignBuildDecisionsV1Schema.safeParse(entry.decisions);
+        if (!manifest.success || !decisions.success) return undefined;
+        earlier.push({ number: entry.number, manifest: manifest.data, decisions: decisions.data });
+    }
+    return earlier;
+}
+
+function projectBuildDecisions(current: BuildDecisionBasis, history: OpenedBuild['decisionHistory']) {
+    const earlier = openEarlierDecisionBases(history);
+    return {
+        decisions: readBuildObservationDispositions(current, earlier ?? []),
+        ...(current.decisions?.repairs ? { repairs: current.decisions.repairs } : {}),
+        ...(current.decisions?.failedLook ? { failedLook: current.decisions.failedLook } : {}),
+        ...(earlier === undefined ? { decisionsIncomplete: true as const } : {}),
+    };
+}
+
+function projectRightSince(current: BuildDecisionBasis, history: OpenedBuild['laterBuilds']) {
+    if (!history) return {};
+    if (history.incomplete) return { rightSinceIncomplete: true as const };
+    const later: LaterBuildDecisionBasis[] = [];
+    for (const entry of history.entries) {
+        const manifest = DesignBuildManifestV1Schema.safeParse(entry.manifest);
+        if (!manifest.success) return { rightSinceIncomplete: true as const };
+        later.push({ ...entry, manifest: manifest.data });
+    }
+    return readBuildRightSince(current, later);
+}
+
+type DesignBuildReadResult = {
+    number: number;
+    manifest: DesignBuildManifestV1;
+    picture?: { data: string; mime: 'image/png' };
+    decisions?: Record<string, DesignBuildDisposition>;
+    decisionsIncomplete?: true;
+} & Partial<Pick<NonNullable<BuildDecisionBasis['decisions']>, 'failedLook'>>
+    & Partial<ReturnType<typeof readBuildRightSince>>
+    & { rightSinceIncomplete?: true };
+
 export async function readDesignBuild({ designArtifactRef, number, picture }: z.infer<typeof readInput>,
-    context: PluginAccountActionContext) {
-    let manifest: DesignBuildManifestV1 | undefined;
-    const opened = await buildHost(context).read(designArtifactRef, number, picture ? value => {
-        manifest = readManifest(value);
-        const selected = manifest.views.find(view => view.id === picture.viewId)?.[picture.kind];
-        if (!selected) fail('artifact_design_build_picture_not_found');
-        const { blobId, sha256, sizeBytes, mime } = selected;
-        return { blobId, sha256, sizeBytes, mime };
-    } : undefined);
-    return { number, manifest: manifest ?? readManifest(opened.manifest),
-        ...(opened.picture ? { picture: { data: encodeBase64(opened.picture), mime: 'image/png' as const } } : {}) };
+    context: PluginAccountActionContext, includeDecisions = false): Promise<DesignBuildReadResult> {
+    const host = buildHost(context);
+    if (picture) {
+        let manifest: DesignBuildManifestV1 | undefined;
+        const opened = await host.read(designArtifactRef, number, value => {
+            manifest = readManifest(value);
+            const { blobId, sha256, sizeBytes, mime } = selectDesignBuildPicture(manifest, picture);
+            return { blobId, sha256, sizeBytes, mime };
+        });
+        if (!opened.picture) return fail('artifact_content_unavailable');
+        return { number, manifest: manifest ?? readManifest(opened.manifest),
+            picture: { data: encodeBase64(opened.picture), mime: 'image/png' } };
+    }
+    const opened = includeDecisions
+        ? await host.read(designArtifactRef, number, undefined, { includeDecisions: true, includeLaterBuilds: true })
+        : await host.read(designArtifactRef, number);
+    const manifest = readManifest(opened.manifest);
+    if (!includeDecisions) return { number, manifest };
+    const snapshot = openCurrentDecisionBasis(opened, manifest);
+    return {
+        number, manifest,
+        ...(snapshot ? projectBuildDecisions(snapshot.current, opened.decisionHistory) : { decisions: {}, decisionsIncomplete: true as const }),
+        ...projectRightSince(snapshot?.current ?? { number, manifest }, opened.laterBuilds),
+    };
+}
+
+async function writeDesignBuildDecision(input: z.output<typeof acceptInput>, context: PluginAccountActionContext) {
+    const { designArtifactRef, number } = input;
+    const host = buildHost(context);
+    const opened = await host.read(designArtifactRef, number, undefined, { includeDecisions: true });
+    const { version, current } = openCurrentDecisionBasis(opened, readManifest(opened.manifest))
+        ?? fail('artifact_content_unavailable');
+    const decisions = ('update' in input
+        ? setBuildFollowup(current, input.update, 'remove' in input && input.remove)
+        : setBuildObservationDecision(current, input.observationId, input.accepted))
+        ?? fail('artifact_design_build_observation_not_found');
+    await host.putDecisions({ design: designArtifactRef, number, expectedVersion: version, decisions });
+    return { number, ...projectBuildDecisions({ ...current, decisions }, opened.decisionHistory) };
 }
 
 export const designBuildActions = {
@@ -105,8 +206,10 @@ export const designBuildActions = {
             sessionTarget: { field: 'sessionId', cardinality: 'one' }, hostAccess: [designSessionImageAccess.id] }),
     [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', DesignBuildAddressV1Schema, false, listDesignBuilds,
         { returnsContent: 'files' }),
-    [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false, readDesignBuild,
-        { returnsContent: 'files' }),
+    [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false,
+        (input, context) => readDesignBuild(input, context, true), { returnsContent: 'files' }),
+    [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, writeDesignBuildDecision,
+        { changesAccount: true, editsRefArtifact: 'designArtifactRef' }),
     [ids.builtDelete]: defineDesignAccountAction(ids.builtDelete, 'Delete Build', DesignBuildNumberAddressV1Schema, true,
         ({ designArtifactRef, number }, context) => buildHost(context).delete(designArtifactRef, number),
         {

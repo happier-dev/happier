@@ -430,6 +430,7 @@ export async function createDiscussionInTx(
             actors.messages[0]?.accountActor ?? null, actors.messages[0]?.requesterAccountActor ?? null)]);
         return discussionSuccess({ discussion: projected.value, firstMessage: firstMessage! });
     }
+    if (request.replayOnly) return discussionFailure('discussion_creation_required');
     let anchor = request.anchor;
     let anchorId: string | undefined;
     let ownerAccountId = input.actorAccountId;

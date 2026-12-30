@@ -1,4 +1,6 @@
-import { DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionOpenedMessageV1Schema, type DiscussionCreateInputV1 } from '@happier-dev/protocol/discussions/actions';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { expect, it } from 'vitest';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -6,7 +8,10 @@ import { decodeDesignRepoFrame } from '../artifacts/designRepoFormat.js';
 import { designWorkDocument, prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { applyDesignFrameOperations } from './designFrameEditing.js';
-import { projectDesignDiscussionRead, projectDesignDiscussionMessage } from './designCommentActions.js';
+import { designCommentActions, projectDesignDiscussionRead, projectDesignDiscussionMessage, readDesignCanvasDiscussions } from './designCommentActions.js';
+
+import { designBuildActions } from './designBuildActions.js';
+import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
 
 const comment = (facts: Readonly<Record<string, unknown>>) => DiscussionOpenedMessageV1Schema.parse({
     id: 'note', seq: 1, discussionId: 'notes', createdAt: 1, localId: null, authorAccountId: 'mika',
@@ -91,4 +96,82 @@ it('keeps the pin on a copied checkout layer after Studio edits another layer', 
     const { thread } = projectDesignDiscussionRead(root, [projectDesignDiscussionMessage(root)], ref, edited, { headerVersion: 1, bodyVersion: 2 });
     expect(thread).toMatchObject({ nodeId, where: 'Phone › Checkout', messages: [{ text: 'Make this larger.' }] });
     expect(thread?.unpinned).toBeUndefined();
+});
+
+it('posts a mark through comments/reply and keeps its exact Details link after the built picture is deleted', async () => {
+    const ref = { serverId: 'home', artifactId: 'work' };
+    const designArtifactRef = { kind: 'artifact' as const, ...ref };
+    const baseRevision = { headerVersion: 1, bodyVersion: 2 };
+    const storedPicture = { blobId: '693f849a-ad4c-44ac-80ef-61d66f68caea', mime: 'image/png',
+        sizeBytes: 32, sha256: 'a'.repeat(64), width: 375, height: 812 };
+    const phone = { frameId: 'checkout', viewportId: '375', modeId: 'light', reference: storedPicture };
+    const manifest = { v: 1, design: designArtifactRef, author: { kind: 'person', accountId: 'owner' },
+        selection: { kind: 'revision', revision: baseRevision },
+        views: [{ ...phone, id: 'preview', missing: { built: 'Capture unavailable' } }, { ...phone, id: 'phone', built: storedPicture }],
+    };
+    let retired = false;
+    let buildReads = 0;
+    const designBuilds = {
+        async read(design, number, selectPicture) {
+            buildReads++;
+            expect(design).toMatchObject(ref);
+            expect(number).toBe(3);
+            if (retired) throw new PluginError({ code: 'artifact_design_build_deleted' });
+            expect(selectPicture).toBeUndefined();
+            return { number, createdAt: 1, bytes: 32, manifest };
+        },
+        async list() { throw new Error('Posting a mark must only read the selected build'); },
+        async putDecisions() { throw new Error('Posting a mark does not change observation decisions'); },
+        async delete(_design, number) { retired = true; return { number }; },
+    } satisfies NonNullable<PluginAccountActionContext['services']['designBuilds']>;
+    const discussions = publishedDiscussions(ref.serverId, 'editor');
+    let committedMark: { input: DiscussionCreateInputV1; result: ReturnType<typeof discussions.create> } | undefined;
+    async function execute(actionId: string, value: unknown) {
+        if (actionId === 'discussion.list') return discussions.list(ref.artifactId);
+        if (actionId !== 'discussion.create') throw new Error(`Unexpected Action: ${actionId}`);
+        const { replayOnly, ...input } = DiscussionCreateInputV1Schema.parse(value);
+        if (replayOnly) {
+            if (!committedMark || committedMark.input.creationLocalId !== input.creationLocalId) {
+                throw new PluginError({ code: 'discussion_creation_required' });
+            }
+            expect(input).toEqual(committedMark.input);
+            return committedMark.result;
+        }
+        const result = discussions.create(input, null);
+        if (input.firstMessage.localId === 'picture') committedMark = { input, result };
+        return result;
+    }
+    const signal = new AbortController().signal;
+    // The test replaces the authenticated Home services while running the public Action's real schema and handler.
+    const context = { signal, accountScope: { serverId: ref.serverId, accountId: 'editor' },
+        services: { actions: { execute }, designBuilds } } as unknown as PluginAccountActionContext;
+    const mark = { number: 3, viewId: 'phone', picture: 'built' as const, strokes: [[{ x: 0.1, y: 0.2 }, { x: 0.2, y: 0.3 }]] };
+    const reply = designCommentActions[DESIGN_ACTION_IDS.commentsReply].run;
+    const draft = { target: { v: 1, ref, baseRevision }, build: mark, localId: 'picture',
+        content: { v: 1, parts: [{ t: 'text', text: 'Picture note' }] } };
+    await reply({ target: { v: 1, ref, baseRevision, frameId: 'checkout', frameRevision: 1, nodeId: 'headline' },
+        localId: 'canvas', content: { v: 1, parts: [{ t: 'text', text: 'Canvas note' }] } }, context);
+    const created = DiscussionCreateResultV1Schema.parse(await reply(draft, context));
+    await expect(async () => reply({ ...draft, localId: 'missing-picture', build: { ...mark, viewId: 'preview' } }, context))
+        .rejects.toMatchObject({ code: 'artifact_design_build_picture_not_found' });
+    await expect(async () => reply({ ...draft, build: { ...mark, strokes: [[{ x: 1.1, y: 0 }]] } }, context))
+        .rejects.toMatchObject({ code: 'design_invalid_edit' });
+    const reopen = () => readDesignCanvasDiscussions(execute, ref, { state: 'active' }, signal);
+    const compare = await reopen();
+    expect(compare?.threads.map(thread => thread.first.localId)).toEqual(['canvas']);
+    expect(compare?.builtThreads).toMatchObject([{ build: { v: 1, ...mark }, first: { id: created.firstMessage.id, authorAccountId: 'editor' } }]);
+
+    await designBuildActions[DESIGN_ACTION_IDS.builtDelete].run({ designArtifactRef, number: mark.number }, context);
+    const readsBeforeReplay = buildReads;
+    const replay = DiscussionCreateResultV1Schema.parse(await reply(draft, context));
+    expect(replay).toEqual(created);
+    expect(buildReads).toBe(readsBeforeReplay);
+    await expect(async () => reply({ ...draft, localId: 'after-delete' }, context))
+        .rejects.toMatchObject({ code: 'artifact_design_build_deleted' });
+    const detail = (await reopen())?.builtThreads[0];
+    expect(detail?.first.id).toBe(created.firstMessage.id);
+    if (!detail) throw new Error('Expected the original mark in Details after deleting the pair');
+    const { number, viewId, picture: kind } = detail.build;
+    await expect(async () => designBuildActions[DESIGN_ACTION_IDS.builtRead].run({ designArtifactRef, number, picture: { viewId, kind } }, context))
+        .rejects.toMatchObject({ code: 'artifact_design_build_deleted' });
 });

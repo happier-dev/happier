@@ -32,6 +32,7 @@ import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@ha
 import type { ArtifactAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBodyEnvelopeV1StoredSchema, type ArtifactBlobReferenceV1, type ArtifactBlobReadResponseV1, type ArtifactBlobStoredContentV1, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobAccountEncryptionStageV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactDesignBuildPictureReferencesV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability';
 import { openPluginUiArtifactArchive } from '@happier-dev/protocol/plugins/ui';
@@ -531,12 +532,18 @@ export async function buildArtifactDirective(params: Readonly<{
         const convertBuilds = async (encryption: ArtifactEncryption | null) => {
             if (!row.designBuilds?.length) return {};
             const designBuilds = [];
-            for (const { number, manifest, blobIds } of row.designBuilds) {
-                if ((manifest.t === 'plain') !== (params.fromMode === 'plain')) {
-                    throw new Error('Artifact Design Build manifest does not match the source Account mode');
+            const openBuildContent = async (content: StoredJsonContentEnvelope, label: string) => {
+                if (!isStoredJsonContentEnvelopeModeCompatible(params.fromMode, content)) {
+                    throw new Error(`${label} does not match the source Account mode`);
                 }
-                const raw = manifest.t === 'plain' ? manifest.v : await opened.encryption?.decryptHeaderRaw(manifest.c);
-                const value = requireObject(raw, 'Artifact Design Build manifest');
+                const raw = content.t === 'plain' ? content.v : await opened.encryption?.decryptHeaderRaw(content.c);
+                return requireObject(raw, label);
+            };
+            const sealBuildContent = async (value: Record<string, unknown>): Promise<StoredJsonContentEnvelope> => encryption
+                ? { t: 'encrypted', c: await encryption.encryptHeader(value) }
+                : { t: 'plain', v: value };
+            for (const { number, manifest, decisions, blobIds } of row.designBuilds) {
+                const value = await openBuildContent(manifest, 'Artifact Design Build manifest');
                 const pictures = ArtifactDesignBuildPictureReferencesV1Schema.parse(value);
                 const references = pictures.views.flatMap(({ reference, built }) => [reference, built])
                     .filter(picture => picture !== undefined);
@@ -549,9 +556,11 @@ export async function buildArtifactDirective(params: Readonly<{
                 designBuilds.push({
                     number,
                     expectedManifest: manifest,
-                    manifest: encryption
-                        ? { t: 'encrypted' as const, c: await encryption.encryptHeader(value) }
-                        : { t: 'plain' as const, v: value },
+                    manifest: await sealBuildContent(value),
+                    ...(decisions ? { decisions: {
+                        expected: decisions,
+                        replacement: await sealBuildContent(await openBuildContent(decisions, 'Artifact Design Build decisions')),
+                    } } : {}),
                 });
             }
             return { designBuilds };

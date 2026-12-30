@@ -102,6 +102,59 @@ describe('resolved canvas discussions through the authenticated route and real w
             sealDiscussionKeyFor: (accountId: string) => discussionDataKey && sealForAccount(accountId, 'discussion', discussionDataKey) };
     }
 
+    it('replays a Build picture mark only for the same creator and exact root', async () => {
+        const { owner, target, message } = await createCanvasThread('plain');
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const localId = randomUUID();
+        const content = { ...message('Mark this off-center badge.'), canvasBuildPicture: {
+            v: 1 as const, number: 7, viewId: 'checkout', picture: 'built' as const, strokes: [[{ x: 0.1, y: 0.6 }]],
+        } };
+        const note = (noteId: string, authored = content) => {
+            const prepared = prepareCanvasDiscussionMutationV1({ target: { v: 1, ref: target.ref, baseRevision: target.baseRevision },
+                localId: noteId, content: authored }, target.ref.serverId);
+            if (prepared.actionId !== 'discussion.create' || !prepared.input.creationLocalId || !prepared.input.firstMessage.localId) {
+                throw new Error('Expected the Build-mark Discussion root');
+            }
+            const { anchor, creationLocalId, firstMessage, title } = prepared.input;
+            return buildDiscussionMutationRequestBodyV1({ kind: 'create', anchor, creationLocalId,
+                titleContent: { t: 'plain', v: { v: 1, title } }, firstMessage: { ...firstMessage, localId: firstMessage.localId,
+                    mentionedAccountIds: [], authoredContent: firstMessage.content, content: { t: 'plain', v: firstMessage.content } } });
+        };
+        const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const ownerToken = await token(owner.id);
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerDiscussionRoutes(app);
+        onTestFinished(() => app.close());
+        const request = note(localId);
+        const replay = { ...request, replayOnly: true as const };
+        const post = (payload: typeof request & { replayOnly?: true }, credential = ownerToken) => app.inject({
+            method: 'POST', url: '/v1/discussions', payload, headers: { authorization: `Bearer ${credential}` },
+        });
+        const firstAttempt = await post(replay);
+        expect(firstAttempt.statusCode).toBe(404);
+        expect(firstAttempt.json()).toEqual({ error: 'discussion_creation_required' });
+        const created = await post(request);
+        expect(created.statusCode).toBe(200);
+        const repeated = await post(replay);
+        expect(repeated.statusCode).toBe(200);
+        expect(repeated.json()).toEqual(created.json());
+
+        const changed = await post({ ...note(localId, { ...content, canvasBuildPicture: { ...content.canvasBuildPicture, strokes: [[{ x: 0.9, y: 0.6 }]] } }),
+            replayOnly: true });
+        expect(changed.statusCode).toBe(409);
+        expect(changed.json()).toEqual({ error: 'discussion_idempotency_conflict' });
+        for (const absent of [await post({ ...note(randomUUID()), replayOnly: true }), await post(replay, await token(other.id))]) {
+            expect(absent.statusCode).toBe(404);
+            expect(absent.json()).toEqual({ error: 'discussion_creation_required' });
+        }
+        expect(await db.discussionMessage.count({ where: { discussionId: created.json().discussion.id } })).toBe(1);
+    });
+
     it.each([['plain', 'when_addressed'], ['e2ee', 'every_message']] as const)(
         'delivers a Canvas reply to its answering parent as information with %s storage and %s policy', async (encryptionMode, answerPolicy) => {
         const { owner, target, root, message, evidence } = await createCanvasThread(encryptionMode);

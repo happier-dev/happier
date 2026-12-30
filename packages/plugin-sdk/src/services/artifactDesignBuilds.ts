@@ -2,11 +2,34 @@ import type { ArtifactBlobReferenceV1, ArtifactSavedByV1 } from '@happier-dev/pr
 import type { SessionImageMediaReferenceV1 } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 import type { JsonValue } from '../identity.js';
 
+export {
+    DesignBuildDecisionsV1Schema,
+    DesignBuildFailedLookV1Schema,
+    DesignBuildRepairV1Schema,
+    type DesignBuildDecisionsV1,
+    type DesignBuildFailedLookV1,
+    type DesignBuildRepairV1,
+} from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+
 export type ArtifactDesignBuildAddress = Readonly<{ serverId: string; artifactId: string }>;
 export type ArtifactDesignBuildImageSource = SessionImageMediaReferenceV1 &
     Readonly<{ file: NonNullable<SessionImageMediaReferenceV1['file']> }>;
 export type ArtifactDesignBuildImage = ArtifactBlobReferenceV1 & Readonly<{ width: number; height: number }>;
-export type OpenedArtifactDesignBuild = Readonly<{ number: number; createdAt: number; bytes: number; manifest: unknown }>;
+export type OpenedArtifactDesignBuild = Readonly<{
+    number: number;
+    createdAt: number;
+    bytes: number;
+    manifest: unknown;
+    decisionSnapshot?: Readonly<{ version: number; decisions?: unknown }>;
+    laterBuilds?: Readonly<{
+        incomplete: boolean;
+        entries: readonly Readonly<{ number: number; createdAt: number; manifest: unknown }>[];
+    }>;
+    decisionHistory?: Readonly<{
+        incomplete: boolean;
+        earlier: readonly Readonly<{ number: number; manifest: unknown; decisions: unknown }>[];
+    }>;
+}>;
 
 /** The requesting Account's Artifact codec and Session media reader open and seal retained Build pictures. */
 export type ArtifactDesignBuildsService = Readonly<{
@@ -20,6 +43,13 @@ export type ArtifactDesignBuildsService = Readonly<{
     }>): Promise<Readonly<{ number: number }>>;
     list(design: ArtifactDesignBuildAddress): Promise<readonly OpenedArtifactDesignBuild[]>;
     read(design: ArtifactDesignBuildAddress, number: number,
-        selectPicture?: (manifest: unknown) => ArtifactBlobReferenceV1): Promise<OpenedArtifactDesignBuild & Readonly<{ picture?: Uint8Array }>>;
+        selectPicture?: (manifest: unknown) => ArtifactBlobReferenceV1,
+        options?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>): Promise<OpenedArtifactDesignBuild & Readonly<{ picture?: Uint8Array }>>;
+    putDecisions(input: Readonly<{
+        design: ArtifactDesignBuildAddress;
+        number: number;
+        expectedVersion: number;
+        decisions: JsonValue;
+    }>): Promise<void>;
     delete(design: ArtifactDesignBuildAddress, number: number): Promise<Readonly<{ number: number }>>;
 }>;

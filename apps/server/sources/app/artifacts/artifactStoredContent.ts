@@ -210,36 +210,61 @@ function openArtifactDbSealedBytes(path: string[], parsed: unknown): Uint8Array<
     return wrapper.success ? UTF8_ENCODER.encode(decryptString(path, copyBytes(privacyKit.decodeBase64(wrapper.data.c)))) : null;
 }
 
-type ArtifactDesignBuildManifestScope = ArtifactStorageOwner & Readonly<{
+type ArtifactDesignBuildContentScope = ArtifactStorageOwner & Readonly<{
     artifactId: string; number: number; mode: EffectiveAccountEncryptionMode;
 }>;
 
-export function storeArtifactDesignBuildManifest(params: ArtifactDesignBuildManifestScope & Readonly<{
-    manifest: StoredJsonContentEnvelope;
-}>): Uint8Array<ArrayBuffer> | null {
-    if (!isStoredJsonContentEnvelopeModeCompatible(params.mode, params.manifest)) return null;
-    const bytes = UTF8_ENCODER.encode(JSON.stringify(params.manifest));
-    if (params.mode !== 'plain' || readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest === 'none') return bytes;
-    return sealArtifactDbBytes(artifactStoragePath(params, params.artifactId, 'design-build', String(params.number)), bytes);
+type ArtifactDesignBuildContentField = 'design-build' | 'design-build-decisions';
+
+function storeArtifactDesignBuildContent(
+    scope: ArtifactDesignBuildContentScope, field: ArtifactDesignBuildContentField, content: StoredJsonContentEnvelope,
+): Uint8Array<ArrayBuffer> | null {
+    if (!isStoredJsonContentEnvelopeModeCompatible(scope.mode, content)) return null;
+    const bytes = UTF8_ENCODER.encode(JSON.stringify(content));
+    if (scope.mode !== 'plain' || readEncryptionFeatureEnv(process.env).plainAccountArtifactsAtRest === 'none') return bytes;
+    return sealArtifactDbBytes(artifactStoragePath(scope, scope.artifactId, field, String(scope.number)), bytes);
 }
 
-export function openArtifactDesignBuildManifest(params: ArtifactDesignBuildManifestScope & Readonly<{
-    content: Uint8Array;
-}>): StoredJsonContentEnvelope | null {
+function openArtifactDesignBuildContent(
+    scope: ArtifactDesignBuildContentScope, field: ArtifactDesignBuildContentField, content: Uint8Array,
+): StoredJsonContentEnvelope | null {
     try {
-        let json: unknown = JSON.parse(UTF8_DECODER.decode(params.content));
-        let manifest = StoredJsonContentEnvelopeSchema.safeParse(json);
-        if (!manifest.success && params.mode === 'plain') {
-            const path = artifactStoragePath(params, params.artifactId, 'design-build', String(params.number));
+        const json: unknown = JSON.parse(UTF8_DECODER.decode(content));
+        let envelope = StoredJsonContentEnvelopeSchema.safeParse(json);
+        if (!envelope.success && scope.mode === 'plain') {
+            const path = artifactStoragePath(scope, scope.artifactId, field, String(scope.number));
             const opened = openArtifactDbSealedBytes(path, json);
             if (!opened) return null;
-            json = JSON.parse(UTF8_DECODER.decode(opened));
-            manifest = StoredJsonContentEnvelopeSchema.safeParse(json);
+            envelope = StoredJsonContentEnvelopeSchema.safeParse(JSON.parse(UTF8_DECODER.decode(opened)));
         }
-        return manifest.success && isStoredJsonContentEnvelopeModeCompatible(params.mode, manifest.data) ? manifest.data : null;
+        return envelope.success && isStoredJsonContentEnvelopeModeCompatible(scope.mode, envelope.data) ? envelope.data : null;
     } catch {
         return null;
     }
+}
+
+export function storeArtifactDesignBuildManifest(params: ArtifactDesignBuildContentScope & Readonly<{
+    manifest: StoredJsonContentEnvelope;
+}>): Uint8Array<ArrayBuffer> | null {
+    return storeArtifactDesignBuildContent(params, 'design-build', params.manifest);
+}
+
+export function openArtifactDesignBuildManifest(params: ArtifactDesignBuildContentScope & Readonly<{
+    content: Uint8Array;
+}>): StoredJsonContentEnvelope | null {
+    return openArtifactDesignBuildContent(params, 'design-build', params.content);
+}
+
+export function sealArtifactDesignBuildDecisions(params: ArtifactDesignBuildContentScope & Readonly<{
+    decisions: StoredJsonContentEnvelope;
+}>): Uint8Array<ArrayBuffer> | null {
+    return storeArtifactDesignBuildContent(params, 'design-build-decisions', params.decisions);
+}
+
+export function openArtifactDesignBuildDecisions(params: ArtifactDesignBuildContentScope & Readonly<{
+    content: Uint8Array;
+}>): StoredJsonContentEnvelope | null {
+    return openArtifactDesignBuildContent(params, 'design-build-decisions', params.content);
 }
 
 export function openArtifactStoredContentBytes(

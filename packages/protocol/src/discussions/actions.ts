@@ -167,6 +167,8 @@ const DiscussionSessionParticipantTargetV1Schema = lazyZodSchema(() => z.strictO
 
 export const DiscussionCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   creationLocalId: DiscussionActionLocalIdSchema,
+  /** Resolve the exact committed creation without starting one. */
+  replayOnly: z.optional(z.literal(true)),
   attachmentSources: z.optional(DiscussionAttachmentSourcesV1Schema),
   title: DiscussionActionTitleSchema,
   anchor: z.optional(DiscussionAnchorV1Schema),
@@ -191,6 +193,8 @@ export const DiscussionCreateInputV1Schema = lazyZodSchema(() => z.strictObject(
   || value.creationLocalId !== value.firstMessage.localId, {
   path: ['firstMessage', 'localId'],
   message: 'Discussion creation and first-message retry identities must be distinct',
+}), z.refine(value => !value.replayOnly || (value.creationLocalId !== undefined && value.firstMessage.localId !== undefined), {
+  path: ['replayOnly'], message: 'Discussion creation replay requires both retry identities',
 }), z.refine(value => attachmentSourcesMatchContent(value.firstMessage.content, value.attachmentSources), {
   path: ['attachmentSources'], message: 'Attachment sources must match the message attachment leaves',
 })));

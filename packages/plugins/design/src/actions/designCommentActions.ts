@@ -1,14 +1,16 @@
 import { parsePluginHostActionInvocation, parseQualifiedPluginActionId, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
     CanvasCommentAskAgentInputV1Schema, CanvasCommentListInputV1Schema, CanvasCommentReplyInputV1Schema,
-    prepareCanvasDiscussionMutationV1,
+    DiscussionCanvasBuildPictureFieldsV1Schema, prepareCanvasDiscussionMutationV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDiscussionMessageExpressionV1,
     readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
-import { type PublicShareReviewOwnerOpenedCommentsV1Schema, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactRevisionV1Schema, CanvasArtifactRefV1Schema,
+    type PublicShareReviewOwnerOpenedCommentsV1Schema, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionListResultV1Schema, DiscussionReadResultV1Schema,
     type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
@@ -18,6 +20,7 @@ import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
+import { readDesignBuild, selectDesignBuildPicture } from './designBuildActions.js';
 
 function isDesignReview(message: DiscussionOpenedMessageV1): boolean {
     const producer = message.producerV1;
@@ -141,10 +144,24 @@ function designCanvasDiscussionQuery(artifactId: string, page: DesignCanvasDiscu
     };
 }
 
-/**
- * One page of the Discussions on a Design Work's canvas (`discussion.list`), as Details and the panel card read them:
- * each thread with its canvas anchor, first message and newest open proposal. A page from another Home reads as nothing.
- */
+type ListedDiscussion = z.output<typeof DiscussionListResultV1Schema>['discussions'][number];
+type CanvasDiscussionSummary = Readonly<{
+    first: NonNullable<ListedDiscussion['firstMessage']>;
+    archived: boolean;
+    capabilities: ListedDiscussion['capabilities'];
+    messageSeq: ListedDiscussion['messageSeq'];
+    encryptionMode: ListedDiscussion['encryptionMode'];
+}>;
+type CanvasDiscussionAnchor = Extract<NonNullable<ListedDiscussion['anchor']>, { kind: 'canvas' }>['canvas'];
+type DiscussionRootText = Extract<NonNullable<DiscussionOpenedMessageV1['content']>, { parts: unknown }>;
+type BuildPictureAnchor = NonNullable<DiscussionRootText['canvasBuildPicture']>;
+
+function readBuildPictureAnchor(message: DiscussionOpenedMessageV1): BuildPictureAnchor | undefined {
+    const { content, seq } = message;
+    return seq === 1 && content && 'parts' in content ? content.canvasBuildPicture : undefined;
+}
+
+/** One Discussion page supplies the canvas, Details, and the selected built picture. */
 export async function readDesignCanvasDiscussions(
     executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>,
     ref: CanvasNodeRefV1['ref'],
@@ -154,19 +171,23 @@ export async function readDesignCanvasDiscussions(
     const input = designCanvasDiscussionQuery(ref.artifactId, page);
     const result = DiscussionListResultV1Schema.parse(await executeAction('discussion.list', input, { signal }));
     if (result.serverId !== ref.serverId) return undefined;
-    return {
-        next: result.nextCursor,
-        incomplete: result.incomplete,
+    const threads: Array<CanvasDiscussionSummary & {
+        canvas: CanvasDiscussionAnchor;
+        newestOpenProposal: ListedDiscussion['newestOpenCanvasProposal'];
+    }> = [];
+    const builtThreads: Array<CanvasDiscussionSummary & { build: BuildPictureAnchor }> = [];
+    let locked = false;
+    for (const { anchor, firstMessage: first, archivedAt, capabilities, messageSeq, encryptionMode, keyReadiness,
+        newestOpenCanvasProposal } of result.discussions) {
         // Older comments whose key hasn't reached this reader yet. The list never says what they are about.
-        locked: result.discussions.some(thread => !thread.keyReadiness),
-        threads: result.discussions.flatMap(thread => {
-            const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
-            return canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage
-                ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, capabilities: thread.capabilities,
-                    messageSeq: thread.messageSeq, newestOpenProposal: thread.newestOpenCanvasProposal,
-                    encryptionMode: thread.encryptionMode }] : [];
-        }),
-    };
+        if (!keyReadiness) locked = true;
+        if (anchor?.kind !== 'canvas' || anchor.canvas.ref.serverId !== ref.serverId || anchor.canvas.ref.artifactId !== ref.artifactId || !first) continue;
+        const summary = { first, archived: archivedAt !== null, capabilities, messageSeq, encryptionMode };
+        const build = readBuildPictureAnchor(first);
+        if (build) builtThreads.push({ ...summary, build });
+        else threads.push({ ...summary, canvas: anchor.canvas, newestOpenProposal: newestOpenCanvasProposal });
+    }
+    return { next: result.nextCursor, incomplete: result.incomplete, locked, threads, builtThreads };
 }
 
 /** Read a canvas thread at one message sequence, including the replies outside its first page. */
@@ -207,7 +228,9 @@ export function projectDesignDiscussionRead(
     canvas?: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]['canvas'],
 ): { thread?: DesignCommentThread; proposals: DesignProposalReviewItem[] } {
     const rootContent = root.content;
-    if (root.seq !== 1 || !rootContent || root.messageRef.discussion.serverId !== ref.serverId) return { proposals: [] };
+    if (root.seq !== 1 || !rootContent || readBuildPictureAnchor(root) || root.messageRef.discussion.serverId !== ref.serverId) {
+        return { proposals: [] };
+    }
     const kind = 'kind' in rootContent ? rootContent.kind : undefined;
     const rootTarget = 'kind' in rootContent && rootContent.kind === 'canvas_node_comment' ? rootContent.node
         : 'kind' in rootContent && rootContent.kind === 'canvas_edit_proposal' ? rootContent.proposal.target : undefined;
@@ -365,11 +388,36 @@ function currentHome(context: PluginAccountActionContext): string {
     return serverId;
 }
 
-async function writeComment(input: unknown, context: PluginAccountActionContext, sessionId?: string) {
-    const child = prepareCanvasDiscussionMutationV1(input, currentHome(context), sessionId);
-    const request = parsePluginHostActionInvocation(child.actionId, child.input);
+async function writeComment(child: ReturnType<typeof prepareCanvasDiscussionMutationV1>, context: PluginAccountActionContext, replayOnly?: true) {
+    const request = parsePluginHostActionInvocation(child.actionId, replayOnly ? { ...child.input, replayOnly } : child.input);
     const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
     return projectNativeJsonValueForTransport(result);
+}
+
+const BuildPictureCommentInputSchema = z.strictObject({
+    target: z.strictObject({ v: z.literal(1), ref: CanvasArtifactRefV1Schema, baseRevision: ArtifactRevisionV1Schema }),
+    build: DiscussionCanvasBuildPictureFieldsV1Schema,
+    localId: CanvasCommentReplyInputV1Schema.shape.localId,
+    content: CanvasCommentReplyInputV1Schema.shape.content,
+});
+const DesignCommentInputSchema = z.union([CanvasCommentReplyInputV1Schema, BuildPictureCommentInputSchema]);
+
+async function writeDesignComment(input: z.output<typeof DesignCommentInputSchema>, context: PluginAccountActionContext) {
+    const serverId = currentHome(context);
+    if (!('build' in input)) return writeComment(prepareCanvasDiscussionMutationV1(input, serverId), context);
+    const { target, build, localId, content } = input;
+    const mutation = prepareCanvasDiscussionMutationV1(
+        { target, localId, content: { ...content, canvasBuildPicture: { v: 1, ...build } } }, serverId);
+    if (localId !== undefined) {
+        try {
+            return await writeComment(mutation, context, true);
+        } catch (error) {
+            if (!(error instanceof PluginError) || error.code !== 'discussion_creation_required') throw error;
+        }
+    }
+    const { manifest } = await readDesignBuild({ designArtifactRef: { kind: 'artifact', ...target.ref }, number: build.number }, context);
+    selectDesignBuildPicture(manifest, { viewId: build.viewId, kind: build.picture });
+    return writeComment(mutation, context);
 }
 
 // A reply joins the open discussion; a new comment starts one in the Account.
@@ -389,13 +437,14 @@ export const designCommentActions = {
             }, { invokingUi: true }),
     },
     [ids.commentsReply]: {
-        ...defineDesignAccountAction(ids.commentsReply, { key: 'plugins.design.actions.comments.reply', fallback: 'Post a Design comment' }, CanvasCommentReplyInputV1Schema, true, writeComment,
+        ...defineDesignAccountAction(ids.commentsReply, { key: 'plugins.design.actions.comments.reply', fallback: 'Post a Design comment' }, DesignCommentInputSchema, true, writeDesignComment,
             { invokingUi: true, changesAccount: startsDesignDiscussion }),
         confirmation: { title: { key: 'plugins.design.text.postThisCommentQuestion', fallback: 'Post this comment?' }, body: { key: 'plugins.design.text.shareItInTheDesignDiscussion', fallback: 'Share it in the Design discussion.' }, confirmLabel: { key: 'plugins.design.text.post', fallback: 'Post' } },
     },
     [ids.commentsAskAgent]: {
         ...defineDesignAccountAction(ids.commentsAskAgent, { key: 'plugins.design.actions.comments.ask-agent', fallback: 'Ask an agent about this Design' }, CanvasCommentAskAgentInputV1Schema, true,
-            ({ sessionId, ...input }, context) => writeComment(input, context, sessionId), { changesAccount: startsDesignDiscussion }),
+            ({ sessionId, ...input }, context) => writeComment(prepareCanvasDiscussionMutationV1(input, currentHome(context), sessionId), context),
+            { changesAccount: startsDesignDiscussion }),
         confirmation: { title: { key: 'plugins.design.text.askThisAgentQuestion', fallback: 'Ask this agent?' }, body: { key: 'plugins.design.text.sendTheCommentToTheSelectedSession', fallback: 'Send the comment to the selected Session.' }, confirmLabel: { key: 'plugins.design.text.ask', fallback: 'Ask' } },
     },
 };

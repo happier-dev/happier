@@ -8,7 +8,8 @@ import type { ArtifactReturnPublicationV1 } from './artifactReturnedV1.js';
 import { CanvasArtifactRefV1Schema, CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
 export { CanvasEditAcceptTransportInputV1Schema, type CanvasEditAcceptTransportInputV1 } from './artifactCollaborationV1.js';
 import { DiscussionAddressV1Schema, DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
-import { DiscussionCanvasEditProposalContentV1Schema, DiscussionCanvasNodeCommentContentV1Schema, DiscussionIdSchema, DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
+import { DiscussionCanvasEditProposalContentV1Schema, DiscussionCanvasNodeCommentContentV1Schema, DiscussionCanvasNoteContentV1Schema,
+  DiscussionIdSchema, DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
   DiscussionDocEditProposalContentV1Schema } from '../discussions/content.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionPostResultV1Schema, DiscussionPostInputV1Schema, DiscussionReplyInputV1Schema,
@@ -70,7 +71,7 @@ export const CanvasDiscussionNoteV1Schema = lazyZodSchema(() => z.strictObject({
   target: z.union([CanvasNodeRefV1Schema, z.strictObject({
     v: z.literal(1), ref: CanvasArtifactRefV1Schema, baseRevision: ArtifactRevisionV1Schema,
   })]),
-  content: DiscussionTextMessageContentV1Schema,
+  content: DiscussionCanvasNoteContentV1Schema,
 }));
 export type CanvasDiscussionNoteV1 = z.infer<typeof CanvasDiscussionNoteV1Schema>;
 
@@ -140,6 +141,10 @@ export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: stri
   if (sessionId !== undefined && (!parentMessageRef || !('content' in request)
     || request.content.parts.some(part => part.t === 'mention' && part.participant.kind === 'session'))) {
     throw Object.assign(new Error('Choose a committed parent and one Session to address.'), { code: 'discussion_invalid_reply_target' });
+  }
+  if ('content' in request && 'canvasBuildPicture' in request.content && request.content.canvasBuildPicture
+    && (parentMessageRef || 'frameId' in target)) {
+    throw Object.assign(new Error('A picture mark starts its own canvas Discussion.'), { code: 'discussion_invalid_reply_target' });
   }
   const authored = 'operations' in request
     ? DiscussionCanvasEditProposalContentV1Schema.parse({ kind: 'canvas_edit_proposal',

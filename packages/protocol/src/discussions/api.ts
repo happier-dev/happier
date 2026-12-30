@@ -272,6 +272,7 @@ const DiscussionTaskKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
 
 export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   creationLocalId: DiscussionLocalIdSchema,
+  replayOnly: z.optional(z.literal(true)),
   creationEqualityEvidenceV1: z.optional(SessionMutationEqualityEvidenceV1Schema),
   titleContent: StrictSessionStoredMessageContentEnvelopeSchema,
   firstMessage: DiscussionMessageWriteV1Schema,
@@ -445,6 +446,7 @@ type DiscussionE2eeEqualityEvidenceV1 = Extract<
 export type DiscussionCreateMutationRequestBodyInputV1 = Readonly<{
   kind: 'create';
   creationLocalId: string;
+  replayOnly?: DiscussionCreateRequestV1['replayOnly'];
   creationEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
   titleContent: StrictSessionStoredMessageContentEnvelope;
   anchor?: DiscussionAnchorV1;
@@ -510,6 +512,7 @@ export function buildDiscussionMutationRequestBodyV1(
     const sealed = input.firstMessage.content.t === 'encrypted';
     return DiscussionCreateRequestV1Schema.parse({
       creationLocalId: input.creationLocalId,
+      ...(input.replayOnly ? { replayOnly: input.replayOnly } : {}),
       ...(input.creationEqualityEvidenceV1
         ? { creationEqualityEvidenceV1: input.creationEqualityEvidenceV1 }
         : {}),

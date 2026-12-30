@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
-    ArtifactDesignBuildStoredV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
+    ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -30,8 +30,11 @@ export function createPluginSurfaceDesignBuildsService(
     };
     const path = (design: DesignAddress, number?: number) =>
         `/v1/artifacts/${encodeURIComponent(design.artifactId)}/design-builds${number === undefined ? '' : `/${number}`}`;
-    const readData = async (account: LazyActionAccountContext, design: DesignAddress, number?: number) =>
-        readBuildResponse(await account.request(path(design, number), { signal }, { includeAuth: true }));
+    const readData = async (account: LazyActionAccountContext, design: DesignAddress, number?: number, readOptions?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>) => {
+        const resource = path(design, number);
+        return readBuildResponse(await account.request(readOptions?.includeDecisions ? `${resource}?includeDecisions=${readOptions.includeLaterBuilds ? 'withLaterBuilds' : 'true'}` : resource,
+            { signal }, { includeAuth: true }));
+    };
     const openParent = async (account: LazyActionAccountContext, design: DesignAddress) => {
         const parent = await account.readArtifactContent(design.artifactId, { includeAssociatedContentOpener: true });
         if (!parent?.openAssociatedContent) throw unavailable();
@@ -44,13 +47,32 @@ export function createPluginSurfaceDesignBuildsService(
             const { open } = await openParent(account, design);
             return Promise.all(builds.map(async build => ({ ...build, manifest: await open(build.manifest) })));
         }),
-        read: (design, number, selectPicture) => withAccount(design, async account => {
-            const stored = ArtifactDesignBuildStoredV1Schema.parse(await readData(account, design, number));
+        read: (design, number, selectPicture, options) => withAccount(design, async account => {
+            const stored = ArtifactDesignBuildStoredV1Schema.parse(
+                await readData(account, design, number, options));
             const { artifact, open } = await openParent(account, design);
             const manifest = await open(stored.manifest);
-            if (!selectPicture) return { ...stored, manifest };
+            const build = { number: stored.number, createdAt: stored.createdAt, bytes: stored.bytes, manifest };
+            if (!selectPicture) return { ...build, ...await openArtifactDesignBuildDecisionData(stored, async content => {
+                try { return await open(content); }
+                catch (error) {
+                    if (error instanceof Error && 'code' in error && error.code === 'content_unavailable') return undefined;
+                    throw error;
+                }
+            }) };
             const picture = await account.readArtifactBinary(design.artifactId, selectPicture(manifest), signal, artifact);
-            return { ...stored, manifest, picture };
+            return { ...build, picture };
+        }),
+        putDecisions: ({ design, number, expectedVersion, decisions }) => withAccount(design, async account => {
+            const parent = await account.readArtifactContent(design.artifactId, { includeAssociatedContentOpener: true });
+            if (!parent?.sealAssociatedContent) throw unavailable();
+            const body = ArtifactDesignBuildDecisionWriteV1Schema.parse({
+                expectedVersion, decisions: await parent.sealAssociatedContent(decisions),
+            });
+            const response = await account.request(`${path(design, number)}/decisions`, {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+            }, { includeAuth: true });
+            await readBuildResponse(response);
         }),
         delete: (design, number) => withAccount(design, async account => {
             const response = await account.request(path(design, number), { method: 'DELETE', signal }, { includeAuth: true });

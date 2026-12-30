@@ -697,7 +697,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           ? { kind: 'e2eeTag' as const, tag: deriveDiscussionMutationEqualityTagV1({ dataKey: key.dataKey, canonicalIntent }) } : undefined;
         const crypto = cryptoContext(key);
         const body = buildDiscussionMutationRequestBodyV1({
-          kind: 'create', creationLocalId, titleContent: sealSessionStoredContent({ ...crypto, payload: title }),
+          kind: 'create', creationLocalId, replayOnly: args.replayOnly, titleContent: sealSessionStoredContent({ ...crypto, payload: title }),
           creationEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage, anchor: args.anchor, participants })),
           ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
           ...(participants === undefined ? {} : { participants }),
@@ -723,7 +723,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             throw error;
           }
         } else if (agentOrigin) {
-          if (readDiscussionAttachmentReferencesV1(firstMessage.content).length && !args.attachmentSources) return failure('discussion_attachment_source_unavailable');
+          if (!args.replayOnly && readDiscussionAttachmentReferencesV1(firstMessage.content).length && !args.attachmentSources) return failure('discussion_attachment_source_unavailable');
           if (!options.postAgentMessage) return failure('discussion_action_session_publisher_missing');
           if (!admittedSessionId) return failure('discussion_action_session_missing');
           const toolCallId = origin.success ? origin.data.toolCallId : context.actionRequestId;
@@ -742,12 +742,15 @@ export function createDiscussionActionDeps(options: Readonly<{
           }
           if (!response.ok) return failure(response.error);
           value = response.value;
-        } else value = DiscussionCreateResponseV1Schema.parse(await writeMutation(bound, 'create', body, firstMessage.content, key, undefined, args.attachmentSources));
+        } else {
+          value = DiscussionCreateResponseV1Schema.parse(args.replayOnly ? await request(bound, body)
+            : await writeMutation(bound, 'create', body, firstMessage.content, key, undefined, args.attachmentSources));
+        }
         if (createdId && value.discussion.id !== createdId) return failure('outcome_unknown');
         // The create transaction already includes every chosen grant. Key
         // delivery then uses the admitted resource census, never a fake one.
         const encryptedItemOwnerId = commentedItem?.mode === 'e2ee' ? commentedItem.ownerAccountId : undefined;
-        if (!taskKey && key.mode === 'e2ee' && discussionCreateHasOtherReadersV1({
+        if (!args.replayOnly && !taskKey && key.mode === 'e2ee' && discussionCreateHasOtherReadersV1({
           creatorAccountId: accountId, artifactOwnerAccountId: encryptedItemOwnerId, participants })) {
           try {
             const chosen = admitCreatedDiscussionRecipientsV1(openTitle(key, value.discussion), participants);

@@ -227,6 +227,20 @@ export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strict
 })));
 export type DiscussionTextMessageContentV1 = z.infer<typeof DiscussionTextMessageContentV1Schema>;
 
+// The drawing and exact picture address are opened with the author's note. The canvas Artifact still owns routing.
+const canvasPictureCoordinate = () => z.number().check(z.minimum(0), z.maximum(1));
+export const DiscussionCanvasBuildPictureFieldsV1Schema = lazyZodSchema(() => z.strictObject({
+  number: z.number().check(z.int(), z.minimum(1)),
+  viewId: z.string().check(z.minLength(1)),
+  picture: z.enum(['reference', 'built']),
+  strokes: z.array(z.array(z.strictObject({ x: canvasPictureCoordinate(), y: canvasPictureCoordinate() })).check(z.minLength(1)))
+    .check(z.minLength(1)),
+}));
+
+export const DiscussionCanvasNoteContentV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionTextMessageContentV1Schema, {
+  canvasBuildPicture: z.optional(z.safeExtend(DiscussionCanvasBuildPictureFieldsV1Schema, { v: z.literal(1) })),
+}));
+
 /** Passage details remain inside the existing plain/encrypted message envelope. */
 export const DiscussionDocPassageCommentContentV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('doc_passage_comment'),
@@ -242,7 +256,7 @@ export const DiscussionCanvasNodeCommentContentV1Schema = lazyZodSchema(() => z.
 }));
 
 export const DiscussionMessageContentV1Schema = lazyZodSchema(() => z.union([
-  DiscussionTextMessageContentV1Schema,
+  DiscussionCanvasNoteContentV1Schema,
   z.strictObject({ kind: z.literal('workflow_result'), value: StrictJsonValueSchema, summary: nfcString(),
     source: z.strictObject({ runId: WorkflowRunIdV1Schema, invocationRecordId: WorkflowInvocationRecordIdSchema,
       invocationAttempt: WorkflowDecimalV1Schema }) }),
