@@ -1,13 +1,17 @@
 import { DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { NotificationsNotifyMeOpenV1Schema } from '../account/notifications/notifyMeV1.js';
+import { QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
+import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowMetricNoticeCurveV1Schema, type WorkflowMetricNoticeCurveV1 } from '../workflows/workflowMetricAnomalyV1.js';
 import { WorkflowListReadingRowV1Schema } from '../workflows/workflowReadingV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { SessionWorkStateStatusReasonV1Schema } from '../sessions/work/state/sessionWorkStateV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
@@ -119,6 +123,43 @@ const TaskAskNoticeSourceV1Schema = lazyZodSchema(() => z.strictObject({
   task: TaskResourceAddressV1Schema,
 }));
 export type TaskAskNoticeSourceV1 = z.infer<typeof TaskAskNoticeSourceV1Schema>;
+const WorkSuggestionNoticeSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('host'), topic: z.literal('work_suggestion'),
+  sourceInstanceId: z.string().check(z.minLength(1)),
+  subject: z.string().check(z.minLength(1)),
+  operation: z.strictObject({
+    kind: z.literal('new_session'),
+    target: z.strictObject({
+      serverId: ActionSessionAddressV1Schema.shape.serverId,
+      machineId: z.optional(z.string().check(z.minLength(1))),
+      directory: z.optional(z.string().check(z.minLength(1))),
+    }),
+  }),
+}));
+const WorkSuggestionSourceCoverageV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ actionId: QualifiedPluginActionIdSchema, kind: z.literal('complete') }),
+  z.strictObject({ actionId: QualifiedPluginActionIdSchema, kind: z.enum(['partial', 'refused']), reason: z.string().check(z.minLength(1)) }),
+]));
+export type WorkSuggestionSourceCoverageV1 = z.infer<typeof WorkSuggestionSourceCoverageV1Schema>;
+export const WorkSuggestionNoticeFactsV1Schema = lazyZodSchema(() => z.strictObject({
+  itemTitle: z.string().check(z.minLength(1)),
+  sessionTitle: z.nullable(z.string().check(z.minLength(1))),
+  reason: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('item_blocked'), sinceMs: z.int().check(z.nonnegative()),
+      statusReason: z.nullable(SessionWorkStateStatusReasonV1Schema) }),
+    z.strictObject({ kind: z.literal('item_completed'), sinceMs: z.int().check(z.nonnegative()) }),
+  ]),
+}));
+export type WorkSuggestionNoticeFactsV1 = z.infer<typeof WorkSuggestionNoticeFactsV1Schema>;
+export const WorkSuggestionNoticeEvidenceV1Schema = lazyZodSchema(() => z.extend(WorkSuggestionNoticeFactsV1Schema, {
+  fingerprint: z.string().check(z.minLength(1)),
+  observation: z.strictObject({ runId: WorkflowRunIdV1Schema, stepId: z.string().check(z.minLength(1)) }),
+  observedAtMs: z.int().check(z.nonnegative()),
+  sourceCoverage: z.optional(WorkSuggestionSourceCoverageV1Schema),
+}));
+const WorkSuggestionNoticeV1Schema = lazyZodSchema(() => z.extend(WorkSuggestionNoticeEvidenceV1Schema, {
+  linkedWork: z.optional(ActionSessionAddressV1Schema),
+}));
 export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   TaskAskNoticeSourceV1Schema,
   z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), itemId: z.string().check(z.minLength(1)) }),
@@ -133,6 +174,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_result'),
     warning: z.optional(z.enum(['worse', 'few'])) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_question') }),
+  WorkSuggestionNoticeSourceV1Schema,
   ManagedComputerNoticeSourceV1Schema,
   ServiceHealthNoticeSourceV1Schema,
 ]));
@@ -199,10 +241,16 @@ const accountNoticeContent = {
   communityIndexReportId: z.optional(z.string().check(z.minLength(1))),
   teamUsageBudget: z.optional(TeamUsageBudgetNoticeV1Schema),
   homeCheck: z.optional(HomeCheckNoticeV1Schema),
+  suggestion: z.optional(WorkSuggestionNoticeV1Schema),
   automaticRestartNowAsks: z.optional(z.literal(true)),
 };
 
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
+  if (value.source.kind === 'host' && value.source.topic === 'work_suggestion') {
+    return value.suggestion !== undefined && value.type === 'update' && !value.page && !value.notice
+      && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  }
+  if (value.suggestion !== undefined) return false;
   if (value.noticeActivity && value.source.kind !== 'plugin') return false;
   if (value.automaticRestartNowAsks && (value.source.kind !== 'host' || value.source.topic !== 'managed_computer'
     || value.source.cause !== 'missed_restart')) return false;
@@ -326,10 +374,17 @@ export const AccountNoticeArtifactHeaderV1Schema = lazyZodSchema(() => z.strictO
   ...accountNoticeContent, kind: z.literal(ACCOUNT_NOTICE_ARTIFACT_KIND_V1), title: z.string().check(z.minLength(1)),
   status: z.enum(['open', 'dismissed']), readAt: z.optional(z.number().check(z.int(), z.nonnegative())), excerpt: z.optional(z.string()),
   remindAt: z.optional(AttentionRemindAtV1Schema),
+  dismissalReason: z.optional(z.string().check(z.minLength(1))),
   /** When a reused notice last changed phase. Absent until then: the notice is as old as its Artifact. */
   phaseAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
-}).check(z.refine(validNoticeContent)));
+}).check(z.refine(value => validNoticeContent(value) && (value.dismissalReason === undefined
+  || value.status === 'dismissed' && !value.resolved && value.source.kind === 'host' && value.source.topic === 'work_suggestion'))));
 export type AccountNoticeArtifactHeaderV1 = z.infer<typeof AccountNoticeArtifactHeaderV1Schema>;
+
+export function isWorkSuggestionNoticeV1(notice: Pick<AccountNoticeArtifactHeaderV1, 'source' | 'suggestion'>):
+  notice is { source: z.infer<typeof WorkSuggestionNoticeSourceV1Schema>; suggestion: z.infer<typeof WorkSuggestionNoticeV1Schema> } {
+  return notice.source.kind === 'host' && notice.source.topic === 'work_suggestion' && notice.suggestion !== undefined;
+}
 
 export function canSetAccountNoticeReminderV1(header: AccountNoticeArtifactHeaderV1): boolean {
   return header.status === 'open' && !header.resolved;
@@ -417,11 +472,15 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
   if (header.status !== 'open' || header.resolved) return null;
   const reminder = readAccountNoticeReminderV1(header, input.nowMs ?? Date.now());
   const scheduled = reminder?.state === 'scheduled';
-  const view = inboxItemViewV1(header.type);
-  const acknowledged = view === 'needs_you' && header.readAt !== undefined && canAcknowledgeAccountNoticeV1(header);
+  const view = isWorkSuggestionNoticeV1(header) ? 'needs_you' : inboxItemViewV1(header.type);
+  const acknowledged = view === 'needs_you' && header.readAt !== undefined
+    && !isWorkSuggestionNoticeV1(header) && canAcknowledgeAccountNoticeV1(header);
   return { key: `notice:${serverId}:${artifactId}`, producer: 'notice' as const, type: header.type,
     view: scheduled || acknowledged ? 'updates' as const : view, title: header.title, context: header.body ?? null,
     ...(scheduled ? { remindAt: reminder.remindAt } : {}),
+    ...(header.suggestion ? { suggestion: {
+      itemTitle: header.suggestion.itemTitle, sessionTitle: header.suggestion.sessionTitle, reason: header.suggestion.reason,
+    } } : {}),
     ...(header.source.kind === 'host' && header.source.topic === 'task_ask' ? { taskAsk: header.source } : {}),
     ...(header.investigation?.kind === 'alertEntry' && header.noticeActivity?.kind === 'triage'
       ? { sourceLabel: header.noticeActivity.sourceLabel } : {}),

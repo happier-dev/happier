@@ -277,6 +277,8 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
 export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
   keepPassedTestFilms: z.optional(z.literal(true)),
+  /** A direct Run can compare a complete observation. Omission retains ordinary bypass behavior. */
+  observationComparison: z.optional(z.enum(['compare', 'bypass'])),
   testSelection: z.optional(WorkflowTestSelectionRequestV1Schema),
   brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
   /** Exact Triage observation address. The Triage admission owner validates the source-owned locator. */

@@ -17,7 +17,7 @@ import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } fr
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
-import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createHostReviewedChildPortV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -2918,6 +2918,95 @@ describe('buildTargetActionInvocationRegistry', () => {
             expect(result).toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
         }
         else expect(result).toEqual({ status: 'executed', value: { used: owns ? 'Bearer alice' : 'Bearer bob' } });
+    });
+
+    it('opens only the guest Connected Account reviewed for a due Workflow child', async () => {
+        const fixture = connectedAccountActionManifest({ omitInputHints: true });
+        const pluginManifest = normalizePluginManifestV2({ ...fixture, hostAccess: { ...fixture.hostAccess,
+            required: fixture.hostAccess.required.map(request => request.capability === 'connectedAccounts'
+                ? { ...request, scope: { ...request.scope, materializationKinds: ['httpHeaders'] } }
+                : request),
+        } });
+        const action = { pluginId: 'acme.alpha', localId: 'run' };
+        const service = { pluginId: action.pluginId, localId: 'account' };
+        const purpose = { consumer: action, purpose: 'action-account' };
+        const reviewedAccount = { service, accountId: 'reviewed-provider-account' };
+        let guestSelection: typeof reviewedAccount | null = reviewedAccount;
+        const unavailable = async (): Promise<never> => { throw new Error('No selection or inventory is needed'); };
+        const makeOwner = (accountId: string, availableAccount: () => typeof guestSelection) => {
+            // Account inventory and raw authorization material are the external boundary.
+            const materializeAccount = vi.fn(async ({ account }: Parameters<ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount']>[0]) => ({
+                kind: 'httpHeaders' as const, headers: { authorization: `Bearer ${accountId}:${account.accountId}` },
+            }));
+            const readStore = vi.fn(async () => ({ v: 1 as const, bindings: [] }));
+            return { materializeAccount, readStore, owner: createConnectedAccountPurposeBindingOwner({
+                credentialOwnerAccountId: accountId,
+                store: { read: readStore, update: unavailable, subscribe: () => ({ dispose() {} }) },
+                selectTarget: unavailable,
+                resolveTarget: async target => target.kind === 'account' && target.account.accountId === availableAccount()?.accountId
+                    ? { account: target.account, displayName: accountId } : null,
+                materializeAccount, projectTargetAccounts: unavailable, assertTargetAccountMaterializable: async () => undefined,
+            }) };
+        };
+        const installed = makeOwner('installed', () => reviewedAccount);
+        const guest = makeOwner('guest', () => guestSelection);
+        const guestHost = { ...createDeploymentTargetRoleAdmissionFixture('inspect').host,
+            readConnectedAccountPurposes: () => ({ ...guest.owner, owner: guest.owner }) };
+        const provider = vi.fn(async (_input: JsonValue, context: PluginInvocationContext) => {
+            const material = await context.services.connectedAccounts.materialize(purpose.purpose, {
+                kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'],
+            });
+            return material.kind === 'httpHeaders' ? { used: material.headers.authorization ?? null } : null;
+        });
+        const target = buildRegistry({ contributes: registry({ pluginManifest }), targetActivationFacts: [fact()],
+            targetRegistrations: [{ pluginId: action.pluginId, occurrenceId: '7', registration: {
+                family: 'actions', localId: action.localId, value: provider,
+            } }],
+            actionFormConnectedAccounts: installed.owner,
+            readDeploymentTargetRoleAdmissionHost: async () => guestHost,
+            createServices: createPluginInvocationServicesFactory({ loggerSink: { write() {} }, connectedAccounts: createStablePluginConnectedAccountsHost(installed.owner) }),
+            resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: (generation, id) => createPluginInvocationServiceBinding(generation, id) }),
+        });
+        const input = { credentialRef: reviewedAccount };
+        const actionId = formatQualifiedPluginActionId(action);
+        const context = { surface: 'ui', runtimeAccountId: 'guest', machineAdmission: { actorAccountId: 'guest',
+            custodianAccountId: 'installed', machineId: 'fixture-machine', installationId: 'fixture-installation',
+            role: 'use', encryptionMode: 'plain' } } as const;
+        const installedContext = { ...context, runtimeAccountId: 'installed', machineAdmission: {
+            ...context.machineAdmission, actorAccountId: 'installed', role: 'manage',
+        } } as const;
+        const preview = (readInput = input, caller: typeof context | typeof installedContext = context) => target.readFixedReadConnectedAccount({
+            read: { actionId, input: readInput }, requesterAccountId: caller.runtimeAccountId,
+            context: caller, isCurrent: () => true, signal: new AbortController().signal,
+        });
+        const connectedAccount = await preview();
+        expect(connectedAccount).toEqual({ account: reviewedAccount, ownerAccountId: 'guest' });
+        const due = (preparedInput = input, reviewed = connectedAccount) => invokeHostReviewedChildV1({
+            parent: { actionId: 'workflow.trigger.add', input: { fixedReadReview: { steps: [
+                { actionId: 'session.work_state.get', input: { sessionId: 'source-session' }, connectedAccount: null },
+                { actionId, input, connectedAccount: reviewed },
+            ] } } },
+            context,
+            approvedBy: { accountId: reviewed.ownerAccountId },
+            child: { action, input: preparedInput, role: 'weekly-source-read' },
+            execute: (_envelope, approvalContext) => target.invoke({ ...action, surface: 'ui', input: preparedInput, approvalContext }),
+        });
+        await expect(due()).resolves.toEqual({ status: 'executed', value: { used: 'Bearer guest:reviewed-provider-account' } });
+        guestSelection = { service, accountId: 'replacement-provider-account' };
+        const replacementInput = { credentialRef: guestSelection };
+        await expect(preview(replacementInput)).resolves.toEqual({ account: guestSelection, ownerAccountId: 'guest' });
+        await expect(due(replacementInput)).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
+        guestSelection = reviewedAccount;
+        const installedApproval = await preview(input, installedContext);
+        expect(installedApproval).toEqual({ account: reviewedAccount, ownerAccountId: 'installed' });
+        await expect(due(input, installedApproval)).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
+        guestSelection = null;
+        await expect(preview()).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+        await expect(due()).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
+        expect(provider).toHaveBeenCalledTimes(1);
+        expect(guest.materializeAccount).toHaveBeenCalledTimes(1);
+        expect(installed.readStore).not.toHaveBeenCalled();
+        expect(installed.materializeAccount).not.toHaveBeenCalled();
     });
 
     it('does not dispatch a Connected Accounts Action after its occurrence retires', async () => {

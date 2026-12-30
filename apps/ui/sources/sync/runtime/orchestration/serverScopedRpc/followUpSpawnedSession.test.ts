@@ -150,6 +150,27 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         expect(ensureSessionVisibleForMessageRoute).toHaveBeenCalledWith('sess_target', { forceRefresh: true });
     }, 120_000);
 
+    it.each([false, true])('reports Home acceptance for a follow-up when the transport receipt accepted is %s', async accepted => {
+        const { createFollowUpSpawnedSessionWithServerScope } = await import('./followUpSpawnedSession');
+        const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
+            resolveContext: async () => ({ scope: 'active', timeoutMs: 5_000 }),
+            activeSync: {
+                refreshSessions: async () => {},
+                enqueuePendingMessage: async () => ({ localId: 'original-first-input', accepted }),
+            },
+            ensureSessionVisibleForMessageRoute: async () => {},
+            getStoredSession: () => ({ id: 'sess_target' }) as Session,
+        });
+        const onFirstTurnAccepted = vi.fn();
+        await followUpSpawnedSessionWithServerScope({
+            sessionId: 'sess_target',
+            initialMessageText: 'Investigate the regression',
+            messageLocalId: 'original-first-input',
+            onFirstTurnAccepted,
+        });
+        expect(onFirstTurnAccepted).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    });
+
     it('enqueues post-spawn first text and attachment metadata exactly once with the stable local id', async () => {
         const enqueuePendingMessage = vi.fn(async () => ({
             localId: 'spawn-first-turn:nonce-1',

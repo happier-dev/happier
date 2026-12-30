@@ -531,7 +531,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 ...(temporaryComputerSubmission ? { temporaryComputerSubmission } : {}),
                 // Generic file upload and Temporary Computer need an existing
                 // Session ID; their prepared first turn still enters Message admission.
-                afterCreated: async ({ sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, preuploadedAttachments, signal }) => {
+                afterCreated: async ({ sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, preuploadedAttachments, signal, onFirstTurnAccepted }) => {
                     const attachmentMessageLocalId = params.firstMessageRequiresSession
                         ? launchAttempt.firstTurnLocalId : launchAttempt.attachmentMessageLocalId;
                     // Temporary Computer persists this first-turn id before
@@ -595,6 +595,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                             displayText: outbound.displayText,
                             profileId: params.selectedProfileId,
                             metaOverrides: outbound.metaOverrides,
+                            ...(onFirstTurnAccepted ? { onFirstTurnAccepted } : {}),
                             ...(messageLocalId
                                 ? { messageLocalId }
                                 : {}),

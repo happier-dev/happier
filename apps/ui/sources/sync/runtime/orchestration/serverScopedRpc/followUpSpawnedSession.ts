@@ -22,6 +22,7 @@ import {
 } from './createServerRequestWithServerScope';
 import {
     createServerScopedSessionSendMessage,
+    projectServerScopedSessionSendMessageResult,
     type ServerScopedSessionSendMessageResult,
     sendSessionMessageWithServerScope,
 } from './serverScopedSessionSendMessage';
@@ -85,9 +86,11 @@ function attachRecoverableFollowUpPayload(error: unknown, payload: RecoverableFo
     return decoratedError;
 }
 
-function throwForFailedFirstTurnSend(result: ServerScopedSessionSendMessageResult): void {
-    if (result.ok) return;
-    throw Object.assign(createActionExecuteFailureError(result), { message: result.errorCode });
+function settleFirstTurnSend(result: ServerScopedSessionSendMessageResult, onFirstTurnAccepted?: () => void): void {
+    if (!result.ok) throw Object.assign(createActionExecuteFailureError(result), { message: result.errorCode });
+    if (!onFirstTurnAccepted) return;
+    const admission = projectServerScopedSessionSendMessageResult(result);
+    if ('status' in admission && admission.status === 'accepted') onFirstTurnAccepted();
 }
 
 export function readRecoverableFollowUpPayload(error: unknown): RecoverableFollowUpPayload | null {
@@ -169,6 +172,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
         metaOverrides?: Record<string, unknown> | null;
         profileId?: string | null;
         messageLocalId?: string | null;
+        onFirstTurnAccepted?: () => void;
     }>) => Promise<void>;
 }> {
     const resolveContext = deps?.resolveContext ?? resolveServerAccountRequestContext;
@@ -187,6 +191,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
         metaOverrides?: Record<string, unknown> | null;
         profileId?: string | null;
         messageLocalId?: string | null;
+        onFirstTurnAccepted?: () => void;
     }>): Promise<void> => {
         const sessionId = String(params.sessionId ?? '').trim();
         if (!sessionId) {
@@ -232,7 +237,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                         messageLocalId: params.messageLocalId,
                         providerDeliveryIntent: 'first_turn',
                     });
-                    throwForFailedFirstTurnSend(result);
+                    settleFirstTurnSend(result, params.onFirstTurnAccepted);
                     return;
                 }
 
@@ -306,7 +311,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                     messageLocalId: params.messageLocalId,
                     providerDeliveryIntent: 'first_turn',
                 });
-                throwForFailedFirstTurnSend(result);
+                settleFirstTurnSend(result, params.onFirstTurnAccepted);
             }
             } finally {
                 if (context.scope === 'scoped') await releaseCompletedServerRequest(context);

@@ -15,6 +15,7 @@ export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'cre
     isCurrent?: () => boolean;
     /** The template release this Bot draft is made from; its Send makes the Bot from it. */
     botTemplate?: NewSessionDraftBotTemplateV1;
+    workSuggestion?: NewSessionDraft['workSuggestion'];
     /** The draft is the source Session going on: to the person it is the same Session. */
     continuation?: Readonly<{ waiting?: NonNullable<NewSessionDraft['continuedSession']>['waiting'] }>;
 }>;
@@ -88,6 +89,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
             ...(params.reuseDraftId === undefined ? {} : { reuseDraftId: params.reuseDraftId }),
             ...(params.presentation?.createDraftId ? { createDraftId: params.presentation.createDraftId } : {}),
             ...(params.presentation?.botTemplate ? { botTemplate: params.presentation.botTemplate } : {}),
+            ...(params.presentation?.workSuggestion ? { workSuggestion: params.presentation.workSuggestion } : {}),
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),
             ...(params.media ? { media: params.media } : {}),

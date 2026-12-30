@@ -172,7 +172,9 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
 }
 
 /** Save and selected-trigger reads derive the same exact authored effects. */
-export async function readWorkflowTriggerActionConsent(input: WorkflowTriggerConsentDefinition) {
+export async function readWorkflowTriggerActionConsent(
+  input: Omit<WorkflowTriggerConsentDefinition, 'triggerId'> & Readonly<{ triggerId?: string }>,
+) {
   const deployment = input.context.deploymentTriggers?.some(row => row.triggerId === input.triggerId) === true;
   const definition = deployment ? { ...input.definition,
     inputs: input.definition.inputs.map(field => field.name === 'sha' || field.name === 'requestKey'

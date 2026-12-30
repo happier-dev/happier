@@ -12013,6 +12013,18 @@ const Domain_inboxWorkTranslations = (() => {
 const en = Shared_inboxWorkTranslations.en;
 
 const ru: typeof en = {
+    suggestion: {
+        blockedSince: ({ date }: { date: string }) => `Заблокировано с ${date}`,
+        blockedSinceWithReason: ({ date, reason }: { date: string; reason: string }) => `Заблокировано с ${date} · ${reason}`,
+        completedSince: ({ date }: { date: string }) => `Завершено ${date}`,
+        blockedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `Помоги разблокировать «${itemTitle}» из сессии «${sessionTitle}».`,
+        completedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `Проверь результат работы над «${itemTitle}» в сессии «${sessionTitle}» и предложи дальнейшие шаги.`,
+        reasons: {
+            usageLimited: 'Достигнут лимит использования',
+            budgetLimited: 'Бюджет исчерпан',
+            interrupted: 'Прервано',
+        },
+    },
     pageDescription: "Что ждёт вас, что изменилось и кто вас упомянул.",
     needsYouSummary: ({ approvals, decisions, blocked, alerts, failedActions, actions }: { approvals: number; decisions: number; blocked: number; alerts: number; failedActions: number; actions: number }) => {
         const plural = (count: number, one: string, few: string, many: string) => {

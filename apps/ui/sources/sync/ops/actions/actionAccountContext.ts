@@ -73,7 +73,7 @@ import { prepareArtifactHeaderForRevisionV1 } from '@happier-dev/protocol/artifa
 import { allocateLibraryArtifactId, collectArtifactRelinkRefusals, createArtifactWithHeaderResultViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, openArtifactForCarriedAskFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
     fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, lacksArtifactName, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type ArtifactViewRevision, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
+import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor, type ArtifactApiOptions } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
 import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import { isArtifactWaitingForAccess, type Artifact, type ArtifactBodyInput, type ArtifactHeader, type ArtifactLockedListItem, type DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -148,6 +148,7 @@ function readableRawArtifactHeader(artifact: DecryptedArtifact | null): Readonly
 }
 
 const artifactAccessProjectionSchema = pick(ArtifactHttpReadV1Schema, { ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true });
+type ArtifactUpdateOptions = Readonly<{ savedBy?: ArtifactSavedByV1 | null; retry?: ArtifactApiOptions['retry'] }>;
 type ArtifactCreateOperation = Readonly<{ creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: ArtifactBodyInput; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; checks?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['checks']; memoryDecisionSource?: CoordinationMessageRefV1; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>;
 type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperations['update']>[0], 'body' | 'savedBy'> & Readonly<{
     body?: ArtifactBodyInput;
@@ -333,7 +334,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             createArtifact: async (_header: Readonly<Record<string, unknown>>, _body: string) => unavailable(),
             createArtifactDocument: async (_input: ArtifactCreateOperation) => artifactUnavailable(),
             updateArtifactDocument: async (_input: ArtifactUpdateOperation) => artifactUnavailable(),
-            updateArtifact: async (_artifactId: string, _header: ArtifactHeader, _body: string, _basis?: DecryptedArtifact, _onIssued?: () => void, _options?: Readonly<{ savedBy?: ArtifactSavedByV1 | null }>): Promise<DecryptedArtifact | null> => unavailable(),
+            updateArtifact: async (_artifactId: string, _header: ArtifactHeader, _body: string, _basis?: DecryptedArtifact, _onIssued?: () => void, _options?: ArtifactUpdateOptions): Promise<DecryptedArtifact | null> => unavailable(),
             retainApprovalClaim: async (_artifactId: string): Promise<BrowserApprovalClaim['header'] | undefined> => undefined,
             clearApprovalClaim: (_artifactId: string) => {},
             workflowArtifacts, artifactAccessGrants, nameArtifact: async (_artifactId: string, _signal?: AbortSignal): Promise<void> => artifactUnavailable(), encodeArtifactListCursor,
@@ -925,12 +926,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             (await fetchArtifactDetail(artifactId, options))?.artifact ?? null;
         // `basis` is the exact read a caller validated its change against; its
         // versions become the CAS expectation. Without one, the latest row is.
-        const updateArtifact = async (artifactId: string, header: ArtifactHeader, body: string, basis?: DecryptedArtifact, onIssued?: () => void, options?: Readonly<{ savedBy?: ArtifactSavedByV1 | null }>): Promise<DecryptedArtifact | null> => {
+        const updateArtifact = async (artifactId: string, header: ArtifactHeader, body: string, basis?: DecryptedArtifact, onIssued?: () => void, options?: ArtifactUpdateOptions): Promise<DecryptedArtifact | null> => {
             const current = basis ?? await fetchArtifact(artifactId, { fresh: true });
             const artifactOptions = await artifactParams();
             let committed: DecryptedArtifact | null = null;
             await updateArtifactWithHeaderViaApi({
-                ...artifactOptions, artifactId, header, body,
+                ...artifactOptions, artifactId, header, body, retry: options?.retry,
                 ...(options?.savedBy !== undefined ? { savedBy: options.savedBy } : {}),
                 expectedRevision: current?.bodyVersion === undefined ? undefined
                     : { headerVersion: current.headerVersion, bodyVersion: current.bodyVersion },

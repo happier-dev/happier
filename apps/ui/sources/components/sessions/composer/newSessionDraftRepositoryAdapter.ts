@@ -39,6 +39,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionCreationReviewV1Schema, PluginUiNewSessionSeedV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { ManagedMachineAcquisitionDraftReadSchema, ManagedMachineSelectionDraftReadSchema } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { WorkSuggestionDraftSourceSchema } from '@/sync/ops/sessionDrafts/workSuggestionDraftSource';
 import { BotTemplateReleaseSourceV2Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateSetupSelectionsV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -165,6 +166,8 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     const promptStack = Object.prototype.hasOwnProperty.call(fields, 'promptStack') ? authoring.promptStack : retainedAuthoring.promptStack;
     const instructionsDraft = readSessionInstructionsAuthoringDraft(localState?.instructionsDraft);
     const authoringOrigin = StoredPluginUiNewSessionSeedOriginV1Schema.safeParse(localState?.authoringOrigin);
+    const workSuggestion = localState?.workSuggestion === undefined
+        ? undefined : WorkSuggestionDraftSourceSchema.safeParse(localState.workSuggestion);
     const postCreateAction = localState?.postCreateAction === undefined
         ? undefined : storedPostCreateActionSchema.safeParse(localState.postCreateAction);
     const actionDefault = createStoredReadSchema(PluginUiNewSessionActionDefaultV1Schema).safeParse(localState?.actionDefault);
@@ -202,6 +205,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(creationReview.success ? { creationReview: creationReview.data } : {}),
         ...(localState?.taskComposer === true ? { taskComposer: true } : {}),
         ...(postCreateAction?.success ? { postCreateAction: postCreateAction.data } : {}),
+        ...(workSuggestion?.success ? { workSuggestion: workSuggestion.data } : {}),
         ...(spaceMembership.success ? { spaceMembership: spaceMembership.data } : {}),
         ...(attachments.length > 0 ? { composerAttachments: attachments } : {}),
         ...(Array.isArray(localState?.composerAttachmentSeeds) && localState.composerAttachmentSeeds.length > 0
@@ -407,6 +411,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         continuedSession: undefined,
         // The post-create checkpoint consumes this seed field. Autosave cannot restore it.
         postCreateAction: live?.postCreateAction,
+        workSuggestion: live?.workSuggestion,
         // Removing the automation clears the saved one; a draft that never had one writes no automation field.
         automationDraft: input.draft.automationDraft?.enabled || live?.automationDraft ? input.draft.automationDraft : null,
         ...(input.preserveLiveSessionName && live ? {

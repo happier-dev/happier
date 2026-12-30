@@ -471,6 +471,8 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
   actionFormConnectedAccounts?: ActionFormConnectedAccountBindings;
   admittedBindings?: ReadonlyMap<string, AdmittedRegistryConnectedAccountActionBinding>;
   resolveAutomationEventHistoryGapSource?: ResolveRegistryCurrentAutomationEventHistoryGapSource;
+  /** Fixed-read review and its execution expose the owner's selected-credential refusal directly. */
+  preserveSelectedAccountRefusal?: true;
   signal: AbortSignal;
   isCurrent(): boolean;
 }>): Promise<
@@ -629,7 +631,8 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         }));
       }
     } catch (error) {
-      if (input.signal.aborted) throw error;
+      if (input.signal.aborted || (input.preserveSelectedAccountRefusal && isPluginError(error)
+        && error.code === 'plugin_host_access_resource_not_selected')) throw error;
       preserveActionFormFailure(error);
       return input.isCurrent() ? actionFormUnavailable() : actionGenerationRetired();
     }

@@ -95,6 +95,7 @@ export { readConnectedAccountPurposeProfileLabel, type ConnectedAccountPurposeRe
 export type ConnectedAccountPurposeBindingIntentSelection = Readonly<{
   binding: QualifiedConnectedAccountPurposeBindingV1;
   resolved: ConnectedAccountPurposeResolvedTarget;
+  reviewedAccount?: Readonly<{ account: QualifiedConnectedAccountRef; ownerAccountId: string }>;
   pickPoolAccount?: PickPoolAccount;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
 }>;
@@ -2047,6 +2048,9 @@ export function createConnectedAccountPurposeBindingOwner(
     return Object.freeze({
       binding,
       resolved,
+      ...(binding.target.kind === 'account' && dependencies.credentialOwnerAccountId ? {
+        reviewedAccount: Object.freeze({ account: binding.target.account, ownerAccountId: dependencies.credentialOwnerAccountId }),
+      } : {}),
       ...(retainedPick ? { pickPoolAccount: retainedPick } : {}),
       async isCurrent(signal: AbortSignal = input.signal) {
         if (signal.aborted) return false;

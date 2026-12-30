@@ -11869,6 +11869,18 @@ const Domain_inboxWorkTranslations = (() => {
 const en = Shared_inboxWorkTranslations.en;
 
 const zhHans: typeof en = {
+    suggestion: {
+        blockedSince: ({ date }: { date: string }) => `自 ${date} 起受阻`,
+        blockedSinceWithReason: ({ date, reason }: { date: string; reason: string }) => `自 ${date} 起受阻 · ${reason}`,
+        completedSince: ({ date }: { date: string }) => `已于 ${date} 完成`,
+        blockedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `请帮助解决会话「${sessionTitle}」中阻碍「${itemTitle}」继续进行的问题。`,
+        completedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `请查看会话「${sessionTitle}」中「${itemTitle}」的结果，并建议下一步。`,
+        reasons: {
+            usageLimited: '已达到使用上限',
+            budgetLimited: '预算已用尽',
+            interrupted: '已中断',
+        },
+    },
     pageDescription: "需要你处理的、发生变化的，以及提及你的人。",
     needsYouSummary: ({ approvals, decisions, blocked, alerts, failedActions, actions }: { approvals: number; decisions: number; blocked: number; alerts: number; failedActions: number; actions: number }) => {
         const parts = [

@@ -3,7 +3,7 @@ import { AppShellActionInputSchemas, mutateAccountNoticeArtifactV1,
 import { buildBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
 import { isAccountNoticeMutationActionIdV1, isNewSessionDraftEditActionIdV1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1,
     SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
-import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createMountedAccountNoticePort } from './mountedAccountNoticePort';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { executeSessionBulkAction } from '@/components/sessions/actions/sessionBulkActionExecution';
 import { SESSION_BULK_ACTION_IDS } from '@/components/sessions/actions/sessionBulkActionTypes';
@@ -18,7 +18,7 @@ import {
     materializeExactSessionDraftWithScopedRuntime,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { mutateInactiveSessionDraft, runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
-import { artifactContentUnavailable, captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { appendHostComposerAttachment, applyRegisteredNewSessionAgentIntent, applyRegisteredNewSessionDirectoryIntent, applyRegisteredNewSessionModelIntent } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { invokeMountedWorkRead } from './mountedWorkReadAction';
@@ -84,32 +84,9 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
             if (!accountId || !serverId) return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
             const account = accountContext ?? await captureLazyActionAccountContext(serverId, context.signal);
             try {
-                const assertCurrent = () => {
-                    context.signal?.throwIfAborted();
-                    account.assertCurrent();
-                    if (account.accountId !== accountId || context.serverId
-                        && !areServerProfileIdentifiersEquivalent(account.serverId, context.serverId)) {
-                        throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
-                    }
-                };
-                let basis: DecryptedArtifact | null = null;
-                return await mutateAccountNoticeArtifactV1(actionId, input, { accountId, assertCurrent,
-                    read: async artifactId => {
-                        basis = await account.readArtifact(artifactId, { fresh: true, signal: context.signal });
-                        if (!basis?.isDecrypted || basis.draft === true || basis.bodyVersion === undefined) return null;
-                        const header = basis.rawHeader ?? basis.header;
-                        if (!header) return null;
-                        return { ...basis, artifactId: basis.id, header, body: basis.body,
-                            revision: { headerVersion: basis.headerVersion, bodyVersion: basis.bodyVersion } };
-                    },
-                    write: async request => {
-                        assertCurrent();
-                        if (!basis) throw new Error('usage_notice_unavailable');
-                        const committed = await account.updateArtifact(request.artifactId, request.header, request.body, basis, assertCurrent);
-                        if (!committed || committed.bodyVersion === undefined) throw artifactContentUnavailable(committed);
-                        return { ok: true, revision: { headerVersion: committed.headerVersion, bodyVersion: committed.bodyVersion } };
-                    },
-                });
+                return await mutateAccountNoticeArtifactV1(actionId, input, createMountedAccountNoticePort(
+                    account, { accountId, serverId: context.serverId, signal: context.signal },
+                ));
             } finally { if (!accountContext) account.dispose(); }
         }
         if (actionId === 'session.draft.append') {

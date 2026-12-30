@@ -8,6 +8,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/mani
 
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from './bounds.js';
 import { TriageConfiguredSourceInstanceV1Schema } from './instances.js';
+import { TriageInitialScanPageV1Schema, TriageScanConnectedAccountInputV1Schema } from './operations.js';
 import { TriageConfigureSourceOfferV1Schema } from './sourceAdministration.js';
 
 /** The person's configured name, with the recognizable key for older rows. */
@@ -55,6 +56,8 @@ export const TriageReadConfiguredSourceInstancesInputV1Schema = defineProtocolOb
     purpose: defineProtocolLiteral('issueWatch').optional(),
     /** Existing private tuple witness for currentness reads; never a new stored identity. */
     exact: TriageConfiguredSourceInstanceV1Schema.optional(),
+    /** With a named source, also prepare this initial scan for its active connected Account instances. */
+    initialScanPage: TriageInitialScanPageV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageReadConfiguredSourceInstancesInputV1 = ReturnType<
     typeof TriageReadConfiguredSourceInstancesInputV1Schema.parse
@@ -83,6 +86,8 @@ export const TriageConfiguredSourceInstanceRecordV1Schema = defineProtocolObject
         defineProtocolLiteral('retired'),
     ]),
     configured: TriageConfiguredSourceInstanceV1Schema,
+    /** Opt-in scan input to pass unchanged. Credentials are opened by the source at execution. */
+    sourceRead: TriageScanConnectedAccountInputV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageConfiguredSourceInstanceRecordV1 = ReturnType<
     typeof TriageConfiguredSourceInstanceRecordV1Schema.parse

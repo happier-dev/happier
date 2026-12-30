@@ -167,6 +167,7 @@ const NewSessionDraftExecutionTargetSchema = z.strictObject({
 export interface NewSessionDraft {
     intro?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftIntroV1;
     botTemplate?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftBotTemplateV1;
+    workSuggestion?: import('@/sync/ops/sessionDrafts/workSuggestionDraftSource').WorkSuggestionDraftSource;
     /** The setup this draft was opened with. What came along is not an edit of its Preset. */
     openedSetup?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftOpenedSetupV1;
     actionDefault?: PluginUiNewSessionActionDefaultV1;

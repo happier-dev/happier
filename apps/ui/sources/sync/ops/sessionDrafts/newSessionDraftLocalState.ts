@@ -36,6 +36,7 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'authoringOrigin'
     | 'actionDefault'
     | 'postCreateAction'
+    | 'workSuggestion'
     | 'creationReview'
     | 'taskComposer'
     | 'spaceMembership'
@@ -86,6 +87,7 @@ export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessi
             actionDefault: PluginUiNewSessionActionDefaultV1Schema.parse(draft.actionDefault),
         }),
         ...(draft.postCreateAction === undefined ? {} : { postCreateAction: draft.postCreateAction }),
+        ...(draft.workSuggestion === undefined ? {} : { workSuggestion: draft.workSuggestion }),
         ...(draft.creationReview === undefined ? {} : { creationReview: draft.creationReview }),
         ...(draft.taskComposer === true ? { taskComposer: true } : {}),
         ...(draft.authoringOrigin === undefined ? {} : {

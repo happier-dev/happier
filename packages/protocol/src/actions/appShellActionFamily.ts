@@ -22,6 +22,7 @@ import { SessionQuestionContextV1Schema } from '../sessions/permissions/question
 import type { ActionExecutorContext } from './executor/types.js';
 import { AccountNoticeDismissActionInputV1Schema, AccountNoticeDismissActionResultV1Schema,
   AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1Schema } from '../activity/accountNoticeDismissalV1.js';
+import { WorkSuggestionNoticeFactsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
@@ -115,6 +116,7 @@ const InboxCanonicalItemSchema = lazyZodSchema(() => z.strictObject({
   title: z.string(), context: z.nullable(z.string()), createdAt: z.number(), read: z.boolean(), pageRoute: z.string(),
   remindAt: z.optional(AttentionRemindAtV1Schema),
   expectedDuring: z.optional(InboxExpectedHealthOperationV1Schema),
+  suggestion: z.optional(WorkSuggestionNoticeFactsV1Schema),
   source: z.strictObject({ kind: z.string(), id: z.string(), serverId: z.string(), displayName: z.optional(z.nullable(z.string())) }),
   focus: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('session'), serverId: z.string(), id: z.string(), jumpSeq: z.optional(z.number()) }),
@@ -143,6 +145,7 @@ export function projectInboxReadItemV1(item: z.infer<typeof InboxCanonicalItemSc
     pageRoute: item.pageRoute,
     ...(item.remindAt === undefined ? {} : { remindAt: item.remindAt }),
     ...(item.expectedDuring ? { expectedDuring: item.expectedDuring } : {}),
+    ...(item.suggestion ? { suggestion: item.suggestion } : {}),
     source: { kind: item.source.kind, id: item.source.id, serverId: item.source.serverId,
       ...(item.source.displayName === undefined ? {} : { displayName: item.source.displayName }) },
     ...(item.question ? { question: item.question } : {}),
@@ -379,6 +382,7 @@ function createAppShellActionSpecs() {
     inputSchema: AccountNoticeDismissActionInputV1Schema, outputSchema: AccountNoticeDismissActionResultV1Schema,
     inputHints: { description: 'Dismiss a notice from your Inbox while keeping its supporting information.', fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
       { path: 'operation', title: 'Operation', widget: 'text' },
+      { path: 'reason', title: 'Reason', widget: 'text' },
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
   {

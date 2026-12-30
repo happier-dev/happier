@@ -15,7 +15,7 @@ import { SessionModelMutationExpectedV1Schema, SessionModelSetResultV1Schema } f
 import { BotSetInputSchema, BotFaceSetInputSchema, BotFaceStyleSchema, BotFaceBodySchema, BotFacePaletteSchema } from '../../../sessions/identity/sessionBotV1.js';
 import { SessionTitleSetInputSchema, SessionStatusReasonSetInputSchema, SessionStatusReasonSetResultSchema, SessionToolCallsSetInputSchema, SessionMemorySetInputV1Schema, SessionVoicePreferenceSetInputV1Schema, SessionContextUpdateInputV1Schema, SessionInstructionsSetInputV1Schema } from '../../sessionStateFieldActions.js';
 import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema, SessionWorkCapacitySetInputV1Schema, SessionWorkCapacitySetResultV1Schema } from '../../sessionStateFieldActions.js';
-import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_WORK_STATE_GET_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 import type { SessionStopIntent } from '../../../sessions/metadata/sessionExplicitStopV1.js';
@@ -699,7 +699,7 @@ function createSessionStateActionSpecs() {
     cli: SESSION_STATUS_GET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.work_state.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    id: SESSION_WORK_STATE_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'Get Session work state',
     description: 'Get the normalized current goal, task, and todo snapshot for a session.',
     safety: 'safe',

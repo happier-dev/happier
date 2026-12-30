@@ -6,7 +6,12 @@ import {
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     WORKFLOW_RUN_STORAGE_HTTP_PATH,
 } from "@happier-dev/protocol";
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actions/executor/workflowRunActions";
 import {
+    WorkflowRunObservationReservationResponseV1Schema,
+    WorkflowRunStartRequestV1Schema,
+    WorkflowRunSummaryV1Schema,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1,
@@ -346,4 +351,111 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
             },
         );
     }, 60_000);
+    it("retains a quiet manual comparison and lets the person bypass it", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+        const accountCurrentness = deriveAutomationAccountCurrentnessWitness(
+            await db.account.findUniqueOrThrow({ where: { id: account.id }, select: automationAccountCurrentnessSelect }),
+        )!;
+        const definition = {
+            version: 1,
+            inputs: [],
+            defaults: {},
+            blocks: [{ kind: "wait", id: "observe", document: { text: "Compare this reading", references: [], attachments: [] } }],
+            observationFingerprint: { kind: "literal", value: "confirmed" },
+        };
+        await withAuthenticatedTestApp(automationRoutes, async (app) => {
+            async function post(p: string, payload: Record<string, unknown>, expectedStatus: number | "throw" = 200) {
+                const header = createSignedPluginInstallationPublisherHeader({
+                    machineId, installationId, keyPair, path: p, body: payload, nonce: randomUUID(),
+                });
+                const response = await app.inject({
+                    method: "POST", url: p, payload,
+                    headers: {
+                        "x-test-user-id": account.id,
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header,
+                        [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: "1",
+                    },
+                });
+                if (expectedStatus === "throw" && response.statusCode !== 200) {
+                    const { error } = response.json<{ error: string }>();
+                    throw Object.assign(new Error(error), { code: error });
+                }
+                expect(response.statusCode, response.body).toBe(expectedStatus === "throw" ? 200 : expectedStatus);
+                return response.json();
+            }
+            const project = { machineId, directory: "/repo", checkoutRootPath: "/repo" };
+            const runs = createWorkflowAccountRunActionOwner({
+                resolveAccountId: async () => account.id,
+                resolveEncryption: async () => ({ kind: "available", witness: accountCurrentness }),
+                definitions: { get: async () => { throw new Error("Expected the inline Workflow"); } },
+                normalizeAbsolutePath: path => path.startsWith("/") ? path : null,
+                randomBytes: () => { throw new Error("Plain content has no Account key"); },
+                prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project } }),
+                resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+                storage: { execute: async operation => await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    ...operation, ...(operation.operation === "admit" ? { publisherMachineId: machineId } : {}),
+                }, "throw") },
+            });
+            async function start(observationComparison: "compare" | "bypass") {
+                const runId = randomUUID();
+                const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: "inline", definition }, observationComparison });
+                await expect(runs.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input, context: {
+                    surface: "ui", authority: "present_user", callerPermissionMode: "default",
+                    externalActionTarget: { kind: "machine", machineId, project },
+                } })).resolves.toMatchObject({ admission: "created", run: { id: runId } });
+                const claim = await post("/v3/automations/runs/claim", { machineId, leaseDurationMs: 30_000, scope: "workflow" });
+                expect(claim.run?.id).toBe(runId);
+                expect(claim.workflowSnapshot?.compareObservation).toBe(observationComparison === "compare" ? true : undefined);
+                return { runId, parentAttempt: claim.run.attempt as number, expectedRevision: claim.run.revision as number };
+            }
+            const scope = Buffer.alloc(32, 1).toString("base64url");
+            const key = Buffer.alloc(32, 2).toString("base64url");
+            const reserve = async (run: Awaited<ReturnType<typeof start>>, comparisonScope = scope, readingKey = key) =>
+                WorkflowRunObservationReservationResponseV1Schema.parse(await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: "observation.reserve", publisherMachineId: machineId, runId: run.runId,
+                    parentAttempt: run.parentAttempt, accountCurrentness, key: readingKey, comparisonScope,
+                }));
+            async function skip(run: Awaited<ReturnType<typeof start>>, errorCode: "no_work" | "unchanged") {
+                const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, purpose: "checkpoint", accountId: account.id, runId: run.runId },
+                    checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: randomUUID(), nextSequence: "1",
+                        frontier: { nextBlockOrdinal: 0, paused: false } },
+                }));
+                const result = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, { operation: "transition", publisherMachineId: machineId,
+                    ...run, accountCurrentness, state: "skipped", errorCode, checkpointEnvelope, settleCustodyWhenClear: true });
+                expect(WorkflowRunSummaryV1Schema.parse(result)).toMatchObject({ state: "skipped", skippedReason: errorCode });
+            }
+            const first = await start("compare");
+            expect(await reserve(first)).toEqual({ reserved: true, runId: first.runId });
+            await skip(first, "no_work");
+            const retained = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, { operation: "get", runId: first.runId });
+            expect(retained).toMatchObject({ run: { id: first.runId, skippedReason: "no_work" }, compareObservation: true });
+
+            const bypass = await start("bypass");
+            await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, { operation: "observation.reserve", publisherMachineId: machineId,
+                runId: bypass.runId, parentAttempt: bypass.parentAttempt, accountCurrentness, key, comparisonScope: scope }, 403);
+            await skip(bypass, "no_work");
+
+            const equal = await start("compare");
+            expect(await reserve(equal)).toEqual({ reserved: false, runId: first.runId });
+            await skip(equal, "unchanged");
+
+            const distinct = await start("compare");
+            const differentReaderScope = Buffer.alloc(32, 3).toString("base64url");
+            expect(await reserve(distinct, differentReaderScope)).toEqual({ reserved: true, runId: distinct.runId });
+            await skip(distinct, "no_work");
+
+            const recovered = await start("compare");
+            expect(await reserve(recovered, scope, Buffer.alloc(32, 4).toString("base64url"))).toEqual({ reserved: true, runId: recovered.runId });
+            await skip(recovered, "no_work");
+
+            const regressed = await start("compare");
+            expect(await reserve(regressed)).toEqual({ reserved: true, runId: regressed.runId });
+        });
+    });
+
 });

@@ -283,8 +283,11 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     ...(actionId === WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 ? {
       requesterAccountContentDemandForInput: () => false,
     } : actionId === WORKFLOW_TRIGGER_LIST_ACTION_ID ? {
-      // Monitoring opens the retained check definitions. Other list selectors keep their existing custody contract.
-      requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).healthSource !== undefined,
+      // These selected reviews open private retained definitions.
+      requesterAccountContentDemandForInput: (input: unknown) => {
+        const request = readRecord(input);
+        return request.healthSource !== undefined || request.fixedReadReview !== undefined;
+      },
     } : actionId === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? {
       requesterAccountContentDemandForInput: () => true,
     } : actionId === 'workflow.run.list' ? {

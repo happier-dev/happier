@@ -141,6 +141,9 @@ import type { DeclaredDaemonPluginSecretAdministrationPort } from '@/plugins/run
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
 import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
 import { isCustodianMachineAdmission, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readConnectedWorkSuggestionActionId } from '@/daemon/workflows/sessionWorkSuggestion';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, type MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
@@ -3842,7 +3845,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, executeStructuredMessageAction);
     // Action schemas are not in the describe projection; a reader fetches one
     // Action's declared schemas here, for the exact occurrence it projected.
-    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, async (raw: unknown) => {
+    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, async (raw: unknown, context) => {
         const request = DaemonPluginActionSchemasReadRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginActionSchemasReadResponseSchema.parse({
@@ -3865,8 +3868,38 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     code: 'plugin_occurrence_stale',
                 });
             }
+            const review = request.data.reviewFixedRead;
+            let reviewedAccount;
+            if (review !== undefined) {
+                const qualifiedActionId = await readConnectedWorkSuggestionActionId();
+                const caller = context ? buildActionExecutorContextForRpc(context) : undefined;
+                const requesterAccountId = readAdmittedActionRequesterAccountId(caller);
+                const registry = lease.registry.targetActionInvocations;
+                if (!action.identity || formatQualifiedPluginActionId(action.identity) !== qualifiedActionId
+                    || action.definition.execution?.target !== 'account' || action.definition.readOnly !== true
+                    || !registry || !requesterAccountId || !caller || !context?.signal) {
+                    return DaemonPluginActionSchemasReadResponseSchema.parse({ ok: false, code: 'source_unavailable' });
+                }
+                const inputSchema = action.definition.inputSchema;
+                if (!inputSchema || !isValidPluginJsonSchemaValue(compilePluginJsonSchema(inputSchema), review)) {
+                    return DaemonPluginActionSchemasReadResponseSchema.parse({ ok: false, code: 'plugin_action_input_schema_invalid' });
+                }
+                try {
+                    reviewedAccount = await registry.readFixedReadConnectedAccount({
+                        read: { actionId: qualifiedActionId, input: review }, requesterAccountId,
+                        context: caller,
+                        signal: context.signal,
+                        isCurrent: () => isExpectedPluginOccurrenceCurrent(lease.registry, action.pluginId, request.data.expectedOccurrenceId),
+                    });
+                } catch (error) {
+                    context.signal.throwIfAborted();
+                    if (!isPluginError(error)) throw error;
+                    return DaemonPluginActionSchemasReadResponseSchema.parse({ ok: false, code: error.code });
+                }
+            }
             return DaemonPluginActionSchemasReadResponseSchema.parse({
                 ok: true,
+                ...(reviewedAccount === undefined ? {} : { reviewedAccount }),
                 ...(action.definition.inputSchema === undefined
                     ? {}
                     : { inputSchema: action.definition.inputSchema }),

@@ -109,6 +109,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     teamModelSeed?: NewSessionTeamModelSeed;
     /** The template release a first-party surface makes this Bot draft from; never part of the public seed. */
     botTemplate?: NewSessionDraftBotTemplateV1;
+    workSuggestion?: NewSessionDraft['workSuggestion'];
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
@@ -228,6 +229,7 @@ export function seedAndOpenNewSession(params: Readonly<{
                 authoringScope: params.scope,
             } } : {}),
             ...(params.botTemplate ? { botTemplate: params.botTemplate } : {}),
+            ...(params.workSuggestion ? { workSuggestion: params.workSuggestion } : {}),
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),

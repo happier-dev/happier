@@ -86,11 +86,11 @@ import { publishManagedRunWakeInTx, publishManagedContextWakeInTx } from '@/app/
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { automationRunCustodyTerminalWhere, readAutomationLiveCauseRunIdsTx } from "@/app/automations/automationCrudService";
-import { AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/app/automations/automationTypes";
+import { AUTOMATION_RUN_RELEASED_STATES, AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/app/automations/automationTypes";
 import { readAutomationRunsWithoutMachineInTx } from "@/app/automations/automationRunMachineLoss";
 import { setRunWaitForPresetComputerInTx } from "@/app/automations/automationRunClaimEligibility";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
-import { automationRunCauseSelect, automationRunWithoutExecutionWhere, latestObservedTriggerRunQuery, releasedObservationReservationKey } from "@/app/automations/automationPersistenceSelect";
+import { automationRunCauseSelect, automationRunWithoutExecutionWhere, isManualObservationComparison, latestObservedManualRunQuery, latestObservedTriggerRunQuery, MANUAL_OBSERVATION_COMPARISON_PENDING, manualObservationReservationKeys, releasedObservationReservationKey } from "@/app/automations/automationPersistenceSelect";
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
 import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
 import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudClaimService";
@@ -210,6 +210,7 @@ const workflowRunSelect = {
     workflowCheckpointEnvelope: true,
     workflowCheckpointEnvelopeBytes: true,
     executionInputEnvelope: true,
+    observationReservationKey: true,
     resultEnvelope: true,
     resultEnvelopeBytes: true,
     scheduledAt: true,
@@ -624,6 +625,7 @@ export type AdmitWorkflowRunInput = Readonly<{
     heldCreation?: Readonly<{ managedId: string; creationRequestId: string }>;
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runId: string;
+    observationComparison?: "compare" | "bypass";
     origin: Extract<WorkflowRunOriginV1, { kind: "direct" }>;
     machineId: string;
     acceptedEnvelope: string;
@@ -653,7 +655,7 @@ function assertWorkflowDisplaySummaryEnvelopeForMode(params: Readonly<{ accountI
         binding: { v: 1, purpose: "display_summary", accountId: params.accountId, runId: params.runId } });
 }
 
-function isExactWorkflowAdmission(row: WorkflowRunListRow, params: AdmitWorkflowRunInput): boolean {
+function isExactWorkflowAdmission(row: WorkflowRunFullRow, params: AdmitWorkflowRunInput): boolean {
     const sameOrigin = row.originSessionId === (params.origin.originSessionId ?? null)
         && (params.brokerRental
             ? row.originKind === 'automation' && row.automationId !== null && row.causeKind === 'manual'
@@ -666,6 +668,7 @@ function isExactWorkflowAdmission(row: WorkflowRunListRow, params: AdmitWorkflow
         && row.managedCreationId === (params.brokerRental?.managedId ?? params.managedCreation?.managedId ?? null)
         && row.sourceArtifactId === (params.sourceArtifactId ?? null)
         && (params.visibleTeamId === undefined || row.visibleTeamId === params.visibleTeamId)
+        && isManualObservationComparison(row.observationReservationKey) === (params.observationComparison === "compare")
         && row.workflowAcceptedSnapshotEnvelope === params.acceptedEnvelope
         && row.assignments[0]?.machineId === params.machineId
         && sameOrigin
@@ -758,7 +761,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                 throw new WorkflowRunServiceError('run_access_denied');
             }
             if (existing.subjectKind !== (subjectIndex?.subjectKind ?? null) || existing.subjectKey !== (subjectIndex?.subjectKey ?? null)
-                || !isExactWorkflowAdmission(existing as WorkflowRunListRow, params)) throw new WorkflowRunServiceError("currentness_conflict");
+                || !isExactWorkflowAdmission(existing as WorkflowRunFullRow, params)) throw new WorkflowRunServiceError("currentness_conflict");
             const mode = await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
             assertWorkflowStoredEnvelopeOuterForMode({ raw: existing.workflowAcceptedSnapshotEnvelope!, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
             await assertWorkflowRunAdmissionKeysUnchangedTx(tx, params.accountId, params.runId, mode, params.recipientKeyEnvelopes ?? []);
@@ -849,6 +852,8 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                     workflowHasCleanup: params.hasCleanup ?? null,
                     workflowCheckpointEnvelope: null,
                     workflowCustodyState: "pending",
+                    ...(params.observationComparison === "compare"
+                        ? { observationReservationKey: MANUAL_OBSERVATION_COMPARISON_PENDING } : {}),
                     originDeliveryAckRevision: params.resultDelivery?.kind === 'originating_session' ? 0 : null,
                     assignments: { create: { machineId: params.machineId, priority: 0,
                         admittedMachineInstallationId: admission.installationId, admittedMachineRole: admission.role,
@@ -1951,6 +1956,7 @@ export async function getWorkflowRun(params: Readonly<{
         const displayEnvelope = run.starterOrigin ? row.workflowDisplaySummaryEnvelope : null;
         if (displayEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: displayEnvelope, mode, binding: { v: 1, purpose: "display_summary", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         return { run, managedCreationId: row.managedCreationId, acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope, resultEnvelope, keyCensus,
+            ...(isManualObservationComparison(row.observationReservationKey) ? { compareObservation: true as const } : {}),
             ...(displayEnvelope === null ? {} : { displayEnvelope }),
             ...(pressedTeam !== undefined ? { pressedTeamPolicy: pressedTeam?.sessionCreationPolicy ?? null } : {}),
             rootProgress: projectWorkflowInvocationProgress(progress.rootsByRunId.get(row.id), keyCensus),
@@ -4222,13 +4228,46 @@ export async function settleWorkflowPaidWork(claim: WorkflowPaidWorkClaim & Read
 /** Reserve an observation on the admitted Run before handing it to an Agent. */
 export async function reserveWorkflowRunObservation(params: Readonly<{
     accountId: string; runId: string; machineId: string; parentAttempt: number;
-    accountCurrentness: AutomationAccountCurrentnessWitnessV1; key: string;
+    accountCurrentness: AutomationAccountCurrentnessWitnessV1; key: string; comparisonScope?: string;
 }>): Promise<Readonly<{ reserved: boolean; runId: string }>> {
     return await inTx(async tx => {
-        await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
-        const admitted = { ...workflowInputAdmissionWhere(params), causeKind: "trigger" as const };
-        const run = await tx.automationRun.findFirst({ where: admitted, select: { triggerId: true, causeTriggerKind: true, observationReservationKey: true } });
-        if (!run?.triggerId) throw new WorkflowRunServiceError("run_access_denied");
+        if (params.comparisonScope !== undefined) {
+            // Different manual Run ids have no trigger row or trigger unique key.
+            // Compare and reserve under the existing exclusive Account fence.
+            await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] }, { intent: "exclusive" });
+            await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
+        } else {
+            await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        }
+        const admitted = workflowInputAdmissionWhere(params);
+        const run = await tx.automationRun.findFirst({ where: admitted,
+            select: { triggerId: true, causeKind: true, causeTriggerKind: true, observationReservationKey: true } });
+        if (!run) throw new WorkflowRunServiceError("run_access_denied");
+        if (params.comparisonScope !== undefined) {
+            if (!isManualObservationComparison(run.observationReservationKey)) throw new WorkflowRunServiceError("run_access_denied");
+            if (run.observationReservationKey !== MANUAL_OBSERVATION_COMPARISON_PENDING) return { reserved: true, runId: params.runId };
+
+            const { prefix, key } = manualObservationReservationKeys(params.comparisonScope, params.key);
+            const active = await tx.automationRun.findFirst({
+                where: { accountId: params.accountId, observationReservationKey: key,
+                    state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] } },
+                select: { id: true },
+            });
+            if (active) return { reserved: false, runId: active.id };
+            const lastComplete = await tx.automationRun.findFirst({
+                ...latestObservedManualRunQuery(params.accountId, prefix),
+                select: { id: true, observationReservationKey: true },
+            });
+            if (lastComplete?.observationReservationKey === key) return { reserved: false, runId: lastComplete.id };
+
+            const updated = await tx.automationRun.updateMany({
+                where: { ...admitted, observationReservationKey: MANUAL_OBSERVATION_COMPARISON_PENDING },
+                data: { observationReservationKey: key },
+            });
+            if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+            return { reserved: true, runId: params.runId };
+        }
+        if (run.causeKind !== "trigger" || !run.triggerId) throw new WorkflowRunServiceError("run_access_denied");
         // An admitted Run already holds its single observation. A replay uses
         // that result and retains the original key when key derivation evolves.
         if (run.observationReservationKey !== null) return { reserved: true, runId: params.runId };

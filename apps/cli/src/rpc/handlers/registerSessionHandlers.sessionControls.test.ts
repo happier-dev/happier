@@ -40,6 +40,22 @@ function createRegistrar(): { handlers: Map<string, RpcHandler>; registrar: RpcH
 }
 
 describe('registerSessionHandlers session controls', () => {
+  it('uses the work-state snapshot’s private Session title', async () => {
+    const { handlers, registrar } = createRegistrar();
+    const register = await loadRegisterSessionHandlers();
+    const workState = { v: 1 as const, backendId: 'codex', updatedAt: 400,
+      items: [{ id: 'item-private-id', kind: 'task' as const, origin: 'happier' as const,
+        status: 'blocked' as const, title: 'Resolve a conflict', updatedAt: 400 }] };
+    const getSessionMetadata = vi.fn(() => ({ path: '/repo', host: 'a-host', machineId: 'machine-1',
+      homeDir: '/tmp', happyHomeDir: '/tmp/.happier', happyLibDir: '/tmp/.happier/lib', happyToolsDir: '/tmp/.happier/tools',
+      summary: { text: 'Incident response', updatedAt: 400 }, sessionWorkStateV1: workState }));
+    register(registrar, '/tmp', { getSessionMetadata });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_WORK_STATE_GET)?.({})).resolves.toMatchObject({
+      workState, sessionTitle: 'Incident response',
+    });
+    expect(getSessionMetadata).toHaveBeenCalledOnce();
+  });
+
   it('observes through the same transitioning Session controls and settles a lost custody wait', async () => {
     const { handlers, registrar } = createRegistrar();
     const register = await loadRegisterSessionHandlers();

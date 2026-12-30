@@ -1553,8 +1553,12 @@ const workflowSelectionProblemCopy = {
   savedSecretUnavailable: { key: 'workflows.problem.preExecution.savedSecretUnavailable', text: "A Saved Secret this step uses is unavailable. Update the Saved Secret in the Workflow or its Preset." },
 } as const;
 
-export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1 | typeof PQ_ACCOUNT_FOREIGN_MACHINE | 'saved_secret_unavailable', details?: unknown) {
+export function readWorkflowOperationProblemCopyV1(
+  code: WorkflowOperationErrorCodeV1 | typeof PQ_ACCOUNT_FOREIGN_MACHINE | 'saved_secret_unavailable' | 'plugin_host_access_resource_not_selected',
+  details?: unknown,
+) {
   if (code === 'saved_secret_unavailable') return workflowSelectionProblemCopy.savedSecretUnavailable;
+  if (code === 'plugin_host_access_resource_not_selected') return workflowSelectionProblemCopy.selection_unavailable;
   if (code === 'target_unavailable' && details && typeof details === 'object' && 'reason' in details) {
     switch (details.reason) {
       case 'profile_unavailable':
@@ -1696,6 +1700,9 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.enum(['cancelled', 'server_unreachable', 'plugin_account_execution_artifact_unavailable', 'session_data_key_unavailable']),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('plugin_host_access_resource_not_selected'),
   }),
   z.extend(envelope, {
     errorCode: z.literal('permission_denied'),

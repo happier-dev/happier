@@ -64,6 +64,7 @@ import {
     automationRunWithAutomationSelect,
     latestSucceededTriggerRunQuery,
     automationRunWithoutExecutionWhere,
+    isManualObservationComparison,
 } from "./automationPersistenceSelect";
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
@@ -113,6 +114,7 @@ type AutomationClaimResult = Readonly<{
         keyCensus: WorkflowRunRecipientCensusResponseV1;
         checkpointEnvelope: null;
         resultEnvelope: null;
+        compareObservation?: true;
     }>;
     restrictedRunGrant?: AutomationV3WorkerClaimResponse["restrictedRunGrant"];
     pressedWorkflowStart?: AutomationV3WorkerClaimResponse["pressedWorkflowStart"];
@@ -750,6 +752,7 @@ const automationClaimCandidateSelect = {
     workflowHasCleanup: true,
     workflowCheckpointEnvelope: true,
     workflowCheckpointEnvelopeBytes: true,
+    observationReservationKey: true,
     automation: {
         select: {
             ...automationRunWithAutomationSelect.automation.select,
@@ -1979,6 +1982,7 @@ export async function claimAutomationRun(params: {
                         keyCensus,
                         checkpointEnvelope: null,
                         resultEnvelope: null,
+                        ...(isManualObservationComparison(candidate.observationReservationKey) ? { compareObservation: true } : {}),
                     };
                 }
             }

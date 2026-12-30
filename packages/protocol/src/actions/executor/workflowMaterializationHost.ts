@@ -10,6 +10,7 @@ import { presetNamesAgentProgram, type AiLaunchProfile } from '../../profiles/re
 import type { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import type { WorkflowTargetUnavailableDetailsV1 } from '../../workflows/workflowProgressV1.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { ActionSessionAddressV1Schema } from '../sessionTargetV1.js';
 import { freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
@@ -337,6 +338,22 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
           deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,
+        readFixedReadConnectedAccount: async ({ actionId, input }) => {
+          const identity = parseQualifiedPluginActionId(actionId);
+          const qualifiedActionId = identity ? buildQualifiedPluginContributionKey(identity) : undefined;
+          const roster = identity ? await readPluginActionRoster(identity.pluginId) : undefined;
+          const contributed = qualifiedActionId ? roster?.projection.actionsById[qualifiedActionId] : undefined;
+          const refuse = (errorCode: string): never => {
+            throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+          };
+          if (!contributed || !qualifiedActionId) return refuse('source_unavailable');
+          const response = DaemonPluginActionSchemasReadResponseSchema.parse(await call(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, {
+            machineId: target.machineId, qualifiedActionId, expectedOccurrenceId: contributed.occurrenceId, reviewFixedRead: input,
+          }));
+          throwIfAborted(target.signal);
+          if (!response.ok) return refuse(response.code);
+          return response.reviewedAccount ?? refuse('plugin_host_access_resource_not_selected');
+        },
         readSessionWorkspaceWrites: async sessionId => {
           throwIfAborted(target.signal);
           const metadata = (await readSession(sessionId))?.metadata;

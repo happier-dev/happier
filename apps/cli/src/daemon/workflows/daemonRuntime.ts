@@ -1,3 +1,4 @@
+import { readConnectedWorkSuggestionActionId } from './sessionWorkSuggestion';
 import { readGithubPullRequestChangedFilesForAdmission, readGithubPullRequestForAdmission } from '@/scm/hostingProviders/readGithubPullRequestForAdmission';
 import { prepareWorkflowDataCreationResultCapture, readSuiteDatabaseSetupRefusal } from '@/deployments/targets/workflowDataCreationResult';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
@@ -452,6 +453,24 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           requestCurrentIntent: createCredentialedTargetActionCurrentIntent(params.credentials),
         }),
       });
+      const readHostActionContract: NonNullable<Parameters<typeof createCredentialedWorkflowMaterializationHostV1>[0]["readHostActionContract"]> = async (actionId, target) => {
+        if (target.machineId !== input.machineId) return null;
+        const contributed = parseQualifiedPluginActionId(actionId);
+        const spec = await readCompleteActionSpecV1({ actionId, ...(target.signal ? { signal: target.signal } : {}),
+          read: async input => {
+            const result = await actionExecutor.execute('action.spec.get', input, {
+              surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
+              workflowActionContractRead: true,
+              externalActionTarget: { kind: 'machine', machineId: target.machineId, project: { machineId: target.machineId, directory: target.directory } },
+              ...(target.signal ? { signal: target.signal } : {}),
+            });
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return result.result;
+          },
+        });
+        if (contributed && spec.automation?.workflowStep !== true) return null;
+        return freezeWorkflowActionContractV1(contributed ? { ...spec, outputSchema: spec.outputSchema ?? {} } : spec);
+      };
       const resolveMaterializer = createCredentialedWorkflowMaterializationHostV1({
         credentials: params.credentials, accountId: params.accountId,
         ...(input.savedSecretOperationContext ? { savedSecretOperationContext: input.savedSecretOperationContext } : {}),
@@ -469,31 +488,15 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             credentials: params.credentials, encryption, ...(signal ? { signal } : {}) });
           return source ? { ...source, sourceKey: formatWorkflowDefinitionRefV1(ref) } : null;
         },
-        readHostActionContract: async (actionId, target) => {
-          if (target.machineId !== input.machineId) return null;
-          const contributed = parseQualifiedPluginActionId(actionId);
-          const spec = await readCompleteActionSpecV1({ actionId, ...(target.signal ? { signal: target.signal } : {}),
-            read: async input => {
-              const result = await actionExecutor.execute('action.spec.get', input, {
-                surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
-                workflowActionContractRead: true,
-                externalActionTarget: { kind: 'machine', machineId: target.machineId, project: { machineId: target.machineId, directory: target.directory } },
-                ...(target.signal ? { signal: target.signal } : {}),
-              });
-              if (!result.ok) throw createActionExecuteFailureError(result);
-              return result.result;
-            },
-          });
-          if (contributed && spec.automation?.workflowStep !== true) return null;
-          return freezeWorkflowActionContractV1(contributed ? { ...spec, outputSchema: spec.outputSchema ?? {} } : spec);
-        },
+        readHostActionContract,
       });
       const resolveRestrictedMaterializer = createRestrictedWorkflowMaterializationHostV1({
         credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), serverId, serverIdentityId: input.serverIdentityId,
         machineTransport: input.machineActionDirectTargetTransport,
-        readHostActionContract: async actionId => {
+        readHostActionContract: async (actionId, target) => {
           const builtin = ActionIdSchema.safeParse(actionId);
-          return builtin.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(builtin.data))) : null;
+          if (builtin.success) return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(builtin.data)));
+          return actionId === await readConnectedWorkSuggestionActionId() ? readHostActionContract(actionId, target) : null;
         },
       });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {

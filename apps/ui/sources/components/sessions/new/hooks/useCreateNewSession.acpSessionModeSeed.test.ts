@@ -31,7 +31,9 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserBridgeAttachTabInputV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema }
+  from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -71,7 +73,9 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
 const withdrawals: ((path: string) => Response)[] = [];
 const taskPendingWrite = vi.hoisted(() => ({ handle: undefined as ((body: unknown) => Response | undefined) | undefined }));
-const taskHomeHttp = { handle: undefined as ((url: URL, init?: RequestInit) => Response | undefined) | undefined };
+const taskHomeHttp = {
+  handle: undefined as ((url: URL, init?: RequestInit) => Response | Promise<Response> | undefined) | undefined,
+};
 const sourceReadOverrides = new Map<string, () => Response>();
 const sourceQueue: string[] = [];
 const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
@@ -162,7 +166,7 @@ async function createHarness() {
       const target = new URL(String(url));
       const path = target.pathname;
       const taskHomeResponse = taskHomeHttp.handle?.(target, init);
-      if (taskHomeResponse) return taskHomeResponse;
+      if (taskHomeResponse) return await taskHomeResponse;
       const sessionRows = target.origin === 'https://server-b' ? temporaryDestinationSessions : createdSessions;
       const artifactResponse = artifactBoundary.handle(path, init);
       if (artifactResponse) return await artifactResponse;
@@ -419,6 +423,7 @@ async function createHarness() {
     sessionReadRequests,
     sessionMetadataWrites,
     clearNewSessionDraftSpy,
+    artifactBoundary,
   };
 }
 
@@ -498,6 +503,142 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it.each(['lost acknowledgement', 'uncommitted write', 'revision conflict', 'rejected turn', 'deferred turn'] as const)(
+    'links only a confirmed first turn and retries only the link after %s', async scenario => {
+    const deferred = scenario === 'deferred turn';
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, artifactBoundary } =
+      await setupHarness(deferred ? { taskPendingInput: true } : undefined);
+    const { openWorkSuggestion } = await import('@/sync/ops/actions/workSuggestionStart');
+    const { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } =
+      await import('@/text/i18n');
+    const previousLanguage = getPreferredLanguage();
+    await preloadTranslationsForSettings('fr');
+    setPreferredLanguageFromSettings('fr');
+    onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+    const { readNewSessionDraftFromRepository, writeNewSessionAuthoringDraftToRepository } =
+      await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const { readPresentationNotice, retirePresentationNotice } =
+      await import('@/components/sessions/presentation/presentationNotices');
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const artifactId = 'private-work-suggestion';
+    const draftId = 'edited-work-suggestion';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const body = AccountNoticeArtifactBodyV1Schema.parse({
+      v: 1, type: 'update', resolved: false,
+      source: { kind: 'host', topic: 'work_suggestion', sourceInstanceId: 'source-session-id', subject: 'production-regression',
+        operation: { kind: 'new_session', target: { serverId: scope.serverId, machineId: 'm1', directory: '/tmp' } } },
+      suggestion: { fingerprint: 'confirmed', observation: { runId: 'run-1', stepId: 'read' },
+        itemTitle: 'Réparer le déploiement', sessionTitle: 'Bilan de mise en production',
+        reason: { kind: 'item_blocked', sinceMs: 1, statusReason: 'usageLimited' }, observedAtMs: 1 },
+    });
+    const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...body, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+      title: 'Review regression', status: 'open' });
+    artifactBoundary.replaceStoredRow(createPlainArtifactHttpFixture({
+      id: artifactId, isDecrypted: true, title: header.title, header: null, rawHeader: header, body: JSON.stringify(body),
+      ...revision, seq: 1, createdAt: 1, updatedAt: 1,
+    }, scope.accountId));
+    onTestFinished(() => retirePresentationNotice());
+    const source = { scope, artifactId, revision };
+    if (scenario === 'lost acknowledgement') {
+      expect(await openWorkSuggestion({ ...source, scope: { ...scope, accountId: 'another-account' } },
+        { isCurrent: () => true, createDraftId: () => draftId })).toEqual({
+        kind: 'refused', errorCode: 'action_account_scope_changed',
+      });
+    }
+    expect(await openWorkSuggestion(source, { isCurrent: () => true, createDraftId: () => draftId })).toMatchObject({ kind: 'opened' });
+    const draft = readNewSessionDraftFromRepository({ scope, draftId });
+    if (!draft) throw new Error('Expected the ordinary draft');
+    expect(draft.input).toMatch(/^Aide à débloquer /);
+    expect(draft.input).toContain('Réparer le déploiement');
+    expect(draft.input).toContain('Bilan de mise en production');
+    expect(draft.input).not.toContain('production-regression');
+    expect(draft.input).not.toContain('source-session-id');
+    const editedPrompt = 'Inspect the release job and compare its failing checks.';
+    writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: { ...draft, input: editedPrompt } });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    expect(artifactBoundary.read(artifactId)).toMatchObject(revision);
+
+    let writes = 0;
+    taskHomeHttp.handle = (url, init) => {
+      if (url.pathname !== '/v1/artifacts/private-work-suggestion' || init?.method !== 'POST') return;
+      writes++;
+      if (writes !== 1) return;
+      if (scenario === 'uncommitted write') return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+      if (scenario !== 'lost acknowledgement') return;
+      return artifactBoundary.handle(url.pathname, init)?.then(response => {
+        if (!response.ok) return response;
+        return Response.json({ error: 'acknowledgement_unavailable' }, { status: 503 });
+      });
+    };
+    if (scenario === 'revision conflict') artifactBoundary.beforeNextUpdate(async () => {
+      const row = artifactBoundary.read(artifactId);
+      if (!row) throw new Error('Expected the private notice');
+      artifactBoundary.replaceStoredRow({ ...row, headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2 });
+    });
+    if (scenario === 'rejected turn') {
+      const spawn = sessionSpawnNewRpcSpy.getMockImplementation()!;
+      sessionSpawnNewRpcSpy.mockImplementationOnce(async input => {
+        const result = await spawn(input);
+        return result.type === 'success' ? { ...result, initialInput: { status: 'rejected', code: 'session_input_muted' } } : result;
+      });
+    }
+    const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      draftId, draftScope: scope, targetServerId: scope.serverId,
+      promptStore: createNewSessionPromptStore(editedPrompt),
+    }) as never));
+    const { followUpSpawnedSessionWithServerScope } =
+      await import('@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession');
+    const pendingInputs: unknown[] = [];
+    if (deferred) taskPendingWrite.handle = body => { pendingInputs.push(body); return undefined; };
+    await act(async () => {
+      await hook.getCurrent().handleCreateSession(deferred ? {
+        initialMessage: 'skip',
+        afterCreated: ({ sessionId, effectiveSpawnServerId, launchAttempt, onFirstTurnAccepted }) =>
+          followUpSpawnedSessionWithServerScope({
+            sessionId, targetServerId: effectiveSpawnServerId, initialMessageText: editedPrompt,
+            messageLocalId: launchAttempt.attachmentMessageLocalId,
+            onFirstTurnAccepted,
+          }),
+      } : undefined);
+    });
+    if (deferred) {
+      expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+      expect(pendingInputs).toEqual([expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+        content: expect.objectContaining({ text: editedPrompt }),
+      }) } })]);
+    } else {
+      expect(sessionSpawnNewRpcSpy.mock.calls).toEqual([[expect.objectContaining({ initialInput: expect.objectContaining({ text: editedPrompt }) })]]);
+    }
+    const readLinkedWork = () => AccountNoticeArtifactBodyV1Schema.parse(
+      JSON.parse(artifactBoundary.readPlainBody(artifactId) ?? '{}'),
+    ).suggestion?.linkedWork;
+    if (scenario === 'rejected turn') {
+      expect(writes).toBe(0);
+      expect(readLinkedWork()).toBeUndefined();
+    } else if (deferred) {
+      await vi.waitFor(() => expect(readLinkedWork()).toEqual({ serverId: scope.serverId, sessionId: 'sess_new' }));
+      expect(writes).toBe(1);
+    } else {
+      await vi.waitFor(() => {
+        expect(writes).toBe(1);
+        expect(readPresentationNotice()?.action).toBeDefined();
+      });
+      const warning = readPresentationNotice();
+      await act(async () => { warning?.action?.run(); });
+      if (scenario === 'lost acknowledgement' || scenario === 'uncommitted write') {
+        await vi.waitFor(() => expect(readPresentationNotice()?.key).not.toBe(warning?.key));
+        expect(readLinkedWork()).toEqual({ serverId: scope.serverId, sessionId: 'sess_new' });
+      } else {
+        expect(warning?.code).toBe('version_mismatch');
+        await vi.waitFor(() => expect(readPresentationNotice()?.code).toBe('usage_notice_changed'));
+        expect(readLinkedWork()).toBeUndefined();
+      }
+      expect(writes).toBe(scenario === 'uncommitted write' ? 2 : 1);
+    }
+    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+    await hook.unmount();
   });
 
   it('keeps a Temporary computer Composer submission pending until its real first input is admitted', async () => {

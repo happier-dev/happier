@@ -5,6 +5,7 @@ import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifes
 import { fitActionResultSequenceV1 } from '@happier-dev/triage-sources/projection/actionResultSequence';
 import {
     createTriageConfigureSourceOfferV1,
+    isTriageSourceConnectedAccountInstanceV1,
     type TriageConfigureSourceOfferV1,
     type TriageConfiguredSourceInstanceRecordV1,
     type TriageReadConfiguredSourceInstancesInputV1,
@@ -47,11 +48,20 @@ import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.j
 const INVALID_CALLER: TriageReadConfiguredSourceInstancesResultV1 = Object.freeze({
     kind: 'invalidCaller',
 });
-function recordFrom(row: CorpusSourceInstanceRowV1): TriageConfiguredSourceInstanceRecordV1 {
+function recordFrom(
+    row: CorpusSourceInstanceRowV1,
+    initialScanPage: TriageReadConfiguredSourceInstancesInputV1['initialScanPage'],
+): TriageConfiguredSourceInstanceRecordV1 {
+    const active = row.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active;
+    const { configured } = row;
+    const sourceRead = initialScanPage && active && isTriageSourceConnectedAccountInstanceV1(configured)
+        ? { v: 1 as const, instance: configured, page: initialScanPage }
+        : undefined;
     return Object.freeze({
         v: 1,
-        lifecycle: row.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active ? 'active' : 'retired',
-        configured: row.configured,
+        lifecycle: active ? 'active' : 'retired',
+        configured,
+        ...(sourceRead === undefined ? {} : { sourceRead }),
     });
 }
 
@@ -75,6 +85,7 @@ export type TriageReadConfiguredSourceInstancesDepsV1 = Readonly<{
     signal?: AbortSignal;
     accountDataSources?: AccountDataSourceReadOptionsV1['accountDataSources'];
     configureSource?: TriageConfigureSourceOfferV1;
+    initialScanPage?: TriageReadConfiguredSourceInstancesInputV1['initialScanPage'];
 }>;
 
 /**
@@ -116,7 +127,7 @@ export async function readTriageConfiguredSourceInstances(
     const automatic = projectAccountDataSourceCatalogV1(deps.accountDataSources ?? [], [INTERNAL_TASK_SOURCE_RECORD_V1]);
     return fitTriageConfiguredSourceInstancesResult(projectAccountDataSourceCatalogV1(records, automatic)
         .filter(record => sources.some(candidate => configuredSourceInstanceIsOwnedBy(record.value, candidate)))
-        .map(record => recordFrom(record.value)), deps.configureSource);
+        .map(record => recordFrom(record.value, deps.initialScanPage)), deps.configureSource);
 }
 
 export function createTriageReadConfiguredSourceInstancesActionHandler(): TriageDataActionHandler<
@@ -137,6 +148,7 @@ export function createTriageReadConfiguredSourceInstancesActionHandler(): Triage
         const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
         const admitted = indexTriageAdmittedSourcesV1(callers.map(caller => caller.contribution));
         const accountDataSources = readAccountDataSourceRecordsV1(admitted);
+        const initialScanPage = input.source === undefined ? undefined : input.initialScanPage;
         if (input.exact !== undefined) {
             const exact = input.exact;
             // Resolve caller authority BEFORE deriving or reading another source's private row.
@@ -148,13 +160,14 @@ export function createTriageReadConfiguredSourceInstancesActionHandler(): Triage
             const row = stored?.value ?? null;
             return fitTriageConfiguredSourceInstancesResult(row !== null
                 && callers.some(caller => configuredSourceInstanceIsOwnedBy(row, caller.source))
-                ? [recordFrom(row)] : []);
+                ? [recordFrom(row, initialScanPage)] : []);
         }
         const selected = input.source && admitted.get(renderSourceQualifiedId(input.source));
         const configureSource = selected && createTriageConfigureSourceOfferV1(selected.contributor.pluginId, selected.descriptor);
         return await readTriageConfiguredSourceInstances(callers.map((caller) => caller.source), {
             sourceInstances,
             accountDataSources,
+            ...(initialScanPage === undefined ? {} : { initialScanPage }),
             ...(configureSource === undefined ? {} : { configureSource }),
             ...(context.signal ? { signal: context.signal } : {}),
         });

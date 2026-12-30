@@ -50,6 +50,7 @@ import {
 } from '../browser/sidecar/requestRulesOwner';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
+import { readJoinedSessionWorkSuggestionActionV1, WORK_SUGGESTION_SOURCE_READ_BLOCK_ID } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -1557,6 +1558,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     previousObservationFingerprint?: Readonly<{ fingerprint: WorkflowJsonValue; workflowRevision?: WorkflowArtifactRevisionV1 }>;
     /** Home's idempotent reservation for this exact triggered Run and observation. */
     reserveObservation?: (fingerprint: WorkflowJsonValue) => Promise<boolean>;
+    projectObservationFingerprint?: (value: WorkflowJsonValue) => WorkflowJsonValue;
     /** Current Workflow definition revision for revision-scoped fingerprint deduplication. */
     workflowRevision?: WorkflowArtifactRevisionV1;
     /** Bypasses observation fingerprint deduplication ("Run again anyway"). */
@@ -1581,7 +1583,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, startedBy, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, startedBy, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal, projectObservationFingerprint }) => {
       if (checkNow !== undefined && selectWorkflowMetricCheckNowSource(definition, checkNow) === undefined) {
         return { state: 'failed', reason: 'check_now_unsupported' };
       }
@@ -1784,6 +1786,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
               && definition.inputs.some(input => input.name === reference.name && !input.required)) return;
             throw error;
           }
+          if (projectObservationFingerprint) fingerprint = projectObservationFingerprint(fingerprint);
           // A check without a reading has nothing to compare: the Run goes on.
           if (fingerprint === null || fingerprint === '') return;
           resolvedObservationFingerprint = fingerprint;
@@ -5160,6 +5163,8 @@ async function executeActionBlock(
     // Qualified plugin Actions consume the same host front door and approval
     // contract as every other contributed Action; workflow custody stays here.
     const action = context.deps.action;
+    const requiresReadOnly = leaf.id === WORK_SUGGESTION_SOURCE_READ_BLOCK_ID
+      && actionId === readJoinedSessionWorkSuggestionActionV1(context.authoredDefinition);
     const prepared = builtinActionId.success && action.prepareStep
       ? await action.prepareStep(builtinActionId.data, input, actionContext, createWorkflowActionStepReview({
         context, scope, actionRecordId: actionIntent.recordId, readParent: () => persisted ? row : undefined,
@@ -5167,7 +5172,8 @@ async function executeActionBlock(
       }))
       : await context.holds.track(() => builtinActionId.success
         ? action.executor.prepare(builtinActionId.data, input, actionContext)
-        : action.executor.prepare('action.invoke', { action: contributedAction, input }, actionContext));
+        : action.executor.prepare('action.invoke', { action: contributedAction, input,
+          ...(requiresReadOnly ? { requiredReadOnly: true } : {}) }, actionContext));
     if (prepared.kind === 'settled' && !prepared.result.ok) {
       const offline = prepared.result.errorCode === 'machine_unavailable'
         || prepared.result.failureCause?.errorCode === 'machine_unavailable';

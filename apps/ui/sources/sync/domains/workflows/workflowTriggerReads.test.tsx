@@ -46,7 +46,7 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { addWorkflowTrigger, listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger } = await import('./workflowTriggerActions');
+const { addWorkflowTrigger, listWorkflowTriggerPage, listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger } = await import('./workflowTriggerActions');
 const { useWorkflowTriggerSets } = await import('@/components/workflows/triggers/useWorkflowTriggerSets');
 const { useWorkflowAutomationSummaries } = await import('@/components/workflows/library/useWorkflowLibrarySummaries');
 const { useServerCredentialAccountScopeStates } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -379,6 +379,22 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(checkText()).not.toContain(serviceCheckStatusWord('up'));
         await act(async () => storage.getState().applyMachineActivityUpdates([{ id: 'alternate', active: true, activeAt: Date.now() }], scope));
         await waitForHomeGovernance(() => expect(checkText()).toContain(serviceCheckStatusWord('up')));
+    });
+
+    it('opens the selected fixed read without publishing a Trigger list observation', async () => {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { SESSION_WORK_STATE_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const fixedReadReview = { steps: [{
+            actionId: SESSION_WORK_STATE_GET_ACTION_ID_V1, input: { sessionId: 'private-source-session' }, connectedAccount: null,
+        }] };
+        // The Account Action transport returns the selected result; this test exercises local parsing and publication.
+        const execute = createFrontDoorActionExecute({ execute: async () => ({ ok: true, result: { sets: [], fixedReadReview } }) });
+        const before = storage.getState().workflowTriggerSetIdsByQuery;
+        const result = await listWorkflowTriggerPage({ fixedReadReview: {
+            automationId: 'weekly-automation', triggerId: '00000000-0000-4000-8000-000000000001',
+        } }, { execute });
+        expect(result).toEqual({ sets: [], fixedReadReview });
+        expect(storage.getState().workflowTriggerSetIdsByQuery).toBe(before);
     });
 
     it('preserves an outstanding person approval without publishing a trigger write', async () => {

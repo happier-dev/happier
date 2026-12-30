@@ -83,9 +83,24 @@ import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } f
 import { readHostReviewedChildOperationV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WorkflowTriggerFixedReadReviewV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { ReadWorkflowFixedReadConnectedAccountV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+
+type BindingSnapshot = Awaited<ReturnType<typeof resolveRegistryConnectedAccountActionPurposeBindingSnapshot>>;
+
+function requireReviewedFixedReadAccount(snapshot: BindingSnapshot) {
+    if ('status' in snapshot) throw new PluginError({ code: snapshot.code, message: snapshot.message });
+    const [selection] = snapshot.bindingSelections ?? [];
+    if (!selection?.reviewedAccount || snapshot.bindingSelections?.length !== 1 || snapshot.purposes.length !== 1
+        || snapshot.teamResourceSelections?.length || snapshot.accountSelections?.length || snapshot.directMaterialOrigins?.length) {
+        throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
+    }
+    return selection.reviewedAccount;
+}
 
 type TargetRegistration = Readonly<{
     pluginId: string;
@@ -762,6 +777,14 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
         },
         bindConnectedAccountActionOperation: async (input) => {
             const actionFormConnectedAccounts = input.admittedPurposeRuntime ?? params.actionFormConnectedAccounts;
+            const actionId = formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: input.localId });
+            const parent = readHostReviewedChildOperationV1(input.approvalContext, actionId, input.input)?.parent;
+            const review = parent?.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || parent?.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+                ? WorkflowTriggerFixedReadReviewV1Schema.safeParse(parent.input.fixedReadReview) : undefined;
+            const expected = review?.success ? review.data.steps[1] : undefined;
+            if (expected && (expected.actionId !== actionId || input.requesterAccountId !== expected.connectedAccount.ownerAccountId)) {
+                throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
+            }
             const selectedPurposes = input.approvalContext?.invocationServices?.connectedAccountPurposeBindingSelection;
             const captured = selectedPurposes ? captureConnectedAccountInvocationPurposeBinding({
                 ...selectedPurposes, identity: { pluginId: input.pluginId, localId: input.localId },
@@ -788,6 +811,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     : {}),
                 ...(actionFormConnectedAccounts ? { actionFormConnectedAccounts } : {}),
                 ...(input.admittedPurposeBindings ? { admittedBindings: input.admittedPurposeBindings } : {}),
+                ...(expected ? { preserveSelectedAccountRefusal: true as const } : {}),
                 ...(params.resolveAutomationEventHistoryGapSource
                     ? {
                         resolveAutomationEventHistoryGapSource:
@@ -797,6 +821,12 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 signal: input.signal,
                 isCurrent: input.isCurrent,
             });
+            if (expected) {
+                const selected = requireReviewedFixedReadAccount(snapshot);
+                if (!sameStrictJsonValue(expected.connectedAccount, selected)) {
+                    throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
+                }
+            }
             if ('status' in snapshot) return snapshot;
             if (snapshot.purposes.length === 0) {
                 return input.admittedPurposeRuntime
@@ -909,6 +939,26 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     const invocations = createTargetActionInvocationRegistry(options);
     return {
         ...invocations,
+        async readFixedReadConnectedAccount(request: Readonly<{
+            read: Parameters<ReadWorkflowFixedReadConnectedAccountV1>[0];
+            requesterAccountId: string;
+            context: ActionExecutorContext;
+            isCurrent: () => boolean;
+            signal: AbortSignal;
+        }>) {
+            const { read, requesterAccountId, context, isCurrent, signal } = request;
+            const runtime = hasInstalledRuntimeAccountCustody(context.machineAdmission, context.externalActionExecutionAuthorization)
+                ? params.actionFormConnectedAccounts
+                : await (await params.readDeploymentTargetRoleAdmissionHost?.(context))?.readConnectedAccountPurposes?.();
+            const identity = parseQualifiedPluginActionId(read.actionId);
+            if (!runtime || !identity) throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
+            return requireReviewedFixedReadAccount(await resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
+                registry: params.contributes, qualifiedActionId: buildQualifiedPluginContributionKey(identity),
+                value: read.input, requesterAccountId,
+                actionFormConnectedAccounts: runtime, resolveOptionalAccess: params.resolveOptionalAccess,
+                preserveSelectedAccountRefusal: true, isCurrent, signal,
+            }));
+        },
         async readCurrentGithubPreviewSource(input: Readonly<{
             caller: AutomationEventActionHttpCallerV1;
             definition: AutomationEventSourceDefinitionV1;

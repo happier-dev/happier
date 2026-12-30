@@ -1,6 +1,8 @@
 import { readEmptyOptionalWorkflowCommandInputV1, readWorkflowShellCommandInputV1, WorkflowMachineCommandInputV1Schema } from './stepActionsV1.js';
 import { projectWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
+import type { ReviewedConnectedAccountV1 } from '../connect/qualifiedConnectedAccountPersistence.js';
+import type { QualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
 import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
   workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
@@ -109,6 +111,11 @@ export type WorkflowRolePolicyRefusalV1 = Readonly<{
   code: 'role_policy_unenforceable'; blockId?: string; field?: string;
 }>;
 
+export type ReadWorkflowFixedReadConnectedAccountV1 = (request: Readonly<{
+  actionId: QualifiedPluginActionId;
+  input: Readonly<Record<string, JsonValue>>;
+}>) => Promise<ReviewedConnectedAccountV1>;
+
 export type WorkflowMaterializationEffectsV1 = Readonly<{
   resolveSessionTarget?: ResolveWorkflowSessionTargetV1;
   /** Effective Role policy for an admitted existing Session, read with the same authorization as its placement. */
@@ -137,6 +144,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
     /** A replay never reopens its accepted Preset, so the launch checks the program that Preset chose. */
     presetAlreadyAdmitted?: true }>)
     => Promise<boolean | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1>;
+  readFixedReadConnectedAccount?: ReadWorkflowFixedReadConnectedAccountV1;
   readActionContract?: (actionId: string) => Promise<WorkflowActionAdmissionContractV1 | null>;
 }>;
 type WorkflowStartAdmissionV1 = AgentStartAdmissionV1

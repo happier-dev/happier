@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { inspectWorkSuggestionForStart, openLinkedWorkSuggestion, settleStartedWorkSuggestion } from '@/sync/ops/actions/workSuggestionStart';
 import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
@@ -279,6 +280,7 @@ export type CreatedSessionFollowUpContext = Readonly<{
      * instead of opening the mutable attachment drafts a second time.
      */
     preuploadedAttachments?: readonly IssuedUploadedAttachment[];
+    onFirstTurnAccepted?: () => void;
 }>;
 
 export type NewSessionAfterCreatedSettlement = (
@@ -969,6 +971,36 @@ export function useCreateNewSession(params: Readonly<{
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
+        const workSuggestion = launchesSession && current.draftScope && current.draftId
+            ? readNewSessionDraftFromRepository({ scope: current.draftScope, draftId: current.draftId })?.workSuggestion
+            : undefined;
+        if (workSuggestion) {
+            const originalDraft = current;
+            createInFlightRef.current = true;
+            try {
+                const state = await inspectWorkSuggestionForStart(workSuggestion);
+                current = latestParamsRef.current;
+                if (!mountedRef.current || current.draftId !== originalDraft.draftId
+                    || !areServerAccountScopesEqual(current.draftScope, originalDraft.draftScope)) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                if (state.kind !== 'current') {
+                    const outcome = state.kind === 'linked' ? await openLinkedWorkSuggestion(workSuggestion, state.work) : state;
+                    if (outcome.kind === 'refused') alertActionFailure({ code: outcome.errorCode, reason: t('common.requestFailed') });
+                    reportAfterCreatedSettlement({ status: 'rejected', ...(outcome.kind === 'refused' ? { errorCode: outcome.errorCode } : {}) });
+                    return;
+                }
+            } finally {
+                createInFlightRef.current = false;
+            }
+        }
+        let suggestionLinkStarted = false;
+        const linkAcceptedSuggestion = workSuggestion && ((serverId: string, sessionId: string) => {
+            if (suggestionLinkStarted) return;
+            suggestionLinkStarted = true;
+            void settleStartedWorkSuggestion(workSuggestion, { serverId, sessionId });
+        });
         // An admitted acquire (including a prewarm or replay) keeps its exact selection and carrier.
         if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current
             && !prewarmRef.current && !opts?.managedMachineSetupRecovery) {
@@ -1102,6 +1134,7 @@ export function useCreateNewSession(params: Readonly<{
             serverId: string;
             text: string | null;
             localId: string;
+            onFirstTurnAccepted?: () => void;
         }>, onRefusal?: () => Promise<boolean>) => {
             const { initialInputReviewComments: review, initialInputStructuredInput: structuredInput } = opts ?? {};
             if (!input.text && !review && !structuredInput) return;
@@ -1112,6 +1145,7 @@ export function useCreateNewSession(params: Readonly<{
                 displayText: review?.displayText,
                 profileId: current.selectedProfileId,
                 messageLocalId: input.localId,
+                ...(input.onFirstTurnAccepted ? { onFirstTurnAccepted: input.onFirstTurnAccepted } : {}),
                 metaOverrides: {
                     ...(structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } : {}),
                     ...(review ? { happier: { kind: 'review_comments.v1', payload: { sessionId: input.sessionId, comments: review.comments } } } : {}),
@@ -1811,6 +1845,7 @@ export function useCreateNewSession(params: Readonly<{
                                         launchAttempt,
                                         preuploadedAttachments,
                                         signal,
+                                        ...(linkAcceptedSuggestion ? { onFirstTurnAccepted: () => linkAcceptedSuggestion(capturedTargetScope.serverId, sessionId) } : {}),
                                     });
                                     if (!beforeFirstMessage) await settleSeededAction();
                                 });
@@ -2351,6 +2386,7 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     const acceptedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
                         ? initialInput : null;
+                    if (acceptedFirstTurn) linkAcceptedSuggestion?.(executionAccountScope.serverId, sessionId);
                     const deferredTaskInput = beforeFirstMessage && initialInput.status === 'notRequested';
                     if (!deferredTaskInput && startTask.took && initialMessage !== null && !acceptedFirstTurn) {
                         const message = t(getFirstTurnRefusalLabelKey(initialInput) ?? 'newSession.initialInputNotConfirmed');
@@ -2417,6 +2453,7 @@ export function useCreateNewSession(params: Readonly<{
                                     sessionId, sessionTarget: { ...executionAccountScope, sessionId },
                                     effectiveSpawnServerId: resolvedTargetServerId, launchAttempt: createdAttempt,
                                     signal: sourceDraftCancellation.signal,
+                                    ...(linkAcceptedSuggestion ? { onFirstTurnAccepted: () => linkAcceptedSuggestion(executionAccountScope.serverId, sessionId) } : {}),
                                 });
                             } catch (error) {
                                 await giveBackAfterRefusal(error, releaseRefusedInput);
@@ -2427,6 +2464,7 @@ export function useCreateNewSession(params: Readonly<{
                                 if (!pictureDrafts.length) {
                                     await deliverDeferredFirstMessage({
                                         sessionId, serverId: resolvedTargetServerId, localId: firstTurnLocalId, text,
+                                        onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, sessionId)),
                                     }, releaseRefusedInput);
                                     return;
                                 }
@@ -2452,6 +2490,7 @@ export function useCreateNewSession(params: Readonly<{
                                 deferredPicturesAccepted = await resendNewSessionFirstTurn({
                                     sessionId, scope: executionAccountScope, localId: firstTurnLocalId,
                                     executor: { execute: createFrontDoorActionExecute() }, signal: sourceDraftCancellation.signal,
+                                    onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, sessionId)),
                                     onRefusal: releaseRefusedInput && (async () => {
                                         if (!await releaseRefusedInput()) return false;
                                         transferredPictureDrafts = false;
@@ -3656,6 +3695,7 @@ export function useCreateNewSession(params: Readonly<{
                     initialInputLocalId = initialInputResult.status === 'accepted' || initialInputResult.status === 'alreadyAccepted'
                         ? initialInputResult.localId
                         : null;
+                    if (initialInputLocalId !== null) linkAcceptedSuggestion?.(executionAccountScope.serverId, createdSessionId);
                     initialInputWasNotAccepted = Boolean(spawnInput.initialInput) && initialInputLocalId === null;
                     if (launchAttempt.createdSessionId !== createdSessionId) {
                         launchAttempt = markNewSessionLaunchAttemptCreated(launchAttempt, { createdSessionId });
@@ -3845,6 +3885,7 @@ export function useCreateNewSession(params: Readonly<{
                                 signal: cancellation.signal,
                                 effectiveSpawnServerId: resolvedTargetServerId,
                                 launchAttempt,
+                                ...(linkAcceptedSuggestion ? { onFirstTurnAccepted: () => linkAcceptedSuggestion(executionAccountScope.serverId, createdSessionId) } : {}),
                             });
                         } catch (error) {
                             deferredTemplateDeliveryFailed = Boolean(opts?.deferredTemplateFirstMessage) && !cancellation.signal.aborted;
@@ -3856,6 +3897,7 @@ export function useCreateNewSession(params: Readonly<{
                             await deliverDeferredFirstMessage({
                                 sessionId: createdSessionId, serverId: resolvedTargetServerId, localId: launchAttempt.firstTurnLocalId,
                                 text: titleDirective?.body ?? initialMessageText,
+                                onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, createdSessionId)),
                             }, releaseRefusedInput);
                         } else if (hasSeededPostCreateAction) await settleSeededAction();
                     } catch (error) {
@@ -4074,11 +4116,13 @@ export function useCreateNewSession(params: Readonly<{
                         const text = readCapturedNewSessionFirstTurnText({
                             scope: original.scope, draftId: original.draftId, launchUserAttemptId: original.requestId,
                         });
-                        if (text && !await hasManualNewSessionFirstTurnArrived({
-                            sessionId: createdSessionId, authorScope: executionAccountScope, requestId: original.requestId,
-                        })) {
+                        if (text) {
+                            const arrived = await hasManualNewSessionFirstTurnArrived({
+                                sessionId: createdSessionId, authorScope: executionAccountScope, requestId: original.requestId,
+                            });
                             if (!isLaunchScopeStillActive()) return;
-                            await preserveRecoveredNewSessionFirstTurnDraft({
+                            if (arrived) linkAcceptedSuggestion?.(executionAccountScope.serverId, createdSessionId);
+                            else await preserveRecoveredNewSessionFirstTurnDraft({
                                 sourceScope: original.scope, draftId: original.draftId, destinationScope: executionAccountScope,
                                 sessionId: createdSessionId, text,
                             });

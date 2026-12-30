@@ -44,6 +44,7 @@ import { actionOperationSelectors } from '@/sync/domains/actionOperations/action
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { matchesManagedCreationRequest, readManagedHomeCreationProgress, usesManagedHomeCreationRow } from '@/components/settings/machines/managed/managedMachineCreation';
 import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { settleStartedWorkSuggestion } from '@/sync/ops/actions/workSuggestionStart';
 import { findManualSessionCreation } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -74,6 +75,7 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
     requestId: string;
     initialInput: SessionSpawnNewInitialInputDispositionV1 | null;
     capturedFirstTurnText: string | null;
+    firstTurnArrived?: boolean;
     isStillActive: () => boolean;
     isAccountCurrent: () => boolean;
     operation?: QualifiedActionOperation;
@@ -131,6 +133,9 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
         const shouldPresent = surface?.isPresented();
         // The Home and guest can both report success while draft cleanup waits for storage.
         settlementRequestId.current = requestId;
+        if (draft?.workSuggestion && (accepted || input.firstTurnArrived)) {
+            void settleStartedWorkSuggestion(draft.workSuggestion, { serverId: destinationServerId, sessionId });
+        }
         try {
             if (unchanged) surface?.disableDraftPersistence();
             // Clear the composer's copy before authoring autosave can put it back on a draft with newer text.
@@ -318,7 +323,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                 if ((!acquisition || runtime && !acquired) && !arrived) return;
                 await settleCreatedNewSessionLaunch({ sessionId, destinationServerId: executionScope.serverId, draftScope,
                     draftId: params.draftId, requestId,
-                    initialInput: null, capturedFirstTurnText: arrived ? null : text,
+                    initialInput: null, firstTurnArrived: arrived, capturedFirstTurnText: arrived ? null : text,
                     isStillActive, isAccountCurrent, readSurface: surface, settlementRequestId,
                     ...(acquired ? { operation: qualifyActionOperationSnapshot(executionScope.serverId, acquired) } : {}),
                 });

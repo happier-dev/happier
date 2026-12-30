@@ -11,6 +11,10 @@ import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBa
 import { DeploymentEnvironmentRefV1Schema, DeploymentPreviewTemplateRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
 import { isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isEnvironmentDeploymentSucceededTriggerV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { isHealthCheckSourceMovedToHomeV1 } from '../../deployments/healthCheckSourceV1.js';
+import { ReviewedConnectedAccountV1Schema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { QualifiedPluginActionIdSchema } from '../../plugins/actions/qualifiedActionId.js';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { SESSION_WORK_STATE_GET_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WorkflowDefinitionSavedByV1Schema } from '../workflowDefinitionV1.js';
 import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.js';
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
@@ -248,6 +252,24 @@ const ContextFields = lazyZodSchema(() => zMini.extend(zMini.omit(AutomationWork
 const echoedApprovalProfileChoice = () => z.optional(z.unknown());
 /** A policy-independent capture identity; Environment edits do not rewrite a saved Workflow's target. */
 export const WorkflowDeploymentBackupTargetV1Schema = lazyZodSchema(() => z.omit(DeploymentBackupRunInputV1Schema, { expectedRevision: true }));
+const fixedNativeReadReview = () => z.strictObject({
+  actionId: z.literal(SESSION_WORK_STATE_GET_ACTION_ID_V1),
+  input: z.strictObject({ sessionId: asProtocolZod(SessionIdSchema) }),
+  connectedAccount: z.null(),
+});
+/** The certified native read has no Connected Account or credential owner. */
+export const WorkflowTriggerFixedReadReviewV1Schema = lazyZodSchema(() => z.strictObject({
+  steps: z.union([
+    z.tuple([fixedNativeReadReview()]),
+    z.tuple([fixedNativeReadReview(), z.strictObject({
+      actionId: QualifiedPluginActionIdSchema,
+      input: z.record(z.string(), StrictJsonValueSchema),
+      connectedAccount: asProtocolZod(ReviewedConnectedAccountV1Schema),
+    })]),
+  ]),
+}));
+export type WorkflowTriggerFixedReadReviewV1 = z.output<typeof WorkflowTriggerFixedReadReviewV1Schema>;
+
 export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     actionId: AutomationTriggerActionIdV1Schema,
@@ -274,6 +296,14 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ sourceInstanceIds: z.array(AutomationEventSourceInstanceIdV1Schema) }),
     z.strictObject({ environmentIds: z.array(AutomationEnvironmentHealthCheckSelectionV1Schema.shape.environmentId) }),
     AutomationEnvironmentHealthCheckSelectionV1Schema,
+  ]) }),
+  z.strictObject({ fixedReadReview: z.union([
+    z.strictObject({
+      lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }),
+      target: TriggerTargetV1Schema,
+      inputs: ContextFields.shape.inputs,
+    }),
+    z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), triggerId: AutomationTriggerIdSchema }),
   ]) }),
   z.strictObject({ scope: z.enum(['account_inline', 'account_all', 'account_source_unavailable']) }),
   /** Only these inline sets, so a caller that knows its Automations need not open every inline set. */
@@ -331,6 +361,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     project: z.ZodMiniOptional<typeof WorkflowRunsOnTargetV1Schema>;
     cloudGrowth: z.ZodMiniOptional<typeof AutomationPublicCloudGrowthTargetSchema>;
     lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
+    fixedReadReview: z.ZodMiniOptional<typeof WorkflowTriggerFixedReadReviewV1Schema>;
     observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
     armingCustody: z.ZodMiniOptional<typeof workflowTriggerArmingCustodySchema>;
     armingIssuer: z.ZodMiniOptional<typeof privateProvisionIssuerSchema>;
@@ -346,6 +377,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   project: z.optional(WorkflowRunsOnTargetV1Schema),
   cloudGrowth: z.optional(AutomationPublicCloudGrowthTargetSchema),
   lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),
+  fixedReadReview: z.optional(WorkflowTriggerFixedReadReviewV1Schema),
   observationOnly: z.optional(z.never()),
   ...triggerArmingFields(),
   armingIssuer: z.optional(privateProvisionIssuerSchema),
@@ -359,6 +391,10 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
+  }
+  if (value.fixedReadReview !== undefined && (!value.lifetimeSession || value.target?.kind !== 'inline'
+    || value.trigger.kind !== 'schedule' || !value.trigger.enabled || value.actionApproval !== 'automatic')) {
+    ctx.addIssue({ code: 'custom', path: ['fixedReadReview'], message: 'A fixed read review enables an inline Session schedule' });
   }
   const environment = value.deploymentEnvironment;
   const hostedDeployment = value.cloudGrowth?.jobKind === 'seo_crawl' && value.trigger.kind === 'pluginEvent'
@@ -463,6 +499,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   expectedRevision: z.optional(Revision),
   confirmLegacyConversion: z.optional(z.literal(true)),
+  fixedReadReview: z.optional(WorkflowTriggerFixedReadReviewV1Schema),
   ...triggerArmingFields(),
   armingIssuer: z.optional(privateProvisionIssuerSchema),
   patch: z.strictObject({
@@ -490,6 +527,11 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
+  }
+  if (value.fixedReadReview !== undefined
+    && (!value.triggerId || value.patch.enabled !== true || value.patch.actionApproval !== 'automatic'
+      || value.patch.pausedUntil !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['fixedReadReview'], message: 'A fixed read review enables the selected schedule' });
   }
   const { automationId: _automationId, triggerId: _triggerId, expectedRevision, patch, ...options } = value;
   if (expectedRevision === undefined && (patch.enabled === undefined
@@ -760,6 +802,7 @@ export function isWorkflowTriggerHealthSourceMemberV1(
     && workflowTriggerHealthSourceRevisionV1(member.automationId, member.triggerId, member.triggerRevision) === source.revision;
 }
 export const WorkflowTriggerListResultV1Schema: z.ZodMiniObject<{
+    fixedReadReview: z.ZodMiniOptional<typeof WorkflowTriggerFixedReadReviewV1Schema>;
     lifetimeSession: z.ZodMiniOptional<ReturnType<typeof z.pick<typeof WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }>>>;
     pullRequestLinks: z.ZodMiniOptional<typeof SessionTriggerPullRequestLinksV1Schema>;
     sets: z.ZodMiniArray<typeof WorkflowTriggerSetV1Schema>;
@@ -774,6 +817,7 @@ export const WorkflowTriggerListResultV1Schema: z.ZodMiniObject<{
         environmentId: typeof WorkflowDeploymentBackupTargetV1Schema.shape.environmentId;
     }, z.core.$strict>>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+  fixedReadReview: z.optional(WorkflowTriggerFixedReadReviewV1Schema),
   lifetimeSession: z.optional(z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true })),
   pullRequestLinks: z.optional(SessionTriggerPullRequestLinksV1Schema),
   sets: z.array(WorkflowTriggerSetV1Schema), triggerDefinition: z.optional(WorkflowTriggerEventDefinitionV1Schema),

@@ -2331,6 +2331,407 @@ async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 're
 }
 
 describe('production workflow coordinator', () => {
+  it('retries private work suggestion publication from the retained Session read', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { registerAccountHomeHttp, registerPlainArtifactRoutes } = await import('@/session/actions/widgetApproval.testkit');
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    const { createSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+    const definition = createSessionWorkSuggestionWorkflowV1();
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const sessionId = 'selected-session';
+    const itemId = 'selected-task';
+    const serverId = 'server-1';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' } });
+    const reservations: Array<{ key: string; scope: string }> = [];
+    let compareObservation = false;
+    const home = {
+      execute: async (operation: Parameters<typeof storage.execute>[0]) => {
+        if (operation.operation === 'admit') compareObservation = operation.observationComparison === 'compare';
+        if (operation.operation === 'observation.reserve') {
+          expect(operation).toMatchObject({ runId, key: expect.any(String), comparisonScope: expect.any(String) });
+          reservations.push({ key: String(operation.key), scope: String(operation.comparisonScope) });
+          return { reserved: true, runId };
+        }
+        const response = await storage.execute(operation);
+        if (operation.operation === 'get' && compareObservation && response && typeof response === 'object'
+          && 'acceptedEnvelope' in response) return { ...response, compareObservation: true };
+        return response;
+      },
+    };
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage: home,
+      definitions: { get: async () => { throw new Error('inline_has_no_artifact'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+      randomBytes: () => { throw new Error('plain_has_no_keys'); },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
+    await expect(owner.execute({ actionId: 'workflow.run.start', context,
+      input: { runId, source: { kind: 'inline', definition }, inputs: { sessionId, itemId }, observationComparison: 'compare' } })).resolves.toMatchObject({ admission: 'created' });
+    const acceptedEnvelope = storage.acceptedEnvelope();
+    if (!acceptedEnvelope) throw new Error('missing accepted Run');
+    const sessionRead = vi.fn(async (_input: { sessionId: string }) => ({
+      sessionTitle: 'Incident response', workState: { v: 1, backendId: 'agent', updatedAt: 400,
+        items: [{ id: itemId, kind: 'task', origin: 'happier', status: 'blocked', statusReason: 'budgetLimited',
+          title: 'Review rollback', updatedAt: 400 }] },
+    }));
+    const executor = createActionExecutor({ sessionWorkStateGet: sessionRead });
+    const coordinate = createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage: home,
+      execution: { ...productionExecution(), credentials: { token, encryption: null },
+        action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
+          observeRun: async () => { throw new Error('fixed read must not launch an Agent'); } } },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    const app = Fastify();
+    let failPublication = true;
+    const publications: unknown[] = [];
+    app.addHook('preHandler', async (request, reply) => {
+      if (request.method !== 'POST' || request.url !== '/v1/artifacts') return;
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      publications.push(request.body);
+      if (failPublication) await reply.code(503).send({ error: 'storage_unavailable' });
+    });
+    registerAccountHomeHttp(app, { accountId, serverId });
+    registerPlainArtifactRoutes(app, accountId);
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    // Send this Home's HTTP traffic through its fixtures. Other RPC and
+    // readiness boundaries use the enclosing suite's transport fixtures.
+    vi.mocked(axios.get).mockImplementation((requestUrl, config) => requestUrl.startsWith(url)
+      ? axios.request({ ...config, url: requestUrl, method: 'GET' }) : get(requestUrl, config));
+    vi.mocked(axios.post).mockImplementation((requestUrl, data, config) => requestUrl.startsWith(url)
+      ? axios.request({ ...config, url: requestUrl, method: 'POST', data }) : post(requestUrl, data, config));
+    try {
+      await runWithServerHttpBaseUrl(url, async () => {
+        const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness };
+        await expect(coordinate(claim)).resolves.toMatchObject({ state: 'interrupted', reason: 'create_failed' });
+        expect(sessionRead).toHaveBeenCalledOnce();
+        expect(sessionRead.mock.calls[0]?.[0]).toMatchObject({ sessionId });
+        expect(publications).toHaveLength(1);
+        expect(reservations).toHaveLength(1);
+        failPublication = false;
+        await storage.execute({ operation: 'resume', runId, expectedRevision: storage.run().revision });
+        const revision = storage.run().revision;
+        await expect(coordinate({ ...claim, expectedRevision: revision, workflowResumeRequestedRevision: revision }))
+          .resolves.toMatchObject({ state: 'succeeded', finalResult: { result: { value: { workSuggestion: { artifactId: expect.any(String) } } } } });
+        expect(sessionRead).toHaveBeenCalledOnce();
+        expect(publications).toHaveLength(2);
+        const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
+        const sent = publications[1] as { header: string };
+        const notice = decodePlainArtifactStoredContent(sent.header);
+        expect(notice).toMatchObject({ title: 'Review rollback', suggestion: {
+          itemTitle: 'Review rollback', sessionTitle: 'Incident response',
+          reason: { kind: 'item_blocked', statusReason: 'budgetLimited', sinceMs: 400 },
+        } });
+        expect(notice).not.toHaveProperty('suggestion.whyNow');
+        expect(notice).not.toHaveProperty('suggestion.prompt');
+        expect(reservations.every(item => item.key === reservations[0]?.key && item.scope === reservations[0]?.scope)).toBe(true);
+      });
+    } finally {
+      vi.mocked(axios.get).mockImplementation(get);
+      vi.mocked(axios.post).mockImplementation(post);
+      await app.close();
+    }
+  });
+
+  it.each(['complete', 'partial', 'refused'] as const)('keeps the Session citation and named %s Sentry scan on a private work suggestion', async coverageKind => {
+    const { default: Fastify } = await import('fastify');
+    const { registerAccountHomeHttp, registerPlainArtifactRoutes } = await import('@/session/actions/widgetApproval.testkit');
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
+    const { ACTION_SPEC_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+      await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+    const { createPluginHttpFixture, createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+    const { PLUGIN_MANIFEST, SENTRY_PLUGIN, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
+    const { activate: activateAccount } = await import('@happier-dev/plugins-sentry/happier-plugin-ui/sentry-account-runtime');
+    const { SENTRY_CONNECTED_ACCOUNT_ID, SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_CONTRIBUTION_ID, SENTRY_FAILURE_CODES,
+      SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT, SENTRY_SCOPE_SEPARATOR } =
+      await import('../../../../../packages/plugins/sentry/src/sentryContracts');
+    const { encodeSentryInstanceConfiguration } =
+      await import('../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration');
+    const { default: recorded } = await import('../../../../../packages/plugins/sentry/src/fixtures/issuesListNoLinkHeader.json');
+    const { createJoinedSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const sessionId = 'selected-session';
+    const itemId = 'selected-task';
+    const serverId = 'server-1';
+    const organizationId = '7701';
+    const providerOrigin = new URL(recorded.request.url).origin;
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const action = { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan };
+    const actionId = formatQualifiedPluginActionId(action);
+    const sourceCoverage = coverageKind === 'complete' ? undefined : {
+      actionId, kind: coverageKind,
+      reason: coverageKind === 'partial' ? SENTRY_FAILURE_CODES.paginationHeaderAbsent : SENTRY_FAILURE_CODES.insufficientPermission,
+    };
+    const providerAccount = { service: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONNECTED_ACCOUNT_ID },
+      accountId: 'selected-sentry-account' };
+    const otherAccount = { ...providerAccount, accountId: 'other-sentry-account' };
+    const source = { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONTRIBUTION_ID };
+    const configured = (account: typeof providerAccount, sourceInstanceId: string, org: string) => ({
+      v: 1, instance: { source, sourceInstanceId },
+      binding: { purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE, account },
+      localInstanceKey: `${providerOrigin}${SENTRY_SCOPE_SEPARATOR}${org}`,
+      configuration: { v: 1, token: encodeSentryInstanceConfiguration({ v: 1, organizationId: org,
+        projectScope: { kind: 'allAccessible' }, environmentScope: { kind: 'all' } }) },
+    } as const);
+    const selected = configured(providerAccount, '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05', organizationId);
+    const first = configured(otherAccount, '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e04', '7700');
+    let sourceRead: ReturnType<typeof import('@happier-dev/triage-protocol/v1').TriageScanConnectedAccountInputV1Schema.parse> = {
+      v: 1, instance: selected, page: { kind: 'initial', limit: 3 },
+    };
+    const definition = createJoinedSessionWorkSuggestionWorkflowV1(actionId);
+
+    const request = vi.fn(async () => ({
+      status: coverageKind === 'refused' ? 403 : recorded.status,
+      headers: coverageKind === 'complete'
+        ? { ...recorded.headers, link: `<${providerOrigin}/api/0/organizations/${organizationId}/issues/>; rel="next"; results="false"` }
+        : recorded.headers,
+      body: new TextEncoder().encode(JSON.stringify(coverageKind === 'refused' ? {} : recorded.body)),
+    }));
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate: SENTRY_PLUGIN.activate, activateAccount },
+      services: { http: createPluginHttpFixture({ request }), connectedAccounts: {
+        listAccounts: async () => ({ status: 'complete', accounts: [otherAccount, providerAccount].map(account => ({
+          account, displayName: account.accountId, state: 'connected' as const,
+          connectedAccountOrigins: [providerOrigin], connectedAccountBases: [providerOrigin],
+        })) }),
+        materializeListedAccount: async ({ account }) => ({
+          kind: 'httpHeaders', headers: { authorization: `Bearer fixture-${account.accountId}` },
+        }),
+      } },
+    });
+    const nativeReading = { workState: { v: 1 as const, backendId: 'agent', updatedAt: 400,
+      items: [{ id: itemId, kind: 'task' as const, origin: 'happier' as const, status: 'blocked' as const, title: 'Review', updatedAt: 400 }] } };
+    const sessionRead = vi.fn(async (_input: { sessionId: string }) => nativeReading);
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const definitions = manifest.contributes.actions.map(declaration => projectDaemonContributedActionDefinition(manifest, declaration));
+    const list = () => definitions;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      sessionWorkStateGet: sessionRead,
+      listContributedActionDefinitions: list,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+      // The Account-plugin transport ends at the SDK host fixture with the real Sentry registration.
+      invokeContributedAction: async invocation => {
+        expect(invocation.action).toEqual(action);
+        expect(invocation.input).toEqual(sourceRead);
+        expect(invocation.context).toMatchObject({ surface: 'agent', admittedReadOnlyContributedAction: true });
+        return { ok: true, result: await plugin.invokeAction(action.localId, invocation.input as import('@happier-dev/plugin-sdk').JsonValue, { surface: 'agent' }) };
+      },
+    });
+
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' } });
+    const reserve = vi.fn((_operation: { runId: string; key: string; comparisonScope?: string }) => ({ reserved: true, runId }));
+    const home = {
+      execute: async (operation: Parameters<typeof storage.execute>[0]) => {
+        if (operation.operation === 'observation.reserve') return reserve(operation);
+        const response = await storage.execute(operation);
+        return operation.operation === 'get' && response && typeof response === 'object'
+          && 'acceptedEnvelope' in response ? { ...response, compareObservation: true } : response;
+      },
+    };
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage: home,
+      definitions: { get: async () => { throw new Error('inline_has_no_artifact'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+      randomBytes: () => { throw new Error('plain_has_no_keys'); },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => {
+          const contract = await executor.execute(ACTION_SPEC_GET_ACTION_ID_V1, { id, includeOutputSchema: true }, {
+            surface: id === actionId ? 'agent' : 'cli', authority: 'account_automation', workflowActionContractRead: true,
+          });
+          return contract.ok ? freezeWorkflowActionContractV1(ActionDefinitionV1Schema.parse(
+            (contract.result as { actionSpec: unknown }).actionSpec,
+          )) : null;
+        },
+      } }),
+    });
+
+    const app = Fastify();
+    registerAccountHomeHttp(app, { accountId, serverId });
+    const artifacts = registerPlainArtifactRoutes(app, accountId);
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    try {
+      if (coverageKind === 'complete') {
+        const { PLUGIN_MANIFEST: TRIAGE_MANIFEST, TRIAGE_PLUGIN } = await import('@happier-dev/plugins-triage/manifest');
+        const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+        const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
+        const { ingestCanonicalPluginManifest } = await import('@/plugins/manifest/ingest');
+        const { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot } =
+          await import('@happier-dev/cli-common/plugins/registration');
+        const { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1, TriageReadConfiguredSourceInstancesResultV1Schema } =
+          await import('@happier-dev/triage-protocol/v1');
+        const { createTestkitCorpusCollections } =
+          await import('../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
+        const { toCorpusStoredValue } = await import('../../../../../packages/plugins/triage/src/corpus/collections/rowCodec');
+        const { CORPUS_SOURCE_INSTANCE_LIFECYCLE } = await import('../../../../../packages/plugins/triage/src/corpus/collections/ids');
+        const { CORPUS_SOURCE_INSTANCES_COLLECTION, CORPUS_SESSION_LINKS_COLLECTION, CORPUS_USER_MARKS_COLLECTION } =
+          await import('../../../../../packages/plugins/triage/src/corpus/collections/definitions');
+        const corpus = createTestkitCorpusCollections();
+        for (const [index, instance] of [first, selected].entries()) {
+          corpus.control.sourceInstances.seed(toCorpusStoredValue({
+            instanceTag: String(index).repeat(43), sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+            lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: index + 1, configured: instance,
+          }));
+        }
+        const collections = {
+          [CORPUS_SOURCE_INSTANCES_COLLECTION.id]: corpus.collections.sourceInstances,
+          [CORPUS_SESSION_LINKS_COLLECTION.id]: corpus.collections.sessionLinks,
+          [CORPUS_USER_MARKS_COLLECTION.id]: corpus.collections.userMarks,
+        };
+        const loadedPlugins = [[TRIAGE_MANIFEST, '@happier-dev/plugins-triage'], [PLUGIN_MANIFEST, '@happier-dev/plugins-sentry']]
+          .map(([declaration, packageName]) => {
+            if (typeof packageName !== 'string') throw new Error('Missing bundled registration');
+            const ingested = ingestCanonicalPluginManifest(declaration, { sourceProvenance: 'localSource',
+              manifestAuthority: 'bundled_first_party', enforceEngineCompatibility: false });
+            if (!ingested.ok) throw new Error('Invalid test plugin declaration');
+            return { pluginId: ingested.manifest.id, pluginRootPath: packageName, manifestPath: `bundled:${ingested.manifest.id}`,
+              daemonEntryPath: packageName, devDaemonEntryPath: null, manifest: ingested.manifest,
+              sourceSpec: { kind: 'bundled', locator: packageName, trustPolicy: 'local_trusted',
+                installPolicy: 'link', resolvedVersion: ingested.manifest.version } } as const;
+          });
+        const registry = createResolvedContributionRegistry({ ...projectLoadedPluginContributes({
+          loadResult: { loadedPlugins, diagnosticsByPluginId: {} }, provenance: 'first_party',
+        }), occurrenceIdsByPluginId: Object.fromEntries(loadedPlugins.map(({ pluginId }) =>
+          [pluginId, pluginId as import('@/plugins/runtime/runtimeSlots').PluginRuntimeOccurrenceId])) });
+        const catalogLifetime = new AbortController();
+        const targetedContributions = createTargetedContributionsService({
+          subscribeToCatalogChanges: () => () => {},
+          async readAdmittedSnapshot({ pluginId, point }) {
+            const admission = registry.readAdmittedTargetedContributions({
+              targetPluginId: pluginId, pointId: point.id, protocol: point.protocol,
+            });
+            if (!admission) throw new Error('Configured-source inventory unavailable');
+            return projectAdmittedTargetedContributionSnapshot(point, admission,
+              id => ({ kind: 'development', registeredRootId: `test:${id}` }));
+          },
+        }).bind({ pluginId: TRIAGE_MANIFEST.id, signal: catalogLifetime.signal, isCurrent: () => !catalogLifetime.signal.aborted });
+        const triage = await createPluginTestkit({ manifest: TRIAGE_MANIFEST, module: TRIAGE_PLUGIN,
+          services: { targetedContributions,
+            // The canonical in-memory fixture supplies the Account's generic Storage service.
+            storage: { account: { collection: ({ id }: { id: string }) => {
+              const collection = collections[id as keyof typeof collections];
+              if (!collection) throw new Error(`Unexpected Account Collection ${id}`);
+              return collection;
+            } } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService,
+          },
+        });
+        try {
+          const readConfigured = async (input: Parameters<typeof triage.invokeAction>[1]) =>
+            TriageReadConfiguredSourceInstancesResultV1Schema.parse(await triage.invokeAction(
+              TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1, input, { surface: 'ui' },
+            ));
+          const ordinary = await readConfigured({ v: 1, source });
+          if (ordinary.kind !== 'read') throw new Error('Configured-source App picker refused the admitted source');
+          expect(ordinary.instances.map(record => record.configured)).toEqual(expect.arrayContaining([first, selected]));
+          expect(ordinary.instances.every(record => !('sourceRead' in record))).toBe(true);
+          const initialScanPage = { kind: 'initial', limit: SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT } as const;
+          const withRead = await readConfigured({ v: 1, source, initialScanPage });
+          const picked = withRead.kind === 'read'
+            ? withRead.instances.find(record => record.configured.instance.sourceInstanceId === selected.instance.sourceInstanceId)
+            : undefined;
+          expect(picked?.sourceRead).toEqual({ v: 1, instance: selected, page: initialScanPage });
+          if (!picked?.sourceRead) throw new Error('Selected Sentry binding has no Workflow scan input');
+          sourceRead = picked.sourceRead;
+          expect(request).not.toHaveBeenCalled();
+        } finally {
+          catalogLifetime.abort();
+          await triage.dispose();
+        }
+      }
+      const url = await app.listen({ host: '127.0.0.1', port: 0 });
+      vi.mocked(axios.get).mockImplementation((requestUrl, config) => requestUrl.startsWith(url)
+        ? axios.request({ ...config, url: requestUrl, method: 'GET' }) : get(requestUrl, config));
+      vi.mocked(axios.post).mockImplementation((requestUrl, data, config) => requestUrl.startsWith(url)
+        ? axios.request({ ...config, url: requestUrl, method: 'POST', data }) : post(requestUrl, data, config));
+      await runWithServerHttpBaseUrl(url, async () => {
+        const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+          externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
+        await expect(owner.execute({ actionId: 'workflow.run.start', context, input: { runId,
+          source: { kind: 'inline', definition }, inputs: { sessionId, itemId, sourceRead }, observationComparison: 'compare' } }))
+          .resolves.toMatchObject({ admission: 'created' });
+        const acceptedEnvelope = storage.acceptedEnvelope();
+        if (!acceptedEnvelope) throw new Error('missing accepted Run');
+        const coordinate = createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage: home,
+          execution: { ...productionExecution(), credentials: { token, encryption: null },
+            action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
+              observeRun: async () => { throw new Error('fixed reads must not launch an Agent'); } } },
+          resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+          resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+          isAcceptedAuthorizationCurrent: async () => true,
+          workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+        });
+        const outcome = await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness });
+        expect(sessionRead.mock.calls).toEqual([[expect.objectContaining({ sessionId })]]);
+        expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: 'GET',
+          headers: expect.objectContaining({ Authorization: `Bearer fixture-${providerAccount.accountId}` }),
+          url: expect.stringContaining(`${providerOrigin}/api/0/organizations/${organizationId}/issues/`),
+        }), expect.anything());
+        const readings = storage.rows().flatMap(row => {
+          const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+            binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
+              sequence: row.index.sequence, parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt } });
+          return opened.kind === 'available' ? [{ id: row.index.id, ...opened.content }] : [];
+        });
+        const sessionReading = readings.find(reading => reading.invocationPath.blockId === 'read-work-state');
+        expect(sessionReading?.result).toEqual(nativeReading);
+        expect(readings.find(reading => reading.invocationPath.blockId === 'read-connected-source')?.result).toMatchObject(
+          coverageKind === 'refused' ? { kind: 'failed', failure: { code: sourceCoverage?.reason } }
+            : { kind: 'complete',
+              evidence: coverageKind === 'complete' ? { kind: 'walkFinished' } : { kind: 'partial', reason: sourceCoverage?.reason },
+              observations: [expect.objectContaining({ kind: 'present', localRef: expect.objectContaining({ entryId: recorded.body[0]!.id }) })],
+            },
+        );
+        if (sourceCoverage) {
+          expect(reserve).not.toHaveBeenCalled();
+        } else {
+          expect(reserve).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ runId, key: expect.any(String), comparisonScope: expect.any(String) }),
+          );
+        }
+        const storedArtifacts = await app.inject({ method: 'GET', url: '/v1/artifacts' });
+        const [card] = storedArtifacts.json<Array<NonNullable<ReturnType<typeof artifacts.read>>>>();
+        expect(card).toMatchObject({ ownerAccountId: accountId, publicAudience: 'none' });
+        const header = decodePlainArtifactStoredContent(card!.header);
+        expect(header).toMatchObject({
+          source: { kind: 'host', topic: 'work_suggestion', subject: itemId },
+          suggestion: { observation: { runId, stepId: sessionReading?.id } },
+        });
+        expect(outcome).toMatchObject({ state: 'succeeded', finalResult: { result: { value: {
+          workSuggestion: { artifactId: card!.id },
+        } } } });
+        if (sourceCoverage) {
+          expect(header).toHaveProperty('suggestion.sourceCoverage', sourceCoverage);
+          expect(outcome).toHaveProperty('finalResult.result.value.sourceCoverage', sourceCoverage);
+        } else {
+          expect(header).toHaveProperty('suggestion.sourceCoverage', { actionId, kind: 'complete' });
+          expect(outcome).toHaveProperty('finalResult.result.value.sourceCoverage', { actionId, kind: 'complete' });
+        }
+      });
+    } finally {
+      vi.mocked(axios.get).mockImplementation(get);
+      vi.mocked(axios.post).mockImplementation(post);
+      await Promise.all([app.close(), plugin.dispose()]);
+    }
+  });
+
   it('reopens a skipped Action with its stale reason after an approval hold', async () => {
     const { store, boundary, key, intent, rootId, encryption } = await commandOutputAdmissionFixture('plain');
     await store.commitFact({ key, lifecycle: 'admitting' });

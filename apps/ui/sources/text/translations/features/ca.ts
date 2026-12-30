@@ -11974,6 +11974,18 @@ const Domain_inboxWorkTranslations = (() => {
 const en = Shared_inboxWorkTranslations.en;
 
 const ca: typeof en = {
+    suggestion: {
+        blockedSince: ({ date }: { date: string }) => `Bloquejat des del ${date}`,
+        blockedSinceWithReason: ({ date, reason }: { date: string; reason: string }) => `Bloquejat des del ${date} · ${reason}`,
+        completedSince: ({ date }: { date: string }) => `Completat el ${date}`,
+        blockedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `Ajuda a desbloquejar «${itemTitle}» de la sessió «${sessionTitle}».`,
+        completedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `Revisa el resultat de «${itemTitle}» de la sessió «${sessionTitle}» i proposa els passos següents.`,
+        reasons: {
+            usageLimited: 'Límit d’ús assolit',
+            budgetLimited: 'Pressupost esgotat',
+            interrupted: 'Interromput',
+        },
+    },
     pageDescription: "El que et necessita, el que ha canviat i qui t'ha mencionat.",
     needsYouSummary: ({ approvals, decisions, blocked, alerts, failedActions, actions }: { approvals: number; decisions: number; blocked: number; alerts: number; failedActions: number; actions: number }) => {
         const parts = [

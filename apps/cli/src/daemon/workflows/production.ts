@@ -129,6 +129,10 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { isSessionWorkSuggestionWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
+import {
+  publishWorkSuggestion, readJoinedWorkSuggestionAction, readJoinedWorkSuggestionSessionInvocation, readWorkSuggestionEvidence,
+} from './sessionWorkSuggestion';
 import { withSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
@@ -250,6 +254,7 @@ type OpenWorkflowRunSandbox = (request: OpenWorkflowRunSandboxRequest) => Promis
 
 export type RunStorageSnapshot = Readonly<{
   managedCreationId?: string;
+  compareObservation?: true;
   run: WorkflowRunSummaryV1;
   acceptedEnvelope: string;
   checkpointEnvelope: string | null;
@@ -294,6 +299,7 @@ export function parseRunSnapshot(value: unknown): RunStorageSnapshot {
   return {
     run,
     ...(typeof record.managedCreationId === 'string' ? { managedCreationId: record.managedCreationId } : {}),
+    ...(record.compareObservation === true ? { compareObservation: true } : {}),
     acceptedEnvelope: record.acceptedEnvelope,
     checkpointEnvelope: record.checkpointEnvelope,
     resultEnvelope: record.resultEnvelope,
@@ -5014,38 +5020,69 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // Unreadable historical checkpoint never suppresses a fresh observation.
       }
     }
-    const bypassObservationDedupe = claim.automationCause?.kind === 'manual';
+    const compareManualObservation = initial.compareObservation === true;
+    const bypassObservationDedupe = claim.automationCause?.kind === 'manual' && !compareManualObservation;
     const observationMaterial = accountEncryption?.material?.material;
     const deriveObservationReservationKey = observationMaterial === undefined ? claim.deriveObservationReservationKey
       : () => observationMaterial.type === 'contentRoot'
         ? observationMaterial.contentRoot.slice()
         : resolveAccountContentSecretKey(observationMaterial);
-    if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined
-      && accountWitness.mode === 'e2ee' && deriveObservationReservationKey === undefined) {
+    const maySuggestWork = !accepted.testSelection && !('executionSeed' in accepted && accepted.executionSeed)
+      && typeof inputs.sessionId === 'string' && typeof inputs.itemId === 'string';
+    const joinedSuggestionAction = maySuggestWork ? await readJoinedWorkSuggestionAction(accepted.authoredDefinition) : undefined;
+    const observationLocator = accepted.definition.observationFingerprint;
+    const canReserveObservation = observationLocator !== undefined && (observationTriggerId !== undefined || compareManualObservation);
+    if (canReserveObservation && accountWitness.mode === 'e2ee' && deriveObservationReservationKey === undefined) {
       return { state: 'failed', reason: 'content_unavailable' };
     }
-    const reserveObservation = observationTriggerId === undefined || accepted.definition.observationFingerprint === undefined
-      ? undefined
-      : async (fingerprint: JsonValue) => {
-        // Sort structured readings without changing the existing text reservation keys.
-        const scope = createCanonicalJsonSigningInput(observationSourceScope === undefined
+    function observationDigest(value: unknown): string {
+      const canonical = createCanonicalJsonSigningInput(value);
+      if (deriveObservationReservationKey === undefined) return createHash('sha256').update(canonical).digest('base64url');
+      const secret = deriveObservationReservationKey();
+      try { return createHmac('sha256', secret).update(canonical).digest('base64url'); }
+      finally { secret.fill(0); }
+    }
+    let comparisonScope: string | undefined;
+    if (compareManualObservation && observationLocator) {
+      const binding = accepted.authorization.externalActionExecutionAuthorization?.binding;
+      const { principal, admittedPermissionCeiling, callerLimits, sourceAuthority } = accepted.authorization;
+      const attribution = accepted.origin?.actionRequestAttributionV1;
+      const requester = accepted.origin?.authenticatedStarterV1?.requester ?? attribution?.requester ?? null;
+      const reader = observationLocator.kind === 'result' ? accepted.materializedLeaves.find(leaf =>
+        leaf.kind === 'action' && leaf.blockId === observationLocator.producer.blockId) : undefined;
+      const inputs = Object.fromEntries(Object.entries(accepted.inputs).filter(([name]) =>
+        observationLocator.kind !== 'input' || observationLocator.name !== name));
+      const source = accepted.source;
+      const definitionSource = source.kind === 'repo' ? [source.kind, source.workflow]
+        : source.kind === 'catalog' ? [source.kind, source.ref, source.version]
+        : source.kind === 'inline' ? [source.kind, source.sourceArtifactId ?? null]
+        : [source.kind, source.definitionId ?? null];
+      comparisonScope = observationDigest(['happier:workflow-manual-comparison:v1', definitionSource, observationLocator,
+        reader?.kind === 'action' ? [reader.actionId, reader.actionInput ?? null] : joinedSuggestionAction ?? null,
+        accepted.subject ?? null, accepted.workspaceTarget.project, accepted.visibleTeamId ?? null, inputs,
+        principal, requester, attribution?.persona ?? null, admittedPermissionCeiling, callerLimits ?? null, sourceAuthority ?? null,
+        binding && !('authentication' in binding) ? binding.grant : null]);
+    }
+    const reserveObservation = !canReserveObservation ? undefined : async (fingerprint: JsonValue) => {
+      // Preserve scheduled reservation digests. A manual scope names the admitted
+      // source, subject and requester separately from its changing evidence.
+      const key = observationDigest(comparisonScope !== undefined
+        ? ['happier:workflow-manual-observation:v1', fingerprint]
+        : observationSourceScope === undefined
           ? ['happier:workflow-observation-reservation:v1', observationTriggerId,
             workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]
           : ['happier:workflow-observation-reservation:v2', observationTriggerId, observationSourceScope, fingerprint]);
-        let key: string;
-        if (deriveObservationReservationKey === undefined) {
-          key = createHash('sha256').update(scope).digest('base64url');
-        } else {
-          const secret = deriveObservationReservationKey();
-          try { key = createHmac('sha256', secret).update(scope).digest('base64url'); }
-          finally { secret.fill(0); }
-        }
-        const reservation = WorkflowRunObservationReservationResponseV1Schema.parse(await storage.execute({
-          operation: 'observation.reserve', runId: claim.runId,
-          parentAttempt: claim.attempt, accountCurrentness: accountWitness, key,
-        }, claim.signal ? { signal: claim.signal } : {}));
-        return reservation.reserved;
-      };
+      const reservation = WorkflowRunObservationReservationResponseV1Schema.parse(await storage.execute({
+        operation: 'observation.reserve', runId: claim.runId,
+        parentAttempt: claim.attempt, accountCurrentness: accountWitness, key,
+        ...(comparisonScope === undefined ? {} : { comparisonScope }),
+      }, claim.signal ? { signal: claim.signal } : {}));
+      return reservation.reserved;
+    };
+    const workSuggestion = maySuggestWork && typeof inputs.sessionId === 'string' && typeof inputs.itemId === 'string'
+      && (joinedSuggestionAction || isSessionWorkSuggestionWorkflowV1(accepted.authoredDefinition))
+      ? { sessionId: inputs.sessionId, itemId: inputs.itemId } : undefined;
+    let suggestionEvidence: ReturnType<typeof readWorkSuggestionEvidence> | undefined;
     let observedFromCreation = createdRoot !== undefined;
     const runCoordinator = async (): Promise<WorkflowCoordinatorResult> => {
       const observesRunFromStart = observedFromCreation;
@@ -5086,6 +5123,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(previousObservationFingerprint ? { previousObservationFingerprint } : {}),
           ...(reserveObservation ? { reserveObservation } : {}),
           ...(workflowRevision !== undefined ? { workflowRevision } : {}),
+          ...(workSuggestion ? { projectObservationFingerprint: (reading: JsonValue) => {
+            suggestionEvidence = readWorkSuggestionEvidence(reading, workSuggestion.itemId, joinedSuggestionAction);
+            return suggestionEvidence.fingerprint;
+          } } : {}),
           ...(bypassObservationDedupe ? { bypassObservationDedupe: true } : {}),
           observesRunFromStart,
           ...(claim.signal ? { signal: claim.signal } : {}) }));
@@ -5196,7 +5237,44 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // A paid Action fact is already durable. Leave this claim recoverable
       // before a transition retires its signed Usage authority.
       if (paidWorkSettlementFailure) throw paidWorkSettlementFailure;
-      return result;
+      if (!workSuggestion || result.state !== 'succeeded') return result;
+      const { observation, sourceCoverage } = suggestionEvidence
+        ?? readWorkSuggestionEvidence(result.finalOutput, workSuggestion.itemId, joinedSuggestionAction);
+      const finalResult = result.finalResult;
+      const finalValue = finalResult?.result.kind === 'json' ? finalResult.result.value : undefined;
+      const value = sourceCoverage && Array.isArray(finalValue)
+        ? { sources: finalValue, sourceCoverage }
+        : finalValue !== undefined && isWorkflowJsonObject(finalValue) ? finalValue : undefined;
+      const joinedResult = sourceCoverage && finalResult && value
+        ? { ...result, finalResult: { ...finalResult, result: { kind: 'json' as const, value } } }
+        : result;
+      if (observation.kind === 'incomplete') return { ...joinedResult, state: 'failed', reason: 'content_unavailable' } as const;
+      const noWork = { state: 'skipped', reason: 'no_work', skippedReason: 'no_work', observedAgentTurns: 0 } as const;
+      const settlement = sourceCoverage && sourceCoverage.kind !== 'complete' ? { observedAgentTurns: 0 } : noWork;
+      if (observation.kind === 'empty') return { ...joinedResult, ...settlement };
+      if (!finalResult || !value) return { ...joinedResult, state: 'failed', reason: 'content_unavailable' } as const;
+      const serverId = params.execution.serverIdentityId ?? params.execution.serverId;
+      try {
+        claim.signal?.throwIfAborted();
+        const producer = finalResult.producerInvocation.recordId;
+        const sessionRead = joinedSuggestionAction
+          ? await readJoinedWorkSuggestionSessionInvocation(durableStore, claim.runId, producer) : undefined;
+        if (joinedSuggestionAction && sessionRead?.lifecycle !== 'completed') {
+          return { ...joinedResult, state: 'interrupted', reason: 'content_unavailable' } as const;
+        }
+        const receipt = await publishWorkSuggestion({ ...workSuggestion, observation, serverId,
+          credentials: params.execution.credentials, accountId: params.accountId, runId: claim.runId,
+          invocationId: sessionRead?.recordId ?? producer, signal: claim.signal,
+          ...(sourceCoverage ? { sourceCoverage } : {}) });
+        return { ...joinedResult, ...(observation.kind === 'complete' ? settlement : { observedAgentTurns: 0 }),
+          ...(receipt.revision ? { finalResult: { ...finalResult, result: { kind: 'json' as const,
+            value: { ...value, workSuggestion: { artifactId: receipt.artifactId } } } } } : {}) };
+      } catch (error) {
+        if (claim.signal?.aborted) throw error;
+        // The frontier and source invocation have already been committed. Resume
+        // returns to publication and reuses the Run's original comparison.
+        return { ...result, state: 'interrupted', reason: readActionErrorCodeV1(error) ?? 'storage_unavailable' } as const;
+      }
     };
     let result = await runWithPaidWorkSettlement();
     while (result.state === 'waiting_for_review') {
@@ -5342,7 +5420,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         observationFingerprintRevision: _priorObsRevision,
         ...closingCheckpoint
       } = durableStore.checkpoint;
-      const committedObservationFingerprint = result.state === 'succeeded' ? result.observationFingerprint : undefined;
+      const committedObservationFingerprint = result.state === 'succeeded'
+        || (result.state === 'skipped' && result.skippedReason === 'no_work')
+        ? result.observationFingerprint : undefined;
       const resultEnvelope = result.finalResult
         ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
           ...sealMode(encryption),

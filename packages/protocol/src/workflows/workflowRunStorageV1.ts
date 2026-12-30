@@ -54,6 +54,8 @@ export const WorkflowRunFilmUploadV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type WorkflowRunFilmUploadV1 = z.infer<typeof WorkflowRunFilmUploadV1Schema>;
 
+export const WorkflowObservationDigestSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)));
+
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   reserved: z.boolean(),
   runId: z.string().check(z.minLength(1)),

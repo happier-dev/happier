@@ -230,6 +230,29 @@ export function latestSucceededTriggerRunQuery(run: TriggerRunScope) {
 }
 
 const quietObservationOutcome = { state: "skipped", errorCode: "no_work" } as const;
+const completeObservationOutcomes = [{ state: "succeeded" }, quietObservationOutcome];
+
+// A non-trigger comparison reuses the Run's reservation column. Its namespaced
+// key cannot be mistaken for a historical base64url trigger reservation.
+const manualObservationComparisonNamespace = "manual:";
+export const MANUAL_OBSERVATION_COMPARISON_PENDING = `${manualObservationComparisonNamespace}compare`;
+export function isManualObservationComparison(key: string | null): boolean {
+    return key?.startsWith(manualObservationComparisonNamespace) === true;
+}
+
+export function manualObservationReservationKeys(scopeDigest: string, readingDigest: string) {
+    // Lowercase hex preserves byte equality with case-insensitive collations and
+    // contains no SQL LIKE wildcard characters in the scoped prefix query.
+    const prefix = `${manualObservationComparisonNamespace}${Buffer.from(scopeDigest, "base64url").toString("hex")}:`;
+    return { prefix, key: prefix + Buffer.from(readingDigest, "base64url").toString("hex") };
+}
+
+export function latestObservedManualRunQuery(accountId: string, keyPrefix: string) {
+    return {
+        where: { accountId, observationReservationKey: { startsWith: keyPrefix }, OR: completeObservationOutcomes },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    } satisfies Prisma.AutomationRunFindFirstArgs;
+}
 
 export function releasedObservationReservationKey(run: Pick<AutomationRun, "id" | "state" | "errorCode">): string | null {
     if (run.state !== quietObservationOutcome.state || run.errorCode !== quietObservationOutcome.errorCode) return null;
@@ -246,7 +269,7 @@ export function latestObservedTriggerRunQuery(run: TriggerRunScope) {
         where: {
             ...query.where,
             observationReservationKey: { not: null },
-            OR: [{ state: "succeeded" }, quietObservationOutcome],
+            OR: completeObservationOutcomes,
         },
     } satisfies Prisma.AutomationRunFindFirstArgs;
 }

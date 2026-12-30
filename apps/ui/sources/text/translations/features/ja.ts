@@ -11929,6 +11929,18 @@ const Domain_inboxWorkTranslations = (() => {
 const en = Shared_inboxWorkTranslations.en;
 
 const ja: typeof en = {
+    suggestion: {
+        blockedSince: ({ date }: { date: string }) => `${date}からブロック中`,
+        blockedSinceWithReason: ({ date, reason }: { date: string; reason: string }) => `${date}からブロック中 · ${reason}`,
+        completedSince: ({ date }: { date: string }) => `${date}に完了`,
+        blockedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `セッション「${sessionTitle}」の「${itemTitle}」を再開できるように手伝ってください。`,
+        completedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `セッション「${sessionTitle}」の「${itemTitle}」の結果を確認し、次の手順を提案してください。`,
+        reasons: {
+            usageLimited: '利用上限に到達',
+            budgetLimited: '予算を使い切った',
+            interrupted: '中断',
+        },
+    },
     pageDescription: "あなたを待っていること、変わったこと、あなたをメンションした人。",
     needsYouSummary: ({ approvals, decisions, blocked, alerts, failedActions, actions }: { approvals: number; decisions: number; blocked: number; alerts: number; failedActions: number; actions: number }) => {
         const parts = [

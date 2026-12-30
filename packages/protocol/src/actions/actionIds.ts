@@ -304,6 +304,7 @@ export function isAgentCurrentSessionPermissionActionIdV1(actionId: string): boo
     || actionId === 'session.approval_reviewer.set';
 }
 export const SESSION_STATUS_GET_ACTION_ID_V1 = 'session.status.get' as const;
+export const SESSION_WORK_STATE_GET_ACTION_ID_V1 = 'session.work_state.get' as const;
 /** These Session reads return private request or conversation content. */
 export function isWorkflowSessionContentReadActionIdV1(actionId: string): boolean {
   return actionId === SESSION_STATUS_GET_ACTION_ID_V1

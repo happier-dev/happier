@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -44,6 +45,7 @@ import { resolveInboxItemAttentionV1 } from '@happier-dev/protocol/sessions/foll
 import { type UsageNoticeArtifactHeaderV1,
   ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema,
   readAccountNoticeArtifactV1, readAccountNoticeArtifactHeaderV1, readUsageNoticeArtifactV1, readUsageNoticeArtifactHeaderV1,
+  WorkSuggestionNoticeEvidenceV1Schema,
   healthAlertIdentityTupleV1, ServiceHealthNoticeNotificationV1Schema,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
@@ -368,6 +370,9 @@ function accountNoticeOccurrence(accountId: string, notice: Pick<AccountNoticeAr
   }
   if (notice.source.kind === 'host' && notice.source.topic === 'notify_me') {
     return JSON.stringify(['happier:notify-me-notice:v1', accountId, notice.source.actionRequestId]);
+  }
+  if (notice.source.kind === 'host' && notice.source.topic === 'work_suggestion') {
+    return JSON.stringify(['happier:work-suggestion-notice:v1', accountId, notice.source]);
   }
   if (notice.source.kind === 'host' && notice.notice) {
     return usageNoticeOccurrence({ accountId, notice: notice.notice });
@@ -3561,8 +3566,9 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     /** Source identity is supplied only by the admitted host, never SDK input. */
     writeNotice: async (input: Readonly<{
-      accountId: string; source: Extract<AccountNoticeArtifactHeaderV1['source'], { kind: 'plugin' } | { topic: 'service_health' | 'notify_me' }>;
+      accountId: string; source: Extract<AccountNoticeArtifactHeaderV1['source'], { kind: 'plugin' } | { topic: 'service_health' | 'notify_me' | 'work_suggestion' }>;
       title: string; type: AccountNoticeArtifactHeaderV1['type']; body?: string;
+      suggestion?: ReturnType<typeof WorkSuggestionNoticeEvidenceV1Schema.parse>;
       metricCurve?: ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>['metricCurve'];
       listItems?: Readonly<NonNullable<ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>['listItems']>>;
       page?: AccountNoticeArtifactHeaderV1['page']; resolved: boolean;
@@ -3594,6 +3600,7 @@ export function createAccountArtifactStore(params: Readonly<{
         ...(input.investigation === undefined ? {} : { investigation: input.investigation }),
         ...(input.reviewAttention === undefined ? {} : { reviewAttention: input.reviewAttention }),
         ...(input.noticeActivity === undefined ? {} : { noticeActivity: input.noticeActivity }),
+        ...(input.suggestion === undefined ? {} : { suggestion: WorkSuggestionNoticeEvidenceV1Schema.parse(input.suggestion) }),
         ...(input.metricCurve === undefined ? {} : { metricCurve: input.metricCurve }),
         ...(listItems === undefined ? {} : { listItems }),
         ...(input.body === undefined ? {} : { body: input.body }), ...(input.page === undefined ? {} : { page: input.page }) });
@@ -3610,6 +3617,17 @@ export function createAccountArtifactStore(params: Readonly<{
         if (current && (current.ownerAccountId !== accountId || current.access !== 'owner' || current.shared === true
           || current.publicAudience !== 'none' || !notice || accountNoticeOccurrence(accountId, notice) !== occurrence)) {
           throw Object.assign(new Error('notice_owner_mismatch'), { code: 'notice_owner_mismatch' });
+        }
+        const suggestion = baseContent.suggestion;
+        const previousSuggestion = notice?.suggestion;
+        if (current && notice && suggestion && previousSuggestion) {
+          const sameWork = suggestion.fingerprint === previousSuggestion.fingerprint && baseContent.resolved === notice.resolved;
+          const updatedCoverage = suggestion.sourceCoverage !== undefined
+            && !sameStrictJsonValue(suggestion.sourceCoverage, previousSuggestion.sourceCoverage ?? null);
+          if (suggestion.observedAtMs < previousSuggestion.observedAtMs
+            || (sameWork ? !updatedCoverage : suggestion.observedAtMs === previousSuggestion.observedAtMs)) {
+            return { artifactId, revision: current.revision, changed: false, opened: false, pushWorthy: false };
+          }
         }
         // A replay of this request keeps the original title, body, and Inbox state.
         if (current && isNotifyRequest) {
@@ -3647,11 +3665,13 @@ export function createAccountArtifactStore(params: Readonly<{
           newerRecoveryRequest = asksForRecovery;
         }
         const reopen = health ? notice?.healthPhase !== content.healthPhase || newerRecoveryRequest
-          : notice?.resolved === true && !content.resolved;
+          : !content.resolved && (notice?.resolved === true
+            || suggestion !== undefined && previousSuggestion !== undefined && suggestion.fingerprint !== previousSuggestion.fingerprint);
         if (notice) {
           const previous = AccountNoticeArtifactBodyV1Schema.parse({ v: notice.v, source: notice.source, type: notice.type,
             resolved: notice.healthPhase === 'recovered' && content.healthPhase === 'recovered' ? content.resolved : notice.resolved,
             ...(notice.body === undefined ? {} : { body: notice.body }), ...(notice.page === undefined ? {} : { page: notice.page }),
+            ...(previousSuggestion === undefined ? {} : { suggestion: previousSuggestion }),
             ...(notice.investigation === undefined ? {} : { investigation: notice.investigation }),
             ...(notice.reviewAttention === undefined ? {} : { reviewAttention: notice.reviewAttention }),
             ...(notice.noticeActivity === undefined ? {} : { noticeActivity: notice.noticeActivity }),
@@ -3666,12 +3686,16 @@ export function createAccountArtifactStore(params: Readonly<{
         // Evidence can change after recovery was acknowledged. That update does
         // not undo the person's acknowledgement; only a new failure reopens it.
         const nextContent = health && notice?.healthPhase === 'recovered' && content.healthPhase === 'recovered'
-          ? { ...content, resolved: notice.resolved } : content;
+          ? { ...content, resolved: notice.resolved }
+          : suggestion && previousSuggestion?.linkedWork
+            ? { ...content, suggestion: { ...suggestion, linkedWork: previousSuggestion.linkedWork } }
+            : content;
         const body = JSON.stringify(nextContent);
         const { metricCurve, listItems: _privateListItems, ...headerContent } = nextContent;
         const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...headerContent, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
           title: input.title, status: reopen ? 'open' : notice?.status ?? 'open',
-          ...(!reopen && !nextContent.resolved && notice?.remindAt !== undefined ? { remindAt: notice.remindAt } : {}),
+          ...((!reopen || suggestion !== undefined) && !nextContent.resolved && notice?.remindAt !== undefined ? { remindAt: notice.remindAt } : {}),
+          ...(!reopen && !nextContent.resolved && notice?.dismissalReason !== undefined ? { dismissalReason: notice.dismissalReason } : {}),
           ...(!reopen && notice?.readAt !== undefined ? { readAt: notice.readAt } : {}),
           ...(notice && reopen ? { phaseAtMs: Date.now() } : notice?.phaseAtMs !== undefined ? { phaseAtMs: notice.phaseAtMs } : {}) });
         const committed = (result: Readonly<{ artifactId: string; revision: AccountArtifactRevision }>): AccountNoticeWriteReceipt => {
@@ -3682,9 +3706,9 @@ export function createAccountArtifactStore(params: Readonly<{
             && (!notice || notice.healthPhase !== header.healthPhase || notice.type !== header.type || newerRecoveryRequest);
           const opened = header.status === 'open' && !header.resolved
             && (health ? header.healthPhase === 'open' && (!notice || notice.healthPhase === 'recovered' || notice.resolved || newerRecoveryRequest)
-              : !notice || notice.resolved);
-          const pushWorthy = opened || !health && header.status === 'open' && !header.resolved && notice !== null
-            && !resolveInboxItemAttentionV1(notice.type).person.push && resolveInboxItemAttentionV1(header.type).person.push;
+              : !notice || notice.resolved || suggestion !== undefined && reopen);
+          const pushWorthy = suggestion === undefined && (opened || !health && header.status === 'open' && !header.resolved
+            && notice !== null && !resolveInboxItemAttentionV1(notice.type).person.push && resolveInboxItemAttentionV1(header.type).person.push);
           const healthOpening = opening ? projectServiceHealthNoticeNotification({ header, accountId, artifactId: result.artifactId }) : null;
           return { ...result, changed: true, opened, pushWorthy, ...(healthOpening ? { healthOpening } : {}) };
         };

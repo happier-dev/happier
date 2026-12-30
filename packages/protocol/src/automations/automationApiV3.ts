@@ -1708,6 +1708,7 @@ export const AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER = 'x-happier-automation-cl
 const AutomationV3WorkerWorkflowSnapshotSchema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
   keyCensus: WorkflowRunRecipientCensusResponseV1Schema,
+  compareObservation: z.optional(z.literal(true)),
   checkpointEnvelope: z.null(),
   resultEnvelope: z.null(),
 }));

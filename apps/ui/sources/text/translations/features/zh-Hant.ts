@@ -11890,6 +11890,18 @@ const Domain_inboxWorkTranslations = (() => {
 const en = Shared_inboxWorkTranslations.en;
 
 const zhHant: typeof en = {
+    suggestion: {
+        blockedSince: ({ date }: { date: string }) => `自 ${date} 起受阻`,
+        blockedSinceWithReason: ({ date, reason }: { date: string; reason: string }) => `自 ${date} 起受阻 · ${reason}`,
+        completedSince: ({ date }: { date: string }) => `已於 ${date} 完成`,
+        blockedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `請協助解決工作階段「${sessionTitle}」中阻礙「${itemTitle}」繼續進行的問題。`,
+        completedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `請查看工作階段「${sessionTitle}」中「${itemTitle}」的結果，並建議下一步。`,
+        reasons: {
+            usageLimited: '已達使用上限',
+            budgetLimited: '預算已用盡',
+            interrupted: '已中斷',
+        },
+    },
     pageDescription: "需要你處理的、發生變化的，以及提及你的人。",
     needsYouSummary: ({ approvals, decisions, blocked, alerts, failedActions, actions }: { approvals: number; decisions: number; blocked: number; alerts: number; failedActions: number; actions: number }) => {
         const parts = [

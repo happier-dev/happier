@@ -469,6 +469,7 @@ function parseSnapshot(value: unknown) {
       : typeof parsed.managedCreationId === 'string' && parsed.managedCreationId.length > 0 ? parsed.managedCreationId
       : (() => { throw workflowError('content_unavailable'); })(),
     run: WorkflowRunSummaryV1Schema.parse(parsed.run),
+    compareObservation: parsed.compareObservation === true,
     acceptedEnvelope: typeof parsed.acceptedEnvelope === 'string' ? parsed.acceptedEnvelope : (() => { throw workflowError('content_unavailable'); })(),
     checkpointEnvelope: parsed.checkpointEnvelope === null || typeof parsed.checkpointEnvelope === 'string' ? parsed.checkpointEnvelope : (() => { throw workflowError('content_unavailable'); })(),
     resultEnvelope: parsed.resultEnvelope === null || typeof parsed.resultEnvelope === 'string' ? parsed.resultEnvelope : (() => { throw workflowError('content_unavailable'); })(),
@@ -2215,6 +2216,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       if (!sameSource || !sameSeed || !sameTestEvent
         || existing.accepted.keepPassedTestFilms !== (input.keepPassedTestFilms ?? replayAccepted?.keepPassedTestFilms)
+        || existing.snapshot.compareObservation !== (input.observationComparison === 'compare')
         || !sameStrictJsonValue(existing.accepted.testSelection?.request, replayAccepted?.testSelection?.request ?? input.testSelection)
         || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replayAccepted?.subject : input.subject?.entryRef)
         || (combined !== undefined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent))
@@ -3132,6 +3134,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }, lookupSource, enc) : undefined;
         result = record(await deps.storage.execute({
           operation: 'admit', runId: input.runId, origin: projectAcceptedOrigin(accepted.origin), machineId: requesterScope.machineId,
+          ...(input.observationComparison === undefined ? {} : { observationComparison: input.observationComparison }),
           ...(callerAuthorization && isRestrictedWorkflowStartBindingV1(callerAuthorization.binding) ? {
             pressedWorkflowStart: {
               v: callerAuthorization.v, token: callerAuthorization.token, binding: callerAuthorization.binding,

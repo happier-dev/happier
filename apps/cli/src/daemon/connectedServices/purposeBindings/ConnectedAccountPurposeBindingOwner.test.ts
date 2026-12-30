@@ -428,6 +428,23 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     expect(catalogReads).toBe(1);
   });
 
+  it('witnesses the exact Connected Account and its owner without opening credentials', async () => {
+    const account = { service, accountId: 'selected-organization' };
+    const signal = new AbortController().signal;
+    let connected = true;
+    const { owner, materializeAccount } = createOwner({ credentialOwnerAccountId: 'enrolling-person',
+      resolveAvailable: () => connected });
+    const request = { purpose, target: { kind: 'account' as const, account }, serviceRefs: [service], signal };
+    await expect(owner.resolveBindingIntentSelection({ ...request, requesterAccountId: 'enrolling-person' }))
+      .resolves.toMatchObject({ reviewedAccount: { account, ownerAccountId: 'enrolling-person' } });
+    await expect(owner.resolveBindingIntentSelection({ ...request, requesterAccountId: 'other-person' }))
+      .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    connected = false;
+    await expect(owner.resolveBindingIntentSelection({ ...request, requesterAccountId: 'enrolling-person' }))
+      .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    expect(materializeAccount).not.toHaveBeenCalled();
+  });
+
   it('materializes a finite operation’s exact account without fetching the admitted account inventory again', async () => {
     let inventoryReads = 0;
     let credentialReads = 0;
