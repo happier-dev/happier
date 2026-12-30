@@ -19,6 +19,7 @@ import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
@@ -558,7 +559,9 @@ it('retries the committed schedule and preserves report approvals through replac
                         accountLifetime, read: { sets: listed ? [listed] : [], retry: () => undefined, attachedPage: undefined },
                     });
                     return createElement(Fragment, null,
-                        createElement(Pressable, { testID: 'open-saved-report', onPress: () => editor.open(identity, anchor) }),
+                        createElement(Pressable, { testID: 'open-saved-report', onPress: () => editor.open({
+                            automationId, triggerId: AutomationTriggerIdSchema.parse(identity.triggerId),
+                        }, anchor) }),
                         editor.popover);
                 }
                 const { act } = await import('react');

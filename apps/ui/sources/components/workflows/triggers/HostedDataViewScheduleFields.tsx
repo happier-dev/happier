@@ -136,7 +136,7 @@ function HostedConditionFields({ initial, onChange }: Readonly<{
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const [kind, setKind] = React.useState<WorkflowSeriesCondition['kind']>(initial?.kind ?? 'threshold');
-    const [parameters, setParameters] = React.useState<Record<string, string>>(() => {
+    const [parameters, setParameters] = React.useState((): Record<string, string> => {
         if (!initial) return {};
         const cooldown = String(initial.cooldownMs / 60_000);
         if (initial.kind === 'threshold') return { value: String(initial.threshold), cooldown };
