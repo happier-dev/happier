@@ -26,7 +26,7 @@ await show();
 </script>
 \`\`\`
 
-Watch first, then read, and read again on \`invalidated\`. A refused or failed call rejects with a \`code\`: catch it and keep the page useful, also when the Work \`status\` isn't \`ready\`. After a press on a Work row with \`openable\`, \`api.openResource({ kind: 'sessionWorkRow', key: row.key })\` opens it in Happier. For an Action, call \`await api.executeAction('<action-id>', input)\`. If it asks the viewer first, it resolves with \`kind: 'approval_request_created'\`: say that it waits for a yes, not that it is done.
+Watch first, then read, and read again on \`invalidated\`. A refused or failed call rejects: catch it and keep the heading. Never put an error code on the page. For Work, leave the rest empty, because Happier says below the page what is missing; for an Action, say in plain words that it didn't work. \`summary.outstanding\` counts all open work, also what needs the viewer (\`needsYou\`) or is \`stalled\`, so don't call it all running. After a press on a Work row with \`openable\`, \`api.openResource({ kind: 'sessionWorkRow', key: row.key })\` opens it in Happier. For an Action, call \`await api.executeAction('<action-id>', input)\`. If it asks the viewer first, it resolves with \`kind: 'approval_request_created'\`: say that it waits for a yes, not that it is done.
 
 After a successful visual, do not restate its contents in prose. A short conclusion or necessary caveat is enough. If admission fails or needs approval, report that outcome; do not claim the visual was shown.
 
