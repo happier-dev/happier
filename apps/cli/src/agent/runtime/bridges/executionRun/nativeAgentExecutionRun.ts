@@ -150,6 +150,7 @@ import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSess
 import { readExplicitRunSkillIds, readRequiredRunSkillFailure, readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
 import { releaseSkillSessionDirsHttp } from '@/daemon/controlClient';
+import { runWithSessionHolderScope } from '@/subprocess/supervision/sessionHolder';
 
 type NativeAgentSessionContextLease = Readonly<{
     context: AgentSessionRuntimeContext;
@@ -1347,6 +1348,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             ? { causalPermissionAuthority: params.options.causalPermissionAuthority }
             : {}),
     });
+    const holderScope = params.options.scope === 'session_owned' ? {} : undefined;
     const openReviewWork = params.options.start?.openReviewWork;
     const sanitizeProviderDiagnosticText =
         params.options.sanitizeProviderDiagnosticText ?? ((value: string) => value);
@@ -1977,7 +1979,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
 
     async function prepareNativeContext(environment = launchEnvironment): Promise<AgentExecutionRunRuntimeContextV1> {
         assertUsable();
-        nativeContextPromise ??= (async () => {
+        nativeContextPromise ??= runWithSessionHolderScope(holderScope, async () => {
             const fallbackServices = await servicesPromise;
             assertUsable();
             const initialActionAttribution = admittedInputMeta
@@ -2043,7 +2045,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 throw error;
             }
             return context;
-        })();
+        });
         return await nativeContextPromise;
     }
 
@@ -2055,7 +2057,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     async function openNative(request: AgentExecutionRunOpenRequest, inputSignal = signal): Promise<NativeRun> {
         assertUsable();
         if (nativeRuntimePromise) return await nativeRuntimePromise;
-        nativeRuntimePromise = (async () => {
+        nativeRuntimePromise = runWithSessionHolderScope(holderScope, async () => {
             const context = savedReviewDocument === undefined ? await prepareNativeContext(request.launchEnvironment) : null;
             const initialActionAttribution = admittedInputMeta
                 ? admittedInputMeta.actionRequestAttributionV1
@@ -2225,7 +2227,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 openingInitialInput = false;
             }
             return opened;
-        })().catch((error: unknown) => {
+        }).catch((error: unknown) => {
             // An open that failed cannot supply future terminal events. Settle
             // the same completion fence observed by long-lived input custody.
             // The explicit pre-start rejection retains its identity for pool recovery.
@@ -2634,6 +2636,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let operations: ReturnType<typeof createNativeAgentSessionInteractionOperations> | null = null;
     let unsubscribeEvents: (() => void) | null = null;
     let disposeSessionContext: (() => Promise<void>) | null = null;
+    const holderScope = params.options.scope === 'session_owned' ? {} : undefined;
     let openPromise: Promise<void> | null = null;
     let provisionPromise: Promise<Readonly<{ runtimeId: string }>> | null = null;
     let disposed = false;
@@ -2676,7 +2679,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     };
     const prepareSessionContext = async (): Promise<NativeAgentSessionContextLease> => {
         assertUsable();
-        sessionContextPromise ??= (async () => {
+        sessionContextPromise ??= runWithSessionHolderScope(holderScope, async () => {
             const services = await servicesPromise;
             assertUsable();
             const sessionContext = await params.createSessionContext({
@@ -2699,13 +2702,13 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             skillIndex = sessionContext.skillIndex;
             disposeSessionContext = () => sessionContext.dispose();
             return sessionContext;
-        })();
+        });
         return await sessionContextPromise;
     };
     const open = async (resumeSessionId?: string): Promise<void> => {
         assertUsable();
         if (openPromise) return await openPromise;
-        openPromise = (async () => {
+        openPromise = runWithSessionHolderScope(holderScope, async () => {
             const sessionContext = await prepareSessionContext();
             assertUsable();
             const context = withRunScopedSessionContext(sessionContext.context, runId);
@@ -2763,7 +2766,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     recoveringSession = createRecoveringAgentSessionRuntime({
                         session: opened,
                         request,
-                        openSession: async request => {
+                        openSession: request => runWithSessionHolderScope(holderScope, async () => {
                             request = withSessionRunAgentEnvironment(request, sessionContext.agentEnvironment);
                             const nativeHome = request.launchEnvironment && sessionContext.resolveNativeHome
                                 ? await sessionContext.resolveNativeHome(request.launchEnvironment)
@@ -2789,7 +2792,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                                 void Promise.resolve().then(() => resumed.dispose('runtime_recovery')).catch(() => undefined);
                                 throw error;
                             }
-                        },
+                        }),
                         recover: params.options.prepareRuntimeFailureRecovery,
                         onRecoveryProgress: event => {
                             for (const listener of runtimeEventListeners) listener(event);
@@ -2888,7 +2891,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 disposeSessionContext = null;
                 throw error;
             }
-        })().catch(error => {
+        }).catch(error => {
             throw sanitizeThrownError(error, sanitize, { runId, openingAgentId: params.lease.agentId });
         });
         return await openPromise;

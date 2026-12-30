@@ -40,6 +40,7 @@ import {
 import {
     installManagedProcessCustodyForHost,
     installPreauthorizedPluginExecSpawnForHost,
+    readAgentNativeHolderLaunchForHost,
     spawnAuthorizedHostExecLaunchForHost,
     type HostAuthorizedPluginExecLaunch,
     type ResolvedPluginExecutable,
@@ -87,6 +88,7 @@ import type { AdmittedServiceExecContextV1, ServiceCommandEffectOptions, Service
 import type { MachineNativeEffectContext, MachineNativeEffectKey } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/processIdentity';
+import { runWithSessionHolderScope } from '@/subprocess/supervision/sessionHolder';
 import { captureManagedServiceProcessRecoveryRecord, restoreManagedServiceProcess,
     type ManagedServiceProcessRecoveryRecord } from './managedProcessRecovery';
 import type { TerminalPtySessionManager, TerminalPtyProjectCustody } from '@/terminal/pty/sessions';
@@ -2602,11 +2604,15 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 try {
                     // Runner qualifiers belong to the original proxy Exec;
                     // its prepared authorizer consumes them, not physical Exec.
-                    return await scope.exec.spawn(
-                        authorizedLaunchRequest,
-                        { signal: entry.lifecycle.signal,
-                            ...(!scope.authorizePreparedLaunch && scope.nativeLaunch
-                                ? { nativeLaunch: scope.nativeLaunch } : {}) },
+                    // The process still belongs to the Agent tree the qualifier names.
+                    return await runWithSessionHolderScope(
+                        readAgentNativeHolderLaunchForHost(scope.nativeLaunch).holderScope,
+                        () => scope.exec.spawn(
+                            authorizedLaunchRequest,
+                            { signal: entry.lifecycle.signal,
+                                ...(!scope.authorizePreparedLaunch && scope.nativeLaunch
+                                    ? { nativeLaunch: scope.nativeLaunch } : {}) },
+                        ),
                     );
                 } finally {
                     preauthorization?.dispose();

@@ -37,7 +37,7 @@ import {
     type SupervisedPluginGracefulStop,
 } from '../../exec/processSupervisor';
 import { prepareWindowsProcessLaunchCustody, resolveProcessCustodySupportExecutable, type ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
-import { resolveSessionProcessHolderLaunch, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
+import { currentSessionHolderScope, resolveSessionProcessHolderLaunch, runWithSessionHolderScope, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
 import { resolveNativeAgentRootExitGraceMs } from '@/subprocess/supervision/terminationPolicy';
 import { readSessionTargetPlacement, resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
 import { createSessionHolderAdoption, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES } from '@/subprocess/supervision/sessionHolderAdoption';
@@ -250,7 +250,7 @@ function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeL
     }
 }
 
-type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[] }>;
+type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[]; holderScope?: object }>;
 const INTERNAL_NATIVE_HOLDER_LAUNCHES = new WeakMap<object, NativeHolderLaunch>();
 const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, ReturnType<typeof createNativeProcessCustodyForHost>>();
 const AUXILIARY_HOLDER_LAUNCH: NativeHolderLaunch = Object.freeze({ role: 'auxiliary' });
@@ -275,7 +275,7 @@ export function spawnAgentNativeProcessForHost(
 ): SupervisedPluginProcess {
     const owner = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
     owner?.assertOpen();
-    const process = spawn();
+    const process = runWithSessionHolderScope(readAgentNativeHolderLaunchForHost(nativeLaunch).holderScope, spawn);
     owner?.retain(process);
     return process;
 }
@@ -298,7 +298,8 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
     const separateNativeIdentity = material && hostUid !== undefined && material.nativeIdentity.agentUid !== hostUid;
     const qualifier = Object.freeze(separateNativeIdentity ? { separateNativeIdentity: true as const } : {});
     qualifiers.add(qualifier);
-    INTERNAL_NATIVE_HOLDER_LAUNCHES.set(qualifier, { role: holderRole,
+    // Fixed here: a later start may run inside another Agent's callback.
+    INTERNAL_NATIVE_HOLDER_LAUNCHES.set(qualifier, { role: holderRole, holderScope: currentSessionHolderScope(),
         ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}) });
     if (nativeOperation || nativeAdmission) INTERNAL_NATIVE_OPERATIONS.set(qualifier, {
         ...(nativeOperation ? { operation: nativeOperation } : {}),
@@ -2349,11 +2350,12 @@ export function createStablePluginExecService(params: Readonly<{
         if (managedCustody && options?.descendantDisposition === 'preserve-on-success') {
             throw withExecLaunchNotStarted(new PluginError({ code: 'plugin_exec_managed_handoff_forbidden', message: 'Managed process custody cannot be handed to a native tool' }));
         }
+        const holderLaunch = readAgentNativeHolderLaunchForHost(options?.nativeLaunch);
         const holderDecision: Readonly<{ role?: SessionHolderRole; notHeld?: string; providerEnvironmentKeys?: readonly string[] }> = !openAccess ? { notHeld: 'not_open_access' }
             : options?.nativeLaunch === undefined ? { notHeld: 'no_native_launch' }
             : managedCustody ? { notHeld: 'managed_custody' }
             : options.descendantDisposition === 'preserve-on-success' ? { notHeld: 'native_tool_handoff' }
-            : readAgentNativeHolderLaunchForHost(options.nativeLaunch);
+            : holderLaunch;
         const lifetime = managedCustody?.lifetime;
         const preparationSignal = AbortSignal.any([lifetime?.signal ?? params.signal,
             ...(options?.signal ? [options.signal] : []),
@@ -2421,7 +2423,7 @@ export function createStablePluginExecService(params: Readonly<{
         const gracefulRootExitGraceMs = toolId === 'claude-cli'
             || (typeof toolId === 'object' && toolId.pluginId === 'happier.agent.claude' && toolId.localId === 'claude-cli')
             ? resolveNativeAgentRootExitGraceMs('claude') : undefined;
-        const supervised = spawnAuthorizedHostExecLaunchForHost({ ...launch, env: environment,
+        const supervised = runWithSessionHolderScope(holderLaunch.holderScope, () => spawnAuthorizedHostExecLaunchForHost({ ...launch, env: environment,
             processOwnerTag: managedCustody?.processOwnerTag ?? processOwnerTag }, {
             readSpawnFailureLimits: params.readSpawnFailureLimits,
             gracefulRootExitGraceMs,
@@ -2442,11 +2444,14 @@ export function createStablePluginExecService(params: Readonly<{
             // Long-lived Agent processes (not finite runs, managed services or
             // native-tool handoffs) are held by the per-Session holder.
             ...(holderDecision.role ? { sessionHolder: holderDecision.role } : {}),
-        });
+        }));
         nativeOwner?.retain(supervised);
         // A Session-owned managed process (an Agent server such as OpenCode's) launches that
         // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
-        if (managedCustody?.sessionOwned) trackSessionManagedProcess(supervised.child, managedCustody.processCustody?.jobName);
+        if (managedCustody?.sessionOwned) {
+            runWithSessionHolderScope(holderLaunch.holderScope,
+                () => trackSessionManagedProcess(supervised.child, managedCustody.processCustody?.jobName));
+        }
         logger.infoFile('[PluginExec] Launch preparation phase', {
             phase: 'spawn_requested', executableKind: request.executable.kind, pid: supervised.child.pid,
             ...(request.executable.kind === 'systemTool' ? {
@@ -2961,11 +2966,11 @@ export function createStablePluginExecService(params: Readonly<{
                 const nativeProxy = nativeLaunch?.separateNativeIdentity === true;
                 if (!nativeProxy) return Object.freeze({ ...directory, nativeProxy, ...(nativeLaunch ? { nativeLaunch } : {}) });
                 if (!nativeLaunch || !material) return fail('agent_isolation_unavailable', 'Held native transport identity is unavailable');
-                const bound = issueAgentNativeLaunchQualifierForHost(service,
+                const bound = runWithSessionHolderScope(holderLaunch.holderScope, () => issueAgentNativeLaunchQualifierForHost(service,
                     INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch), () => ({ ...material,
                         nativeSocketDirectory: { path: join(directory.path, 'private'), daemonUid: process.getuid!() } }),
                     INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.operation, holderLaunch.role,
-                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys);
+                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys));
                 const owner = INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch);
                 if (owner) bindAgentNativeProcessCustodyForHost(bound, owner);
                 return Object.freeze({ ...directory, nativeProxy, nativeLaunch: bound });

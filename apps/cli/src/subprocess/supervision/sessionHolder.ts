@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess, type SpawnOptions, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -176,12 +177,21 @@ class HolderFrameBuffer {
  */
 type SessionAgentTreeRoot = Readonly<{ scope: object; groupLeader: boolean; jobName?: string }>;
 const processHolderScope = {};
+const runSessionHolderScope = new AsyncLocalStorage<object>();
 const agentTreeRootsByPid = new Map<number, Set<SessionAgentTreeRoot>>();
 const agentTreeScopesByJob = new Map<string, object>();
 
-/** The current Session's custody scope (the process itself outside a session host). */
-export function currentSessionHolderScope(): object {
+function currentHostedSessionHolderScope(): object {
     return readHostedSessionScope() ?? processHolderScope;
+}
+
+export function runWithSessionHolderScope<T>(scope: object | undefined, callback: () => T): T {
+    return scope === undefined ? callback() : runSessionHolderScope.run(scope, callback);
+}
+
+/** The current Agent tree and its Session MCP endpoint share this scope. */
+export function currentSessionHolderScope(): object {
+    return runSessionHolderScope.getStore() ?? currentHostedSessionHolderScope();
 }
 
 /** The Windows Jobs a census must observe for `readSessionAgentTreeScopes`. */
@@ -733,12 +743,12 @@ export async function handOverSessionHolderClients(): Promise<void> {
 }
 
 export function acceptHeldSessionTerminalTurn(): void {
-    const scope = currentSessionHolderScope();
+    const scope = currentHostedSessionHolderScope();
     for (const client of attachedHolderClients) client.acceptScopedTranscriptTurn(scope);
 }
 
 export function hasExitingHeldSessionTranscript(): boolean {
-    const scope = currentSessionHolderScope();
+    const scope = currentHostedSessionHolderScope();
     for (const client of attachedHolderClients) {
         if (client.hasScopedTranscriptExit(scope)) return true;
     }
@@ -800,8 +810,9 @@ export class SessionHolderChild extends HolderProcess {
     /** Stream frames that arrived before their `spawn` reply named the stream. */
     private readonly unclaimedStreamFrames = new Map<number, Array<['O' | 'E' | 'X', Buffer]>>();
     private nextReplyId = 1;
-    /** The Session this client serves (its Session MCP endpoint takes the relays the holder carries). */
+    /** The endpoint that takes the relays this holder carries. */
     private readonly holderScope = currentSessionHolderScope();
+    private readonly transcriptScope = currentHostedSessionHolderScope();
     private releaseAgentTree: (() => void) | undefined;
     private holderInstanceId: string | undefined;
     /** The hello can report a terminal Agent before replay reaches its exit frame. */
@@ -1211,13 +1222,13 @@ export class SessionHolderChild extends HolderProcess {
     }
 
     acceptScopedTranscriptTurn(scope: object): void {
-        if (scope !== this.holderScope || !this.transcriptCredit) return;
+        if (scope !== this.transcriptScope || !this.transcriptCredit) return;
         for (const accept of this.transcriptCredit.acceptAfterTurn.splice(0)) accept();
         this.acceptTranscriptExit();
     }
 
     hasScopedTranscriptExit(scope: object): boolean {
-        return scope === this.holderScope && this.transcriptCredit !== undefined && this.exitSeen;
+        return scope === this.transcriptScope && this.transcriptCredit !== undefined && this.exitSeen;
     }
 
     /** The existing Session turn owner has durably settled the exited Agent. */
