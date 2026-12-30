@@ -118,3 +118,12 @@ test('workflows running pipeline scripts materialize verified source and set up 
     }
   }
 });
+
+test('release and CI scope the Git HTTP low-speed window to their jobs', async () => {
+  // A called workflow doesn't inherit its caller's env, so each one with heavy jobs sets it.
+  for (const workflow of ['release.yml', 'nightly-alpha.yml', 'build-tauri.yml', 'tests.yml']) {
+    const { env } = YAML.parse(await readFile(join(workflowsDir, workflow), 'utf8'));
+    assert.equal(env?.GIT_HTTP_LOW_SPEED_LIMIT, '1000', workflow);
+    assert.equal(env.GIT_HTTP_LOW_SPEED_TIME, '60', workflow);
+  }
+});

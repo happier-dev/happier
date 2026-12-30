@@ -166,6 +166,9 @@ concurrency:
   group: ${{ startsWith(inputs.deploy_targets, 'cli-graph/') && format('release-cli-node-{0}-{1}', inputs.hmaint_operation_id, inputs.deploy_targets) || format('release-unified-{0}', (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && 'dev' || inputs.environment) }}
   cancel-in-progress: false
 env:
+  # Aborts a Git transfer that stays below 1,000 bytes per second for 60 seconds.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   CLI_RELEASE_PRODUCTS: happier happier-memory-runtime happier-voice-runtime happier-difftastic happier-ripgrep happier-zellij happier-cliproxyapi-managed happier-iroh-native
 
 jobs:

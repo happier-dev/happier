@@ -42,6 +42,11 @@ permissions: {}
 concurrency:
   group: nightly-alpha-${{ github.ref }}
   cancel-in-progress: false
+env:
+  # Aborts a Git transfer that stays below 1,000 bytes per second for 60 seconds.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   release_priority:
     permissions:
