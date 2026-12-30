@@ -11,12 +11,15 @@ export type SessionJobUsageMember = Readonly<{ sessionId: string; accountId: str
 type JobMoneyBasis = Extract<WorkSpendingLimitV1['basis'], 'money_billed' | 'value_at_api_prices'>;
 
 /** Use the admitted job membership and qualify the read to the viewer's own Home and Account. */
-export function useSessionJobUsage({ serverId, accountId, jobId, members, omitsJobMembers = false, limit, moneyBasis = 'money_billed' }: Readonly<{
+export function useSessionJobUsage({
+    serverId, accountId, jobId, members, omitsJobMembers = false, includeContributions = false, limit, moneyBasis = 'money_billed',
+}: Readonly<{
     serverId: string;
     accountId: string;
     jobId: string;
     members: readonly SessionJobUsageMember[];
     omitsJobMembers?: boolean;
+    includeContributions?: boolean;
     limit?: WorkSpendingLimitV1;
     moneyBasis?: JobMoneyBasis;
 }>) {
@@ -35,8 +38,7 @@ export function useSessionJobUsage({ serverId, accountId, jobId, members, omitsJ
         period: monthStart === undefined ? { relative: 'all' } : { startMs: monthStart, endMs: monthEnd },
         timeZoneOffsetMinutes: offset,
         costBasis: costMode,
-        // The rows of this one job, read only while a screen shows who used what.
-        includeContributions: true,
+        includeContributions,
         includeSeries: false,
         includeComparison: false,
         includeQuotaHistory: false,
@@ -44,7 +46,7 @@ export function useSessionJobUsage({ serverId, accountId, jobId, members, omitsJ
         includeSessionEvidence: false,
         includeTranscriptEvidence: false,
         includeWorkEvidence: false,
-    }) : null, [costMode, sessionIds, monthStart, monthEnd, offset]);
+    }) : null, [costMode, includeContributions, sessionIds, monthStart, monthEnd, offset]);
     const model = useHomeUsageQueryModel({ serverId, accountId, query, instanceId: jobId });
     const accounting = model.slice?.accounting;
     const omitsJobMembersFromTotals = omitsJobMembers || excluded.length > 0;

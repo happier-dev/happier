@@ -22,6 +22,7 @@ import {
 } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readOrdinarySessionListCoverageForHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
@@ -57,11 +58,15 @@ export function WorkUsed({ rows, workers, tokens, money, elsewhere, readAtMs, sc
     scope?: ServerAccountScope;
 }>) {
     const { payers, flows } = React.useMemo(() => readWorkUsed(rows, workers), [rows, workers]);
-    const accounts = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
-        ? state.profile.connectedAccountsV4 ?? NO_ACCOUNTS : NO_ACCOUNTS, PAYER_PROFILE_DEMAND);
+    const hasConnectedPayer = payers.some(({ account }) => account !== null);
+    const focusedAccounts = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
+        ? state.profile.connectedAccountsV4 ?? NO_ACCOUNTS : null, PAYER_PROFILE_DEMAND);
+    const accounts = React.useMemo(() => focusedAccounts
+        ?? (scope && hasConnectedPayer ? loadAccountProfile(scope).connectedAccountsV4 : undefined)
+        ?? NO_ACCOUNTS, [focusedAccounts, hasConnectedPayer, scope]);
     const own = React.useMemo(() => payers.map(({ account }) =>
         account ? accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account)) ?? null : null), [accounts, payers]);
-    const labels = useConnectedAccountTargetLabels(own);
+    const labels = useConnectedAccountTargetLabels(own, { scope: scope ?? null, accounts });
     const { theme } = useUnistyles();
     const scale = readWorkUsedScale(tokens.amount ?? 0);
     const inPlans = !money.amount && rows.length > 0 && rows.every(({ cost }) => cost.billingContext === 'subscription_included');
@@ -108,7 +113,7 @@ function SessionWorkUsedPage(props: SessionWorkUsedReadingProps) {
 
 function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers }: SessionWorkUsedReadingProps) {
     const members = React.useMemo(() => workers.map(({ sessionId, accountId }): SessionJobUsageMember => ({ sessionId, accountId, machineId: null })), [workers]);
-    const usage = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers });
+    const usage = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers, includeContributions: true });
     if (usage.settled) return <WorkUsed rows={usage.contributions ?? NO_ROWS} workers={workers} tokens={usage.tokens}
         money={usage.money} elsewhere={usage.excluded.length} readAtMs={usage.readAtMs} scope={scope} />;
     if (usage.error) return <SurfaceStateCard testID="session-work-used-error" size="line" kind="error" title={t('usage.board.page.readFailedTitle')}

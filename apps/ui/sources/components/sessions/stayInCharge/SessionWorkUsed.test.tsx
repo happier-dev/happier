@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, type UsageAnalyticsContribution,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
@@ -18,8 +19,10 @@ import {
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
+import { applyAcknowledgedConnectedMetadata, resetConnectedMetadataCatalogSnapshotsForTests } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
@@ -75,11 +78,17 @@ function ChatWithWork({ scope }: Readonly<{ scope: ServerAccountScope }>) {
     </SessionWorkSourcesProvider></SessionSurfacePresenceProvider>;
 }
 
-async function setupHome({ rejectUsage = false, hasMoreSessions = false } = {}) {
+async function setupHome({ rejectUsage = false, hasMoreSessions = false, background = false, payerBySession }: Readonly<{
+    rejectUsage?: boolean;
+    hasMoreSessions?: boolean;
+    background?: boolean;
+    payerBySession?: Readonly<Record<string, UsageAnalyticsContribution['connectedAccount']>>;
+}> = {}) {
     const home = await createSessionListQuerySourceHarness();
-    const serverId = home.serverIds[0]!;
+    const focusedServerId = home.serverIds[0]!;
+    const serverId = background ? home.serverIds[1]! : focusedServerId;
     try {
-        await home.http.selectHomes([serverId]);
+        await home.http.selectHomes(background ? [focusedServerId, serverId] : [serverId]);
         if (hasMoreSessions) {
             home.http.answer(serverId, '/v2/sessions', { body: {
                 sessions: [], nextCursor: 'more-unarchived', hasNext: true, attentionNextCursor: null, attentionHasNext: false,
@@ -108,13 +117,16 @@ async function setupHome({ rejectUsage = false, hasMoreSessions = false } = {}) 
                     totals: { eventCount: 1, tokens: { ...createEmptyUsageTokens(), total: 37 },
                         cost: { reportedUsd: 2, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
                     coverage: { status: 'complete', reasons: [], missingDimensions: [], range: { complete: true }, ranked: [], sources: [] },
-                    contributions: query.filters?.sessionIds?.map(sessionId => row(sessionId, 37)),
+                    contributions: batch.contributionQueries?.length
+                        ? query.filters?.sessionIds?.map(sessionId => ({ ...row(sessionId, 11), connectedAccount: payerBySession?.[sessionId] ?? null }))
+                        : undefined,
                 },
             })),
         }) };
     } });
     return {
         scope: { serverId, accountId: home.accountId(serverId) },
+        focusedScope: { serverId: focusedServerId, accountId: home.accountId(focusedServerId) },
         requests: () => home.http.requests.filter(request =>
             new URL(request.path, request.serverUrl).pathname === '/v2/usage/query-batch'),
         async dispose() {
@@ -275,19 +287,64 @@ describe('What it used', () => {
         }
     });
 
-    it('says the amount in the chat\'s head too, opens the page in Work from there, and reads Usage once for both', async () => {
+    it('requests totals in the chat header and rows only when the page opens with the same total', async () => {
         const home = await setupHome();
         try {
             installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
             const screen = await renderScreenWithHappierUi(<ChatWithWork scope={home.scope} />);
+            const contributionCounts = () => home.requests().map(request =>
+                UsageAnalyticsQueryBatchRequestSchema.parse(request.input).contributionQueries?.length ?? 0);
             await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
             expect(screen.findByTestId('session-work-used')).toBeNull();
+            expect(contributionCounts()).toEqual([0]);
+
             await screen.pressByTestIdAsync('session-work-used-amount');
             await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
-            expect(home.requests()).toHaveLength(1);
+            const page = screen.findByTestId('session-work-used')!;
+            expect(screen.getTextContent(page)).toContain(`37 ${t('stayInCharge.usedUnit')}`);
+            expect(contributionCounts()).toEqual([0, 1]);
             await screen.unmount();
         } finally {
             await home.dispose();
+        }
+    });
+
+    it('names a payer from the opening Home and leaves payers known only on the focused Home unknown', async () => {
+        const payer = (accountId: string, displayName: string) => QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service: { pluginId: 'example.svc', localId: 'acct' }, accountId },
+            displayName, status: 'connected', authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+            configurationReady: true, configurationRevision: null, scopes: [],
+        });
+        const openingPayer = payer('collision', 'Opening Home payer');
+        const otherPayer = payer('focused-only', 'Focused Home only');
+        const home = await setupHome({ background: true, payerBySession: { lead: openingPayer.ref, helper: otherPayer.ref } });
+        try {
+            const state = getStorage().getState();
+            expect(state.profileScope).toEqual(home.focusedScope);
+            state.applyProfileForScope(home.focusedScope, {
+                ...profileDefaults, id: home.focusedScope.accountId,
+                connectedAccountsV4: [payer('collision', 'Focused Home collision'), otherPayer],
+            });
+            state.applyProfileForScope(home.scope, {
+                ...profileDefaults, id: home.scope.accountId, connectedAccountsV4: [openingPayer],
+            });
+            applyAcknowledgedConnectedMetadata(home.focusedScope, { kind: 'presentation', record: {
+                v: 1, entries: [{ v: 1, subject: { kind: 'account', account: openingPayer.ref }, label: 'Focused Home custom name' }],
+            } }, 1, true);
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
+            const page = screen.getTextContent(screen.findByTestId('session-work-used')!);
+            expect(page).toContain('Opening Home payer');
+            expect(page).toContain(t('stayInCharge.usedYouPay'));
+            expect(page).toContain(t('stayInCharge.usedUnknownPayer'));
+            expect(page).not.toContain('Focused Home');
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+            resetConnectedMetadataCatalogSnapshotsForTests();
         }
     });
 
