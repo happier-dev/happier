@@ -32,11 +32,32 @@ import { db } from '@/storage/db';
 import { decodeTeamCredentialRecipientMaterial } from '@/app/teams/credentials/recipientMaterialStorage';
 import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
-import { parseTeamCredentialDirectMaterialStoredV1, teamCredentialDirectMaterialPathV1, TeamCredentialBrokerPermissionReadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { parseTeamCredentialDirectMaterialStoredV1, teamCredentialDirectMaterialPathV1, TeamCredentialBrokerPermissionPreparationV1Schema, TeamCredentialBrokerPermissionReadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
-import { prepareInstalledBrokerEntry } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerEntry, publishInstalledPlainBrokerSigner } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { plainInstalledBrokerSignerKey } from '../../../../../ui/sources/sync/ops/actions/plainInstalledBrokerSigner';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import type { LazyActionAccountContext } from '../../../../../ui/sources/sync/ops/actions/actionAccountContext';
+import { createUiConnectedAccountBroker } from '../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountBroker';
 import * as appPermission from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
+
+const deviceValues = vi.hoisted(() => new Map<string, string>());
+vi.mock('expo-updates', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
+vi.mock('expo-secure-store', () => ({
+    getItemAsync: async (key: string) => deviceValues.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { deviceValues.set(key, value); },
+    deleteItemAsync: async (key: string) => { deviceValues.delete(key); },
+}));
+vi.mock('@react-native-async-storage/async-storage', () => {
+    const values = new Map<string, string>();
+    return { default: {
+        getItem: async (key: string) => values.get(key) ?? null,
+        setItem: async (key: string, value: string) => { values.set(key, value); },
+        removeItem: async (key: string) => { values.delete(key); },
+    } };
+});
 
 const { prepareInstalledBrokerPermission } = appPermission;
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -137,6 +158,8 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                 return new Response(reply.body, { status: reply.statusCode });
             });
             try {
+                registerAccountEncryptionRoutes(homeApi);
+                registerQualifiedConnectedAccountCredentialRoutesV4(homeApi);
                 registerHomeBrokerRoutes(homeApi);
                 registerTeamMemberRoutes(homeApi);
                 registerTeamCredentialResourceRoutes(homeApi);
@@ -841,12 +864,40 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     expect(takeover.entryDigest).not.toBe(reconnected.entryDigest);
                     expect(await livePermissions(departingShare.id, member.id)).toEqual([]);
 
-                    const plain = await db.account.create({ data: { encryptionMode: 'plain', pqSigningPublicKey: Buffer.from(replacementKey) } });
+                    expect(await mutateQualifiedConnectedServiceCredential({
+                        accountId: intruder.id, ref: account, authenticationModeId: 'token', expectedCredentialRevision: null,
+                        content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                            kind: 'connected_service_credential', material: { type: 'legacy', secret: intruder.secret },
+                            payload: { entryDigest: takeover.entryDigest }, randomBytes,
+                        }) },
+                        metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' }, directExportContract: null,
+                    })).toMatchObject({ status: 'written' });
+                    const encryptedIdentity = await inReadSnapshot(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, {
+                        accountId: intruder.id, ref: account,
+                    }));
+                    if (!encryptedIdentity) throw new Error('Expected the encrypted Home credential source');
+                    const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
                     await db.teamMembership.create({ data: { teamId: team.id, accountId: plain.id, role: 'owner' } });
-                    const plainToken = await createAccountTokenForTests(plain.id, { kind: 'account', authority: 'present_user' });
+                    const plainToken = await createAccountTokenForTests(plain.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                    const plainAuthority = {
+                        homeId, accountId: plain.id, encryptionMode: 'plain' as const, isCurrent: () => true,
+                        credentials: { token: plainToken },
+                    };
+                    const plainEntry = await prepareInstalledBrokerEntry(plainAuthority, {
+                        brokerId, wrappingKey,
+                        entry: {
+                            entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token', destination: null, settings: {},
+                            ref: account,
+                        },
+                        secret: { credentialValues: { apiKey: 'plain-sharer-fixture' }, configurationValues: {} },
+                    });
+                    if (!plainEntry) throw new Error('Expected the App to sign the Plain credential');
+                    const plainConnection = await post(HOME_BROKER_ENTRIES_PATH_V1, plainEntry.enrollment, plainToken);
+                    expect(plainConnection.statusCode, plainConnection.body).toBe(201);
                     expect(await mutateQualifiedConnectedServiceCredential({
                         accountId: plain.id, ref: account, authenticationModeId: 'token', expectedCredentialRevision: null,
-                        content: { t: 'plain', v: { entryDigest: takeover.entryDigest } },
+                        content: { t: 'plain', v: { v: 1, entryDigest: plainEntry.entryDigest, signedEntry: plainEntry.signedEntry } },
                         metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' }, directExportContract: null,
                     })).toMatchObject({ status: 'written' });
                     const plainIdentity = await inReadSnapshot(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, {
@@ -861,11 +912,176 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                         allMembersDeliveryMode: 'brokered', sessionUsePolicy: 'personal_allowed',
                     } });
                     const plainMaterial = teamCredentialDirectMaterialPathV1({ teamId: team.id, resourceId: plainOffer.id });
-                    const beforePlainPreparation = transport.mock.calls.length;
-                    const plainPreparation = await get(`${plainMaterial}?view=broker-permission-preparation`, plainToken);
-                    expect.soft(plainPreparation.statusCode, plainPreparation.body).toBe(403);
-                    expect.soft(plainPreparation.json()).toEqual({ error: 'broker_signer_unavailable' });
-                    expect(transport.mock.calls).toHaveLength(beforePlainPreparation);
+                    const appUrl = 'https://home.example.test';
+                    const appRequests: string[] = [];
+                    const plainAppTransport = {
+                        accountId: plain.id, serverId: homeId, serverIdentityId: homeId, endpointUrl: appUrl,
+                        credentials: plainAuthority.credentials,
+                        accountLifetime: { scope: { accountId: plain.id, serverId: homeId }, isCurrent: () => true,
+                            onRetire: () => ({ dispose() {} }) },
+                        invocationSignal: undefined,
+                        assertCurrent() {},
+                        async resolveAccountEncryption() { return { accountMode: 'plain' as const, encryption: null }; },
+                        async request(path, init) {
+                            appRequests.push(path);
+                            const headers = new Headers(init?.headers);
+                            headers.set('authorization', `Bearer ${plainToken}`);
+                            const response = await homeApi.inject({
+                                method: (init?.method ?? 'GET') as 'GET' | 'PUT' | 'POST',
+                                url: path, headers: Object.fromEntries(headers),
+                                payload: typeof init?.body === 'string' ? init.body : undefined,
+                            });
+                            return new Response(response.body || null, { status: response.statusCode });
+                        },
+                    } satisfies Pick<LazyActionAccountContext, 'accountId' | 'serverId' | 'serverIdentityId' | 'endpointUrl'
+                        | 'credentials' | 'accountLifetime' | 'invocationSignal' | 'assertCurrent' | 'resolveAccountEncryption' | 'request'>;
+                    // The fixture supplies the installed transport and local Plain custody; the App owns Share and Use.
+                    const plainApp = createUiConnectedAccountBroker(plainAppTransport as LazyActionAccountContext, undefined, {
+                        v: 1, homeId, homeOrigin: appUrl, brokerId, wrappingKey, proofLifetimeMs: 55_000,
+                        callbackUrl: brokerOrigin + '/oauth/callback', appCallbackUrl: appUrl + '/oauth/callback',
+                    });
+                    if (!plainApp) throw new Error('Expected the installed App to bind its Broker');
+                    const sharePlain = { teamId: team.id, resourceId: plainOffer.id,
+                        source: { ...source, credentialIncarnation: plainIdentity.incarnation } };
+                    await plainApp.share({ ...sharePlain, selectedAccountIds: [member.id] });
+                    const lateMember = await makeAccount();
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: lateMember.id, role: 'member' } });
+                    await plainApp.reconcilePermissions();
+                    const lateMemberToken = await createAccountTokenForTests(lateMember.id, { kind: 'account', authority: 'present_user' });
+                    expect((await get(`${plainMaterial}?view=broker-permission`, lateMemberToken)).statusCode).toBe(404);
+                    await plainApp.share({ ...sharePlain, shareAgainForAccountId: lateMember.id });
+                    expect((await get(`${plainMaterial}?view=broker-permission`, lateMemberToken)).statusCode).toBe(200);
+                    expect(appRequests.every(path => !path.startsWith('/v1/kv'))).toBe(true);
+                    const plainPermissionRead = await get(`${plainMaterial}?view=broker-permission`, survivingToken);
+                    expect(plainPermissionRead.statusCode, plainPermissionRead.body).toBe(200);
+                    const plainRead = TeamCredentialBrokerPermissionReadV1Schema.parse(plainPermissionRead.json());
+                    expect(plainRead.ownerSigningPublicKey).toBe(plainEntry.signedEntry.entry.ownerSigningPublicKey);
+                    const plainMemberPress = await prepareUse({
+                        ...authority, accountId: member.id,
+                        credentials: { token: survivingToken, secret: encode(replacementSecret) },
+                    }, {
+                        enrollment: plainRead.stored, ownerSigningPublicKey: plainRead.ownerSigningPublicKey,
+                        wrappingKey, actionId: readActionId, operationId: randomUUID(), sessionId: null, input: { name: 'Use a Plain shared credential' },
+                        expiresAt: Date.now() + 30_000,
+                    });
+                    if (!plainMemberPress) throw new Error('Expected the member App to sign Use');
+                    try {
+                        const plainUse = await post(HOME_BROKER_JOBS_PATH_V1, plainMemberPress.job, survivingToken);
+                        expect(plainUse.statusCode, plainUse.body).toBe(200);
+                        expect(BrokerJobSuccessV1Schema.parse(plainUse.json())).toMatchObject({ ok: true });
+                        expect(plainMemberPress.openResult(BrokerJobSuccessV1Schema.parse(plainUse.json()).result)?.result)
+                            .toEqual({ inspected: 'Use a Plain shared credential' });
+                    } finally {
+                        plainMemberPress.close();
+                    }
+
+                    const plainRecipientShare = await db.teamCredentialResource.create({ data: {
+                        teamId: team.id, custodianAccountId: intruder.id,
+                        displayName: storedPlainPrivateLabel('Encrypted installed connection'),
+                        disclosureCeiling: 'brokered_only',
+                        sourceBindingJson: JSON.stringify({ ...source, credentialIncarnation: encryptedIdentity.incarnation }),
+                        allMembersDeliveryMode: 'brokered', sessionUsePolicy: 'personal_allowed',
+                    } });
+                    const plainRecipientMaterial = teamCredentialDirectMaterialPathV1({ teamId: team.id, resourceId: plainRecipientShare.id });
+                    const publish = (expectedPriorSigningPublicKey: string | null = null) =>
+                        publishInstalledPlainBrokerSigner(plainAppTransport, plainAuthority, expectedPriorSigningPublicKey);
+                    const readPlainRecipient = async () => {
+                        const reply = await get(`${plainRecipientMaterial}?view=broker-permission-preparation`, administratorToken);
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        const basis = TeamCredentialBrokerPermissionPreparationV1Schema.parse(reply.json());
+                        return { basis, recipient: basis.recipients.find(candidate => candidate.accountId === plain.id) };
+                    };
+                    expect((await readPlainRecipient()).recipient).toBeUndefined();
+                    const mixedTarget = { teamId: team.id, resourceId: plainRecipientShare.id };
+                    expect(await plainApp.readPermission(mixedTarget)).toBeNull();
+                    expect(appRequests.filter(path => path === '/v1/account/broker-signing-key')).toHaveLength(0);
+                    await expect(plainApp.readPermission(mixedTarget, { publishOnInitialUse: true }))
+                        .rejects.toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    expect(appRequests.filter(path => path === '/v1/account/broker-signing-key')).toHaveLength(1);
+                    const first = await readPlainRecipient();
+                    const memberKey = plainEntry.signedEntry.entry.ownerSigningPublicKey;
+                    expect(first.recipient).toMatchObject({ recipientMode: 'plain', signingPublicKey: memberKey, previous: null });
+
+                    const signMixed = async (signingPublicKey: string, replaces?: PermissionInput['replaces']) => {
+                        const signed = await prepareInstalledBrokerPermission(administratorAuthority, {
+                            brokerId, wrappingKey, entries: [takeover], replaces,
+                            subject: { kind: 'person', teamId: team.id, resourceId: plainRecipientShare.id,
+                                accountId: plain.id, signingPublicKey },
+                        });
+                        if (!signed) throw new Error('Expected the encrypted sharer App to sign the member permission');
+                        return signed;
+                    };
+                    const enrollMixed = (signed: Awaited<ReturnType<typeof signMixed>>) =>
+                        post(HOME_BROKER_PERMISSIONS_PATH_V1, signed.enrollment, administratorToken);
+                    const storeMixed = async (signed: Awaited<ReturnType<typeof signMixed>>, { basis, recipient }: Awaited<ReturnType<typeof readPlainRecipient>>) => {
+                        if (!recipient) throw new Error('Expected the published Plain signer in discovery');
+                        const reply = await homeApi.inject({
+                            method: 'PUT', url: plainRecipientMaterial, headers: { authorization: `Bearer ${administratorToken}` }, payload: { items: [{
+                                recipientAccountId: plain.id, sourceMemberKey: basis.sourceMemberKey, sourceVersion: basis.sourceVersion,
+                                recipientMode: recipient.recipientMode, recipientContentPublicKeyFingerprint: recipient.fingerprint,
+                                stored: { t: 'broker_permission', permission: signed.enrollment.permission, signature: signed.enrollment.signature },
+                                expectedResourceRevision: basis.resourceRevision, expectedStoredSourceVersion: recipient.storedSourceVersion,
+                                expectedPublishedSourceVersion: null,
+                            }] },
+                        });
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        expect(reply.json().results).toEqual([expect.objectContaining({ status: 'stored' })]);
+                    };
+                    const firstPermission = await signMixed(memberKey);
+                    const firstEnrollment = await enrollMixed(firstPermission);
+                    expect(firstEnrollment.statusCode, firstEnrollment.body).toBe(201);
+                    await storeMixed(firstPermission, first);
+                    const readMixed = async () => {
+                        const reply = await get(`${plainRecipientMaterial}?view=broker-permission`, plainToken);
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        return TeamCredentialBrokerPermissionReadV1Schema.parse(reply.json());
+                    };
+                    const prepareMixed = (read: Awaited<ReturnType<typeof readMixed>>, name: string) => prepareUse(plainAuthority, {
+                        enrollment: read.stored, ownerSigningPublicKey: read.ownerSigningPublicKey,
+                        wrappingKey, actionId: readActionId, operationId: randomUUID(), sessionId: null,
+                        input: { name }, expiresAt: Date.now() + 30_000,
+                    });
+                    const useMixed = async (name: string) => {
+                        const permission = await plainApp.readPermission({ teamId: team.id, resourceId: plainRecipientShare.id });
+                        if (!permission) throw new Error('Expected the Plain member to have its enrolled permission');
+                        expect(await permission.press({
+                            actionId: readActionId, operationId: randomUUID(), sessionId: null, input: { name },
+                        })).toEqual({ inspected: name });
+                    };
+                    await useMixed('Use an encrypted shared credential');
+
+                    const deviceKey = await plainInstalledBrokerSignerKey(homeId, plain.id);
+                    const firstDevice = deviceValues.get(deviceKey);
+                    if (!firstDevice) throw new Error('Expected local signer custody on the first device');
+                    deviceValues.delete(deviceKey);
+                    expect(await publish()).toBe('plain_broker_signer_changed');
+                    expect(await publish(memberKey)).toBe('published');
+                    const replacementDevice = deviceValues.get(deviceKey);
+                    if (!replacementDevice) throw new Error('Expected local signer custody on the replacement device');
+                    const changed = await readPlainRecipient();
+                    const changedKey = changed.recipient?.signingPublicKey;
+                    if (!changedKey) throw new Error('Expected the replacement signer in discovery');
+                    expect(changedKey).not.toBe(memberKey);
+                    const stillPinned = await readMixed();
+                    expect(stillPinned.stored.permission.subject).toMatchObject({ signingPublicKey: memberKey });
+                    expect(await prepareMixed(stillPinned, 'Use from the replacement device before Share again')).toBeNull();
+                    const withoutPredecessor = await enrollMixed(await signMixed(changedKey));
+                    expect(withoutPredecessor.statusCode, withoutPredecessor.body).toBe(403);
+                    expect(withoutPredecessor.json()).toMatchObject({
+                        errorCode: 'broker_signer_unavailable', details: { previousPermission: firstPermission.ref },
+                    });
+
+                    deviceValues.set(deviceKey, firstDevice);
+                    await useMixed('The original signer still has its permission');
+                    expect((await get(`${plainMaterial}?view=broker-permission`, survivingToken)).json())
+                        .toMatchObject({ ownerSigningPublicKey: memberKey });
+                    deviceValues.set(deviceKey, replacementDevice);
+
+                    const explicitReplacement = await signMixed(changedKey, firstPermission.ref);
+                    const accepted = await enrollMixed(explicitReplacement);
+                    expect(accepted.statusCode, accepted.body).toBe(201);
+                    await storeMixed(explicitReplacement, changed);
+                    await useMixed('Use from the replacement device after Share again');
                 } finally {
                     press.close();
                 }

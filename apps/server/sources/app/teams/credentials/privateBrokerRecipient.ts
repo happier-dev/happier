@@ -4,6 +4,8 @@ import {
     createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { BrokerConnectedAccountCredentialV1Schema, createBrokerEntrySigningInputV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -19,6 +21,8 @@ import {
     plainBrokerSigningDirectoryAccountSelect, projectCurrentPlainBrokerSigningKeyFromAccount,
 } from '@/app/encryption/plainBrokerSigningDirectory';
 import { db } from '@/storage/db';
+import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
+import { readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
@@ -70,10 +74,27 @@ export function readActiveTeamCredentialBrokerPermission(
     return stored && !stored.ending ? stored : null;
 }
 
+async function readPlainBrokerPermissionOwnerInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    homeId: string;
+    ref: Parameters<typeof readQualifiedConnectedServiceCredential>[0]['ref'];
+}>) {
+    const source = await readQualifiedConnectedServiceCredential({ accountId: input.accountId, ref: input.ref, tx });
+    if (source.status !== 'resolved' || source.credential.content.t !== 'plain') return null;
+    const credential = BrokerConnectedAccountCredentialV1Schema.safeParse(source.credential.content.v);
+    if (!credential.success) return null;
+    const { entry, signature } = credential.data.signedEntry;
+    if (entry.accountId !== input.accountId || entry.homeId !== input.homeId || 'savedSecret' in entry.ref
+        || !sameQualifiedConnectedAccountRef(entry.ref, input.ref)
+        || !await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
+    return { signingPublicKey: entry.ownerSigningPublicKey, entryDigest: credential.data.entryDigest, brokerId: entry.brokerId };
+}
+
 export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Readonly<{
     homeId: string;
     resource: { id: string; teamId: string; custodianAccountId: string; revision: number };
     source: NonNullable<ReturnType<typeof projectTeamCredentialBrokerAccountSource>>;
+    ref: Parameters<typeof readQualifiedConnectedServiceCredential>[0]['ref'];
     items: readonly TeamCredentialRecipientMaterialBatchItemInput[];
     entitlements: ReadonlyMap<string, TeamCredentialEntitlementDecision>;
 }>): Promise<readonly TeamCredentialRecipientMaterialUpsertResult[]> {
@@ -86,7 +107,11 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
     });
     const accountsById = new Map(accounts.map(account => [account.id, readTeamCredentialBrokerRecipientKey(account)]));
     const ownerAccount = accounts.find(account => account.id === resource.custodianAccountId);
-    const ownerSigningPublicKey = ownerAccount?.encryptionMode === 'e2ee' ? readLegacyBrokerPermissionOwnerKey(ownerAccount) : null;
+    const plainOwner = ownerAccount?.encryptionMode === 'plain' ? await readPlainBrokerPermissionOwnerInTx(tx, {
+        accountId: resource.custodianAccountId, homeId: input.homeId, ref: input.ref,
+    }) : null;
+    const ownerSigningPublicKey = ownerAccount?.encryptionMode === 'plain' ? plainOwner?.signingPublicKey
+        : ownerAccount?.encryptionMode === 'e2ee' ? readLegacyBrokerPermissionOwnerKey(ownerAccount) : null;
     const rows = await tx.teamCredentialRecipientMaterial.findMany({
         where: { resourceId: resource.id, sourceMemberKey: source.sourceMemberKey, recipientAccountId: { in: recipientIds } },
     });
@@ -113,7 +138,7 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
             results.push({ ok: false, reason: 'recipient_binding_changed' });
             continue;
         }
-        if (!candidate.success || candidate.data.ending || item.sourceMemberKey !== source.sourceMemberKey || item.sourceVersion !== source.sourceVersion
+        if (!candidate.success || candidate.data.ending || candidate.data.ownerSigningPublicKey !== undefined || item.sourceMemberKey !== source.sourceMemberKey || item.sourceVersion !== source.sourceVersion
             || seen.has(recipientAccountId)) {
             results.push({ ok: false, reason: 'invalid_material' });
             continue;
@@ -125,6 +150,8 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
             || subject.accountId !== recipientAccountId || subject.signingPublicKey !== recipient.signingPublicKey
             || permission.ownerAccountId !== resource.custodianAccountId || permission.homeId !== input.homeId
             || permission.entries.length !== 1
+            || (plainOwner !== null && (plainOwner.brokerId !== permission.brokerId
+                || plainOwner.entryDigest !== permission.entries[0]?.entryDigest))
             || !await verifyBrokerOwnerSignatureV1(ownerSigningPublicKey, signature, createBrokerPermissionSigningInputV1(permission))) {
             results.push({ ok: false, reason: 'invalid_material' });
             continue;
@@ -149,7 +176,9 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
                 sourceVersion: source.sourceVersion,
                 recipientMode: recipient.recipientMode,
                 recipientContentPublicKeyFingerprint: recipient.fingerprint,
-                storedMaterial: encodeTeamCredentialRecipientMaterial(key, candidate.data),
+                storedMaterial: encodeTeamCredentialRecipientMaterial(key, {
+                    ...candidate.data, ...(plainOwner ? { ownerSigningPublicKey } : {}),
+                }),
             };
             await tx.teamCredentialRecipientMaterial.upsert({
                 where: { resourceId_recipientAccountId_sourceMemberKey: key },
@@ -177,15 +206,30 @@ export async function readTeamCredentialBrokerPermissionInTx(tx: Tx, input: Read
         custodianAccountId: resource.custodianAccountId, source: source.data,
     });
     const brokerSource = projectTeamCredentialBrokerAccountSource(resolution);
-    const ownerSigningPublicKey = readLegacyBrokerPermissionOwnerKey(resource.custodianAccount);
-    if (!brokerSource || !ownerSigningPublicKey) return null;
+    if (!brokerSource) return null;
     const row = await tx.teamCredentialRecipientMaterial.findUnique({
         where: { resourceId_recipientAccountId_sourceMemberKey: {
             resourceId: input.resourceId, recipientAccountId: input.accountId, sourceMemberKey: brokerSource.sourceMemberKey,
         } },
     });
     const stored = readActiveTeamCredentialBrokerPermission(row);
-    return stored ? { account: source.data.target.account, ownerSigningPublicKey, stored } : null;
+    if (!stored) {
+        if (row) return null;
+        const requester = await tx.account.findUnique({
+            where: { id: input.accountId }, select: plainBrokerSigningDirectoryAccountSelect,
+        });
+        if (requester?.status !== 'active' || requester.encryptionMode !== 'plain'
+            || projectCurrentPlainBrokerSigningKeyFromAccount(requester)) return null;
+        const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
+            resourceId: input.resourceId, accountId: input.accountId,
+        });
+        return entitlement.ok && entitlement.mayBroker ? 'broker_signer_unavailable' as const : null;
+    }
+    const { ownerSigningPublicKey: pinnedOwnerKey, ...signedPermission } = stored;
+    const ownerSigningPublicKey = pinnedOwnerKey ?? readLegacyBrokerPermissionOwnerKey(resource.custodianAccount);
+    return ownerSigningPublicKey ? {
+        account: source.data.target.account, ownerSigningPublicKey, stored: signedPermission,
+    } : null;
 }
 
 export const brokerPermissionWithdrawalRowSelect = {

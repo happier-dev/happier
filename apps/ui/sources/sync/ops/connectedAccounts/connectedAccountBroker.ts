@@ -292,7 +292,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             const items: TeamCredentialDirectMaterialUpsertRequestV1['items'] = [];
             for (const recipient of page.recipients) {
                 const previous = recipient.previous?.permission;
-                const explicitShare = input.shareAgainForAccountId === recipient.accountId;
+                const explicitShare = !background && input.shareAgainForAccountId === recipient.accountId;
                 const sameKey = previous?.subject.kind === 'person'
                     && previous.subject.signingPublicKey === recipient.signingPublicKey;
                 if ((!includeAll && !chosen.includes(recipient.accountId)) || (!explicitShare && previous !== undefined)) continue;
@@ -355,10 +355,18 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             return pending.has(request) ? saveTyped(request)
                 : Promise.resolve({ status: 'unavailable', code: 'connected_account_authentication_reconciliation_unavailable' });
         },
-        async readPermission(target: Parameters<typeof teamCredentialDirectMaterialPathV1>[0]) {
+        async readPermission(target: Parameters<typeof teamCredentialDirectMaterialPathV1>[0],
+            options: Readonly<{ publishOnInitialUse?: true }> = {}) {
             const path = teamCredentialDirectMaterialPathV1(target);
-            const read = await material(`${path}?view=broker-permission`).catch(error => {
-                if (parseActionExecuteFailure(error)?.errorCode === 'resource_not_found') return null;
+            const read = await material(`${path}?view=broker-permission`).catch(async error => {
+                const code = parseActionExecuteFailure(error)?.errorCode;
+                if (code === 'resource_not_found') return null;
+                if (code !== 'broker_signer_unavailable') throw error;
+                if (!options.publishOnInitialUse) return null;
+                const signer = await authority();
+                if (signer.encryptionMode !== 'plain') throw error;
+                const nomination = await publishInstalledPlainBrokerSigner(account, signer, null, signal);
+                if (nomination !== 'published') return connectedAccountBrokerFailure(nomination);
                 throw error;
             });
             if (read === null) return null;

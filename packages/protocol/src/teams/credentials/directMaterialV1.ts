@@ -215,6 +215,8 @@ export type TeamCredentialDirectMaterialPayloadV1 = z.infer<typeof TeamCredentia
 export const TeamCredentialBrokerPermissionStoredV1Schema = lazyZodSchema(() => z.extend(SignedBrokerPermissionV1Schema, {
   t: z.literal('broker_permission'),
   ending: z.optional(z.literal(true)),
+  // Home-owned pin for a verified Plain source; the upsert rejects client-supplied values.
+  ownerSigningPublicKey: z.optional(z.string().check(z.minLength(1))),
 }));
 export type TeamCredentialBrokerPermissionStoredV1 = z.infer<typeof TeamCredentialBrokerPermissionStoredV1Schema>;
 

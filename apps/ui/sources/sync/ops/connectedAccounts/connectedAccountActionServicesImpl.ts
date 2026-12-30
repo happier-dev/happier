@@ -43,7 +43,9 @@ export function createUiConnectedAccountActionServicesImpl(
         }
     };
     type TeamPermission = NonNullable<Awaited<ReturnType<NonNullable<ReturnType<typeof createUiConnectedAccountBroker>>['readPermission']>>>;
-    const read = async <T>(purpose: string, options: Readonly<{ signal?: AbortSignal; expectedAccount?: ConnectedAccountRef }>,
+    const read = async <T>(purpose: string, options: Readonly<{
+        signal?: AbortSignal; expectedAccount?: ConnectedAccountRef; publishOnInitialUse?: true;
+    }>,
         invoke: (binding: Awaited<ReturnType<PurposePort['bind']>>, context: Readonly<{
             account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
             actionId: string;
@@ -72,7 +74,7 @@ export function createUiConnectedAccountActionServicesImpl(
                 if (!invokeTeam || deliveryMode !== 'brokered') return teamUnavailable();
                 const broker = createUiConnectedAccountBroker(accountContext, cancellation.signal);
                 if (!broker) return teamUnavailable();
-                const permission = await withBrokerFailure(() => broker.readPermission(target));
+                const permission = await withBrokerFailure(() => broker.readPermission(target, options));
                 if (!permission) return teamUnavailable();
                 assertConnectedAccountPurposeTargetAuthorized({ kind: 'account', account: permission.account }, scope.serviceRefs);
                 if (options.expectedAccount && !sameQualifiedConnectedAccountRef(options.expectedAccount, permission.account)) {
@@ -131,7 +133,7 @@ export function createUiConnectedAccountActionServicesImpl(
         } finally { account?.dispose(); cancellation.dispose(); }
     };
     const readBinding = (purpose: string, options: Readonly<{ signal?: AbortSignal; observation?: true; expectedAccount?: ConnectedAccountRef }>) =>
-                read(purpose, options, async ({ binding }): Promise<ConnectedAccountBindingSummary> => {
+                read(purpose, options.observation ? options : { ...options, publishOnInitialUse: true }, async ({ binding }): Promise<ConnectedAccountBindingSummary> => {
                     const profile = binding.observation.profiles.find(profile =>
                         sameQualifiedConnectedAccountRef(profile.ref, binding.account));
                     return { purpose, account: binding.account, service: binding.account.service,
@@ -171,7 +173,7 @@ export function createUiConnectedAccountActionServicesImpl(
         },
         async runBrokerOperation(request, options = {}) {
             const expectedAccount = QualifiedConnectedAccountRefSchema.parse(request.account);
-            return read(request.purpose, { ...options, expectedAccount }, async ({ binding }, context) => {
+            return read(request.purpose, { ...options, expectedAccount, publishOnInitialUse: true }, async ({ binding }, context) => {
                 const { account, actionId, signal } = context;
                 const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
                 const kept = await persistence.readBrokerCredential(binding.account);

@@ -519,6 +519,7 @@ export function registerTeamCredentialResourceRoutes(
             const permission = await inReadSnapshot(tx => readTeamCredentialBrokerPermissionInTx(tx, {
                 teamId, resourceId, accountId: request.userId,
             }), { transactionClass: 'teams.credentials.broker-permission.read' });
+            if (permission === 'broker_signer_unavailable') return fail(reply, permission);
             return permission ? reply.send(TeamCredentialBrokerPermissionReadV1Schema.parse(permission)) : fail(reply, 'resource_not_found');
         }
         if (queryData.view === "census" || queryData.view === "readiness") {

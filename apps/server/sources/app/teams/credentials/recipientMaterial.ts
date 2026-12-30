@@ -204,7 +204,7 @@ export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: 
         select: { id: true, ...teamCredentialBrokerRecipientKeySelect },
     });
     const custodian = accounts.find(account => account.id === resource.custodianAccountId);
-    if (!custodian || custodian.encryptionMode !== 'e2ee' || !readTeamCredentialBrokerRecipientKey(custodian)) {
+    if (!custodian || (custodian.encryptionMode !== 'plain' && !readTeamCredentialBrokerRecipientKey(custodian))) {
         return { ok: false as const, reason: 'broker_signer_unavailable' as const };
     }
     const rows = await tx.teamCredentialRecipientMaterial.findMany({
@@ -891,12 +891,12 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             custodianAccountId: resource.custodianAccountId, source,
         }) : null;
         const brokerSource = resolution && projectTeamCredentialBrokerAccountSource(resolution);
-        if (!resource.teamId || !brokerSource || !input.homeId) return {
+        if (source?.kind !== 'connected_account' || !resource.teamId || !brokerSource || !input.homeId) return {
             ok: true, changedAnyTuple: false, results: input.items.map(() => ({ ok: false, reason: 'source_changed' })),
         };
         const results = await writeTeamCredentialBrokerPermissionsInTx(tx, {
             homeId: input.homeId, resource: { ...resource, teamId: resource.teamId },
-            source: brokerSource, items: input.items, entitlements,
+            source: brokerSource, ref: source.target.account, items: input.items, entitlements,
         });
         return { ok: true, results, changedAnyTuple: results.some(result => result.ok && result.changed) };
     }
