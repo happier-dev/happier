@@ -1,3 +1,4 @@
+import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import {
     PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutationV1Schema,
@@ -1316,7 +1317,7 @@ it('updates the copy a person already has from its listing, and asks before losi
         try {
             const rows = await Promise.all(fixture.boundary.list().map(row => account.fetchArtifact(row.id)));
             const before = storage.getState();
-            before.applyArtifacts(rows.filter(row => row !== null), before.artifacts, ['prompt_doc.v2']);
+            before.applyArtifacts(rows.filter(row => row !== null), before.artifacts, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1);
             return rows.map(row => ({ id: row!.id, markdown: JSON.parse(String(row!.body)).markdown as string }));
         } finally { account.dispose(); }
     };
@@ -1839,12 +1840,12 @@ it('keeps the private Workflow readable after recording its Store publication', 
         metadata: { ...header.metadata, laterClientNote: 'Retain the future metadata.' } }) };
 
     fixture.boundary.replaceStoredRow(laterClientRow);
-    await expect(recordArtifactPublishedAs(accountLifetime.scope, definitionId, publishedAs))
-        .rejects.toMatchObject({ code: 'content_unavailable' });
-    expect(fixture.boundary.read(definitionId)).toEqual(laterClientRow);
-    fixture.boundary.replaceStoredRow(saved);
-
     await expect(recordArtifactPublishedAs(accountLifetime.scope, definitionId, publishedAs)).resolves.toBe(true);
+    const published = fixture.boundary.read(definitionId);
+    if (!published) throw new Error('Expected the published Workflow Artifact');
+    expect(decodePlainArtifactStoredContent(published.header)).toMatchObject({
+        metadata: { ...metadata, publishedAs, laterClientNote: 'Retain the future metadata.' },
+    });
 
     const reopened = await getWorkflowDefinition({ definitionId, accountLifetime });
     expect(reopened).toMatchObject({ definitionId, definition: created.definition, metadata: { ...metadata, publishedAs } });
