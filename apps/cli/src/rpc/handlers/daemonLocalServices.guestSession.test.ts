@@ -285,7 +285,7 @@ describe("Services ingress admission of a guest's own Session", () => {
       }),
     });
     const guest = executorFor(actors.requester);
-    const agent: ActionExecutorContext = { surface: 'agent', actionCaller: actors.agentSession,
+    const agent: ActionExecutorContext = { surface: 'agent', actionCaller: { ...actors.agentSession, starterDepth: 0, turnDepth: 0 },
       authority: 'present_user', defaultSessionId: selected.sessionId, defaultSessionMachineId: 'machine_1',
       serverId: 'home-a', runtimeAccountId: actors.requester.accountId };
     const scoped = { machineId: 'machine_1', sessionId: selected.sessionId, projection: 'session_programs' };
