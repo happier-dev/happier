@@ -1,11 +1,14 @@
 import { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { Platform } from 'react-native';
+
 import {
     UiSurfaceCapabilityRequestV1Schema,
     type UiSurfaceNetworkOriginV1,
 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import type { PluginHostedHtmlSourceV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlSourceV1';
 import { PluginHostedWebBridgeBootstrapConfigV1Schema, type PluginHostedWebBridgeBootstrapConfigV1 } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
+
+import { HOSTED_HTML_VISUAL_SNAPSHOT_METHOD } from './hostedHtmlVisualSnapshotCapture';
 
 type HostedHtmlDocumentIsolation = Readonly<{
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
@@ -14,14 +17,35 @@ type HostedHtmlDocumentIsolation = Readonly<{
     generatedArtifactNonce?: string;
     /** Trusted plugin UI: no Artifact egress ceiling (owner ruling 2026-10-29). */
     pluginAuthored?: boolean;
+    visualSnapshotCapture?: boolean;
 }>;
 
 let cachedGuestBootstrapScript: string | null = null;
+let cachedVisualSnapshotCaptureScript: string | null = null;
 
 /** The host's client for the guest, with the App's Inter: loaded with the first hosted page, never at boot. */
 async function loadGuestBootstrapScript(): Promise<string> {
     const [face, client] = await Promise.all([import('./hostedInterFace'), import('./guestBootstrap.generated')]);
     return face.buildHostedInterFaceScript() + client.HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT;
+}
+
+function withVisualSnapshotReceiver(script: string, capture: string, identity: PluginHostedWebBridgeBootstrapConfigV1['identity']): string {
+    return `(() => {
+'use strict';
+const capture = (${capture});
+const identity = ${JSON.stringify(identity)};
+const __happierAnswerPrivateHtmlHostMessage = (message) => {
+    if (message?.jsonrpc !== '2.0' || message.method !== ${JSON.stringify(HOSTED_HTML_VISUAL_SNAPSHOT_METHOD)}
+        || typeof message.id !== 'string' || message.params?.identity?.instanceId !== identity.instanceId
+        || message.params?.identity?.mountNonce !== identity.mountNonce) return;
+    try {
+        return { jsonrpc: '2.0', id: message.id, result: capture() };
+    } catch {
+        return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Capture failed' } };
+    }
+};
+${script}
+})();`;
 }
 
 function resolveBootstrapConfig(config: PluginHostedWebBridgeBootstrapConfigV1 | undefined) {
@@ -45,7 +69,9 @@ function renderHostedHtmlDocument(
     });
     return buildArtifactHtmlDocumentV1(bundle, {
         bootstrapConfig: parsedBootstrap,
-        guestBootstrapScript,
+        guestBootstrapScript: parsedBootstrap && guestBootstrapScript && isolation?.visualSnapshotCapture && cachedVisualSnapshotCaptureScript !== null
+            ? withVisualSnapshotReceiver(guestBootstrapScript, cachedVisualSnapshotCaptureScript, parsedBootstrap.identity)
+            : guestBootstrapScript,
         externalHttpLinks: isolation?.externalHttpLinks,
         requestedCapabilities,
         generatedArtifactNonce: isolation?.generatedArtifactNonce,
@@ -60,7 +86,7 @@ export function tryBuildHostedHtmlDocumentSync(
     isolation?: HostedHtmlDocumentIsolation,
 ): string | null {
     const parsedBootstrap = resolveBootstrapConfig(bootstrapConfig);
-    if (parsedBootstrap !== undefined && cachedGuestBootstrapScript === null) return null;
+    if (parsedBootstrap && (cachedGuestBootstrapScript === null || (isolation?.visualSnapshotCapture && cachedVisualSnapshotCaptureScript === null))) return null;
     return renderHostedHtmlDocument(
         bundle,
         parsedBootstrap,
@@ -76,7 +102,14 @@ export async function buildHostedHtmlDocument(
     isolation?: HostedHtmlDocumentIsolation,
 ): Promise<string> {
     const parsedBootstrap = resolveBootstrapConfig(bootstrapConfig);
-    const guestBootstrapScript = parsedBootstrap === undefined ? undefined
-        : (cachedGuestBootstrapScript ??= await loadGuestBootstrapScript());
+    if (!parsedBootstrap) return renderHostedHtmlDocument(bundle, undefined, undefined, isolation);
+    const [guestBootstrapScript] = await Promise.all([
+        cachedGuestBootstrapScript ?? loadGuestBootstrapScript().then((script) => (cachedGuestBootstrapScript = script)),
+        isolation?.visualSnapshotCapture && cachedVisualSnapshotCaptureScript === null
+            ? import('./visualSnapshotCaptureGuest').then((module) => {
+                cachedVisualSnapshotCaptureScript = module.VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT;
+            })
+            : undefined,
+    ]);
     return renderHostedHtmlDocument(bundle, parsedBootstrap, guestBootstrapScript, isolation);
 }

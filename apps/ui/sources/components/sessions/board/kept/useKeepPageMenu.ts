@@ -8,7 +8,7 @@ import type { SessionBoardItemMenuInput } from '../sessionBoardItemMenu';
 import { useKeepPage } from './useKeepPage';
 
 /** A page an agent makes and keeps up to date. A note is the person's own text and an installed widget has its own place. */
-function isLivePage(item: SessionSurfaceItemV1 | null): boolean {
+export function isLivePage(item: SessionSurfaceItemV1 | null): boolean {
     const source = item?.source;
     return source?.kind === 'hostedHtml' || (source?.kind === 'declarative' && readSessionSurfaceNoteTextV1(source.document) === null);
 }

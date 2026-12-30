@@ -11,6 +11,17 @@ import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/
 import { readBoundApprovalProfile } from '@/sync/engine/settings/approvalProfileCatalog';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
+export function readUiActionSessionOrigin(serverId: string, sessionId: string) {
+    const state = getStorage().getState();
+    const full = state.sessions[sessionId];
+    const exactFull = full && areServerProfileIdentifiersEquivalent(full.serverId, serverId) ? full : null;
+    const row = exactFull ? null : readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+    return {
+        projectKey: exactFull?.projectKey ?? row?.projectKey,
+        metadata: exactFull ? readSessionOwnerMetadataView(exactFull) : row ? readSessionListRenderableOwnerMetadataView(row) : null,
+    };
+}
+
 /** The existing origin-fact port reads the captured Account's exact cached Session. */
 export function createUiActionExecutionOriginContextPreparer(
     account: (Pick<LazyActionAccountContext, 'serverId' | 'serverIdentityId'>
@@ -19,12 +30,7 @@ export function createUiActionExecutionOriginContextPreparer(
     return async ({ targetSessionId, signal }) => {
         const subjects: AutomationSubjectContextV1[] = [];
         if (targetSessionId && account?.serverId && account.serverIdentityId) {
-            const state = getStorage().getState();
-            const full = state.sessions[targetSessionId];
-            const exactFull = full && areServerProfileIdentifiersEquivalent(full.serverId, account.serverId) ? full : null;
-            const row = exactFull ? null : readSessionListRowForServerId(state.sessionListRowsByServerId, account.serverId, targetSessionId);
-            const projectKey = exactFull?.projectKey ?? row?.projectKey;
-            const metadata = exactFull ? readSessionOwnerMetadataView(exactFull) : row ? readSessionListRenderableOwnerMetadataView(row) : null;
+            const { projectKey, metadata } = readUiActionSessionOrigin(account.serverId, targetSessionId);
             const machineId = resolveSessionMachineId(metadata);
             if (projectKey) subjects.push({ role: 'context', subject: { kind: 'project', serverId: account.serverIdentityId, projectKey } });
             if (machineId) subjects.push({ role: 'context', subject: { kind: 'machine', serverId: account.serverIdentityId, machineId } });

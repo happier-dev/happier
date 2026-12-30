@@ -10,6 +10,17 @@ export const en = {
     failed: "That wasn’t saved. Try again.",
     stays: "It stays in Overview",
     takenOut: "Taken out of Overview",
+    snapshot: "Post a snapshot…",
+    snapshotMenuHint: "A copy that stays as it is now",
+    snapshotTitle: "Post a snapshot",
+    snapshotHint: "This copy keeps what the page says now. The page itself goes on changing.",
+    snapshotPage: "The page",
+    snapshotWords: "Words and links",
+    snapshotWordsHint: "What somebody reads who can’t open the page",
+    snapshotMissing: "Some pictures couldn’t be copied. Their places stay empty.",
+    snapshotFailed: "The page couldn’t be copied. Try again once it has loaded.",
+    snapshotPost: "Post it",
+    snapshotKept: "Your snapshot is kept",
 } as const;
 
 export type KeptPagesTranslations = Record<keyof typeof en, string>;

@@ -4,7 +4,7 @@ import { parse as parseModule } from 'es-module-lexer/js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
 import artifactHtmlGuest from './artifactHtmlGuest.generated.json' with { type: 'json' };
-import { ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
+import { artifactHtmlBundleFromBodyV1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
 import type { PluginHostedWebBridgeBootstrapConfigV1 } from '../plugins/ui/hostedWebBridge.js';
 import { normalizeUiSurfaceCapabilityRequestV1, type UiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 
@@ -31,6 +31,7 @@ export const ARTIFACT_HTML_SHELL_CSP_V1 = buildArtifactHtmlContentCspV1({ networ
 const BUNDLE_ORIGIN = 'https://happier-bundle.invalid';
 const JAVASCRIPT_MIMES = new Set(['text/javascript', 'application/javascript', 'application/ecmascript', 'text/ecmascript']);
 type Element = DefaultTreeAdapterTypes.Element;
+type ParentNode = DefaultTreeAdapterTypes.ParentNode;
 type ImportMap = Readonly<Record<string, string | null>>;
 
 function collectFrameElements(parsed: DefaultTreeAdapterTypes.ParentNode, egressCeiling = true): Element[] {
@@ -86,6 +87,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     throw new Error('Invalid generated Artifact nonce');
   }
   const bundle = (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
+  if (bundle.inert) return buildInertArtifactHtmlDocumentV1(bundle);
   // The trusted generated document gets blob-worker capability when it ships
   // a worker entry. The list resolves local URLs to the verified graph.
   const workerPaths = generatedNonce === undefined || egressCeiling ? [] : Object.keys(bundle.files).filter((path) =>
@@ -435,4 +437,177 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   return parsed.childNodes.some(node => node.nodeName === '#documentType')
     ? serialize(parsed)
     : '<!doctype html>\n' + serialize(parsed);
+}
+
+const SNAPSHOT_CSP = "default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; "
+  + "img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
+const SNAPSHOT_LINK = 'data-happier-snapshot-href';
+const ACTIVE_ELEMENTS = new Set([
+  'animate', 'animatemotion', 'animatetransform', 'base', 'discard', 'embed', 'frame', 'frameset', 'iframe',
+  'link', 'object', 'portal', 'script', 'set', 'template',
+]);
+const ACTIVE_ATTRIBUTES = new Set([
+  'action', 'autofocus', 'contenteditable', 'download', 'formaction', 'manifest', 'ping', 'srcdoc', 'srcset', 'target',
+]);
+const WORD_BREAK_ELEMENTS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure',
+  'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'p', 'pre', 'section', 'summary', 'tr',
+]);
+const NON_WORD_ELEMENTS = new Set(['datalist', 'desc', 'head', 'noscript', 'rt', 'rp', 'style', 'title']);
+const READONLY_INPUT_TYPES = new Set([
+  'date', 'datetime-local', 'email', 'month', 'number', 'password', 'search', 'tel', 'text', 'time', 'url', 'week',
+]);
+const NON_WORD_INPUT_TYPES = new Set(['checkbox', 'hidden', 'image', 'password', 'radio']);
+
+function findElement(parent: ParentNode, tagName: string): Element {
+  return parent.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === tagName)!;
+}
+
+function readAttribute(element: Element, name: string): string | undefined {
+  return element.attrs.find(attribute => attribute.name === name)?.value;
+}
+
+function readHttpLink(value: string | undefined): string | undefined {
+  const url = value?.trim();
+  if (!url || !/^https?:\/\//iu.test(url)) return undefined;
+  try {
+    return new URL(url).href;
+  } catch {
+    return undefined;
+  }
+}
+
+function isInlineImage(value: string): boolean {
+  return /^data:image\/[a-z\d.+-]+[;,]/iu.test(value);
+}
+
+function sanitizeSnapshotChildren(parent: ParentNode, saved: boolean): void {
+  for (const child of [...parent.childNodes]) {
+    if (!('tagName' in child)) continue;
+    const tag = child.tagName.toLowerCase();
+    if (ACTIVE_ELEMENTS.has(tag) || (tag === 'meta' && (
+      readAttribute(child, 'http-equiv') !== undefined || readAttribute(child, 'charset') !== undefined
+    ))) {
+      defaultTreeAdapter.detachNode(child);
+      continue;
+    }
+    const href = tag === 'a' || tag === 'area' ? readHttpLink(readAttribute(child, saved ? SNAPSHOT_LINK : 'href')) : undefined;
+    const password = tag === 'input' && readAttribute(child, 'type')?.toLowerCase() === 'password';
+    child.attrs = child.attrs.filter(({ name, value }) => {
+      if (/^on/iu.test(name) || ACTIVE_ATTRIBUTES.has(name) || name === SNAPSHOT_LINK) return false;
+      if (name === 'href') {
+        return child.namespaceURI === 'http://www.w3.org/2000/svg' && tag !== 'a'
+          && (value.startsWith('#') || (tag === 'image' && isInlineImage(value)));
+      }
+      if (name === 'src') return (tag === 'img' || tag === 'input') && isInlineImage(value);
+      if (name === 'poster' || name === 'background') return isInlineImage(value);
+      if (password && name === 'value') return /^[•]*$/u.test(value);
+      return true;
+    });
+    if (href) child.attrs.push({ name: SNAPSHOT_LINK, value: href });
+    if (child.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+      let freezeAttribute: 'readonly' | 'disabled' | undefined;
+      if (tag === 'textarea') freezeAttribute = 'readonly';
+      if (tag === 'button' || tag === 'select') freezeAttribute = 'disabled';
+      if (tag === 'input') {
+        const type = readAttribute(child, 'type')?.toLowerCase() || 'text';
+        freezeAttribute = READONLY_INPUT_TYPES.has(type) ? 'readonly' : 'disabled';
+      }
+      if (freezeAttribute && readAttribute(child, freezeAttribute) === undefined) {
+        child.attrs.push({ name: freezeAttribute, value: '' });
+      }
+    }
+    sanitizeSnapshotChildren(child, saved);
+  }
+}
+
+function snapshotDocument(html: string, saved: boolean): string {
+  const document = parseHtml(html);
+  sanitizeSnapshotChildren(document, saved);
+  const head = findElement(findElement(document, 'html'), 'head');
+  const prependMeta = (attributes: Element['attrs']) => {
+    const meta = defaultTreeAdapter.createElement('meta', head.namespaceURI, attributes);
+    if (head.childNodes[0]) defaultTreeAdapter.insertBefore(head, meta, head.childNodes[0]);
+    else defaultTreeAdapter.appendChild(head, meta);
+  };
+  prependMeta([{ name: 'http-equiv', value: 'Content-Security-Policy' }, { name: 'content', value: SNAPSHOT_CSP }]);
+  prependMeta([{ name: 'charset', value: 'utf-8' }]);
+  return document.childNodes.some(node => node.nodeName === '#documentType')
+    ? serialize(document)
+    : '<!DOCTYPE html>' + serialize(document);
+}
+
+/** Store only the by-value, powerless document, including the policy used when the HTML is exported. */
+export function prepareArtifactVisualSnapshotV1(html: string): ArtifactHtmlBundleV1 {
+  return {
+    ...artifactHtmlBundleFromBodyV1(snapshotDocument(html, false)),
+    requestedCapabilities: { network: 'none' },
+    inert: true,
+  };
+}
+
+function readSnapshotHtml(bundle: ArtifactHtmlBundleV1): string {
+  return new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(bundle.files[bundle.entrypoint].contentBase64));
+}
+
+/** The stored declaration narrows authority; it never grants trust to the saved markup. */
+function buildInertArtifactHtmlDocumentV1(bundle: ArtifactHtmlBundleV1): string {
+  return snapshotDocument(readSnapshotHtml(bundle), true);
+}
+
+function collapseWords(value: string): string {
+  return value.replace(/\s+/gu, ' ').trim();
+}
+
+/** Derive words and explicit link destinations from the same document the person previews. */
+export function projectArtifactVisualSnapshotWordsV1(bundle: ArtifactHtmlBundleV1): {
+  text: string;
+  links: readonly { label: string; href: string }[];
+} {
+  const document = parseHtml(readSnapshotHtml(bundle));
+  const words: string[] = [];
+  const links: { label: string; href: string }[] = [];
+
+  const visit = (parent: ParentNode): void => {
+    for (const node of parent.childNodes) {
+      if (defaultTreeAdapter.isTextNode(node)) {
+        words.push(node.value.replace(/\s+/gu, ' '));
+        continue;
+      }
+      if (!('tagName' in node) || ACTIVE_ELEMENTS.has(node.tagName) || NON_WORD_ELEMENTS.has(node.tagName)
+        || readAttribute(node, 'hidden') !== undefined || readAttribute(node, 'aria-hidden') === 'true'
+        || (node.tagName === 'option' && readAttribute(node, 'selected') === undefined)) continue;
+
+      const hardBreak = WORD_BREAK_ELEMENTS.has(node.tagName);
+      if (hardBreak) words.push('\n');
+      const start = words.length;
+      const image = node.tagName === 'img' || node.tagName === 'image' || node.tagName === 'area';
+      if (image) words.push(' ', readAttribute(node, 'alt') ?? readAttribute(node, 'aria-label') ?? '', ' ');
+      else if (node.tagName === 'input') {
+        if (!NON_WORD_INPUT_TYPES.has(readAttribute(node, 'type')?.toLowerCase() ?? 'text')) {
+          words.push(' ', readAttribute(node, 'value') ?? '', ' ');
+        }
+      } else if (readAttribute(node, 'role') === 'img') {
+        words.push(' ');
+        visit(node);
+        if (words.length === start + 1) words.push(readAttribute(node, 'aria-label') ?? '');
+        words.push(' ');
+      } else {
+        visit(node);
+      }
+      if (node.tagName === 'a' || node.tagName === 'area') {
+        const href = readHttpLink(readAttribute(node, SNAPSHOT_LINK));
+        if (href) links.push({ label: collapseWords(words.slice(start).join('')) || href, href });
+      }
+      if (node.tagName === 'td' || node.tagName === 'th') words.push('\t');
+      if (hardBreak) words.push('\n');
+    }
+  };
+
+  visit(findElement(findElement(document, 'html'), 'body'));
+  return {
+    text: words.join('').replace(/[ ]*\t[ ]*/gu, '\t').replace(/[ \t]*\n[ \t]*/gu, '\n')
+      .replace(/\n+/gu, '\n').replace(/ {2,}/gu, ' ').trim(),
+    links,
+  };
 }

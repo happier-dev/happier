@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactActionListSelectionV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -132,6 +133,9 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.create': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          if (('visualSnapshot' in input && input.visualSnapshot) || readArtifactReturnedV1(input.header)?.by.kind === 'account') {
+            return { ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden', effectAttempted: false };
+          }
           let content: ArtifactWriteContent;
           if ('uploadHandle' in input) {
             const binary = args.context.artifactBinaryTransfer?.consume?.(input);

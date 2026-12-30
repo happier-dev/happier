@@ -16,7 +16,7 @@ import {
 
 import { randomUUID } from '@/platform/randomUUID';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
-import type { BrowserFrameMessageReceipt } from '@/components/browser/frame/types';
+import type { BrowserFrameHostMessageAttachment, BrowserFrameMessageReceipt } from '@/components/browser/frame/types';
 
 import { useHostedHtmlDocument } from './useHostedHtmlDocument';
 import {
@@ -141,7 +141,7 @@ type HostedNativeFrameSharedProps = Readonly<{
     allowedNavigationOrigins: readonly string[];
     /** Caller-authored inline documents alone may mediate activated HTTP(S) anchors. */
     externalHttpLinks?: boolean;
-    attachHostMessages?: (send: (message: unknown) => void) => () => void;
+    attachHostMessages?: BrowserFrameHostMessageAttachment['attachHostMessages'];
     onMessage?: (
         event: HostedArtifactFrameNativeMessageEvent,
         receipt: BrowserFrameMessageReceipt,
@@ -185,27 +185,19 @@ function LoadedHostedNativeFrame(props: LoadedHostedNativeFrameProps): React.Rea
             mountedRef.current = false;
         };
     }, []);
-    const sendHostMessage = React.useCallback((message: unknown) => {
-        let serializedMessage: string;
+    const sendHostMessage = React.useCallback(async (message: unknown): Promise<boolean> => {
         try {
-            serializedMessage = JSON.stringify(message);
+            const serializedMessage = JSON.stringify(message);
+            const nativeModulePost = props.adapter.module.postHostMessage;
+            if (typeof nativeModulePost === 'function') {
+                // The Expo module proxy accepts a ref object. Production view
+                // prototypes can instead expose the same AsyncFunction directly.
+                return await nativeModulePost(viewRef.current ?? viewRef, serializedMessage);
+            }
+            return (await viewRef.current?.postHostMessage?.(serializedMessage)) ?? false;
         } catch {
-            // The canonical bridge sends Protocol JSON values. A malformed
-            // producer is denied here instead of turning this transport into
-            // a second serialization/error policy owner.
-            return;
+            return false;
         }
-        const nativeModulePost = props.adapter.module.postHostMessage;
-        if (typeof nativeModulePost === 'function') {
-            // A ref object is accepted by Expo's module proxy and remains a
-            // stable view carrier before the host component has committed.
-            // The production-native view prototype below is the fallback for
-            // bridge implementations that expose view AsyncFunctions only on
-            // the mounted view instance.
-            void Promise.resolve(nativeModulePost(viewRef.current ?? viewRef, serializedMessage)).catch(() => {});
-            return;
-        }
-        void Promise.resolve(viewRef.current?.postHostMessage?.(serializedMessage)).catch(() => {});
     }, [props.adapter.module]);
     const handleNativeMessage = React.useCallback((event: HostedArtifactFrameNativeMessageEvent) => {
         if (!mountedRef.current) return;
@@ -346,9 +338,7 @@ type InlineDocumentFrameOptions = HostedNativeFrameSharedProps & Readonly<{
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
     /** Trusted plugin UI: no Artifact egress ceiling (owner ruling 2026-10-29). */
     pluginAuthored?: boolean;
-    bridge?: (PluginHostedWebNativeBridgeConfig & Readonly<{
-        attachHostMessages?: (send: (message: unknown) => void) => () => void;
-    }>) | null;
+    bridge?: (PluginHostedWebNativeBridgeConfig & Partial<BrowserFrameHostMessageAttachment>) | null;
     onUnavailable?: (code: HostedInlineDocumentFrameUnavailableCode) => void;
 }>;
 
@@ -378,11 +368,17 @@ export function HostedInlineDocumentFrame({ bundle, mcpApp, ...props }: HostedIn
 }
 
 function PassiveInlineDocumentFrame({ bundle, ...props }: InlineDocumentFrameOptions & Readonly<{ bundle: ArtifactHtmlBundleV1 }>) {
-    const document = useHostedHtmlDocument(bundle, props.bootstrapConfig, {
-        network: props.network, networkOrigins: props.networkOrigins, externalHttpLinks: props.externalHttpLinks,
-        pluginAuthored: props.pluginAuthored,
+    const inert = bundle.inert === true;
+    const bridge = inert ? undefined : props.bridge;
+    const externalHttpLinks = !inert && props.externalHttpLinks;
+    const document = useHostedHtmlDocument(bundle, inert ? undefined : props.bootstrapConfig, {
+        network: props.network, networkOrigins: props.networkOrigins, externalHttpLinks,
+        pluginAuthored: !inert && props.pluginAuthored,
+        visualSnapshotCapture: bridge?.onVisualSnapshotResponse !== undefined,
     });
-    return <RegisteredInlineDocumentFrame {...props} document={document} />;
+    // The compiled registrar uses one opaque sandbox header. The inert
+    // document's own script and network policy is installed by the builder.
+    return <RegisteredInlineDocumentFrame {...props} bridge={bridge} externalHttpLinks={externalHttpLinks} document={document} />;
 }
 
 type InlineDocumentGeneration = Readonly<{

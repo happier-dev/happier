@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { prepareArtifactVisualSnapshotV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
 import { HappyError } from '@/utils/errors/errors';
@@ -77,6 +78,17 @@ describe('ArtifactHtmlBody', () => {
         expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
         expect(received.html).toContain('<h1>Report</h1>');
         expect(received.html).toContain('alt="Sales by month"');
+    });
+
+    it('shows a page snapshot as words and links where the page cannot be drawn', async () => {
+        setPlatform('web');
+        const bundle = prepareArtifactVisualSnapshotV1('<h1>Stock</h1><p>2 bags left</p><a href="https://shop.example.test/clay">Clay shop</a>');
+        const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => ({ bundle })} />);
+        const { frame } = await openGuest(screen);
+        await act(async () => { frame.props.onError(); });
+        expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
+        expect(screen.getTextContent()).toContain('2 bags left');
+        expect(screen.getTextContent()).toContain('https://shop.example.test/clay');
     });
 
     it('shows a failed private read without mounting a guest', async () => {

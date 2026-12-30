@@ -2,7 +2,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import * as React from 'react';
 import { AccessibilityInfo, View } from 'react-native';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectWidgetSnapshotPreviewV1, type WidgetSnapshotPreviewV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { type WidgetSnapshotPreviewV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import { resolveSessionBoardFailurePresentation } from '@/components/sessions/board/sessionBoardFailurePresentation';
 import { SessionBoardDeclarativeContent } from '@/components/sessions/board/SessionBoardDeclarativeContent';
@@ -17,24 +17,9 @@ import { WidgetFlowPanel, WidgetPreviewWell, widgetFlowText } from '@/components
 
 import { runWidgetDefinitionCommand } from './widgetDefinitionCommands';
 import { WidgetSnapshotNote } from './WidgetSnapshotNote';
-import type { WidgetSnapshotCapture } from './widgetSnapshotCapture';
+import { buildWidgetSnapshotPreview, type WidgetSnapshotCapture } from './widgetSnapshotCapture';
 
-/**
- * The frozen preview, built once from what the card shows when the person opens the confirm: the
- * numbers cannot change under them while they decide, and Post sends exactly this payload. A card
- * still refreshing, stale or failed yields nothing — a snapshot posts current numbers or none.
- */
-export function buildWidgetSnapshotPreview(capture: WidgetSnapshotCapture | null, sourceLabel: string, now: number): WidgetSnapshotPreviewV1 | null {
-    if (!capture || !capture.current || !capture.readAuthorized) return null;
-    return projectWidgetSnapshotPreviewV1({
-        document: capture.document,
-        frozenByPath: capture.frozenByPath,
-        asOf: new Date(now).toISOString(),
-        provenance: capture.digests.length > 0
-            ? capture.digests.map((digest) => ({ label: sourceLabel, digest }))
-            : [{ label: sourceLabel }],
-    });
-}
+export { buildWidgetSnapshotPreview } from './widgetSnapshotCapture';
 
 /**
  * Post a snapshot (lab `dashboards` dscope VS): who will see it, the exact card they will see with

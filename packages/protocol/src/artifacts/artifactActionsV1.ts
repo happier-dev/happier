@@ -103,8 +103,16 @@ export const ArtifactSignedInLinkJoinResultV1Schema = lazyZodSchema(() => z.stri
   artifactId: z.string().check(z.minLength(1)), authorAccountId: z.string().check(z.minLength(1)), follow: z.boolean(),
 }));
 const upload = { uploadPath: z.string().check(z.minLength(1)), mime: z.optional(z.string().check(z.minLength(1))) };
+const visualSnapshotSource = z.strictObject({
+  sessionId: subject.shape.artifactId,
+  itemId: subject.shape.artifactId,
+  revision: subject.shape.artifactId,
+  at: z.int().check(z.nonnegative()),
+  unavailablePlaces: z.int().check(z.nonnegative()),
+});
 export const ArtifactCreateInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, body: z.string() }),
+  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema,
+    body: z.string(), visualSnapshot: z.optional(visualSnapshotSource) }),
   z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, ...upload }),
   z.strictObject({ artifactId: ArtifactCreateIdV1Schema, owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid() }),
 ]));

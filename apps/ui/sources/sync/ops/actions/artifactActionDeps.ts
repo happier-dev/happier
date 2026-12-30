@@ -6,6 +6,7 @@ import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@h
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
     type ArtifactPublicLinkIssuedV1, type ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -40,6 +41,7 @@ import { ArtifactBodyEnvelopeV1StoredSchema, createArtifactBodyEnvelopeV1 } from
 import { openSealedArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { readArtifactWorkspaceSourceSessionId } from './artifactWorkspaceSource';
+import { readUiActionSessionOrigin } from './prepareActionExecutionOriginContext';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -196,6 +198,25 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
         // The Cloud review key belongs to this invocation's codec.
         retireDiscussionKey();
     }
+}
+
+type ArtifactCreateInput = ArtifactActionInputV1<'artifact.create'>;
+
+function buildVisualSnapshotArtifactHeader(
+    header: ArtifactCreateInput['header'],
+    snapshot: NonNullable<Extract<ArtifactCreateInput, { body: string }>['visualSnapshot']>,
+    personAccountId: string,
+    projectKey?: string | null,
+) {
+    const { projectKey: _claimedProject, ...metadata } = header;
+    const returned: ArtifactReturnedV1 = {
+        v: 1,
+        at: snapshot.at,
+        by: { kind: 'account', id: personAccountId, sessionId: snapshot.sessionId },
+        source: { itemId: snapshot.itemId, revision: snapshot.revision },
+    };
+    return { ...metadata, ...(projectKey ? { projectKey } : {}), returned,
+        visualSnapshot: { unavailablePlaces: snapshot.unavailablePlaces } };
 }
 
 /** Artifact-backed Actions use the captured Account transport and canonical sync codecs. */
@@ -501,7 +522,21 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : args.body;
                     }
                     const { savedBy } = artifactWriteAttributionFromActionContextV1(attributionContext, true);
-                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header: args.header, body, savedBy, signal });
+                    let header = args.header;
+                    if ('visualSnapshot' in args && args.visualSnapshot) {
+                        const requester = (context as ActionExecutorContext & AdmittedAccountActionRequester)[admittedAccountActionRequester];
+                        const origin = context.approvedActionReplay?.origin;
+                        const sessionId = origin?.sessionId ?? readArtifactWorkspaceSourceSessionId(context);
+                        const personAccountId = origin?.accountId ?? requester?.accountId;
+                        if (!personAccountId || savedBy?.kind !== 'person' || !sessionId || args.visualSnapshot.sessionId !== sessionId) {
+                            throw forbidden();
+                        }
+                        const { projectKey } = readUiActionSessionOrigin(account.serverId, sessionId);
+                        header = buildVisualSnapshotArtifactHeader(header, args.visualSnapshot, personAccountId, projectKey);
+                    } else if (readArtifactReturnedV1(header)?.by.kind === 'account') {
+                        throw forbidden();
+                    }
+                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header, body, savedBy, signal });
                 }
                 case 'artifact.get': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);

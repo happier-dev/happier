@@ -23,6 +23,11 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { HostedInlineDocumentFrameUnavailableCode } from '@/components/plugins/hostedWeb/hostedInlineDocumentFrameTypes';
+import {
+    createHostedHtmlVisualSnapshotExchange,
+    HostedHtmlVisualSnapshotCaptureContext,
+    type HostedHtmlVisualSnapshotFailure,
+} from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { createHostedFrameIntrinsicHeightReporter } from '@/components/plugins/hostApi/hostedFrameIntrinsicHeight';
 import { createUiSurfaceMountIdentity } from '@/components/plugins/hostApi/createUiSurfaceMountIdentity';
 import { useHostedFrameLifecycle } from '@/components/ui/surfaces/framed/useHostedFrameLifecycle';
@@ -35,6 +40,7 @@ import {
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import type { BrowserFrameHostMessageSend } from '@/components/browser/frame/types';
 
 import {
     prepareCallerHostedHtmlSurface,
@@ -118,6 +124,8 @@ export function HostedHtmlSurfaceAdapter(props: CallerHostedHtmlSurfaceProps | H
 }
 
 function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.ReactElement | null {
+    const registerVisualSnapshot = React.useContext(HostedHtmlVisualSnapshotCaptureContext);
+    const visualSnapshotEnabled = registerVisualSnapshot !== null;
     const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
     const presentationActive = useLayoutPresentationActive();
     const focusEligible = usePluginSurfaceFocusEligibility();
@@ -161,13 +169,19 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         () => createUiSurfaceMountIdentity()?.instanceId ?? null,
         [logicalMountKey],
     );
-    const frameSink = React.useRef<((message: unknown) => void) | null>(null);
+    const frameSink = React.useRef<BrowserFrameHostMessageSend | null>(null);
     const bridgeRef = React.useRef<ReturnType<typeof createCallerHostedHtmlHostApiBridgeHandler> | null>(null);
+    const captureExchangeRef = React.useRef<ReturnType<typeof createHostedHtmlVisualSnapshotExchange> | null>(null);
+    const captureFailureRef = React.useRef<HostedHtmlVisualSnapshotFailure | null>('frame_missing');
     const lifecycle = useHostedFrameLifecycle({
         lifetimeKey: logicalMountKey,
         // The engine alone lends and takes back `frameSink`: it has already lent it to the
         // replacement document when the previous attempt retires.
-        onRetireAttempt: () => { bridgeRef.current?.dispose(); },
+        onRetireAttempt: (reason) => {
+            bridgeRef.current?.dispose();
+            const failed = reason === 'guest_error' || reason === 'load_failed' || reason === 'unexpected_navigation';
+            captureExchangeRef.current?.cancel(failed ? 'frame_unavailable' : 'frame_replaced');
+        },
     });
     const mount = useUiSurfaceRendererMount({
         lifetime: props.runtime.lifetime,
@@ -177,6 +191,10 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         focusEligible,
     });
     const frameIdentity = mount.identity;
+    const captureExchange = React.useMemo(
+        () => visualSnapshotEnabled && frameIdentity ? createHostedHtmlVisualSnapshotExchange(frameIdentity, mount.signal) : null,
+        [frameIdentity, mount.signal, visualSnapshotEnabled],
+    );
     const [frameUnavailable, setFrameUnavailable] = React.useState<HostedInlineDocumentFrameUnavailableCode | null>(null);
     React.useLayoutEffect(() => {
         setFrameUnavailable(null);
@@ -186,6 +204,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             lifecycle.fail('load_failed');
             return;
         }
+        captureExchangeRef.current?.cancel('frame_unavailable');
         setFrameUnavailable(code);
     }, [lifecycle.fail]);
     const admittedHostMethodsKey = React.useMemo(
@@ -319,9 +338,13 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         if (surfaceSnapshot !== null) bridge?.pushSurfaceContext(surfaceSnapshot, { active: presentationActive });
     }, [bridge, surfaceSnapshot, presentationActive]);
     React.useEffect(() => () => requestController?.dispose(), [requestController]);
-    const attachHostMessages = React.useCallback((send: (message: unknown) => void) => {
+    const attachHostMessages = React.useCallback((send: BrowserFrameHostMessageSend) => {
         frameSink.current = send;
-        return () => { if (frameSink.current === send) frameSink.current = null; };
+        return () => {
+            if (frameSink.current !== send) return;
+            frameSink.current = null;
+            captureExchangeRef.current?.cancel('frame_replaced');
+        };
     }, []);
     const bridgeConfig = React.useMemo(() => (
         frameIdentity && bridge ? {
@@ -330,8 +353,9 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             allowedMessageKinds: CALLER_FRAME_MESSAGES,
             attachHostMessages,
             onMessage: bridge,
+            ...(captureExchange ? { onVisualSnapshotResponse: captureExchange.receive } : {}),
         } : null
-    ), [attachHostMessages, bridge, frameIdentity]);
+    ), [attachHostMessages, bridge, captureExchange, frameIdentity]);
     const bootstrapConfig = React.useMemo(() => (
         frameIdentity ? {
             identity: frameIdentity,
@@ -357,6 +381,33 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     ), [prepared]);
     const handleFrameLoadError = React.useCallback(() => lifecycle.fail('load_failed'), [lifecycle.fail]);
     const handleUnexpectedNavigation = React.useCallback(() => lifecycle.fail('unexpected_navigation'), [lifecycle.fail]);
+    React.useLayoutEffect(() => {
+        captureFailureRef.current = lifecycle.failure || frameUnavailable || prepared?.kind !== 'admitted'
+            ? 'frame_unavailable'
+            : !lifecycle.ready || !lifecycle.loaded
+                ? 'frame_missing'
+                : null;
+    }, [frameUnavailable, lifecycle.failure, lifecycle.loaded, lifecycle.ready, prepared]);
+    React.useLayoutEffect(() => {
+        if (!registerVisualSnapshot) return;
+        captureExchangeRef.current = captureExchange;
+        let current = true;
+        const unregister = registerVisualSnapshot(async (sourceRevision, signal) => {
+            if (!current || sourceRevision !== props.recordRevision || (frameIdentity !== null && !mount.isCurrent())) {
+                return { ok: false, code: 'frame_replaced' };
+            }
+            if (captureFailureRef.current) return { ok: false, code: captureFailureRef.current };
+            const send = frameSink.current;
+            if (!send || !captureExchange) return { ok: false, code: 'frame_missing' };
+            return captureExchange.request(send, signal);
+        });
+        return () => {
+            current = false;
+            captureExchangeRef.current = null;
+            captureExchange?.cancel('frame_replaced');
+            unregister();
+        };
+    }, [captureExchange, frameIdentity, mount.isCurrent, props.recordRevision, registerVisualSnapshot]);
     if (frameIdentity === null || prepared === null) {
         return (
             <SurfaceStateCard

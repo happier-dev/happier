@@ -43,7 +43,9 @@ import { readSessionWidgetProvidedContext } from '@/components/widgets/surface/s
 import { useWidgetDefinitionFlows, type WidgetDefinitionSessionItem } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWidgetDefinitionCommand } from '@/components/widgets/definitions/widgetDefinitionCommands';
-import { useKeepPageMenu } from './kept/useKeepPageMenu';
+import { HostedHtmlVisualSnapshotCaptureContext, type HostedHtmlVisualSnapshotReader } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
+import { isLivePage, useKeepPageMenu } from './kept/useKeepPageMenu';
+import { SessionPageSnapshotPanel } from './SessionPageSnapshotPanel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
@@ -488,6 +490,18 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         item: readyItem, menuOpen, active: props.bodyActive !== false && props.density !== 'preview',
     });
     const copyAccount = boardSurface.scope && viewerScope?.serverId === boardSurface.scope.serverId ? viewerScope : null;
+    // The mounted page lends how to copy what it shows; it is asked only when the person posts a snapshot.
+    const pageReader = React.useRef<HostedHtmlVisualSnapshotReader | null>(null);
+    const lendPageReader = React.useCallback((read: HostedHtmlVisualSnapshotReader) => {
+        pageReader.current = read;
+        return () => { if (pageReader.current === read) pageReader.current = null; };
+    }, []);
+    const readPage = React.useCallback<HostedHtmlVisualSnapshotReader>((revision, signal) => pageReader.current?.(revision, signal)
+        ?? Promise.resolve({ ok: false, code: 'frame_missing' }), []);
+    const [snapshotOpen, setSnapshotOpen] = React.useState(false);
+    const closeSnapshot = React.useCallback(() => setSnapshotOpen(false), []);
+    const pageSnapshot = React.useMemo(() => copyAccount && props.item.revision !== null && isLivePage(readyItem)
+        ? () => { card.reveal(); setSnapshotOpen(true); } : undefined, [card, copyAccount, props.item.revision, readyItem]);
     const copyable = Boolean(readyItem && canPromoteSessionWidgetDefinitionSourceV1(readyItem.source) && copyAccount);
     const saveHtml = React.useMemo(() => copyable && readyItem?.source.kind === 'hostedHtml' ? () => { card.reveal(); setCopyFlow('save'); } : undefined, [card, copyable, readyItem?.source.kind]);
     const shareVisual = React.useMemo(() => copyable ? () => { card.reveal(); setCopyFlow('share'); } : undefined, [card, copyable]);
@@ -611,6 +625,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         reportedHeight: props.reportedHeight ?? hostedFrameReportedHeight,
         onSetHeight: props.onSetHeight,
         keep: keepPage,
+        onPageSnapshot: pageSnapshot,
         onAddToCompanion: props.onAddToCompanion,
         onRemoveFromCompanion: props.onRemoveFromCompanion,
         onPinToBoard: props.onPinToBoard,
@@ -650,6 +665,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         hostedFrameReportedHeight,
         props.onSetHeight,
         keepPage,
+        pageSnapshot,
         props.onAddToCompanion,
         props.onRemoveFromCompanion,
         props.onPinToBoard,
@@ -860,7 +876,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                     && props.item.revision !== null
                     && props.callerHostedHtmlRuntime
                     ? (
-                        <HostedHtmlSurfaceAdapter
+                        <HostedHtmlVisualSnapshotCaptureContext.Provider value={lendPageReader}><HostedHtmlSurfaceAdapter
                             sessionId={props.sessionId}
                             title={state.item.title}
                             recordRevision={props.item.revision}
@@ -880,7 +896,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                             runtime={props.callerHostedHtmlRuntime}
                             onIntrinsicHeightChange={onReportIntrinsicHeight}
                             testID={`${testID}-hosted-html`}
-                        />
+                        /></HostedHtmlVisualSnapshotCaptureContext.Provider>
                     )
                 : presentation.kind === 'preview'
                         ? runningElsewhere
@@ -1022,6 +1038,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 onRequestClose={closeNetworkFlow} testID={`${testID}.networkShell`}>
                 <SessionVisualNetworkPanel current={readSessionVisualNetworkChoice(readyItem)} testID={`${testID}.network`} onClose={closeNetworkFlow}
                     onSave={(choice) => onSetNetwork?.(choice) ?? Promise.resolve({ ok: false, message: t('sessionBoard.item.network.failed') })} />
+            </WidgetFlowShell> : null}
+            {snapshotOpen && readyItem && copyAccount && props.item.revision !== null ? <WidgetFlowShell anchorRef={card.anchorRef}
+                title={t('keptPages.snapshotTitle')} onRequestClose={closeSnapshot} testID={`${testID}.snapshotShell`}>
+                <SessionPageSnapshotPanel account={copyAccount} sessionId={props.sessionId} itemId={props.item.itemId}
+                    revision={props.item.revision} item={readyItem} readPage={readPage} onClose={closeSnapshot} testID={`${testID}.pageSnapshot`} />
             </WidgetFlowShell> : null}
             {copyFlow && readyItem && copyAccount ? <WidgetFlowShell anchorRef={card.anchorRef}
                 title={t('widgetDefinition.visualSaveTitle')}

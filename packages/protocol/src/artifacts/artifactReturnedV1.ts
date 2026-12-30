@@ -4,20 +4,20 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 const id = z.string().check(z.minLength(1));
 
 /**
- * Says that this entry was kept when an agent gave its work back. It lives in the
- * Artifact's private header, so it is sealed and opened with the entry itself.
+ * Identifies who kept the entry and when. It lives in the Artifact's private
+ * header, so it is sealed and opened with the entry itself.
  */
 export const ArtifactReturnedV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   at: z.int().check(z.nonnegative()),
-  /** Who gave it back; `sessionId` is the Session a Run or Workflow worked for. */
-  by: z.object({
-    kind: z.enum(['session', 'execution_run', 'workflow_run']),
-    id,
-    sessionId: z.optional(id),
-  }),
+  /** A Run or Workflow can name its Session. An Account names the source Session. */
+  by: z.discriminatedUnion('kind', [
+    z.object({ kind: z.enum(['session', 'execution_run', 'workflow_run']), id, sessionId: z.optional(id) }),
+    z.object({ kind: z.literal('account'), id, sessionId: id }),
+  ]),
   /** The lead's Session, when there was one at the return. */
   forSessionId: z.optional(id),
+  source: z.optional(z.object({ itemId: id, revision: id })),
 }));
 export type ArtifactReturnedV1 = z.infer<typeof ArtifactReturnedV1Schema>;
 

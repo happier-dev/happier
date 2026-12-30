@@ -83,8 +83,10 @@ export type BrowserAutomationEngineBridgeConfig = Readonly<{
  * it back on unmount, so a retired frame can never be posted into and the
  * engine never learns what a host message means.
  */
+export type BrowserFrameHostMessageSend = (message: unknown) => void | boolean | Promise<boolean>;
+
 export type BrowserFrameHostMessageAttachment = Readonly<{
-    attachHostMessages: (send: (message: unknown) => void) => () => void;
+    attachHostMessages: (send: BrowserFrameHostMessageSend) => () => void;
 }>;
 
 /** Host-owned evidence attached to one physical frame message receipt. */

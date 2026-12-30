@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { encodeBase64 } from '../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, artifactHtmlBundleFromBodyV1,
   isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
-import { buildArtifactHtmlContentCspV1, buildArtifactHtmlDocumentV1 } from './artifactHtmlDocumentV1.js';
+import { buildArtifactHtmlContentCspV1, buildArtifactHtmlDocumentV1, prepareArtifactVisualSnapshotV1,
+  projectArtifactVisualSnapshotWordsV1 } from './artifactHtmlDocumentV1.js';
 import { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
+import { readArtifactReturnedV1 } from './artifactReturnedV1.js';
 import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
 
 const bundle = { v: 1 as const, entrypoint: 'index.html', files: { 'index.html': {
@@ -273,6 +275,84 @@ describe('Artifact HTML bundle V1', () => {
       expect(ArtifactHtmlBundleV1Schema.safeParse({ ...bundle, requestedCapabilities }).success).toBe(false);
     }
   });
+  it('reopens the visual snapshot without script execution or network even under an open viewer policy', () => {
+    const html = '<h1>Frozen totals</h1><p onclick="globalThis.authorRan = true">42</p>'
+      + '<script>globalThis.authorRan = true</script><img src="https://images.example.test/photo.png" alt="Photo">'
+      + '<a href="javascript:globalThis.authorRan = true">Ignored address</a>';
+    const saved = { ...artifactHtmlBundleFromBodyV1(html), inert: true, requestedCapabilities: { network: 'none' } };
+    const reopened = artifactHtmlBundleFromBodyV1(JSON.stringify(saved), ARTIFACT_HTML_BUNDLE_MIME_V1, 'stored');
+    const replay = buildArtifactHtmlDocumentV1(reopened, {
+      pluginAuthored: true,
+      guestBootstrapScript: 'globalThis.bridgeRan = true',
+      requestedCapabilities: { network: 'open' },
+      externalHttpLinks: true,
+    });
+
+    expect(replay).toContain('<h1>Frozen totals</h1>');
+    expect(replay).toContain("script-src 'none'");
+    expect(replay).toContain("connect-src 'none'");
+    expect(replay).not.toMatch(/<script|onclick|javascript:|images\.example\.test|bridgeRan/u);
+  });
+
+  it('keeps the visual and words from the same saved bytes, with usable inline content and inert link metadata', () => {
+    const prepared = prepareArtifactVisualSnapshotV1('<style>strong { color: red }</style>'
+      + '<h2>Frozen report</h2><p>Total <strong>42</strong></p><ul><li>Reviewed</li><li>Ready</li></ul>'
+      + '<table><tr><th>Month</th><th>Total</th></tr><tr><td>June</td><td>42</td></tr></table>'
+      + '<p><span role="img" aria-label="External chart">External chart</span>'
+      + '<span role="img" aria-label="Unreadable canvas"></span></p>'
+      + '<img src="data:image/png;base64,AA==" alt="Inline picture">'
+      + '<svg><image href="data:image/png;base64,AA=="></image><text>Graph label</text></svg>'
+      + '<p><input value="Approved"><textarea>Original note</textarea></p>'
+      + '<p><a href="https://example.test/report">Read <strong>report</strong></a> and '
+      + '<a href="http://example.test/calendar">calendar</a></p><a href="javascript:void(0)">Bad link</a>'
+      + '<script>Not part of the report</script><div hidden>Hidden words</div>');
+    const reopened = artifactHtmlBundleFromBodyV1(JSON.stringify(prepared), ARTIFACT_HTML_BUNDLE_MIME_V1, 'stored');
+    const savedHtml = new TextDecoder().decode(decodeBase64(reopened.files[reopened.entrypoint].contentBase64));
+
+    expect(buildArtifactHtmlDocumentV1(reopened)).toBe(savedHtml);
+    expect(savedHtml).toContain('style>strong { color: red }');
+    expect(savedHtml).toContain('<img src="data:image/png;base64,AA==" alt="Inline picture">');
+    expect(savedHtml).not.toMatch(/<script|javascript:|<a href=/u);
+    expect(projectArtifactVisualSnapshotWordsV1(reopened)).toEqual({
+      text: 'Frozen report\nTotal 42\nReviewed\nReady\nMonth\tTotal\nJune\t42\nExternal chart Unreadable canvas'
+        + '\nInline picture Graph label\nApproved Original note\nRead report and calendar\nBad link',
+      links: [
+        { label: 'Read report', href: 'https://example.test/report' },
+        { label: 'calendar', href: 'http://example.test/calendar' },
+      ],
+    });
+  });
+
+  it('freezes captured form values for the same read-only display before and after saving', () => {
+    const prepared = prepareArtifactVisualSnapshotV1('<input value="Frozen number"><input type="checkbox" checked>'
+      + '<textarea>Frozen note</textarea><select><option>First</option><option selected>Second</option></select>');
+    const reopened = artifactHtmlBundleFromBodyV1(JSON.stringify(prepared), ARTIFACT_HTML_BUNDLE_MIME_V1, 'stored');
+    const replay = buildArtifactHtmlDocumentV1(reopened);
+    expect(replay).toBe(buildArtifactHtmlDocumentV1(prepared));
+    expect(replay).toContain('<input value="Frozen number" readonly="">');
+    expect(replay).toContain('<input type="checkbox" checked="" disabled="">');
+    expect(replay).toContain('<textarea readonly="">Frozen note</textarea>');
+    expect(replay).toContain('<select disabled=""><option>First</option><option selected="">Second</option></select>');
+  });
+
+  it('reopens the posted snapshot with its Account maker and source revision alongside legacy returns', () => {
+    const returned = {
+      v: 1, at: 123,
+      by: { kind: 'account', id: 'admitted-account', sessionId: 'original-page-session' },
+      source: { itemId: 'chart', revision: 'r1' },
+    };
+    expect(readArtifactReturnedV1(JSON.parse(JSON.stringify({ returned })))).toEqual(returned);
+    expect(readArtifactReturnedV1({ returned: {
+      ...returned,
+      by: { kind: 'account', id: 'admitted-account' },
+    } })).toBeNull();
+
+    for (const kind of ['session', 'execution_run', 'workflow_run']) {
+      const legacy = { v: 1, at: 25, by: { kind, id: 'legacy-maker' }, forSessionId: 'original-session' };
+      expect(readArtifactReturnedV1({ returned: { ...legacy, unknownField: true } })).toEqual(legacy);
+    }
+  });
+
   it('fails malformed reader policy closed and lets explicit stored/share overrides narrow a saved policy', () => {
     for (const policy of [null, { network: '*' }, { network: 'open', networkOrigins: ['https://api.example.com'] }, { networkOrigins: ['https://*.example.com'] }]) {
       expect(buildArtifactHtmlContentCspV1(policy)).not.toContain('https:');

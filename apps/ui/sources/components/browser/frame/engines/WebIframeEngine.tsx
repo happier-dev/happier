@@ -10,6 +10,7 @@ import { BrowserFrameUnavailable } from '../BrowserFrameUnavailable';
 import type {
     BrowserAutomationEngineBridgeConfig,
     BrowserDiagnosticsEngineBridgeConfig,
+    BrowserFrameHostMessageSend,
     BrowserFrameRecovery,
     BrowserFrameMessageReceipt,
     BrowserFrameNavigationCommand,
@@ -172,7 +173,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     diagnosticsRef.current = props.diagnostics;
     automationRef.current = props.automation;
     const bridgeDocumentRetiredRef = React.useRef(false);
-    const bridgeSendRef = React.useRef<((message: unknown) => void) | null>(null);
+    const bridgeSendRef = React.useRef<BrowserFrameHostMessageSend | null>(null);
     const webMessageBridgeRef = React.useRef(props.webMessageBridge);
     webMessageBridgeRef.current = props.webMessageBridge;
     const reloadCommandId = props.navigationCommand?.kind === 'reload' ? props.navigationCommand.commandId : undefined;
@@ -182,7 +183,13 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const bridgeAllowsWildcardTargetOrigin = props.webMessageBridge?.allowWildcardTargetOrigin === true;
     const bridgeAttachHostMessages = props.webMessageBridge?.attachHostMessages;
     const hostedDocument = props.html !== undefined;
-    const hostedSandbox = props.sandbox.split(/\s+/).filter(token => token !== 'allow-same-origin').join(' ');
+    const hostedSandboxTokens = props.sandbox.split(/\s+/).filter(token => token !== '' && token !== 'allow-same-origin');
+    const hostedSandbox = hostedSandboxTokens.join(' ');
+    // The host-owned relay must run to load the guest. Its inner iframe still
+    // receives the requested guest sandbox, including an empty sandbox.
+    const hostedProxySandbox = hostedSandboxTokens.includes('allow-scripts')
+        ? hostedSandbox
+        : ['allow-scripts', ...hostedSandboxTokens].join(' ');
     const hostOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined;
     const sandboxUrl = React.useMemo(() => hostOrigin ? resolveWebSandboxPageUrl(hostOrigin) : undefined, [hostOrigin]);
     const hostedLoadRef = React.useRef<() => void>(() => undefined);
@@ -754,9 +761,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     // an ordinary-origin document.
     React.useLayoutEffect(() => {
         if (!bridgeAttachHostMessages || !isPermittedPostMessageTargetOrigin(bridgeTargetOrigin, bridgeAllowsWildcardTargetOrigin)) return;
-        return bridgeAttachHostMessages((message: unknown) => {
-            bridgeSendRef.current?.(message);
-        });
+        return bridgeAttachHostMessages((message) => bridgeSendRef.current?.(message) ?? false);
     }, [
         bridgeAttachHostMessages,
         bridgeAllowsWildcardTargetOrigin,
@@ -806,15 +811,17 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             });
         };
 
-        const send = (message: unknown): void => {
-            if (!active || bridgeDocumentRetiredRef.current) return;
+        const send: BrowserFrameHostMessageSend = (message) => {
+            if (!active || bridgeDocumentRetiredRef.current) return false;
             if (documentPort) {
                 documentPort.postMessage(message);
-                return;
+                return true;
             }
-            if (bridgeExactDocumentChannel) return;
-            if (!isPermittedPostMessageTargetOrigin(bridgeTargetOrigin, bridgeAllowsWildcardTargetOrigin)) return;
-            iframeRef.current?.contentWindow?.postMessage(message, bridgeTargetOrigin);
+            if (bridgeExactDocumentChannel || !isPermittedPostMessageTargetOrigin(bridgeTargetOrigin, bridgeAllowsWildcardTargetOrigin)) return false;
+            const target = iframeRef.current?.contentWindow;
+            if (!target) return false;
+            target.postMessage(message, bridgeTargetOrigin);
+            return true;
         };
         bridgeSendRef.current = send;
 
@@ -948,7 +955,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 referrerPolicy: props.referrerPolicy ?? 'no-referrer',
                 ...(props.allow ? { allow: props.allow } : {}),
                 ...(!hostedDocument && props.csp ? { csp: props.csp } : {}),
-                sandbox: hostedDocument ? hostedSandbox : props.sandbox,
+                sandbox: hostedDocument ? hostedProxySandbox : props.sandbox,
                 src: hostedDocument ? sandboxUrl : cooperativeNavigation?.url ?? navigationUrl,
                 style: theme.dark ? pageIframeStyleDark : pageIframeStyleLight,
                 title: props.title,

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { PluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
-import type { projectWidgetSnapshotPreviewV1 } from '@happier-dev/protocol/widgets';
+import { projectWidgetSnapshotPreviewV1, type WidgetSnapshotPreviewV1 } from '@happier-dev/protocol/widgets';
 
 /**
  * What a mounted declarative widget is showing right now, for Post a snapshot: its document and the
@@ -20,6 +20,23 @@ export type WidgetSnapshotCapture = Readonly<{
     /** Reads every shown read again (the card's own Retry), so a not-current card can become current. */
     refresh: () => Promise<unknown>;
 }>;
+
+/**
+ * The frozen preview, built once from what the card shows when the person opens the confirm: the
+ * numbers cannot change under them while they decide, and Post sends exactly this payload. A card
+ * still refreshing, stale or failed yields nothing — a snapshot posts current numbers or none.
+ */
+export function buildWidgetSnapshotPreview(capture: WidgetSnapshotCapture | null, sourceLabel: string, now: number): WidgetSnapshotPreviewV1 | null {
+    if (!capture || !capture.current || !capture.readAuthorized) return null;
+    return projectWidgetSnapshotPreviewV1({
+        document: capture.document,
+        frozenByPath: capture.frozenByPath,
+        asOf: new Date(now).toISOString(),
+        provenance: capture.digests.length > 0
+            ? capture.digests.map((digest) => ({ label: sourceLabel, digest }))
+            : [{ label: sourceLabel }],
+    });
+}
 
 /** What a mounted document registers: how to read what it shows, and when that changes. */
 export type WidgetSnapshotCaptureSource = Readonly<{

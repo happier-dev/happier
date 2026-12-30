@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { useWindowDimensions } from 'react-native';
 
+import { projectArtifactVisualSnapshotWordsV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
+import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
 import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
@@ -9,10 +11,11 @@ import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import { artifactOpenFailedTitle } from './artifactKindPresentation';
+import { VisualSnapshotWords } from './VisualSnapshotWords';
 
 type Preview = Readonly<{ key: string; body: ArtifactBodyV1 | null | undefined }> & (
     | Readonly<{ phase: 'loading' }>
-    | Readonly<{ phase: 'failed'; failure?: unknown }>
+    | Readonly<{ phase: 'failed'; failure?: unknown; snapshot?: ArtifactHtmlBundleV1 }>
     | (Readonly<{ phase: 'ready' }> & ArtifactHtmlPreview)
 );
 
@@ -47,11 +50,15 @@ export function ArtifactHtmlBody(props: Readonly<{
     }, [key, props.artifactId, props.body, props.readPreview, props.preview, attempt]);
 
     const current = preview.key === key && preview.body === props.body ? preview : null;
-    const fail = () => setPreview(value => value === current ? { key, body: props.body, phase: 'failed' } : value);
+    const fail = () => setPreview(value => value === current ? { key, body: props.body, phase: 'failed',
+        ...(current?.phase === 'ready' && current.bundle.inert ? { snapshot: current.bundle } : {}) } : value);
+    // A device that can't draw a page snapshot reads the same facts as words and links.
+    const words = React.useMemo(() => preview.phase === 'failed' && preview.snapshot
+        ? projectArtifactVisualSnapshotWordsV1(preview.snapshot) : null, [preview]);
     return <HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name} height={height}
         state={current?.phase === 'ready' ? current : { phase: current?.phase ?? 'loading' }}
         onError={fail}
-        failure={<SurfaceStateCard
+        failure={words ? <VisualSnapshotWords words={words} testID="artifact:htmlSnapshotWords" /> : <SurfaceStateCard
             testID="artifact:htmlPreviewFailed"
             kind="error"
             title={artifactOpenFailedTitle('page')}

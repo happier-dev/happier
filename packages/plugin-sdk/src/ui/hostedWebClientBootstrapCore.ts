@@ -75,6 +75,8 @@ export type AwaitHostedWebPluginUiHostApiClientBootstrapOptions = Readonly<{
 type InstallHostedWebPluginUiHostApiClientBootstrapOptions = Readonly<{
     /** Host-owned plain HTML needs presentation without an authored SDK import. */
     callerPresentation?: boolean;
+    /** A by-value document's host-owned responder, carried by the exact document transport. */
+    answerPrivateHostMessage?: (message: unknown) => unknown;
 }>;
 
 type HostedWebBootstrapConfig = Readonly<PluginHostedWebBridgeBootstrapConfigV1>;
@@ -564,7 +566,7 @@ function createHostedWebBootstrapController(
         }
         document.documentElement?.classList?.toggle('dark', 'colorScheme' in surface && surface.colorScheme === 'dark');
     };
-    const sendEnvelope = (envelope: PluginHostedWebBridgeEnvelopeV1): void => {
+    const sendEnvelope = (envelope: unknown): void => {
         if (typeof nativePostMessage === 'function') {
             Reflect.apply(nativePostMessage, realm.ReactNativeWebView, [JSON.stringify(envelope)]);
             return;
@@ -955,6 +957,13 @@ function createHostedWebBootstrapController(
         installIntrinsicHeightReporting();
     };
     const handleHostData = (data: unknown): void => {
+        if (state === 'bootstrapped' && options.answerPrivateHostMessage) {
+            const answer = options.answerPrivateHostMessage(data);
+            if (answer !== undefined) {
+                sendEnvelope(answer);
+                return;
+            }
+        }
         const hostMessage = parseHostMessage(data);
         if (hostMessage && hostMessage.kind === 'bootstrap') {
             if (!addressesThisSurface(config, hostMessage)) return;
