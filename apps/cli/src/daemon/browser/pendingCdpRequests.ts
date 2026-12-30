@@ -1,11 +1,12 @@
 type PendingRequest = Readonly<{
     targetId?: string;
+    sessionId?: string;
     cleanup(): void;
     resolve(result: unknown): void;
     reject(error: Error): void;
 }>;
 
-/** Correlates issued CDP requests until reply, cancellation, deadline, or transport retirement. */
+/** Correlates issued CDP requests until reply, cancellation, deadline, or source retirement. */
 export function createPendingCdpRequests<Id extends number | string>() {
     const pending = new Map<Id, PendingRequest>();
 
@@ -25,9 +26,11 @@ export function createPendingCdpRequests<Id extends number | string>() {
         has: (id: Id) => pending.has(id),
         resolve: (id: Id, result: unknown) => take(id)?.resolve(result),
         reject,
-        rejectAll(error: Error, targetId?: string) {
+        rejectAll(error: Error, scope?: Readonly<{ targetId: string } | { sessionId: string }>) {
             for (const [id, request] of pending) {
-                if (targetId === undefined || request.targetId === targetId) reject(id, error);
+                if (!scope || ('targetId' in scope ? request.targetId === scope.targetId : request.sessionId === scope.sessionId)) {
+                    reject(id, error);
+                }
             }
         },
         send(input: Readonly<{
@@ -35,6 +38,7 @@ export function createPendingCdpRequests<Id extends number | string>() {
             signal?: AbortSignal;
             deadlineMs?: number;
             targetId?: string;
+            sessionId?: string;
             abortError: () => Error;
             timeoutError: () => Error;
             sendError: () => Error;
@@ -46,6 +50,7 @@ export function createPendingCdpRequests<Id extends number | string>() {
                 const onAbort = () => reject(id, input.abortError());
                 pending.set(id, {
                     targetId: input.targetId,
+                    sessionId: input.sessionId,
                     resolve,
                     reject: rejectResult,
                     cleanup() {

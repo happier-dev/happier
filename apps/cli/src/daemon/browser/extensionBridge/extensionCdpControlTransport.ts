@@ -414,7 +414,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       : new ExtensionBridgeTransportError('debugger_detached', reason
         ? `Browser debugger detached (${reason}).`
         : 'Browser debugger detached.');
-    pending.rejectAll(error, targetId);
+    pending.rejectAll(error, { targetId });
   }
 
   function handleIncomingBridgeMessage(message: unknown, connectionId?: string): void {

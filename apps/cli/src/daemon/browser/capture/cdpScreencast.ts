@@ -68,6 +68,14 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
     function report(consumer: Consumer, error: unknown): void {
         try { consumer.onError?.(error); } catch { /* A failing subscriber cannot break other consumers. */ }
     }
+    function sameHandle(handle: BrowserSidecarCdpPageHandle | null | undefined, other: BrowserSidecarCdpPageHandle): boolean {
+        return handle?.targetId === other.targetId && handle.sessionId === other.sessionId;
+    }
+    function reportCommandFailure(capture: Capture, view: BrowserCaptureView, handle: BrowserSidecarCdpPageHandle, error: unknown): void {
+        // The update queue may still use the old native page after the view was rebound.
+        if (capture.closed || !sameHandle(input.contextCapture.resolvePageHandle(view), handle)) return;
+        for (const subscriber of capture.consumers) report(subscriber, error);
+    }
     function clearMotion(capture: Capture): void {
         if (capture.settleTimer !== null) clearTimeout(capture.settleTimer);
         capture.settleTimer = null;
@@ -98,13 +106,16 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
             const next = encodingFor(capture, view);
             const previous = capture.encoding;
             if (!refreshFrame && next.quality === previous.quality && next.maxWidth === previous.maxWidth && next.maxHeight === previous.maxHeight) return;
-            await dispatch({ ...capture.handle, method: 'Page.stopScreencast' });
-            if (capture.closed) return;
-            capture.encoding = next;
-            capture.previousFrameAt = null;
-            await dispatch({ ...capture.handle, method: 'Page.startScreencast', params: next });
-        }).catch((error: unknown) => {
-            for (const subscriber of capture.consumers) report(subscriber, error);
+            const handle = capture.handle;
+            try {
+                await dispatch({ ...handle, method: 'Page.stopScreencast' });
+                if (capture.closed) return;
+                capture.encoding = next;
+                capture.previousFrameAt = null;
+                await dispatch({ ...handle, method: 'Page.startScreencast', params: next });
+            } catch (error) {
+                reportCommandFailure(capture, view, handle, error);
+            }
         });
     }
     function observeMotion(capture: Capture, view: BrowserCaptureView, arrivedAt: number): void {
@@ -169,7 +180,7 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
                 throw error;
             }
         }).catch((error: unknown) => {
-            for (const consumer of capture.consumers) report(consumer, error);
+            reportCommandFailure(capture, view, handle, error);
         });
     }
 
@@ -187,7 +198,7 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
         const handle = input.contextCapture.resolvePageHandle(event);
         if (event.type === 'unbound' || !handle?.sessionId) {
             void retire(key, capture).catch(() => undefined);
-        } else if (handle.targetId !== capture.handle.targetId || handle.sessionId !== capture.handle.sessionId) {
+        } else if (!sameHandle(handle, capture.handle)) {
             rebind(capture, event, handle);
         }
     });
@@ -254,7 +265,7 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
                         }
                     } finally {
                         void dispatch({ ...handle, method: 'Page.screencastFrameAck', params: { sessionId } })
-                            .catch((error: unknown) => { for (const subscriber of created.consumers) report(subscriber, error); });
+                            .catch((error: unknown) => reportCommandFailure(created, consumer.view, handle, error));
                     }
                 });
                 const unsubscribeFrames = created.unsubscribe;

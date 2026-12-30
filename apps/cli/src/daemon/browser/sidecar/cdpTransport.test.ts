@@ -434,6 +434,35 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
         } finally { transport.dispose(); }
     });
 
+    it.each([
+        { method: 'Target.detachedFromTarget', params: { sessionId: 'old-session' } },
+        { method: 'Target.targetDestroyed', params: { targetId: 'old-page' } },
+    ])('settles outstanding page commands on $method without waiting for a reply', async event => {
+        const fake = createFakeJsonClient();
+        const transport = createBrowserSidecarCdpTransport({ client: fake.client });
+        try {
+            const oldPage = transport.dispatchPageCommand({ targetId: 'old-page', sessionId: 'old-session', method: 'Page.stopScreencast' });
+            const outcome = oldPage.then(() => 'replied', (error: unknown) => error);
+            const newPage = transport.dispatchPageCommand({ targetId: 'new-page', sessionId: 'new-session', method: 'Page.startScreencast' });
+            const browser = transport.dispatchBrowserCommand({ method: 'Browser.getVersion' });
+            void newPage.catch(() => undefined);
+            void browser.catch(() => undefined);
+            fake.emit(event);
+            fake.emit(responseFor(fake.sent[1], { started: true }));
+            fake.emit(responseFor(fake.sent[2], { product: 'healthy' }));
+            await expect(newPage).resolves.toEqual({ started: true });
+            await expect(browser).resolves.toEqual({ product: 'healthy' });
+            // A healthy command completing after the lifecycle event is enough time for
+            // settlement. Fall through deterministically if the old command is still pending.
+            await expect(Promise.race([outcome, Promise.resolve('still waiting')]))
+                .resolves.toMatchObject({ code: 'cdp_page_detached', dispatchStatus: 'unknown' });
+            fake.emit(responseFor(fake.sent[0], {}));
+            const afterLateReply = transport.dispatchBrowserCommand({ method: 'Browser.getVersion' });
+            fake.emit(responseFor(fake.sent[3], { product: 'still healthy' }));
+            await expect(afterLateReply).resolves.toEqual({ product: 'still healthy' });
+        } finally { transport.dispose(); }
+    });
+
     it('keeps large screenshot responses and screencast events healthy alongside unrelated responses on a real pipe', async () => {
         const data = 'A'.repeat(1024 * 1024 + 4);
         let screenshotId: unknown;

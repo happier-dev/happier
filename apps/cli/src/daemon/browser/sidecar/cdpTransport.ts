@@ -25,6 +25,7 @@ type CdpJsonClient = Readonly<{
 export type BrowserSidecarCdpTransportErrorCode =
     | 'cdp_command_failed'
     | 'cdp_malformed_response'
+    | 'cdp_page_detached'
     | 'cdp_protocol_error'
     | 'cdp_request_timeout'
     | 'cdp_transport_closed'
@@ -84,6 +85,7 @@ type CdpCommandInput = BrowserSidecarCdpCommandScope & Readonly<{
     method: string;
     params?: Record<string, unknown>;
     sessionId?: string;
+    targetId?: string;
 }>;
 
 function privateError(code: BrowserSidecarCdpTransportErrorCode): BrowserSidecarCdpTransportError {
@@ -92,6 +94,8 @@ function privateError(code: BrowserSidecarCdpTransportErrorCode): BrowserSidecar
             return new BrowserSidecarCdpTransportError(code, 'Browser sidecar CDP command failed.');
         case 'cdp_malformed_response':
             return new BrowserSidecarCdpTransportError(code, 'Browser sidecar CDP response was malformed.');
+        case 'cdp_page_detached':
+            return new BrowserSidecarCdpTransportError(code, 'Browser sidecar CDP page session ended.');
         case 'cdp_protocol_error':
             return new BrowserSidecarCdpTransportError(code, 'Browser sidecar CDP protocol violation.');
         case 'cdp_request_timeout':
@@ -146,11 +150,15 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         input.disposeClient?.(error);
     }
 
-    function dispatchEventNotification(record: Record<string, unknown>): void {
-        if (eventListeners.size === 0) return;
-        const method = record.method;
-        if (typeof method !== 'string') return;
+    function dispatchEventNotification(method: string, record: Record<string, unknown>): void {
         const params = recordValue(record.params) ?? undefined;
+        // A flattened page session can disappear before Chromium answers its issued commands.
+        if (method === 'Target.detachedFromTarget' && typeof params?.sessionId === 'string') {
+            pending.rejectAll(privateError('cdp_page_detached'), { sessionId: params.sessionId });
+        } else if (method === 'Target.targetDestroyed' && typeof params?.targetId === 'string') {
+            pending.rejectAll(privateError('cdp_page_detached'), { targetId: params.targetId });
+        }
+        if (eventListeners.size === 0) return;
         const sessionId = typeof record.sessionId === 'string' ? record.sessionId : undefined;
         const notification = {
             method,
@@ -176,7 +184,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
 
         if (!hasOwn(record, 'id')) {
             if (typeof record.method === 'string') {
-                dispatchEventNotification(record);
+                dispatchEventNotification(record.method, record);
                 return;
             }
             handleProtocolFailure('cdp_malformed_response');
@@ -242,6 +250,8 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
             id,
             signal: command.signal,
             deadlineMs: command.deadlineMs,
+            targetId: command.targetId,
+            sessionId: command.sessionId,
             abortError: () => new BrowserSidecarCdpRequestAbortedError('unknown'),
             timeoutError: () => privateError('cdp_request_timeout'),
             sendError: () => privateError('cdp_transport_closed'),
@@ -252,7 +262,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
     let prepared: Awaited<ReturnType<typeof attachPreparedBrowserRequests>> | undefined;
     async function attachPage(targetId: string, scope: BrowserSidecarCdpCommandScope = {}): Promise<BrowserSidecarCdpPageHandle> {
         if (prepared) return await prepared.attachedPage(targetId, scope);
-        const attached = await sendCommand({ ...scope, method: 'Target.attachToTarget', params: { targetId, flatten: true } });
+        const attached = await sendCommand({ ...scope, targetId, method: 'Target.attachToTarget', params: { targetId, flatten: true } });
         const sessionId = readStringField(attached, 'sessionId');
         if (!sessionId) throw privateError('cdp_malformed_response');
         return { targetId, sessionId };
@@ -279,7 +289,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
             const { sessionId } = await attachPage(targetId, scope);
             await pageInput.beforeNavigate?.({ targetId, sessionId }, scope);
             const navigation = navigateAfterAttach ? recordValue(await sendCommand({
-                ...scope, sessionId, method: 'Page.navigate', params: { url: pageInput.url },
+                ...scope, targetId, sessionId, method: 'Page.navigate', params: { url: pageInput.url },
             })) : undefined;
 
             if (pageInput.focus) {
@@ -318,6 +328,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
                 method: command.method,
                 params: command.params,
                 sessionId: command.sessionId,
+                targetId: command.targetId,
                 signal: command.signal,
                 deadlineMs: command.deadlineMs,
             });
