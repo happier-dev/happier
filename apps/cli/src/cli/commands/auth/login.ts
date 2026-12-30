@@ -53,9 +53,15 @@ export async function handleAuthLogin(
   }
 
   const { rest, selection } = await resolveServerSelectionFromArgs(args);
-  if (selection) await applyResolvedServerSelection(selection);
+  if (selection) {
+    await applyResolvedServerSelection(selection, {
+      ...(selection.webappUrlIsDefault ? { preserveExistingWebappUrl: true } : {}),
+    });
+  }
   args = rest;
   const selectedHome = selection ?? prefixSelection;
+  const preferAdvertisedWebappUrl = selectedHome?.webappUrlIsDefault
+    && configuration.webappUrl === selectedHome.webappUrl;
   const selectionHint = selectedHome?.application.kind === 'ephemeralEnv' && selectedHome.homeTarget.authority === 'manual_url'
     ? 'Add --persist to keep this Home selected for later commands.'
     : null;
@@ -211,6 +217,7 @@ export async function handleAuthLogin(
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
       explicitSignIn: true,
+      ...(preferAdvertisedWebappUrl ? { preferAdvertisedWebappUrl: true } : {}),
       ...(daemonWaitingForSignIn ? { deferDaemonAutostart: true } : {}),
       ...(requireManualSignIn ? { requireManualSignIn: true } : {}),
       ...(requireAccountMaterial ? { requireAccountMaterial: true } : {}),

@@ -8,6 +8,8 @@ import { t } from '@/text';
 import { Platform } from 'react-native';
 import * as shareLinks from '@/components/sessions/sharing/publicShareApplicationUrl';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { createDocumentShareAdapter } from './documents/documentShareAdapter';
 import { createTaskShareAdapter } from './tasks/taskShareAdapter';
@@ -905,6 +907,12 @@ describe('ShareSheet full presentation', () => {
         });
 
         it.each([
+            { runtime: 'phone with an announced App', os: 'ios', origin: undefined, desktop: false, home: 'https://other.example.test:9499',
+                webappUrl: 'https://other.example.test:9501', expected: 'https://other.example.test:9501/artifacts/wf-1?server=https%3A%2F%2Fother.example.test%3A9499' },
+            { runtime: 'packaged desktop with an announced App', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'https://other.example.test:9499',
+                webappUrl: 'https://other.example.test:9501', expected: 'https://other.example.test:9501/artifacts/wf-1?server=https%3A%2F%2Fother.example.test%3A9499' },
+            { runtime: 'hosted alpha', os: 'ios', origin: undefined, desktop: false, home: 'https://api-alpha.happier.dev',
+                webappUrl: 'https://other.example.test', expected: 'https://alpha.happier.dev/artifacts/wf-1?server=https%3A%2F%2Fapi-alpha.happier.dev' },
             { runtime: 'alpha phone', os: 'ios', origin: undefined, desktop: false, home: 'https://other.example.test',
                 expected: 'https://other.example.test/artifacts/wf-1?server=https%3A%2F%2Fother.example.test' },
             { runtime: 'packaged desktop (custom scheme)', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'https://other.example.test',
@@ -916,7 +924,7 @@ describe('ShareSheet full presentation', () => {
             { runtime: 'desktop on the Home\'s own computer', os: 'web', origin: 'tauri://localhost', desktop: true, home: 'http://127.0.0.1:3100', shareable: 'https://home.example.test',
                 expected: 'https://home.example.test/artifacts/wf-1?server=https%3A%2F%2Fhome.example.test' },
             { runtime: 'ordinary web tab', os: 'web', origin: 'https://web.example.test', desktop: false, home: 'https://other.example.test',
-                expected: 'https://web.example.test/app/artifacts/wf-1' },
+                webappUrl: 'https://other.example.test:9501', expected: 'https://web.example.test/app/artifacts/wf-1' },
         ] as const)('copies the document address from $runtime with a different Home active', async ({ os, origin, desktop, home, expected, ...item }) => {
             const originalPlatform = Platform.OS;
             Platform.OS = os;
@@ -933,6 +941,11 @@ describe('ShareSheet full presentation', () => {
             try {
                 await seedPersistedHomeProfilesForTests({ profiles, activeServerId: 'active-home' });
                 expect(getActiveServerId()).toBe('active-home');
+                if ('webappUrl' in item) {
+                    const features = createRootLayoutFeaturesResponse();
+                    features.capabilities.server.webappUrl = item.webappUrl;
+                    primeServerFeaturesSnapshot({ serverId: 'document-home', snapshot: { status: 'ready', features } });
+                }
                 const writeClipboard = vi.fn(async (_value: string) => true);
                 const host = { ...SHARE_SHEET_HOST,
                     usePresentation() { return { ...SHARE_SHEET_HOST.usePresentation(), phone: false, writeClipboard }; } };
@@ -949,6 +962,7 @@ describe('ShareSheet full presentation', () => {
                 Platform.OS = originalPlatform;
                 vi.unstubAllEnvs();
                 vi.unstubAllGlobals();
+                deleteServerFeaturesSnapshot({ serverId: 'document-home' });
                 await seedPersistedHomeProfilesForTests({ profiles: [], activeServerId: '' });
             }
         });

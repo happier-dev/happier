@@ -49,6 +49,7 @@ import {
     type OpenTerminalProvisioningResponseResult,
 } from '@/auth/terminalProvisioningResponse';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerAdvertisedUrls } from '@/server/serverCapabilities';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, HomeTargetResolutionError, resolveHomeTargetFromDescriptor, resolveSeparateHomeCertificateGateway } from '@happier-dev/cli-common/homeTarget';
@@ -242,6 +243,7 @@ export async function doAuth(options: Readonly<{
     callerIntent?: AuthCallerIntent;
     signal?: AbortSignal;
     requireManualSignIn?: true;
+    preferAdvertisedWebappUrl?: true;
     retainedCredentialForMaterialRecovery?: StoredCredentials;
     beforePersistCredential?: (input: AuthenticatedTerminal) => Promise<void>;
     onAuthenticated?: (input: AuthenticatedTerminal) => Promise<void>;
@@ -558,11 +560,12 @@ export async function doAuth(options: Readonly<{
         target,
         linkUrls: {
             serverUrl: inferredPublicUrl ?? configuration.publicServerUrl,
-            webappUrl: inferredPublicUrl
-                && !process.env.HAPPIER_WEBAPP_URL?.trim()
-                && configuration.webappUrl === resolveDefaultWebappUrl(configuration.serverUrl, configuration.buildDefaultProfile)
-                ? resolveDefaultWebappUrl(inferredPublicUrl, configuration.buildDefaultProfile)
-                : configuration.webappUrl,
+            webappUrl: (options.preferAdvertisedWebappUrl ? readServerAdvertisedUrls(featuresSnapshot)?.webappUrl : null)
+                ?? (inferredPublicUrl
+                    && !process.env.HAPPIER_WEBAPP_URL?.trim()
+                    && configuration.webappUrl === resolveDefaultWebappUrl(configuration.serverUrl, configuration.buildDefaultProfile)
+                    ? resolveDefaultWebappUrl(inferredPublicUrl, configuration.buildDefaultProfile)
+                    : configuration.webappUrl),
         },
         runtime,
         ...(options.beforePersistCredential ? { deferCredentialPersistence: true } : {}),
@@ -1209,6 +1212,7 @@ type AuthAndMachineSetupOptions = Readonly<{
     callerIntent?: AuthCallerIntent;
     explicitSignIn?: true;
     requireManualSignIn?: true;
+    preferAdvertisedWebappUrl?: true;
     requireAccountMaterial?: boolean;
     rePair?: MachineSignInRePairTarget;
     signal?: AbortSignal;
@@ -1331,6 +1335,7 @@ async function authAndPrepareMachineIfNeeded(
         const authResult = await doAuth({
             callerIntent: opts.callerIntent,
             ...(opts.requireManualSignIn ? { requireManualSignIn: true } : {}),
+            ...(opts.preferAdvertisedWebappUrl ? { preferAdvertisedWebappUrl: true } : {}),
             ...(opts.signal ? { signal: opts.signal } : {}),
             ...(retainedCredentialForMaterialRecovery ? { retainedCredentialForMaterialRecovery } : {}),
             ...(opts.rePair ? { beforePersistCredential: onAuthenticated } : { onAuthenticated }),

@@ -1,4 +1,4 @@
-import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
+import { isHappierCloudAlphaWebapp, resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { canonicalizeServerUrl } from './serverUrlCanonical';
 
 export function resolveWebappUrlFromServerUrl(serverUrl: string): string {
@@ -17,11 +17,17 @@ export function resolveWebappUrlFromServerUrl(serverUrl: string): string {
 }
 
 /** Use an app route and a Home address; the browser resolves its own Account. */
-export function buildHomeApplicationUrl(routePath: string, serverUrl: string): string | null {
+export function buildHomeApplicationUrl(routePath: string, serverUrl: string, advertisedWebappUrl?: string): string | null {
     const home = canonicalizeServerUrl(serverUrl);
     if (!home || !routePath.startsWith('/') || /^[\/][\/\\]/u.test(routePath)) return null;
-    const webapp = new URL(resolveWebappUrlFromServerUrl(home));
-    const url = new URL(routePath, webapp);
+    const defaultWebappUrl = resolveWebappUrlFromServerUrl(home);
+    const advertised = advertisedWebappUrl?.trim();
+    const app = advertised && /^https?:\/\//iu.test(advertised) && !isHappierCloudAlphaWebapp(defaultWebappUrl)
+        ? canonicalizeServerUrl(advertised)
+        : '';
+    const webapp = new URL(app || defaultWebappUrl);
+    const basePath = app ? webapp.pathname.replace(/\/+$/u, '') : '';
+    const url = new URL(basePath + routePath, webapp);
     if (url.origin !== webapp.origin || url.hash) return null;
     url.searchParams.set('server', home);
     return url.href;

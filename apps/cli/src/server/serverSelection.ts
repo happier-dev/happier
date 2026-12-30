@@ -225,6 +225,7 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
       homeTarget: await resolveCliHomeTarget({ kind: 'https_url', url: normalizedServerUrl }),
       serverUrl: normalizedServerUrl,
       webappUrl: normalizedWebappUrl,
+      ...(!webappUrl ? { webappUrlIsDefault: true } : {}),
       activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl, normalizedLocalServerUrl),
       localServerUrl: normalizedLocalServerUrl,
       application: { kind: 'ephemeralEnv' },
@@ -254,6 +255,8 @@ export type ResolvedServerSelection = Readonly<{
   /** Loopback/LAN API URL when it differs from the canonical URL. */
   localServerUrl: string | null;
   webappUrl: string;
+  /** An App address derived for a manually entered Home URL. */
+  webappUrlIsDefault?: true;
   /** Server id this selection resolves to (derived from the URL for a URL selection). */
   activeServerId: string;
   /** How applying this selection takes effect. */
@@ -382,6 +385,7 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
         serverUrl: normalizedServerUrl,
         localServerUrl: normalizedLocalServerUrl,
         webappUrl: normalizedWebappUrl ?? deriveDefaultWebappUrl(normalizedServerUrl),
+        ...(!normalizedWebappUrl ? { webappUrlIsDefault: true } : {}),
         activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl, normalizedLocalServerUrl),
         application: shouldPersistServerUrlSelection
           ? { kind: 'upsertServerProfile', name: deriveProfileNameFromServerUrl(normalizedServerUrl) }
@@ -401,28 +405,36 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
  * - Applies the resolved runtime origin to this process for every selection
  * - Always reloads configuration
  */
-export async function applyResolvedServerSelection(selection: ResolvedServerSelection): Promise<void> {
+export async function applyResolvedServerSelection(
+  selection: ResolvedServerSelection,
+  options?: Readonly<{ preserveExistingWebappUrl?: true }>,
+): Promise<void> {
   const application = selection.application;
   let activeServerId = selection.activeServerId;
+  let webappUrl = selection.webappUrl;
   switch (application.kind) {
     case 'ephemeralEnv':
       break;
     case 'useServerProfile':
       activeServerId = (await useServerProfile(application.selector)).id;
       break;
-    case 'upsertServerProfile':
-      activeServerId = (await selectServerProfileByUrl({
+    case 'upsertServerProfile': {
+      const profile = await selectServerProfileByUrl({
         name: application.name,
         serverUrl: selection.serverUrl,
         ...(selection.localServerUrl && selection.localServerUrl !== selection.serverUrl
           ? { localServerUrl: selection.localServerUrl }
           : {}),
         webappUrl: selection.webappUrl,
+        ...(options?.preserveExistingWebappUrl ? { preserveExistingWebappUrl: true } : {}),
         use: true,
-      })).id;
+      });
+      activeServerId = profile.id;
+      if (options?.preserveExistingWebappUrl) webappUrl = profile.webappUrl;
       break;
+    }
   }
-  applySelectionEnv({ ...selection, activeServerId });
+  applySelectionEnv({ ...selection, webappUrl, activeServerId });
   reloadConfiguration();
 }
 
